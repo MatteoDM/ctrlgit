@@ -50,7 +50,7 @@ ctrlgit/
     │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
     │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
     │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
-    │   │   │   ├── status_choice.rs # With core.fsmonitor or a sparse index: the faster of the in-process status and git's, timed per repository
+    │   │   │   ├── status_choice.rs # With a sparse index: the faster of the in-process status and git's, timed per repository
     │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   └── parse.rs      # Parsers of git's output into the domain types
     │   │   ├── hex_diff.rs       # Hex dump diff of binary files: aligned 16-byte rows
@@ -257,14 +257,14 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   untracked files), reading the working-tree side through git's conversions (`autocrlf`, `eol`,
   clean filters).
 - `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`). With
-  `core.fsmonitor` on, `git/status_choice.rs` times it and `git status` (which asks the monitor
-  what changed) per repository and uses the faster, timing the other again every 20 reads
-  (`PROBE_EVERY`; 32 repositories remembered): run without optional locks, git never saves the
-  monitor's token, so after the daemon restarts it scans everything, and a fixed threshold
-  can't know the machine. Tested in `tests/status_choice.rs`. The commands that compare the
-  files with the index to decide what to do (add, restore, stash, checkout, reset, merge, ...:
-  `exec::compares_worktree_with_index`) run with `core.fsmonitor=false`, so a change the monitor
-  missed, which the in-process read shows, is not invisible to them (`tests/fsmonitor_missed_change.rs`).
+  a sparse index (`index.sparse`), `git/status_choice.rs` times it and `git status` (which reads
+  only the cone) per repository and uses the faster, timing the other again every 20 reads
+  (`PROBE_EVERY`; 32 repositories remembered): a fixed threshold can't know the machine. Tested
+  in `tests/status_choice.rs`. Every git CtrlGit starts runs with `core.fsmonitor=false`
+  (`exec::ignore_fsmonitor` in `git_command`, and the clone; not `git config`, which would read
+  it back as the user's value), `status` and `commit` included: git looks at the files, as the
+  in-process read does, so a change the monitor missed is never invisible to an action, and the
+  monitor plays no part in choosing the status reader (`tests/fsmonitor_missed_change.rs`).
 - The configuration `ops::repo_health` reads when a repository opens (`speedup_config`: the
   speed-ups of large repositories, sparse checkout, promisor remotes), compared with `git config
   --get-regexp` in `tests/speedups.rs`; a string key set without a value is left to git.

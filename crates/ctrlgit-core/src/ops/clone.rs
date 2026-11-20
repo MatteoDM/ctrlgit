@@ -216,6 +216,8 @@ pub fn clone_repository_with_options(
     let git_bin = crate::git::exec::find_git()?;
     let mut cmd = Command::new(&git_bin);
     crate::git::exec::hide_console_window(&mut cmd);
+    // Its checkout, and the submodules' with `--recurse-submodules`, as every other git does.
+    crate::git::exec::ignore_fsmonitor(&mut cmd);
     crate::git::exec::english_messages(&mut cmd);
     crate::askpass::let_git_ask(&mut cmd);
     // An SSH clone goes through the SSH mode of Settings, as every other git does.

@@ -246,10 +246,21 @@ hook, `feature.manyFiles`). Tests: `pull_follows_the_git_configuration_unless_a_
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
 its monitor reports changed, and a change the monitor missed (seen with Git for Windows' daemon,
 in a submodule) is invisible to `git add` (exits 0, stages nothing), `git restore`, `git stash`,
-and to `git checkout <branch>`, which overwrites it. The commands that compare the files with the
-index run with `-c core.fsmonitor=false` (`git::exec::compares_worktree_with_index`): the same
-result when the monitor is right, the files themselves when it is not. `status`, the reads and
-`commit` keep it. Tests: `tests/fsmonitor_missed_change.rs`,
+`git diff` (so a discard puts nothing in the bin), the clean check of `git worktree remove` and
+`git submodule deinit`, and to the checkout of `git checkout <branch>`, `git bisect` and `git
+submodule update`, which overwrite it. **CtrlGit never trusts it**: every git `git_command`
+starts gets `-c core.fsmonitor=false` first (`git::exec::ignore_fsmonitor`), `status` and
+`commit` included, and so does the clone; the `-c` reaches the git processes a command starts.
+The one exception is `git config`, which never asks the monitor and would read the `-c` back as
+the user's value. Never a list of the commands that look at the files: a list misses each new
+one (the review of 2026-11-20 found five, D1–D5, that lost data). The user's setting is not
+touched and git in a terminal keeps using the monitor; the refresh never times `git status`
+for the monitor (`status_choice` is for the sparse index only). A git started outside
+`git_command` that touches a working tree gets `ignore_fsmonitor` too; one that only talks to a
+credential helper or prints a version needs nothing. Tests: `tests/fsmonitor_missed_change.rs`
+(the lying hook: stage, discard with and without the bin, stash, checkout, worktree remove,
+submodule update and deinit, bisect, the refresh's status),
+`every_git_ctrlgit_starts_ignores_the_fsmonitor`,
 `e2e_a_commit_in_an_opened_submodule_is_made_there`.
 
 **Errors.** Never `let _ =` the result of a step the user believes happened (a fast-forward, a

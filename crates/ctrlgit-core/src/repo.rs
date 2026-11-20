@@ -1525,15 +1525,15 @@ pub fn working_status(root: &str) -> AppResult<String> {
     if !crate::git::inproc::enabled() {
         return working_status_with_git(root);
     }
-    // With git's file system monitor on, `git status` asks its daemon what changed; with a
-    // sparse index it reads only the cone, while the in-process read expands the whole index
-    // (16 times slower than git with 600 000 files). Then the faster of the two, timed in this
-    // repository, reads (`status_choice`).
-    let timed = crate::git::inproc::fsmonitor_on(root).unwrap_or(false)
-        || crate::git::inproc::config_string(root, "index.sparse")
-            .ok()
-            .flatten()
-            .is_some_and(|value| crate::ops::is_true(&value));
+    // With a sparse index `git status` reads only the cone, while the in-process read expands
+    // the whole index (16 times slower than git with 600 000 files). Then the faster of the
+    // two, timed in this repository, reads (`status_choice`). Not for git's file system
+    // monitor: CtrlGit's git never asks it (`git::exec::ignore_fsmonitor`), so it makes git no
+    // faster, and a change it missed is shown.
+    let timed = crate::git::inproc::config_string(root, "index.sparse")
+        .ok()
+        .flatten()
+        .is_some_and(|value| crate::ops::is_true(&value));
     if !timed || status_choice::next_reader(root) == Reader::InProcess {
         let started = Instant::now();
         match crate::git::inproc::status_porcelain(root) {

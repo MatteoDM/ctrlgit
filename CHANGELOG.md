@@ -51,17 +51,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dimmed, the folder; submodule rows show their path and a stack icon.
 - *Update Submodule* of one submodule follows *Recursive submodule updates* instead of always
   recursing.
+- With git's file system monitor on, the refresh no longer times `git status` against its own
+  read of the status: CtrlGit's git does not ask the monitor, so the refresh reads the status
+  itself, as without the monitor (a sparse index still times both). On 100 000 files on Linux
+  with git's daemon the refresh's status takes 58 ms instead of 40 ms, and a commit 73 ms
+  instead of 54 ms; staging is unchanged.
 
 ### Fixed
-- **A change git's file system monitor missed could not be staged, discarded or stashed, and a
-  checkout could overwrite it.** With `core.fsmonitor` on, git only looks at the files its
-  monitor reports changed; when the monitor missed an edit (seen in a submodule on Windows),
-  CtrlGit showed the file modified, but *Stage* did nothing and said nothing, the commit left the
-  file out, *Discard* and *Stash* found no change, and switching to a branch that changes the file
-  replaced the edit. Commands that compare the files with the index (stage, unstage, discard,
-  stash, checkout, reset, merge, rebase, cherry-pick, revert, pull, apply, clean) now run with
-  the monitor off and look at the files themselves; `git status` and the other reads still use
-  it. Staging all files in a repository with the monitor on takes a full check of the files.
+- **A change git's file system monitor missed could be lost.** With `core.fsmonitor` on, git
+  only looks at the files its monitor reports changed; when the monitor missed an edit (seen in a
+  submodule on Windows), CtrlGit showed the file modified, but *Stage* did nothing and said
+  nothing, the commit left the file out, *Discard* and *Stash* found no change, a discard with
+  *Move discarded files to the Trash* on threw the edit away without putting it in the bin,
+  switching to a branch that changes the file, *Start Bisect* and *Update Submodules* (also after
+  a checkout) replaced the edit, *Remove Worktree* removed the worktree holding it and *Delete
+  Submodule* (`git submodule deinit`) cleared it. CtrlGit now runs every git command with the
+  monitor off (`-c core.fsmonitor=false`), `git status` and commit included, and git looks at the
+  files themselves: these actions see the change, or refuse as for any uncommitted change. Your
+  configuration stays as it is and git in a terminal keeps using the monitor; after a CtrlGit
+  action that writes the index, its first `git status` checks every file once.
 - **Exporting a stash as a patch** wrote the commit the stash was made on instead: `git
   format-patch` skips merges, and a stash is one. A stash is now exported as its changes,
   untracked files included, and a merge commit as its changes against its first parent, the

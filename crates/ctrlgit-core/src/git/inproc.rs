@@ -794,26 +794,6 @@ pub fn short_id(root: &str, rev: &str) -> InprocResult<Option<String>> {
     ))
 }
 
-/// Whether git's file system monitor is on for `root`: `core.fsmonitor` set to true or to a hook
-/// (any value git doesn't read as false), as `ops::RepoHealth::fsmonitor_on` tells it.
-pub fn fsmonitor_on(root: &str) -> InprocResult<bool> {
-    let repo = open(root)?;
-    let snapshot = repo.config_snapshot();
-    let Some(value) = snapshot.string("core.fsmonitor") else {
-        return Ok(false);
-    };
-    if value.is_empty() {
-        // `[core] fsmonitor` with no `=` is true to git, `fsmonitor =` false: the boolean
-        // reading tells them apart.
-        return Ok(snapshot.boolean("core.fsmonitor").unwrap_or(false));
-    }
-    let value = value.to_ascii_lowercase();
-    Ok(!matches!(
-        value.as_slice(),
-        b"" | b"false" | b"no" | b"off" | b"0"
-    ))
-}
-
 /// `git config --get <key>`: the value, `None` when it is not set.
 pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
     let repo = open(root)?;

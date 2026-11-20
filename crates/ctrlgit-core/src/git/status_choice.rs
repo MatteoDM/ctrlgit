@@ -1,14 +1,15 @@
-//! Who reads the refresh's status in a repository with git's file system monitor on
-//! (`core.fsmonitor`): the in-process reader or `git status`.
+//! Who reads the refresh's status in a repository with a sparse index (`index.sparse`): the
+//! in-process reader or `git status`.
 //!
-//! The in-process reader checks every tracked file's stat data; `git status` asks the fsmonitor
-//! daemon which files changed and checks only those, but costs a process (100 ms to 1 s under a
-//! corporate antivirus) and, run without optional locks as CtrlGit runs it, never saves the
-//! daemon's token: after the daemon restarts (a reboot) it scans everything on every refresh
-//! until something else writes the index. Neither is always faster, and a fixed threshold can't
-//! know the machine, so each repository's reads are timed and the faster one is used, the other
-//! timed again every [`PROBE_EVERY`] reads. Without the monitor the in-process reader is always
-//! used, as before.
+//! The in-process reader expands the whole index and checks every tracked file's stat data;
+//! `git status` reads only the sparse cone, but costs a process (100 ms to 1 s under a corporate
+//! antivirus). Neither is always faster, and a fixed threshold can't know the machine, so each
+//! repository's reads are timed and the faster one is used, the other timed again every
+//! [`PROBE_EVERY`] reads. Without a sparse index the in-process reader is always used.
+//!
+//! git's file system monitor (`core.fsmonitor`) plays no part: CtrlGit's git never asks it
+//! (`git::exec::ignore_fsmonitor`), as the in-process reader never does, so the two readers see
+//! the same files, and a change the monitor missed is shown by both (review 2026-11-20, S1).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -36,8 +37,8 @@ pub struct Chooser {
 
 impl Chooser {
     /// The reader of the next read: each is timed once (in process first), then the faster one,
-    /// with the other timed again every [`PROBE_EVERY`] reads so a change (the daemon started,
-    /// the antivirus, the repository grown) is seen.
+    /// with the other timed again every [`PROBE_EVERY`] reads so a change (the cone, the
+    /// antivirus, the repository grown) is seen.
     pub fn choose(&mut self) -> Reader {
         let (Some(in_process), Some(git)) = (self.in_process, self.git) else {
             return if self.in_process.is_none() {
@@ -101,7 +102,7 @@ fn with_chooser<T>(root: &str, act: impl FnOnce(&mut Chooser) -> T) -> T {
     act(map.entry(root.to_string()).or_default())
 }
 
-/// The reader of `root`'s next status read (a repository with the monitor on).
+/// The reader of `root`'s next status read (a repository with a sparse index).
 pub fn next_reader(root: &str) -> Reader {
     with_chooser(root, Chooser::choose)
 }
@@ -150,7 +151,7 @@ mod tests {
             assert_eq!(
                 c.choose(),
                 Reader::Git,
-                "git with the monitor is faster here"
+                "git with the sparse index is faster here"
             );
         }
         // Every PROBE_EVERY reads the other one is timed again.

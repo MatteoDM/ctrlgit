@@ -1,10 +1,10 @@
-//! With git's file system monitor on (`core.fsmonitor`), the refresh's status is read by the
-//! faster of the in-process reader and `git status`, timed in that repository; without it, always
-//! in process. Either way the output is git's. In its own test binary: the git command log and
-//! the timings are global to the process.
+//! With a sparse index (`index.sparse`), the refresh's status is read by the faster of the
+//! in-process reader and `git status`, timed in that repository; without it, always in process,
+//! git's file system monitor on or not: CtrlGit's git never asks it. Either way the output is
+//! git's. In its own test binary: the git command log and the timings are global to the process.
 //!
-//! `core.fsmonitor` points at a hook that doesn't exist: git counts the monitor as on, says it
-//! can't run the hook and scans everything, so no daemon is started by the tests.
+//! `core.fsmonitor` points at a hook that doesn't exist, so no daemon is started by the tests:
+//! git would count the monitor as on, say it can't run the hook and scan everything.
 
 use ctrlgit_core::get_git_command_log;
 use ctrlgit_core::git::status_choice::{self, Reader};
@@ -67,10 +67,10 @@ fn runs(dir: &Path, since: u64, words: &str) -> usize {
 }
 
 #[test]
-fn the_monitored_status_is_read_by_the_faster_reader_and_is_always_gits() {
-    let dir = repo("monitored");
+fn a_sparse_index_status_is_read_by_the_faster_reader_and_is_always_gits() {
+    let dir = repo("sparse_index");
     let root = dir.to_str().unwrap();
-    git(&dir, &["config", "core.fsmonitor", "./no-such-hook"]);
+    git(&dir, &["config", "index.sparse", "true"]);
     let expected = git(
         &dir,
         &[
@@ -141,10 +141,10 @@ fn the_monitored_status_is_read_by_the_faster_reader_and_is_always_gits() {
 }
 
 #[test]
-fn without_the_monitor_the_status_is_always_read_in_process() {
-    let dir = repo("unmonitored");
+fn without_a_sparse_index_the_status_is_always_read_in_process_monitor_or_not() {
+    let dir = repo("monitored");
     let root = dir.to_str().unwrap();
-    git(&dir, &["config", "core.fsmonitor", "false"]);
+    git(&dir, &["config", "core.fsmonitor", "./no-such-hook"]);
     status_choice::forget(Some(root));
     let since = mark();
     for _ in 0..status_choice::PROBE_EVERY * 2 {
@@ -159,7 +159,7 @@ fn without_the_monitor_the_status_is_always_read_in_process() {
     assert_eq!(
         status_choice::times(root),
         (None, None),
-        "nothing timed without the monitor"
+        "nothing timed without a sparse index"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1308,7 +1308,8 @@ era, come *Pick*, e l'editor non aveva un'azione per `fixup -C`. Ora `amend!` d�
 
 Trovato il 20/11/2026 da Matteo, in un sottomodulo su Windows. **Corretto.**
 
-Dove: `git/exec.rs` (`compares_worktree_with_index`, in `git_command`).
+Dove: `git/exec.rs` (`compares_worktree_with_index`, in `git_command`). Ampliato dal caso 38: la
+lista non c'è più, il monitor è spento in tutti i comandi di CtrlGit.
 
 Il caso: sottomodulo con `core.fsmonitor=true` (il daemon di Git for Windows), un file modificato
 con l'editor di CtrlGit. Il daemon non ha segnalato la modifica: nell'indice il file aveva ancora
@@ -1336,3 +1337,47 @@ checkout che rifiuta), `e2e_a_commit_in_an_opened_submodule_is_made_there`.
 
 Resta da capire perché il daemon di Git for Windows ha perso l'evento in quel sottomodulo (gitdir
 fuori dal working tree, `core.worktree` impostato): è di git, non di CtrlGit.
+
+### 38. Il monitor ignorato in tutti i comandi di CtrlGit (D1–D5)
+
+Trovato il 20/11/2026 dalla revisione `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 3). **Corretto.**
+
+Dove: `git/exec.rs` (`ignore_fsmonitor`, in `git_command`), `ops/clone.rs`, `repo::working_status`.
+
+Il caso: la correzione 37 spegneva il monitor solo in una lista di comandi. Ne restavano fuori
+cinque che guardano i file e che con una modifica persa dal monitor la perdevano: il Discard con il
+Cestino (`git diff` sceglie cosa mettere nel Cestino: niente, poi `restore` scarta), *Remove
+Worktree* (`git worktree remove` rimuove un worktree "pulito"), *Update Submodules* e
+l'aggiornamento dopo un checkout (il checkout nel sottomodulo sovrascrive), *Delete Submodule*
+(`git submodule deinit` svuota la cartella), *Start Bisect* (il checkout del commit in mezzo
+sovrascrive). Inoltre la lettura dello stato alternava la lettura in-process e `git status` col
+monitor, che vedono file diversi (S1).
+
+Canonico: il monitor è una cache di git; git dal terminale si fida, e quando la cache sbaglia
+sbaglia anche lui. Decisione di Matteo (sezione 6.1 della revisione): CtrlGit non se ne fida mai.
+Ogni git avviato da `git_command` ha `-c core.fsmonitor=false` per primo, `status` e `commit`
+compresi, e lo ha anche il clone; il `-c` passa ai processi figli (`GIT_CONFIG_PARAMETERS`), quindi
+anche al checkout dentro il sottomodulo. Unica eccezione `git config`, che non usa il monitor e
+restituirebbe `false` come valore dell'utente (*Repository Health* lo leggerebbe spento). La
+configurazione dell'utente resta, git dal terminale continua a usarlo; `status_choice` cronometra
+i due lettori solo con lo sparse index. Non toccati: `git credential` di GCM (nessun working tree),
+`git --version`, `git config -l` delle config di sistema (`inproc::ask_system_files`), i terminali
+e gli editor che CtrlGit apre (il git dell'utente).
+
+Costo (100 000 file in 1 000 cartelle, daemon di git 2.56 e untracked cache, Linux, btrfs,
+mediane, binario release): stato del refresh 40 → 58 ms (prima vinceva `git status` col monitor,
+ora sempre in-process, 0 processi git), stage di un file 49 → 49 ms, Stage all di 10 file 93 →
+93 ms, commit 54 → 73 ms, il primo `git status` dal terminale dopo un commit 48 → 70 ms (l'indice
+non ha più il token; il successivo torna veloce). Su Windows il costo del refresh va misurato
+(sezione 5 della revisione).
+
+Test: `tests/fsmonitor_missed_change.rs` con l'hook che non segnala nulla —
+`a_discard_with_the_bin_keeps_a_change_the_monitor_missed` (`discard_files`,
+`discard_unstaged_files`, `discard_unstaged_changes`: il file è nel Cestino con la modifica),
+`a_worktree_with_a_change_the_monitor_missed_is_not_removed`,
+`a_submodule_update_never_overwrites_a_change_the_monitor_missed` (anche dopo un checkout),
+`a_submodule_deinit_refuses_a_change_the_monitor_missed`,
+`bisect_never_overwrites_a_change_the_monitor_missed`,
+`the_status_always_shows_a_change_the_monitor_missed` — falliscono tutti sul codice di `a816f44`;
+`every_git_ctrlgit_starts_ignores_the_fsmonitor` in `exec.rs`; `tests/status_choice.rs` rifatto
+sullo sparse index.

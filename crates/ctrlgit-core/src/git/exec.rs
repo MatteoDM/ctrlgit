@@ -870,15 +870,15 @@ fn git_command(
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
     let command = git_subcommand(str_args);
+    if command != Some("config") {
+        ignore_fsmonitor(&mut cmd);
+    }
     if let Some(dir) = command
         .filter(|command| skip_hooks_when_replaying() && replays_commits(command))
         .and_then(|_| no_hooks_dir())
     {
         cmd.arg("-c")
             .arg(format!("core.hooksPath={}", dir.display()));
-    }
-    if command.is_some_and(compares_worktree_with_index) {
-        cmd.arg("-c").arg("core.fsmonitor=false");
     }
     cmd.args(str_args);
 
@@ -1297,41 +1297,22 @@ fn replays_commits(cmd: &str) -> bool {
     matches!(cmd, "rebase" | "cherry-pick" | "revert")
 }
 
-/// Commands that decide what to do from which files differ from the index: what to stage,
-/// restore, stash or clean, and whether a checkout, merge or reset would overwrite a change.
-/// They run with git's file system monitor off (`core.fsmonitor=false`), so they look at the
-/// files themselves, as the in-process status CtrlGit shows does. With it on, git trusts the
-/// monitor's list of changed files, and a change the monitor missed (seen on Windows, in a
-/// submodule) is not there for git: `git add` of the file does nothing and says nothing,
-/// `git restore` and `git stash` find no change, a checkout may overwrite it, while CtrlGit
-/// shows it modified. A monitor that is right gives the same result either way; the command
-/// then checks the files it is given (all of them when given none) instead of asking, and
-/// writes the index without the monitor's token, so the next command that uses it checks
-/// every file once and starts again from an accurate view. `status` and the other reads keep
-/// the monitor (`status_choice` times it against the in-process reader); `commit` records the
-/// index as it is.
-fn compares_worktree_with_index(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "add"
-            | "rm"
-            | "mv"
-            | "restore"
-            | "checkout"
-            | "switch"
-            | "stash"
-            | "reset"
-            | "merge"
-            | "rebase"
-            | "cherry-pick"
-            | "revert"
-            | "pull"
-            | "am"
-            | "apply"
-            | "clean"
-            | "read-tree"
-            | "checkout-index"
-    )
+/// Turns git's file system monitor off (`core.fsmonitor=false`) for a git CtrlGit starts, before
+/// its command: git then looks at the files themselves, as the in-process status CtrlGit shows
+/// does, instead of trusting the monitor's list of changed files. A change the monitor missed
+/// (seen on Windows, in a submodule) is otherwise not there for git: `git add` does nothing and
+/// says nothing, `git diff` leaves it out of what a discard puts in the bin, and a checkout
+/// (`switch`, `bisect`, `submodule update`), `worktree remove` or `submodule deinit` overwrites
+/// or deletes it instead of refusing. Every command, `status` and `commit` included: a list of
+/// the commands that look at the files missed each new one. The user's setting stays as it is
+/// and git in a terminal keeps using the monitor; a `-c` reaches the git processes a command
+/// starts (`GIT_CONFIG_PARAMETERS`), so `pull`'s merge and the checkout in a submodule get it too.
+/// A command that writes the index writes it without the monitor's token, so the next `git
+/// status` in a terminal checks every file once (on 100 000 files 37 → 57 ms, review
+/// 2026-11-20, section 6.1). Not `git config`, which never asks the monitor: it would list the
+/// `-c` as the setting's value, and *Repository Health* would read the monitor as off.
+pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
+    cmd.arg("-c").arg("core.fsmonitor=false");
 }
 
 /// A `core.hooksPath` where no hook can be found, and where nobody else can put one: every hook
@@ -1401,6 +1382,47 @@ mod tests {
             Some("log")
         );
         assert_eq!(git_subcommand(&["-c", "a=b"]), None);
+    }
+
+    /// Every git CtrlGit starts looks at the files, not at the monitor's list (review
+    /// 2026-11-20, D1–D5): the `-c` comes first, before the command and the `-c`s it was given,
+    /// which can still set the key again. `git config` alone is left as it is: it would read
+    /// the `-c` back as the user's setting.
+    #[test]
+    fn every_git_ctrlgit_starts_ignores_the_fsmonitor() {
+        let args_of = |args: &[&str]| -> Vec<String> {
+            git_command(Path::new("git"), Path::new("."), args, &[], false)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        for args in [
+            &["status", "--porcelain=v1", "-z"][..],
+            &["commit", "-m", "message"],
+            &["commit", "-a", "-m", "message"],
+            &["add", "--", "a.txt"],
+            &["diff", "--name-only", "-z", "HEAD"],
+            &["restore", "--worktree", "--", "a.txt"],
+            &["worktree", "remove", "../wt"],
+            &["submodule", "update", "--init"],
+            &["submodule", "deinit", "--", "sub"],
+            &["bisect", "start", "HEAD", "HEAD~2"],
+            &["log", "-1"],
+            &["-c", "commit.cleanup=scissors", "rebase", "--continue"],
+            &["-c", "protocol.file.allow=always", "submodule", "add"],
+            &["fsmonitor--daemon", "status"],
+        ] {
+            let got = args_of(args);
+            assert_eq!(got[..2], ["-c", "core.fsmonitor=false"], "{args:?}");
+            assert_eq!(got[got.len() - args.len()..], *args, "{args:?}");
+        }
+        for args in [
+            &["config", "--get", "core.fsmonitor"][..],
+            &["config", "-z", "--get-regexp", "^core\\."],
+            &["-C", "sub", "config", "--list"],
+        ] {
+            assert_eq!(args_of(args), *args, "{args:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -1567,7 +1589,9 @@ mod tests {
     /// Git leaves its fsmonitor daemon running on purpose (`core.fsmonitor=true`), for the
     /// commands after: a Cancel stops the command and what it started for itself, not the
     /// daemon. On Unix the daemon leaves the process group with `setsid`; on Windows it is in
-    /// the job of the command that started it.
+    /// the job of the command that started it. The `git status` in the alias turns the monitor
+    /// back on: CtrlGit's own git never starts the daemon (`ignore_fsmonitor`), git in a
+    /// terminal or a tool CtrlGit starts may.
     #[test]
     fn a_cancelled_command_leaves_the_fsmonitor_daemon_running() {
         if !cfg!(any(windows, target_os = "macos")) {
@@ -1598,7 +1622,11 @@ mod tests {
         let result = cancellable(cancel, || {
             git_exec(
                 &repo.0,
-                &["-c", "alias.slow=!git status >/dev/null; sleep 30", "slow"],
+                &[
+                    "-c",
+                    "alias.slow=!git -c core.fsmonitor=true status >/dev/null; sleep 30",
+                    "slow",
+                ],
             )
         });
         assert!(

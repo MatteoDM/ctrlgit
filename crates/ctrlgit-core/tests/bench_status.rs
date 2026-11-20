@@ -72,10 +72,10 @@ fn bench_status() {
          `git status` alone: {with_git:.1?} median ({} entries listed)",
         git.split('\0').filter(|e| !e.is_empty()).count()
     );
-    // With `core.fsmonitor` on, the refresh times both readers and keeps the faster.
+    // With a sparse index (`index.sparse`), the refresh times both readers and keeps the faster.
     if let (Some(in_process), Some(with_git)) = ctrlgit_core::git::status_choice::times(&root) {
         eprintln!(
-            "fsmonitor on: in process {in_process:.1?}, git status {with_git:.1?} (averages the \
+            "sparse index: in process {in_process:.1?}, git status {with_git:.1?} (averages the \
              refresh chose from)"
         );
     }
