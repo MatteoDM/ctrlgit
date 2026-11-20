@@ -78,8 +78,23 @@ fn configure(repo: &Path) {
     git(repo, &["config", "protocol.file.allow", "always"]);
 }
 
+/// The fixture's own git reads neither the system's nor the user's git configuration: Git for
+/// Windows' system file turns `core.autocrlf` on (a submodule cloned with it gets CRLF files that
+/// `configure` then calls changed), and a `core.fsmonitor=true` in the user's file starts a
+/// daemon in every test repository, which keeps its folder open. CtrlGit's own commands still
+/// read both, as on the user's machine.
+fn isolated(command: &mut Command) -> &mut Command {
+    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
+    if !empty.exists() {
+        let _ = std::fs::write(&empty, "");
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", empty)
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = isolated(&mut Command::new("git"))
         .args(args)
         .current_dir(root)
         .output()

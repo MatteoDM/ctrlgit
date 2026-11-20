@@ -885,6 +885,9 @@ pub struct CtrlGitApp {
     askpass: Option<ctrlgit_core::askpass::AskpassServer>,
     /// The question on screen.
     pub askpass_dialog: Option<crate::askpass_dialog::AskpassDialog>,
+    /// The git commands whose "Should I try again?" about a file in use is answered no without
+    /// asking (*Skip All*); the last few, a command's name is never reused.
+    retries_skipped: std::collections::VecDeque<String>,
     /// Graph column widths or visibility changed and are not saved yet.
     graph_columns_unsaved: bool,
     /// "Collapse unchanged regions" as the diffs on screen were read.
@@ -1257,6 +1260,7 @@ impl CtrlGitApp {
             branch_drop_menu: None,
             askpass,
             askpass_dialog: None,
+            retries_skipped: std::collections::VecDeque::new(),
 
             compare_base: repo_view::DEFAULT_COMPARE_BASE.to_string(),
             compare_target: repo_view::DEFAULT_COMPARE_TARGET.to_string(),
@@ -3048,17 +3052,31 @@ impl CtrlGitApp {
     }
 
     /// Shows the next question git or ssh asked, one at a time. A notice (touch the security
-    /// key) waits for no answer: it goes to the status bar.
+    /// key) waits for no answer: it goes to the status bar. A "Should I try again?" of a git
+    /// command whose files in use the user chose to skip all is answered no at once.
     fn take_askpass_question(&mut self, ctx: &egui::Context) {
         if self.askpass_dialog.is_some() {
             return;
         }
-        let Some(request) = self
-            .askpass
-            .as_ref()
-            .and_then(|server| server.next_request())
-        else {
-            return;
+        let request = loop {
+            let Some(request) = self
+                .askpass
+                .as_ref()
+                .and_then(|server| server.next_request())
+            else {
+                return;
+            };
+            let skipped = matches!(
+                request.kind,
+                ctrlgit_core::askpass::PromptKind::Retry { .. }
+            ) && request
+                .command
+                .as_ref()
+                .is_some_and(|command| self.retries_skipped.contains(command));
+            if !skipped {
+                break request;
+            }
+            request.confirm(false);
         };
         if request.kind == ctrlgit_core::askpass::PromptKind::Notice {
             self.set_status(request.prompt.trim().to_string());
@@ -4240,10 +4258,18 @@ impl eframe::App for CtrlGitApp {
         let ctx = ui.ctx().clone();
         // First, so its Enter and Escape reach no other dialog or shortcut.
         if let Some(dialog) = self.askpass_dialog.take() {
-            let (dialog, remember) = dialog.show(&ctx);
-            self.askpass_dialog = dialog;
+            let shown = dialog.show(&ctx);
+            self.askpass_dialog = shown.dialog;
+            if let Some(command) = shown.skip_retries_of {
+                if self.retries_skipped.len() >= 16 {
+                    self.retries_skipped.pop_front();
+                }
+                self.retries_skipped.push_back(command);
+                // The next question may be waiting already.
+                ctx.request_repaint();
+            }
             // Chosen in the dialog: the setting follows, for every key, as in Settings → SSH.
-            if let Some(remember) = remember {
+            if let Some(remember) = shown.remember {
                 self.config.ssh_passphrase_storage = remember.setting().to_string();
                 let _ = ctrlgit_core::config::save_config(&self.config);
             }

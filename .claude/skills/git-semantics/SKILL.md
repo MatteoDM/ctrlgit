@@ -340,6 +340,17 @@ Linux and macOS, a file opened with read sharing only on Windows),
 `e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`,
 `e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`.
 
+Before that, Git for Windows asks: every git that may ask (`askpass::let_git_ask`) gets CtrlGit as
+`GIT_ASK_YESNO` and a name for the command (`CTRLGIT_ASKPASS_COMMAND`); "Unlink of file '…'
+failed. Should I try again?", "Deletion of directory '…' failed. …" and "Rename from '…' to
+'<…/.git/index>' failed. …" (an antivirus holding the index) become `PromptKind::Retry` and the
+*File in Use* dialog: Retry (exit code 0), Skip, Skip All for the rest of that command (git asks
+once per file). The client prints nothing for these: what it prints goes to git's stdout, which
+CtrlGit may be parsing. `forbid_prompts` removes the variable, so a background git still answers
+no by itself and the rule above is the safety net. Tests: `a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code`,
+`a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried` (Windows, the real
+executable; `apps/ctrlgit/tests/askpass.rs`), `e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command`.
+
 **Restoring a file.** *Restore This Version*, *Restore Version Before This Commit* and *Take
 File from Branch…* do what `git checkout <rev> -- <path>` does: `git restore --source=<rev>
 --staged --worktree` with a `:(literal)` pathspec (`ops::restore_file_from`), so filters, line

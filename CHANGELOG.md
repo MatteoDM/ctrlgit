@@ -45,6 +45,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Git: Export Latest Stash as Patch…* in the command palette.
 - **Include untracked files** in the export of the working changes, on by default: new files are
   in the patch, never the ignored ones.
+- **File in Use** (Windows): when a file Git must replace or delete is open in another program
+  (Excel, Visual Studio, an antivirus scanning it), Git for Windows' "Should I try again?" now
+  comes to CtrlGit (`GIT_ASK_YESNO`) instead of being answered no: close the file, then
+  **Retry** (`Enter`) and the checkout, stash, reset or submodule update finishes whole.
+  **Skip** (`Escape`) leaves that file as it is, as before; **Skip All** does so for every other
+  file the same Git command finds in use, without asking again. The same dialog comes when an
+  antivirus holds Git's own index while it is being written. Commands that run in the
+  background never ask.
 
 ### Changed
 - **A Settings gear in the title bar**, left of the panel toggles: it opens Settings and, lit
@@ -137,8 +145,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   and the rows showed none.
 - **A checkout with a file in use said "Checked out" when git had done only half of it.** On
   Windows a file another program holds open (Excel, Visual Studio, an antivirus) cannot be
-  replaced, and git, run without a terminal to ask "try again?", switches the branch and leaves
-  that file as it was: the changes list then showed a modification that undoes the branch, which
+  replaced, and git, when nobody answers its "try again?" (*Skip* in the new *File in Use*
+  dialog, or Linux and macOS with a read-only folder), switches the branch and leaves that file
+  as it was: the changes list then showed a modification that undoes the branch, which
   *Stage all* and a commit would have committed. Every checkout CtrlGit runs (a branch, a remote
   branch, a commit or tag, *Create Branch Here...*, *Reset Local to Here*, Undo and Redo of a
   checkout, a pull request, each step of a bisect) now says so as an error that names the files:

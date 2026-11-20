@@ -318,15 +318,18 @@ fn e2e_the_file_system_monitor_card_shows_where_it_is_set_and_turns_it_off_witho
     run_isolated!(
         "e2e_the_file_system_monitor_card_shows_where_it_is_set_and_turns_it_off_without_asking",
         |area| {
+            // Made before the system file turns the monitor on: its `git add` and `git commit`
+            // would start the daemon in the area, which on Windows keeps the folder open until it
+            // notices the repository is gone, and the area could not be removed.
+            let repo = fixture_repo(area);
             let system = area.join("system.gitconfig");
             fs::write(&system, "[core]\n\tfsmonitor = true\n").unwrap();
-            // SAFETY: the first thing the test does, before the app and its threads start; it
-            // runs alone in its own process (`run_isolated!`).
+            // SAFETY: before the app and its threads start; the test runs alone in its own
+            // process (`run_isolated!`).
             unsafe {
                 std::env::set_var("GIT_CONFIG_SYSTEM", &system);
                 std::env::remove_var("GIT_CONFIG_NOSYSTEM");
             }
-            let repo = fixture_repo(area);
             git(&repo, &["config", "--global", "core.fsmonitor", "true"]);
             let mut d = Driver::open(&repo);
             d.run_until("the health of the repository", |app| {
@@ -482,16 +485,9 @@ fn e2e_the_file_system_monitor_card_follows_what_this_git_can_do() {
             println!("this git has the builtin fsmonitor daemon: {has_daemon}");
             let mut d = Driver::open(&repo);
             d.run_until("the health of the repository", |app| health(app).is_some());
-            d.app
-                .execute_palette_command(PaletteCommand::OpenLargeRepoSettings);
-            d.app.settings_state.search_query = "file system monitor".to_string();
-            for _ in 0..60 {
-                d.settle();
-                if d.has("Set nowhere: git's default is off") {
-                    break;
-                }
-            }
-            d.settle();
+            // Waits for the read, not for a number of frames: under load, or with an antivirus
+            // slowing each git, 60 frames were not enough.
+            show_fsmonitor_card(&mut d);
             assert!(
                 d.has("Off: core.fsmonitor is not set"),
                 "{:?}",

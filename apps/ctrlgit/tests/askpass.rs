@@ -1194,3 +1194,159 @@ fn a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_rea
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Git for Windows asks "Should I try again?" about a file another program holds open through
+/// the program in `GIT_ASK_YESNO`, and reads only its exit code, 0 for yes (review 2026-11-20,
+/// phase 5). The git CtrlGit starts gets CtrlGit there, with a name for the command; a git that
+/// may not ask gets neither, and answers no by itself. An alias asks as Git for Windows does, so
+/// this runs on every system (other gits never read the variable).
+#[test]
+fn a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("retry");
+    init_repo(&dir);
+    let server = start_server();
+    const RETRY: &str = "alias.retry=!\"$GIT_ASK_YESNO\" \"Unlink of file 'dir/b.txt' failed. Should I try again?\" && echo retried || echo skipped";
+    for (answer, expected) in [(Some("yes"), "retried"), (None, "skipped")] {
+        let root = dir.clone();
+        let (result, asked) = answering(
+            &server,
+            move || git_exec(&root, &["-c", RETRY, "retry"]),
+            |_| answer.map(str::to_string),
+        );
+        assert_eq!(result.unwrap().trim(), expected);
+        assert!(
+            matches!(&asked[..], [(_, PromptKind::Retry { path, folder: false, git_file: false })] if path == "dir/b.txt"),
+            "{asked:?}"
+        );
+    }
+
+    // Each command has its own name, which Skip All goes by.
+    const COMMAND: &str = "alias.command=!printf '%s' \"$CTRLGIT_ASKPASS_COMMAND\"";
+    let first = git_exec(&dir, &["-c", COMMAND, "command"]);
+    let second = git_exec(&dir, &["-c", COMMAND, "command"]);
+    // On the answering thread git may not ask: started from another one, as the window does.
+    let (first, second) = (first.unwrap_or_default(), second.unwrap_or_default());
+    let root = dir.clone();
+    let (named, _) = answering(
+        &server,
+        move || {
+            (
+                git_exec(&root, &["-c", COMMAND, "command"]).unwrap(),
+                git_exec(&root, &["-c", COMMAND, "command"]).unwrap(),
+            )
+        },
+        |_| None,
+    );
+    assert!(
+        first.is_empty() && second.is_empty(),
+        "the answering thread's git got a command name: {first:?} {second:?}"
+    );
+    assert!(
+        !named.0.is_empty() && named.0 != named.1,
+        "two commands, two names: {named:?}"
+    );
+
+    let root = dir.clone();
+    let (unattended, asked) = answering(
+        &server,
+        move || {
+            git_exec_without_prompts(
+                &root,
+                &[
+                    "-c",
+                    "alias.seen=!printf '%s' \"${GIT_ASK_YESNO-unset}\"",
+                    "seen",
+                ],
+            )
+        },
+        |_| Some("yes".into()),
+    );
+    assert_eq!(unattended.unwrap(), "unset", "a git that may not ask");
+    assert!(asked.is_empty(), "{asked:?}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With Git for Windows and a file really open (read sharing only, as Excel opens it): the
+/// checkout asks through CtrlGit; the user closes the file and retries, and the branch is checked
+/// out whole. Skipped, the checkout is what it was before: git goes on, and CtrlGit says which
+/// file it could not update (`tests/file_in_use.rs` in ctrlgit-core).
+#[cfg(windows)]
+#[test]
+fn a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("retry_checkout");
+    fixture_git(&dir, &["init", "-q"]);
+    fixture_git(&dir, &["config", "core.autocrlf", "false"]);
+    std::fs::create_dir_all(dir.join("dir")).unwrap();
+    std::fs::write(dir.join("dir/b.txt"), "main\n").unwrap();
+    fixture_git(&dir, &["add", "-A"]);
+    fixture_git(&dir, &["commit", "-qm", "main"]);
+    fixture_git(&dir, &["checkout", "-qb", "other"]);
+    std::fs::write(dir.join("dir/b.txt"), "other\n").unwrap();
+    fixture_git(&dir, &["commit", "-qam", "other"]);
+    fixture_git(&dir, &["checkout", "-q", "main"]);
+    let root = ctrlgit_core::git::discover::canonical_path(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join("dir/b.txt"))
+            .expect("open the file without sharing its deletion")
+    };
+    let server = start_server();
+
+    // Retry once the file is closed: the whole branch.
+    let mut in_use = Some(open());
+    let checkout_root = root.clone();
+    let (result, asked) = answering(
+        &server,
+        move || ctrlgit_core::ops::checkout(&checkout_root, "other"),
+        |kind| {
+            assert!(
+                matches!(kind, PromptKind::Retry { path, .. } if path == "dir/b.txt"),
+                "{kind:?}"
+            );
+            drop(in_use.take());
+            Some("yes".into())
+        },
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dir/b.txt")).unwrap(),
+        "other\n"
+    );
+    assert_eq!(fixture_git(&dir, &["status", "--porcelain"]), "");
+
+    // Skipped: half done, and said so.
+    fixture_git(&dir, &["checkout", "-q", "main"]);
+    let in_use = open();
+    let checkout_root = root.clone();
+    let (result, asked) = answering(
+        &server,
+        move || ctrlgit_core::ops::checkout(&checkout_root, "other"),
+        |_| None,
+    );
+    drop(in_use);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let error = result
+        .expect_err("a checkout git left half done")
+        .to_string();
+    assert!(
+        error.contains("'dir/b.txt' could not be updated"),
+        "{error}"
+    );
+    assert_eq!(
+        fixture_git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "other"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1,6 +1,7 @@
 //! The dialog that answers what git and ssh ask while they run (`ctrlgit_core::askpass`): the
 //! user name and password of an HTTPS remote, the passphrase of an SSH key, whether to trust an
-//! SSH host met for the first time.
+//! SSH host met for the first time, and on Windows whether to try again on a file another
+//! program holds open.
 //!
 //! What is typed goes to the program that asked and nowhere else: it is not logged, the field
 //! of a secret is masked, and its text and egui's undo history of it are dropped on close.
@@ -31,6 +32,20 @@ enum Choice {
     Submit,
     Cancel,
     Trust(bool),
+    /// No to this "Should I try again?" and to the others of the same git command.
+    SkipAll,
+}
+
+/// What the dialog leaves for the app after a frame.
+pub struct Shown {
+    /// The dialog, while it waits for the user; `None` once answered or cancelled.
+    pub dialog: Option<AskpassDialog>,
+    /// The choice of remembering a passphrase, when the user changed it and unlocked: the
+    /// setting is to follow it.
+    pub remember: Option<PassphraseStorage>,
+    /// The git command whose other "Should I try again?" questions are to be answered no
+    /// without asking (*Skip All*).
+    pub skip_retries_of: Option<String>,
 }
 
 impl AskpassDialog {
@@ -50,17 +65,16 @@ impl AskpassDialog {
         &self.request.kind
     }
 
-    /// Draws the dialog over everything else. Returns it while it waits for the user; once
-    /// answered or cancelled the answer is on its way and `None` is returned. The second value
-    /// is the choice of remembering a passphrase, when the user changed it and unlocked: the
-    /// setting is to follow it.
-    pub fn show(mut self, ctx: &egui::Context) -> (Option<Self>, Option<PassphraseStorage>) {
+    /// Draws the dialog over everything else, and says what the user chose ([`Shown`]).
+    pub fn show(mut self, ctx: &egui::Context) -> Shown {
         let input_id = egui::Id::unique(INPUT_ID);
         let mut choice = None;
-        let yes_no = matches!(
-            self.request.kind,
-            PromptKind::HostKey { .. } | PromptKind::Confirm
-        );
+        let retry = matches!(self.request.kind, PromptKind::Retry { .. });
+        let yes_no = retry
+            || matches!(
+                self.request.kind,
+                PromptKind::HostKey { .. } | PromptKind::Confirm
+            );
         // Taken before the rest of the window sees them: Escape would close the dialog under
         // this one, Enter run its default button.
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -71,6 +85,10 @@ impl AskpassDialog {
             });
         }
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        // Retry is the default: the user closed the file and comes back to the dialog.
+        if retry && enter {
+            choice = Some(Choice::Trust(true));
+        }
 
         let width = 440.0;
         egui::Window::new(title(&self.request.kind))
@@ -117,6 +135,18 @@ impl AskpassDialog {
                     }
                     PromptKind::Confirm => {
                         ui.add(egui::Label::new(egui::RichText::new(self.request.prompt.trim()).color(text_dim())).wrap());
+                    }
+                    PromptKind::Retry { path, folder, git_file } => {
+                        let (headline, explanation) = retry_text(*folder, *git_file);
+                        ui.horizontal(|ui| {
+                            let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_codicon(ui.painter(), icon, Codicon::Warning, warning());
+                            ui.add(egui::Label::new(egui::RichText::new(headline).font(font_heading()).strong().color(warning())).wrap());
+                        });
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(path).font(font_code()).color(text_primary())).wrap().selectable(true));
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(explanation).color(text_dim())).wrap());
                     }
                     kind => {
                         let (lead, subject) = question(kind, &self.request.prompt);
@@ -198,8 +228,23 @@ impl AskpassDialog {
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    let decline = ui.button(if retry { "Skip" } else { "Cancel" });
+                    let decline = if retry {
+                        decline.on_hover_text("Leave this one as it is: Git goes on with the others")
+                    } else {
+                        decline
+                    };
+                    if decline.clicked() {
                         choice = Some(if yes_no { Choice::Trust(false) } else { Choice::Cancel });
+                    }
+                    if retry
+                        && self.request.command.is_some()
+                        && ui
+                            .button("Skip All")
+                            .on_hover_text("Leave this one and every other one this Git command finds in use, without asking again")
+                            .clicked()
+                    {
+                        choice = Some(Choice::SkipAll);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &self.request.kind {
                         PromptKind::HostKey { .. } => {
@@ -209,6 +254,11 @@ impl AskpassDialog {
                         }
                         PromptKind::Confirm => {
                             if ui.add(solid_button("Allow", Tone::Accent)).clicked() {
+                                choice = Some(Choice::Trust(true));
+                            }
+                        }
+                        PromptKind::Retry { .. } => {
+                            if ui.add(solid_button("Retry", Tone::Accent)).clicked() {
                                 choice = Some(Choice::Trust(true));
                             }
                         }
@@ -223,7 +273,11 @@ impl AskpassDialog {
             });
 
         let Some(choice) = choice else {
-            return (Some(self), None);
+            return Shown {
+                dialog: Some(self),
+                remember: None,
+                skip_retries_of: None,
+            };
         };
         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(input_id));
         let Self {
@@ -234,6 +288,7 @@ impl AskpassDialog {
             ..
         } = self;
         let mut chosen = None;
+        let mut skip_retries_of = None;
         match choice {
             Choice::Submit if matches!(&request.kind, PromptKind::Passphrase { key } if !key.is_empty()) =>
             {
@@ -249,8 +304,38 @@ impl AskpassDialog {
                 wipe(input);
                 request.confirm(yes);
             }
+            Choice::SkipAll => {
+                wipe(input);
+                skip_retries_of = request.command.clone();
+                request.confirm(false);
+            }
         }
-        (None, chosen)
+        Shown {
+            dialog: None,
+            remember: chosen,
+            skip_retries_of,
+        }
+    }
+}
+
+/// The headline and the explanation of a "Should I try again?" from Git for Windows: a file it
+/// could not replace or delete, a folder it could not delete, or its own index.
+fn retry_text(folder: bool, git_file: bool) -> (&'static str, &'static str) {
+    if git_file {
+        (
+            "Git could not replace one of its own files",
+            "Another program has it open, most often an antivirus scanning it. Retry in a moment. Skip stops the command, which then fails.",
+        )
+    } else if folder {
+        (
+            "A folder could not be deleted",
+            "A program has a file in it open, or a terminal or an Explorer window is in it. Close it, then Retry. Skip leaves the folder where it is.",
+        )
+    } else {
+        (
+            "A file is open in another program",
+            "Git could not replace it: a program such as Excel, Visual Studio or an antivirus has it open. Close it there, then Retry. Skip leaves the file as it is, and CtrlGit then says which files Git could not update.",
+        )
     }
 }
 
@@ -259,6 +344,7 @@ fn title(kind: &PromptKind) -> &'static str {
         PromptKind::HostKey { .. } => "Unknown SSH Host",
         PromptKind::Passphrase { .. } => "SSH Key Passphrase",
         PromptKind::Confirm => "Confirm",
+        PromptKind::Retry { .. } => "File in Use",
         _ => "Git Credentials",
     }
 }

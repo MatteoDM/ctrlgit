@@ -17,6 +17,12 @@
 //! with prompts forbidden ([`forbid_prompts`]), and so does any git started on the thread that
 //! answers the questions, which would otherwise wait for itself.
 //!
+//! Git for Windows asks one more question through a program, `GIT_ASK_YESNO`: when a file it must
+//! delete, replace or rename is held open by another program (Excel, Visual Studio, an antivirus
+//! scanning it), "Should I try again?". Without a program and a terminal it answers no by itself
+//! and goes on, leaving a checkout half done. The same executable answers it, with exit code 0
+//! for yes ([`PromptKind::Retry`]).
+//!
 //! The same executable is also the last `credential.helper` of every git CtrlGit starts (started
 //! with [`CREDENTIAL_HELPER_ARG`], it runs [`run_as_credential_helper`]): what the user typed and
 //! the remote accepted is given back to the next git asking for the same host and account, for
@@ -49,6 +55,11 @@ pub(crate) const CREDENTIAL_TOKEN_ENV: &str = "CTRLGIT_CREDENTIAL_TOKEN";
 /// action (`get`, `store`, `erase`).
 pub(crate) const CREDENTIAL_HELPER_ARG: &str = "--git-credential";
 
+/// Names the git command that asks, the same for every question it and the programs it starts
+/// ask: Git for Windows asks [`PromptKind::Retry`] once per file, and "Skip All" answers the rest
+/// of that command's.
+pub(crate) const COMMAND_ENV: &str = "CTRLGIT_ASKPASS_COMMAND";
+
 /// A question or an answer longer than this is not one.
 const MAX_MESSAGE: u64 = 64 * 1024;
 
@@ -73,6 +84,16 @@ pub enum PromptKind {
     /// ssh only tells something and waits for no answer (`SSH_ASKPASS_PROMPT=none`: touch the
     /// security key).
     Notice,
+    /// Git for Windows could not delete, replace or rename `path` (as git names it: relative to
+    /// the working tree, or absolute for its own files) because another program holds it open,
+    /// and asks whether to try again (`GIT_ASK_YESNO`): yes once the program closed it. `folder`
+    /// when it is a folder it could not delete; `git_file` when it is a file of git's own (its
+    /// index, which an antivirus scanning it holds for a moment).
+    Retry {
+        path: String,
+        folder: bool,
+        git_file: bool,
+    },
     /// Any other question; `secret` hides what is typed.
     Other { secret: bool },
 }
@@ -96,6 +117,13 @@ pub(crate) fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
         _ => {}
     }
     let text = prompt.trim();
+    if let Some((path, folder)) = retry_path(text) {
+        return PromptKind::Retry {
+            git_file: path.split(['/', '\\']).any(|part| part == ".git"),
+            path,
+            folder,
+        };
+    }
     let lower = text.to_lowercase();
     // git: "Username for 'https://host': ", "Password for 'https://user@host': ", the URL
     // percent-encoded ("me%40mail.com@host"): shown as the user typed it.
@@ -162,6 +190,22 @@ pub(crate) fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
     }
 }
 
+/// What Git for Windows asks to try again on (`compat/mingw.c`, `GIT_ASK_YESNO`), and whether it
+/// is a folder: "Unlink of file '<path>' failed. Should I try again?", "Deletion of directory
+/// '<path>' failed. …", "Rename from '<from>' to '<path>' failed. …" (the file being replaced:
+/// `.git/index`, when an antivirus holds it).
+fn retry_path(text: &str) -> Option<(String, bool)> {
+    let asked = text.strip_suffix("failed. Should I try again?")?.trim_end();
+    if let Some(rest) = asked.strip_prefix("Unlink of file '") {
+        return Some((rest.strip_suffix('\'')?.to_string(), false));
+    }
+    if let Some(rest) = asked.strip_prefix("Deletion of directory '") {
+        return Some((rest.strip_suffix('\'')?.to_string(), true));
+    }
+    let (_, to) = asked.strip_prefix("Rename from '")?.rsplit_once("' to '")?;
+    Some((to.strip_suffix('\'')?.to_string(), false))
+}
+
 /// The key ssh names in its own question for a key's passphrase, which is exactly
 /// `Enter passphrase for key '<path>': ` and nothing else. A kept passphrase is answered to that
 /// question alone: any other text that mentions a passphrase may come from a server (a
@@ -224,6 +268,8 @@ pub struct AskpassRequest {
     /// The question exactly as git or ssh asked it.
     pub prompt: String,
     pub kind: PromptKind,
+    /// The git command that asks ([`COMMAND_ENV`]), when it said.
+    pub command: Option<String>,
     reply: Sender<Option<Reply>>,
 }
 
@@ -253,7 +299,8 @@ impl AskpassRequest {
     }
 
     /// Answers a yes/no question. ssh asks a host key question again until it reads `yes` or
-    /// `no`, so `no` is written; a `confirm` question is declined by failing, as ssh-askpass does.
+    /// `no`, so `no` is written; a `confirm` question is declined by failing, as ssh-askpass does,
+    /// and so is [`PromptKind::Retry`]: Git for Windows reads only the exit code, 0 for yes.
     pub fn confirm(self, yes: bool) {
         let typed = matches!(self.kind, PromptKind::HostKey { .. }) || self.prompt.contains("'no'");
         match (yes, typed) {
@@ -271,6 +318,7 @@ impl AskpassRequest {
             Self {
                 prompt: prompt.to_string(),
                 kind: classify(prompt, None),
+                command: None,
                 reply,
             },
             answers,
@@ -489,6 +537,9 @@ struct Question {
     token: String,
     prompt: String,
     hint: Option<String>,
+    /// The git command that asks ([`COMMAND_ENV`]).
+    #[serde(default)]
+    command: Option<String>,
     /// Sent by the credential helper instead of a question.
     #[serde(default)]
     credential: Option<CredentialExchange>,
@@ -569,6 +620,7 @@ fn serve(
             let request = AskpassRequest {
                 kind,
                 prompt: question.prompt,
+                command: question.command.take(),
                 reply,
             };
             if requests.send(request).is_ok() {
@@ -623,25 +675,35 @@ pub fn run_as_askpass() -> Option<i32> {
         .map(|prompt| prompt.to_string_lossy().into_owned())
         .unwrap_or_default();
     let hint = std::env::var("SSH_ASKPASS_PROMPT").ok();
-    Some(match ask(&endpoint, &prompt, hint.as_deref()) {
-        Ok(Some(answer)) => {
-            let mut out = std::io::stdout().lock();
-            let written = out
-                .write_all(answer.as_bytes())
-                .and_then(|()| out.write_all(b"\n"))
-                .and_then(|()| out.flush());
-            wipe(answer);
-            i32::from(written.is_err())
-        }
-        Ok(None) => 1,
-        Err(error) => {
-            let _ = writeln!(
-                std::io::stderr(),
-                "CtrlGit could not ask the question: {error}"
-            );
-            1
-        }
-    })
+    let command = std::env::var(COMMAND_ENV).ok();
+    // Git for Windows reads only the exit code of `GIT_ASK_YESNO`, and what the program prints
+    // goes to git's own output, which CtrlGit may be reading: nothing is printed.
+    let exit_code_only = matches!(classify(&prompt, hint.as_deref()), PromptKind::Retry { .. });
+    Some(
+        match ask_in_command(&endpoint, &prompt, hint.as_deref(), command.as_deref()) {
+            Ok(Some(answer)) if exit_code_only => {
+                wipe(answer);
+                0
+            }
+            Ok(Some(answer)) => {
+                let mut out = std::io::stdout().lock();
+                let written = out
+                    .write_all(answer.as_bytes())
+                    .and_then(|()| out.write_all(b"\n"))
+                    .and_then(|()| out.flush());
+                wipe(answer);
+                i32::from(written.is_err())
+            }
+            Ok(None) => 1,
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "CtrlGit could not ask the question: {error}"
+                );
+                1
+            }
+        },
+    )
 }
 
 /// Asks the CtrlGit at `endpoint`, and waits for the user's answer. `None` when cancelled.
@@ -650,12 +712,23 @@ pub fn ask(
     prompt: &str,
     hint: Option<&str>,
 ) -> std::io::Result<Option<String>> {
+    ask_in_command(endpoint, prompt, hint, None)
+}
+
+/// [`ask`] for the git command named `command` ([`COMMAND_ENV`]).
+pub fn ask_in_command(
+    endpoint: &Endpoint,
+    prompt: &str,
+    hint: Option<&str>,
+    command: Option<&str>,
+) -> std::io::Result<Option<String>> {
     exchange(
         endpoint,
         Question {
             token: endpoint.token.clone(),
             prompt: prompt.to_string(),
             hint: hint.map(str::to_string),
+            command: command.map(str::to_string),
             credential: None,
         },
     )
@@ -722,6 +795,7 @@ pub(crate) fn credential_exchange(
             token: endpoint.token.clone(),
             prompt: String::new(),
             hint: None,
+            command: None,
             credential: Some(credential),
         },
     )
@@ -755,8 +829,10 @@ pub fn wipe(secret: String) {
 
 /// Lets the git started by `cmd` ask its questions in CtrlGit: `GIT_ASKPASS` for git's own
 /// (HTTPS user name and password), `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force` for ssh's
-/// (passphrases, unknown hosts), even when CtrlGit was started from a terminal. Without a
-/// server, or on the thread that answers, git is left as it was / forbidden to ask.
+/// (passphrases, unknown hosts), even when CtrlGit was started from a terminal, and
+/// `GIT_ASK_YESNO` for Git for Windows' "Should I try again?" about a file in use (other gits
+/// never read it). Without a server, or on the thread that answers, git is left as it was /
+/// forbidden to ask.
 pub(crate) fn let_git_ask(cmd: &mut Command) {
     let guard = ACTIVE
         .read()
@@ -772,10 +848,18 @@ pub(crate) fn let_git_ask(cmd: &mut Command) {
         return;
     };
     cmd.env("GIT_ASKPASS", program)
+        .env("GIT_ASK_YESNO", program)
         .env(SOCKET_ENV, &active.endpoint.address)
-        .env(TOKEN_ENV, &active.endpoint.token);
+        .env(TOKEN_ENV, &active.endpoint.token)
+        .env(COMMAND_ENV, next_command());
     let_ssh_ask(cmd, program);
     use_session_credentials(cmd, active);
+}
+
+/// A name for the next git command that may ask, unique in this process.
+fn next_command() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed).to_string()
 }
 
 /// Makes ssh ask `program` (CtrlGit) its questions, even with a terminal at hand
@@ -845,7 +929,8 @@ pub(crate) fn withheld_secrets() -> Vec<(&'static str, String)> {
 
 /// Makes sure the git started by `cmd` asks nothing: no askpass program (an empty
 /// `GIT_ASKPASS` also hides `core.askPass` and `SSH_ASKPASS` from git), none for ssh, no Git
-/// Credential Manager window. On Unix git runs in a session of its own, so ssh cannot open the
+/// Credential Manager window, no `GIT_ASK_YESNO` (Git for Windows without a terminal then
+/// answers no by itself to "Should I try again?"). On Unix git runs in a session of its own, so ssh cannot open the
 /// terminal CtrlGit was started from either. A remote that needs an answer fails instead.
 ///
 /// One exception, which asks the user nothing either: with the passphrase of CtrlGit's key kept
@@ -856,6 +941,8 @@ pub(crate) fn forbid_prompts(cmd: &mut Command) -> bool {
     cmd.env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never")
+        .env_remove("GIT_ASK_YESNO")
+        .env_remove(COMMAND_ENV)
         .env_remove(SOCKET_ENV)
         .env_remove(TOKEN_ENV);
     let mut kept_passphrase = false;
@@ -1101,8 +1188,85 @@ mod tests {
         let request = AskpassRequest {
             prompt: "Allow use of key?".into(),
             kind: PromptKind::Confirm,
+            command: None,
             reply,
         };
+        request.confirm(false);
+        assert_eq!(answers.recv().unwrap(), None);
+    }
+
+    /// Git for Windows' questions about a file another program holds open, as 2.56 asks them
+    /// through `GIT_ASK_YESNO` (review 2026-11-20, phase 5): the file to retry on, a folder, or
+    /// git's own index (named absolute, as an antivirus scanning it holds it).
+    #[test]
+    fn git_for_windows_asking_to_retry_on_a_file_in_use_is_recognised() {
+        assert_eq!(
+            classify(
+                "Unlink of file 'dir/b.txt' failed. Should I try again?",
+                None
+            ),
+            PromptKind::Retry {
+                path: "dir/b.txt".into(),
+                folder: false,
+                git_file: false,
+            }
+        );
+        assert_eq!(
+            classify(
+                "Deletion of directory 'build/out' failed. Should I try again?",
+                None
+            ),
+            PromptKind::Retry {
+                path: "build/out".into(),
+                folder: true,
+                git_file: false,
+            }
+        );
+        assert_eq!(
+            classify(
+                "Rename from 'C:/Users/me/repo/.git/index.lock' to 'C:/Users/me/repo/.git/index' failed. Should I try again?",
+                None
+            ),
+            PromptKind::Retry {
+                path: "C:/Users/me/repo/.git/index".into(),
+                folder: false,
+                git_file: true,
+            }
+        );
+        // A quote in a name: the path ends at the last one.
+        assert_eq!(
+            classify(
+                "Unlink of file 'it's here.txt' failed. Should I try again?",
+                None
+            ),
+            PromptKind::Retry {
+                path: "it's here.txt".into(),
+                folder: false,
+                git_file: false,
+            }
+        );
+        // Anything else is not one: no retry is answered for a question that only looks alike.
+        for prompt in [
+            "Unlink of file 'a.txt' failed.",
+            "Should I try again?",
+            "Password for 'https://h': failed. Should I try again?",
+        ] {
+            assert!(
+                !matches!(classify(prompt, None), PromptKind::Retry { .. }),
+                "{prompt}"
+            );
+        }
+    }
+
+    /// Git for Windows reads only the exit code of `GIT_ASK_YESNO`: Retry is an answer (the
+    /// client exits with 0), Skip none (it exits with 1).
+    #[test]
+    fn a_retry_is_answered_yes_and_a_skip_fails() {
+        let question = "Unlink of file 'dir/b.txt' failed. Should I try again?";
+        let (request, answers) = AskpassRequest::for_test(question);
+        request.confirm(true);
+        assert_eq!(answers.recv().unwrap(), Some(("yes".to_string(), None)));
+        let (request, answers) = AskpassRequest::for_test(question);
         request.confirm(false);
         assert_eq!(answers.recv().unwrap(), None);
     }

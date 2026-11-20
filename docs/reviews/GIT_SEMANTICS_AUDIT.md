@@ -1338,6 +1338,16 @@ checkout che rifiuta), `e2e_a_commit_in_an_opened_submodule_is_made_there`.
 Resta da capire perché il daemon di Git for Windows ha perso l'evento in quel sottomodulo (gitdir
 fuori dal working tree, `core.worktree` impostato): è di git, non di CtrlGit.
 
+Fase 5 (Windows 11, Git for Windows 2.56.0.windows.4, NTFS, Defender attivo): nello stesso layout il
+daemon guarda il sottomodulo (`fsmonitor-daemon is watching '…/super/sub'`) e non ha perso nessuna
+di 45 modifiche (in coda, file temporaneo e rename, cancella e ricrea, troncamento, PowerShell
+`Add-Content`). La pista più probabile è un **Git più vecchio di 2.36** sullo stesso repository (un
+Git portable vecchio, o quello di un altro strumento): legge `core.fsmonitor=true` come il nome di
+un hook, il comando `true`, che non stampa nulla. Simulato con git 2.56 e un hook vuoto: con il
+protocollo v1 (`core.fsmonitorHookVersion=1`) `git status` non vede la modifica, esattamente il
+caso 37; con il v2 git avvisa ("Empty last update token") e ricontrolla tutto. Da confermare sul
+PC dove è successo, con `git --version` di ogni Git installato.
+
 ### 38. Il monitor ignorato in tutti i comandi di CtrlGit (D1–D5)
 
 Trovato il 20/11/2026 dalla revisione `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 3). **Corretto.**
@@ -1441,6 +1451,12 @@ cancellato); `e2e_repository_health_refreshes_gits_view`,
 
 Da verificare su Windows e macOS: che rimettere l'mtime della cartella basti a lasciare indietro la
 cache su NTFS e APFS (i test lo controllano come precondizione e falliscono se non succede).
+Su NTFS (fase 5, Git for Windows 2.56) sì: con i flag di CtrlGit (`-uall`) e il monitor spento la
+cache resta indietro, e `e2e_a_file_the_untracked_cache_missed_stays_listed` passa. Con il monitor
+acceso (anche solo nella config globale dell'utente) il daemon invalida la cartella e la cache resta
+giusta: per questo `a_stale_untracked_cache_never_shows_…` e i due test di `refresh_git_view.rs`
+falliscono nella precondizione su una macchina con `core.fsmonitor=true` globale (i test core non
+si isolano dalla config dell'utente; con `GIT_CONFIG_GLOBAL` vuoto passano). macOS da provare.
 
 ### 40. Discard di una cartella non tracciata che è un repository (S3)
 
@@ -1631,7 +1647,33 @@ senza `submodule_update_step`; e2e
 `e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`.
 
 Da verificare su Windows (fase 5): che Git for Windows senza terminale si comporti così con un
-file aperto davvero, e i suoi testi.
+file aperto davvero, e i suoi testi. Verificato (Git for Windows 2.56, file aperto con
+`FileShare.Read` come lo apre Excel): `git checkout other` esce con 0, HEAD su `other`, ` M dir/b.txt`,
+stderr `error: unable to unlink old 'dir/b.txt': Invalid argument`; un file che il branch cancella dà
+`warning: unable to unlink 'dir/b.txt': Invalid argument` e resta non tracciato; `stash push` salva lo
+stash ed esce con 128 come su Linux; `reset --hard` esce con 128. Le frasi sono quelle che
+`ops/partial.rs` riconosce, e i dieci test di `tests/file_in_use.rs` che arrivano al file in uso
+passano su Windows (gli altri otto falliscono prima, nella fixture: `\\?\C:\…` passato come URL a
+`git clone` e `submodule add`; corretto nella fase 5).
+
+**Fase 5 — prima di arrivarci, Git for Windows chiede** (decisione di Matteo, 20/11/2026). Ogni git
+che può chiedere (`askpass::let_git_ask`) ha CtrlGit in `GIT_ASK_YESNO` e un nome per il comando
+(`CTRLGIT_ASKPASS_COMMAND`); `forbid_prompts` toglie tutti e due, quindi un git in background
+risponde ancora no da solo. Le domande (verificate con Git for Windows 2.56: "Unlink of file
+'dir/b.txt' failed. Should I try again?", "Deletion of directory '…' failed. …", "Rename from
+'<assoluto>/.git/index.lock' to '<assoluto>/.git/index' failed. …") diventano
+`PromptKind::Retry { path, folder, git_file }` e la finestra *File in Use*: **Retry** (`Enter`,
+il client esce con 0 e git riprova), **Skip** (`Escape`, esce con 1: git va avanti come prima e la
+correzione sopra lo dice), **Skip All** (no anche alle domande dopo dello stesso comando, senza
+finestra: git chiede una volta per file). Il client non stampa nulla per queste domande: Git for
+Windows passa il suo stdout a quello di git, che CtrlGit può leggere (trovato dal test: un "yes"
+compariva nell'output del comando). Provato nella finestra vera: checkout con `dir/b.txt` aperto →
+la finestra con il nome del file, file chiuso, *Retry* → "Checked out 'main'", file del branch,
+lista pulita. Test: `git_for_windows_asking_to_retry_on_a_file_in_use_is_recognised`,
+`a_retry_is_answered_yes_and_a_skip_fails` (unit), `a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code`
+(l'eseguibile vero, ogni sistema), `a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried`
+(Windows, file aperto davvero: Retry finisce il checkout, Skip dà l'errore di prima),
+`e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command`.
 
 ### 44. Uno stash salvato ma detto fallito (W2)
 
@@ -1707,3 +1749,52 @@ globale sotto un `false` del repository) in `tests/speedups.rs`;
 `e2e_turning_the_file_system_monitor_on_asks_first`,
 `e2e_the_file_system_monitor_card_follows_what_this_git_can_do` (con il git della macchina: con
 git 2.56 su Linux falliva, Turn On non c'era).
+
+### 46. Un checkout annullato lascia il working tree a metà, e CtrlGit dice solo "cancelled"
+
+Trovato il 20/11/2026 dalla fase 5 di `REVISIONE_VISTA_GIT_2026-11-20.md` (passata su Windows,
+sezione 5, ultima riga). **Aperto: proposta sotto, decide Matteo.**
+
+Dove: `git/exec.rs` (`cancellable`, che ferma git con il job object e `taskkill /T`),
+`app/repo_work.rs`, `app.rs` (*Cancel* nella barra quando qualcosa gira), `app/messages.rs`
+("… cancelled"), `ops/operation.rs` (`stale_lock_file`, `STALE_LOCK_AGE`).
+
+Il caso (Git for Windows 2.56, NTFS, Defender attivo): un checkout di un branch che cambia 30 000
+file dura 25 s. *Cancel* lo ferma uccidendo il processo: git non ha modo di pulire. Fermato dopo
+5 s lascia:
+
+- `.git/index.lock`: ogni comando che scrive l'indice fallisce ("Unable to create
+  '…/index.lock': File exists"). CtrlGit offre di toglierlo solo dopo 30 s
+  (`STALE_LOCK_AGE`), e dice che un altro programma potrebbe usarlo;
+- HEAD ancora sul branch di prima (`main`): git sposta HEAD solo alla fine;
+- **4 265 file già con il contenuto del branch nuovo**: nella lista sono 4 265 modifiche
+  dell'utente (` M`) che non ha mai fatto. *Stage all* e un commit registrerebbero metà del
+  branch nuovo su `main`;
+- rifare il checkout non basta: git rifiuta ("Your local changes to the following files would be
+  overwritten by checkout"), perché quei file non sono più quelli dell'indice.
+
+La barra di stato dice "Checkout cancelled". Niente di tutto questo è detto.
+
+Canonico: git dal terminale con Ctrl+C si ferma allo stesso modo (il segnale arriva al processo,
+che non pulisce l'indice a metà di `unpack_trees`). Cosa fanno le altre GUI con un checkout
+lungo non è stato verificato. Uscirne vuol dire scegliere: tornare al branch di prima (`git reset --hard` o *Discard
+all*, che butta anche le modifiche vere dell'utente se c'erano: con *Checkout with autostash* sono
+nello stash) o finire il checkout (`git checkout -f <branch>`, che butta le modifiche vere allo
+stesso modo).
+
+Proposta (da decidere):
+
+1. **Il lock**: dopo un *Cancel* che ha fermato un git di CtrlGit, CtrlGit sa che il lock è suo
+   (nessun altro git di CtrlGit gira nel repository, `repo_work` lo sa) e può toglierlo subito,
+   senza aspettare 30 s e senza la frase "another program".
+2. **Il messaggio**: dopo un checkout annullato (e un *Discard all*, un reset, un pull: ogni
+   azione che riscrive file) un controllo senza git in più, come quello del caso 41, sullo stato
+   del refresh che segue: se HEAD non si è mosso e ci sono file cambiati che prima non c'erano,
+   "Checkout cancelled: git had already replaced N files, which now show as changes on 'main'.
+   Discard All goes back to 'main'; Check Out 'other' Again finishes the checkout." Con
+   l'autostash: "your own changes are in stash@{0}".
+3. **Oppure** non offrire *Cancel* durante un checkout (come le GUI che lo fanno in un colpo),
+   lasciandolo per fetch, push, pull, clone, LFS, dove fermarsi non lascia file a metà.
+
+Test da scrivere (su Linux con un checkout lento: un filtro `smudge` che dorme, così il cancel
+arriva a metà; su Windows uguale): HEAD, il lock, i file; il messaggio; il lock tolto subito.

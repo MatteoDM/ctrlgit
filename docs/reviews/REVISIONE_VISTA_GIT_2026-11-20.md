@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026), fase 5 (passata su Windows) da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (non ancora in un commit), domande aperte per Matteo e la stessa passata da ripetere in parte sul PC aziendale**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -41,6 +41,7 @@ clean*, `git -c core.fsmonitor=false status` dice ` M a.txt`.
 | C1 | Stage di un file che i filtri rendono uguale: sparisce dalla lista, "Staged 1 file(s)" | cosmetico (come git) | come git, nessun avviso (fase 3) |
 | W1 | Checkout di un branch con un file che git non può sostituire (su Windows: aperto in un altro programma): esce con 0 a metà, "Checked out", e la lista mostra una modifica che annulla il branch | **azione sbagliata silenziosa**, che diventa perdita se si fa Stage all e commit | sì (fase 3b): errore che nomina i file e dice cosa fare |
 | W2 | Stash che non riesce a pulire il working tree: git esce con errore ma lo stash c'è | azione sbagliata silenziosa (CtrlGit dice "fallito", riprovando si fanno due stash) | sì (fase 3b): "The stash was saved, but …" |
+| W3 | *Cancel* durante un checkout lungo: `index.lock` rimasto, HEAD fermo, migliaia di file già del branch nuovo mostrati come modifiche, "Checkout cancelled" e nient'altro (caso 46) | azione sbagliata silenziosa, che diventa perdita se si fa Stage all e commit | **no**: trovato dalla fase 5, proposte nel caso 46 |
 
 W1 e W2 non dipendono dal monitor: li ha trovati la seconda passata (sezione 3.1), chiesta da
 Matteo per provare anche ciò che la prima aveva lasciato fuori.
@@ -381,7 +382,7 @@ in-process, non sul lettore scelto.
 
 Checklist per la passata su Windows (CI bloccata). Ogni riga: cosa fare e cosa aspettarsi.
 
-- [ ] **Il caso di Matteo con il daemon vero.** Sottomodulo con gitdir in `.git/modules`, file
+- [x] **Il caso di Matteo con il daemon vero.** Sottomodulo con gitdir in `.git/modules`, file
   `.git` e `core.worktree`, `core.fsmonitor=true`: modificare un file con l'editor di CtrlGit e
   con un editor esterno; `git fsmonitor--daemon status` nel sottomodulo; confrontare `git status`
   e `git -c core.fsmonitor=false status`. Capire se il daemon guarda davvero il sottomodulo.
@@ -391,32 +392,72 @@ Checklist per la passata su Windows (CI bloccata). Ogni riga: cosa fare e cosa a
   `git config --show-origin --show-scope core.fsmonitor` nel sottomodulo; quale daemon gira
   (`Get-Process *fsmonitor* | Select-Object Path`); se la casella dell'installer ha acceso il
   monitor nella config di sistema.
-- [ ] **D1–D5 con il daemon vero** (dopo la fase 1): Discard col Cestino, Remove Worktree,
+- [x] **D1–D5 con il daemon vero** (dopo la fase 1): Discard col Cestino, Remove Worktree,
   Update Submodules, Delete Submodule, Start Bisect su una modifica persa (l'hook di prova gira
   anche su Windows, è uno script `sh` di Git for Windows).
-- [ ] **Quanto rende il monitor**: `bench_status` su un repository di 100 000 e 600 000 file, con
+- [x] **Quanto rende il monitor**: `bench_status` su un repository di 100 000 e 600 000 file, con
   e senza daemon, con l'antivirus aziendale: in-process contro `git status` (sezione 6; servono per il testo della scheda, non per la decisione, già presa).
-- [ ] **Case-insensitive**: rename solo di maiuscole (`Readme.md` → `README.md`) da Esplora risorse;
+- [x] **Case-insensitive**: rename solo di maiuscole (`Readme.md` → `README.md`) da Esplora risorse;
   `New.txt` con `.gitignore` che dice `new.txt`; checkout di un branch con due file che
   differiscono solo per le maiuscole (git avvisa "paths have collided"): in-process contro git e
   cosa mostra la lista.
-- [ ] **`core.symlinks=false`** (il default senza modalità sviluppatore): symlink del repository
+- [x] **`core.symlinks=false`** (il default senza modalità sviluppatore): symlink del repository
   come file di testo; stage, discard, diff.
-- [ ] **`core.autocrlf=true`** dalla config di sistema di Git for Windows: file CRLF, LF, misti;
+- [x] **`core.autocrlf=true`** dalla config di sistema di Git for Windows: file CRLF, LF, misti;
   `text=auto` aggiunto dopo; in-process contro git (su Linux sono uguali, ma qui la config di
   sistema è un'altra: verificare che la lettura in-process la legga).
-- [ ] **Untracked cache su NTFS**: cartella copiata con `robocopy /DCOPY:T` o estratta da uno zip
+- [x] **Untracked cache su NTFS**: cartella copiata con `robocopy /DCOPY:T` o estratta da uno zip
   dentro il repository, con `feature.manyFiles`: compare il file fantasma di S2?
-- [ ] **ctime = data di creazione**: modifica di stessa dimensione con mtime rimesso
+- [x] **ctime = data di creazione**: modifica di stessa dimensione con mtime rimesso
   (PowerShell `(Get-Item f).LastWriteTime = …`): entrambi i lettori ciechi come su Linux, o no?
-- [ ] **File bloccato da un altro programma** (Excel, Visual Studio, l'antivirus): riprodotto su
+- [x] **File bloccato da un altro programma** (Excel, Visual Studio, l'antivirus): riprodotto su
   Linux con una cartella in sola lettura (W1, W2, sezione 3.1). Su Windows verificare che Git for
   Windows senza terminale si comporti allo stesso modo (checkout che esce con 0 a metà), e che
   `GIT_ASK_YESNO` gli faccia chiedere "riprovo?" a un programma (fase 3b).
-- [ ] **Percorsi oltre 260 caratteri** (`core.longpaths`): in-process contro git.
-- [ ] **`core.fscache`** (solo Git for Windows): nessuna divergenza attesa, ma conta nei tempi di
+- [x] **Percorsi oltre 260 caratteri** (`core.longpaths`): in-process contro git.
+- [x] **`core.fscache`** (solo Git for Windows): nessuna divergenza attesa, ma conta nei tempi di
   `status_choice`.
-- [ ] **Annullare** un checkout o un discard lungo: resta un `index.lock`? Cosa dice CtrlGit dopo?
+- [x] **Annullare** un checkout o un discard lungo: resta un `index.lock`? Cosa dice CtrlGit dopo?
+
+### 5.1 Esiti della passata su Windows (fase 5, 20/11/2026)
+
+Macchina: il PC di sviluppo di Matteo (Windows 11 Pro 26300, Ryzen 9 5900X, NTFS su NVMe, **non** un
+Dev Drive), Microsoft Defender in tempo reale, **Git for Windows 2.56.0.windows.4** in `C:\Program
+Files\Git` (l'unico installato; CtrlGit lo usa, `useCustomExecutable=false`). Config di sistema
+dell'installer: `core.autocrlf=true`, `core.fscache=true`, `core.symlinks=false`; casella *Enable
+FSMonitor* **spenta**. Config globale: `core.fsmonitor=true` e `core.longpaths=true`. Non è il PC
+aziendale: niente antivirus aziendale, e il caso 37 è successo altrove (da confermare con Matteo).
+Le prove con le funzioni di CtrlGit passano da un binario fuori dal repository (dipendenza per
+percorso da `crates/ctrlgit-core`, nella cartella scratch della sessione); i repository di prova
+sono tutti nella cartella scratch.
+
+| Riga | Cosa ho fatto | Atteso | Successo |
+| --- | --- | --- | --- |
+| Il caso di Matteo | Layout del caso 37 (superproject, sottomodulo con gitdir in `.git/modules`, file `.git`, `core.worktree=../../../sub`, `core.fsmonitor=true` dalla globale), 45 modifiche in cinque modi (in coda, file temporaneo + rename, cancella e ricrea, troncamento, `Add-Content` di PowerShell), ognuna seguita subito da `git status` contro `git -c core.fsmonitor=false status` | come su Linux: nessuna persa | **0 perse su 45**; `git fsmonitor--daemon status` nel sottomodulo: *watching '…/super/sub'*. Il daemon guarda davvero il sottomodulo |
+| … i due Git | `git --version`, `--exec-path`, `version --build-options`, `config --show-origin --show-scope core.fsmonitor`, processi daemon, registro dell'installer | — | Un Git solo qui (2.56, `ucrt64/libexec/git-core`, `feature: fsmonitor--daemon`). Il monitor viene dalla **globale** (`C:/Users/white/.gitconfig`), non dall'installer: con ogni probabilità scritto dal vecchio *Turn On Globally* di CtrlGit (caso 45). 32 daemon `git fsmonitor--daemon run --detach` attivi a fine giornata, nati nei repository dei test (vedi sotto) |
+| … la causa del caso 37 | hook che non stampa nulla, protocollo v1 e v2 (`core.fsmonitorHookVersion`) | — | **v1: la modifica sparisce da `git status`**, esattamente il caso 37; v2: "Empty last update token", git ricontrolla tutto. Un Git < 2.36 legge `core.fsmonitor=true` come l'hook `true` (non stampa nulla): la pista più probabile. Da confermare sul PC aziendale con `git --version` di ogni Git (sezione 6.2) |
+| D1–D5 | `tests/fsmonitor_missed_change.rs` nella suite su Windows (hook `sh` di Git for Windows), con il daemon vero acceso dalla globale | passano | **passano tutti** (Discard col Cestino, Remove Worktree, Update Submodules, deinit, bisect, stage, stash, status) |
+| Quanto rende il monitor | binario di prova, 100 000 e 600 000 file, con e senza daemon, con Defender | — | Sezione 6.3. In breve: **il monitor non rende nulla** qui, `git status` è già il più veloce grazie a `core.fscache`, e la lettura in-process di CtrlGit è **circa due volte più lenta** di `git status` |
+| Case-insensitive | rename `Readme.md` → `README.md` (`Rename-Item`); `New.txt` con `.gitignore` `new.txt`; checkout di un branch con `dup.txt` e `DUP.txt` | uguali | **uguali**: pulito; pulito; ` M DUP.txt` per tutti e due. Il checkout **non** dà "paths have collided" (git lo dice solo nel clone): la lista mostra un file modificato che nessuno ha toccato, come da terminale |
+| `core.symlinks=false` | symlink del repository (modo 120000) estratto come file di testo; cambiato; *restore* | uguali | **uguali** (pulito, ` M link`, pulito); `git diff` mostra il cambio del target |
+| `core.autocrlf=true` dalla config di sistema | file CRLF, LF, misti senza config locale; toccati; riscritti LF↔CRLF; `* text=auto` dopo | uguali | **uguali** in tutti i passi: la lettura in-process legge la config di sistema di Git for Windows |
+| Untracked cache su NTFS | cartella con l'mtime rimesso, flag di CtrlGit (`status.showUntrackedFiles=all`), `trustctime` sì e no, `touch` e PowerShell; robocopy `/DCOPY:T`; zip estratto | la cache resta indietro (S2) | **Sì, anche su NTFS**, ma solo con il monitor spento: con `core.fsmonitor=true` (anche solo globale) il daemon invalida la cartella e `git status` è giusto. Attenzione ai flag: se i due `git status` che scrivono la cache usano flag diversi da quello che legge (`-unormal` contro `-uall`), la cache si ricostruisce e il problema non si vede (la mia prima prova era sbagliata per questo). robocopy e lo zip, nell'uso normale, non la lasciano indietro: l'mtime della cartella cambia comunque |
+| ctime | stessa dimensione, `LastWriteTime` rimesso da PowerShell | come su Linux | **uguali, entrambi ciechi**, anche `git diff` senza monitor |
+| File bloccato | file aperto con `FileShare.Read` (come Excel): checkout, stash, reset, checkout che cancella la cartella, indice tenuto aperto durante `add` e `commit` | come su Linux (W1, W2) | **come su Linux**: checkout esce con 0 a metà (`error: unable to unlink old 'dir/b1.txt': Invalid argument`), stash salvato ed esce con 128, `warning: unable to unlink` per un file che il branch cancella; `add` e `commit` con l'indice tenuto aperto escono con 128 (`unable to write new index file`), nessun commit fatto, nessun lock rimasto. `GIT_ASK_YESNO`: sezione 7, fase 5 |
+| Percorsi lunghi | 397 caratteri, `core.longpaths=true` (globale) e `false` | uguali | **uguali** (modificato, non tracciato; anche con `longpaths=false` git elenca il file non tracciato) |
+| `core.fscache` | `git status` con e senza | nessuna divergenza | **nessuna divergenza**; nei tempi è tutto: senza fscache `git status` passa da 96 ms a **2,6 s** su 100 000 file, da 288 ms a **10,7 s** su 600 000 |
+| Annullare | checkout di 30 000 file (25 s), fermato come fa *Cancel* (`taskkill /F /T`) dopo 5 s; poi nella finestra vera | — | **Caso 46**: resta `index.lock`, HEAD fermo, migliaia di file già del branch nuovo (4 265 da riga di comando, 13 412 nella finestra), rifare il checkout è rifiutato. CtrlGit dice "Checkout cancelled" in blu, come un'informazione; l'offerta di togliere il lock arriva solo quando un comando successivo fallisce |
+
+Nella finestra vera (build di prova, `CTRLGIT_CONFIG_DIR` su una cartella scratch, config di sistema
+finta passata con `GIT_CONFIG_SYSTEM`, `config.json` di Matteo controllato prima e dopo: invariato):
+Stage di un file → "Staged 1 file(s)", nessun falso allarme (fase 3); Discard di `nested/` → la
+conferma lo dice prima, poi "Discard failed: 'nested/' is a Git repository: CtrlGit does not delete
+r…" (fase 3); checkout di `other` con `dir/b.txt` aperto → "Switched to 'other', but 'dir/b.txt'
+could not be updated: anothe…" in rosso e l'avviso nella Git Console (fase 3b); scheda *File System
+Monitor* → "On", "Set in your global configuration (C:/Users/white/.gitconfig)", la config di sistema
+sotto con la spiegazione dell'installer, *Turn Off for This Repository* → "Off: core.fsmonitor =
+false", `false` scritto in `.git/config`, globale e file di sistema intatti, *Turn On…* offerto
+(il Git ha il daemon) (fase 4).
 
 ## 6. fsmonitor: problema principale, unico, e a cosa serve
 
@@ -537,6 +578,63 @@ Domanda di Matteo: su Windows CtrlGit usa un Git portable scelto in Settings
 - Con la decisione presa (CtrlGit lo ignora) nessuna delle tre cambia ciò che CtrlGit fa o mostra.
   Restano utili per spiegare il caso 37, e perché git dal terminale potrebbe continuare a
   sbagliare: la checklist della sezione 5 ha i comandi per capirlo.
+
+### 6.3 I numeri di Windows (fase 5)
+
+Il PC di sviluppo (sezione 5.1: Ryzen 9 5900X, NVMe, NTFS, Defender attivo, Git for Windows 2.56
+con `core.fscache=true` dalla config di sistema). Repository completi (non sparse) da
+`scripts/bench_repos.py sparse <dir> N 50 0` più `sparse-checkout disable`: N file in 50 × 20
+cartelle, sul disco C:. Mediana di 9 letture dopo una di riscaldamento, binario release che chiama
+`inproc::status_porcelain` e `repo::working_status`; `git status` lanciato come dal terminale
+(`--porcelain=v1 -z -uall --ignore-submodules=dirty`, la config dell'utente più i `-c` della
+riga). "Cambiati": 1 000 file modificati e 50 non tracciati.
+
+| ms | 100 000 pulito | 100 000 cambiati | 600 000 pulito | 600 000 cambiati |
+| --- | --- | --- | --- | --- |
+| **in-process: il refresh di CtrlGit oggi** (`working_status`) | **188** | **206** | **695** | **684** |
+| `git status`, nessuna cache | 96 | 103 | 288 | 308 |
+| `git status`, untracked cache | 96 | 101 | 294 | 303 |
+| `git status`, monitor (daemon) + untracked cache, dal terminale (scrive l'indice) | 189 | 191 | 473 | 472 |
+| lo stesso con `GIT_OPTIONAL_LOCKS=0` (il lettore di CtrlGit prima della fase 1) | 96 | 105 | 312 | 330 |
+| `GIT_OPTIONAL_LOCKS=0`, monitor spento (quello che `git_command` lancerebbe oggi) | 94 | 100 | 313 | 316 |
+| `git status` senza `core.fscache`, nessuna cache | 2 615 | 2 781 | 10 711 | 10 033 |
+
+Cosa dicono:
+
+1. **Il monitor non rende nulla su questa macchina.** Senza lock è pari a `git status` senza
+   monitor; dal terminale (con i lock) è **più lento** (189 contro 96 ms, 473 contro 288 ms),
+   probabilmente perché ogni `git status` riscrive l'indice per salvare il token nuovo. Quello che
+   rende veloce `git status` su Windows è **`core.fscache`** (Git for Windows legge ogni cartella in
+   blocco invece di un `stat` per file): senza, 27–35 volte più lento.
+2. **L'untracked cache non rende nulla** nemmeno lei (96 contro 96, 294 contro 288).
+3. **Ignorare il monitor (decisione 6.1) non costa nulla in sé**: `git status` senza monitor è
+   veloce quanto con. Non serve tornare a "fidarsi a metà".
+4. **Ma la lettura in-process di CtrlGit è circa due volte più lenta di `git status`**: 188 contro
+   94 ms su 100 000 file, 695 contro 313 ms su 600 000. Su Linux erano pari (56 contro 60 ms). gix fa
+   un `stat` per file, che sotto il filtro dell'antivirus costa più della lettura in blocco di
+   fscache. È un costo che c'era già prima del piano per ogni repository senza monitor e senza
+   sparse index (lì `status_choice` non cronometrava), e la fase 1 l'ha esteso ai repository con il
+   monitor: prima della fase 1, con il monitor acceso, `status_choice` avrebbe scelto git (96 e
+   312 ms).
+5. Su un PC aziendale con un antivirus più pesante il rapporto può cambiare in tutti e due i sensi
+   (ogni processo git costa di più, ogni `stat` anche): va misurato lì con lo stesso binario.
+
+**Il panino della fase 2 con l'antivirus** (`bench_status` release con la config dell'utente,
+`CTRLGIT_BENCH_USER_CONFIG=1`, su `bench_repos.py sparse <dir> N 2 1`: sparse index, 2 cartelle su
+50):
+
+| | 100 000 file | 600 000 file |
+| --- | --- | --- |
+| lettura del refresh, mediana | 64,7 ms (in-process; `git status` 125 ms) | 94,2 ms (`git status`; in-process 299 ms) |
+| media su 60 letture, le prove comprese | 73,8 ms | 126,5 ms |
+
+La prova (in-process + git + in-process, una ogni venti letture) costa in media +9 ms a lettura su
+100 000 file e +32 ms su 600 000 (circa 690 ms una volta ogni venti refresh), misurati come
+media meno mediana. Su Linux, nello stesso modo, +7 e +41 ms (decisioni della fase 2). Accettabile per un refresh in background; da rimisurare sul PC aziendale.
+
+Proposta (da decidere, sezione 7, fase 5): far cronometrare a `status_choice` i due lettori anche
+senza sparse index sui repository grandi, con `git status` sempre senza monitor (decisione 6.1
+intatta) e il panino della fase 2 che protegge già dall'untracked cache.
 
 ## 7. Piano di correzione
 
@@ -868,6 +966,107 @@ da dove viene, e cambiarlo a proprio rischio**, perché vale per git dal termina
 La checklist della sezione 5. I numeri del monitor su Windows non cambiano la decisione della fase 4, ma servono per il testo della scheda *File System Monitor*. I punti
 che falliscono diventano casi nuovi qui e in `GIT_SEMANTICS_AUDIT.md`.
 
+**Fatta sul PC di sviluppo** (20/11/2026): esiti in 5.1, numeri in 6.3. Nessun file di codice
+toccato; documenti aggiornati (questo, `GIT_SEMANTICS_AUDIT.md` casi 37, 39, 43 e il caso nuovo 46).
+
+#### Decisioni prese per la fase 5 (20/11/2026)
+
+Matteo ha scelto (20/11/2026): correggere in questa fase i test non portabili e `GIT_ASK_YESNO`.
+Le altre proposte sotto aspettano i numeri del PC aziendale o una sua decisione.
+
+- **Il caso 37 non si riproduce con Git for Windows 2.56** nel layout del sottomodulo (0 perse su
+  45). Pista: un Git < 2.36 che legge `core.fsmonitor=true` come hook v1 (riprodotto con un hook
+  vuoto). Su questo PC il monitor era acceso dalla **globale**, non dall'installer.
+- **`GIT_ASK_YESNO` verificato**: Git for Windows chiama il programma anche senza terminale, con un
+  solo argomento, e legge il codice d'uscita (0 = riprova). Testi esatti:
+  `Unlink of file 'dir/b.txt' failed. Should I try again?` (checkout, stash, reset, un file che il
+  branch cancella; percorso relativo) e `Rename from '<assoluto>/.git/index.lock' to
+  '<assoluto>/.git/index' failed. Should I try again?` (indice tenuto aperto, come fa un antivirus,
+  durante `add` e `commit`; percorso **assoluto**). **Una domanda per file, di fila**: 20 file in
+  uso, 20 domande (3,3 s con le risposte "no" contro 1,7 s senza programma). Chiuso il file e
+  risposto "sì", git riprova e il checkout finisce pulito (nessun errore, lista vuota). Le
+  premesse della proposta della 3b reggono: quasi tutti i comandi dell'utente passano da
+  `askpass::let_git_ask` (`prompts = true` in `git_command`), le letture in background da
+  `forbid_prompts`, quindi `GIT_ASK_YESNO` in `let_git_ask` non farebbe mai domande da un refresh.
+  Da aggiungere alla proposta: un "Don't Retry for the Other Files" (una sola risposta per comando,
+  il client risponde no da solo alle domande dopo), e il riconoscimento della domanda sul rename
+  dell'indice ("'.git/index' is being read by another program (an antivirus?)…").
+  **Decisione di Matteo: fatto in questa fase** (dettagli nel caso 43 dell'audit). Finestra *File
+  in Use* con *Retry* / *Skip* / *Skip All*, per comando (`CTRLGIT_ASKPASS_COMMAND`); testi per un
+  file, una cartella, l'indice di git. Il client risponde solo con il codice d'uscita: quello che
+  stampa finirebbe nello stdout di git. Provato con Git for Windows nella finestra vera e in un test
+  con il file aperto davvero.
+- **Refresh Git's View e il daemon**: proposta di **non** fermarlo. Il daemon di 2.56 non ha perso
+  nulla qui; la vista sbagliata del caso 37 viene (probabilmente) da un altro Git, che fermare il
+  daemon non cambia; e il primo `git status` dal terminale lo riavvia. *Refresh Git's View* riscrive
+  già l'indice senza il token.
+- **Il testo della scheda File System Monitor**: oggi dice "The monitor only speeds up git status run
+  outside CtrlGit, on very large repositories." Sui numeri di 6.3 (Windows con fscache) non lo
+  accelera nemmeno. Proposta, se Matteo vuole e dopo i numeri del PC aziendale: "On Windows, Git's
+  own file cache (core.fscache) already makes git status fast: measured on 600 000 files the monitor
+  made it no faster."
+- **L'untracked cache** (domanda di Matteo): stessa natura del monitor ma solo `git status` la usa,
+  quindi nessuna perdita di dati; può mostrare un file che non c'è e nasconderne uno nuovo (S2,
+  riprodotto anche su NTFS); in CtrlGit protetta dal panino della fase 2; nessun beneficio misurato
+  qui. Oggi CtrlGit la **propone** (nota sopra il grafo, *Speed Up*, palette *Git: Turn On
+  Untracked Cache*): proposta di smettere di proporla, come il monitor, se il PC aziendale dà numeri
+  simili.
+- **La lettura in-process è due volte più lenta di `git status` su Windows** (6.3): proposta di far
+  cronometrare `status_choice` anche senza sparse index sui repository grandi (git sempre senza
+  monitor, panino della fase 2 come protezione). È una scelta di prestazioni, non riapre la 6.1.
+- **Il panino della fase 2 con Defender** (6.3): +9 ms in media a lettura su 100 000 file sparse,
+  +32 ms su 600 000 (una prova da ~690 ms ogni venti refresh). Nessuna correzione proposta.
+- **Caso 46** (checkout annullato a metà): tre proposte nell'audit, da scegliere.
+- **La suite su Windows**: 36 test falliti, **nessuno per un difetto del prodotto** (sotto). Sono
+  test scritti su Linux il 15–20/11 che non avevano mai girato su Windows (Actions ferme).
+  **Decisione di Matteo: corretti in questa fase.** Il `git` delle fixture di `submodule_management`,
+  `discard_to_trash`, `file_in_use`, `status_choice` e `refresh_git_view` non legge più la config di
+  sistema né quella globale dell'utente (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` vuoto, come
+  gli e2e e i benchmark); i comandi di CtrlGit sotto test le leggono ancora. `file_in_use` usa
+  `discover::canonical_path` (senza `\\?\`). Il sottomodulo di `discard_to_trash` ha
+  `core.autocrlf=false` come il suo superproject. Gli e2e: il worktree preso dalla lista (come la
+  barra laterale), la scheda del monitor aspettata con `run_until`, e la fixture creata prima che la
+  config di sistema del test accenda il monitor (il daemon teneva la cartella).
+- `verify` dopo le correzioni (Windows, `main` a `f25e7f0` più le modifiche non ancora in un
+  commit): `cargo fmt --all --check` pulito; `cargo test --workspace --locked --no-fail-fast` in
+  15 min 16 s, **1 819 passati, 0 falliti, 20 ignorati**; clippy `-D warnings` pulito nativo
+  Windows e per `x86_64-unknown-linux-gnu` e `aarch64-apple-darwin` (ctrlgit-core e ctrlgit-ui).
+  La suite nativa Linux (omarchy) non è stata fatta: serve un push.
+- Effetto collaterale trovato: le fixture dei test core lanciano `git` con la config dell'utente.
+  Con `core.fsmonitor=true` globale ogni repository di prova avvia un daemon (32 vivi a fine
+  giornata) che tiene la cartella aperta: `remove_dir_all` fallisce in silenzio (1 536 cartelle
+  `ctrlgit_*` in `%TEMP%`, in parte vecchie) e un e2e fallisce sulla pulizia. Proposta: un
+  `GIT_CONFIG_GLOBAL` vuoto e `GIT_CONFIG_NOSYSTEM` per le fixture, come fanno già gli e2e e i
+  benchmark, o almeno `-c core.fsmonitor=false`. Fatto per i cinque file che fallivano; gli altri
+  file di test core usano ancora la config dell'utente (non falliscono, ma avviano daemon): punto
+  aperto, da fare insieme in un helper comune.
+
+`verify` su Windows (`main` a `f25e7f0`, nessuna modifica di codice): `cargo fmt --all --check`
+pulito; `cargo clippy --workspace --all-targets --locked -- -D warnings` pulito (nativo Windows);
+`cargo test --workspace --locked --no-fail-fast` in 17 min 57 s: **1 780 passati, 36 falliti, 20
+ignorati**. I falliti, letti dall'output e non rilanciati per farli passare (due prove di diagnosi
+con l'ambiente cambiato, dette sotto):
+
+| Test | Quanti | Causa | Prova |
+| --- | --- | --- | --- |
+| `submodule_management.rs` | 19 | `core.autocrlf=true` della config di sistema nei sottomoduli clonati dalla fixture (`configure` lo spegne solo nel superproject): "Your local changes to … lib.txt would be overwritten" nel `git checkout` della fixture | con `GIT_CONFIG_NOSYSTEM=1` passano tutti |
+| `discard_to_trash.rs` `a_submodule_discard_bins_…` | 1 | stessa causa: `"committed\r\n"` contro `"committed\n"` | idem |
+| `file_in_use.rs` | 8 | la fixture passa il percorso canonico `\\?\C:\…` come URL a `git clone --bare` (3: "hostname contains invalid characters") e a `submodule add` (5: `//?/C:/…` "does not appear to be a git repository"). I 10 test che arrivano al file in uso passano | letto dall'output |
+| `status_choice.rs` (1), `refresh_git_view.rs` (2) | 3 | precondizione: la cache non resta indietro perché il daemon acceso dalla config **globale** dell'utente la tiene giusta | con `GIT_CONFIG_GLOBAL` vuoto passano tutti e sei |
+| e2e `e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it` | 1 | il test passa il percorso canonico con `\`, la barra laterale confronta `w.path == path` con quello di git: "No worktree at '…\side-tree'". Nell'app il percorso viene da `w.path`, quindi è del test | letto dal codice |
+| e2e `e2e_the_file_system_monitor_card_follows_what_this_git_can_do` | 1 | aspetta l'origine con 60 `settle()`: su Windows è ancora "Reading where it is set…"; nella finestra vera la scheda si riempie | da rifare con `run_until` |
+| e2e `e2e_the_file_system_monitor_card_shows_where_it_is_set_and_turns_it_off_without_asking` | 1 | le asserzioni passano, la pulizia no: "Il file è utilizzato da un altro processo (os error 32)"; il test accende il monitor e il `git` della fixture avvia il daemon nella cartella | `git fsmonitor--daemon stop` a fine test, o fixture senza monitor |
+
+Gli e2e della fase 2 (`e2e_a_file_the_untracked_cache_missed_stays_listed`), della 3b
+(`e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`,
+`e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`) e della 4
+(`e2e_turning_the_file_system_monitor_on_asks_first`, la palette) **passano su Windows**.
+
+Resta da fare sul **PC aziendale** (lo stesso binario di prova e gli stessi script, nella cartella
+scratch della sessione di questa fase): `git --version` e `config --show-origin --show-scope
+core.fsmonitor` di ogni Git (quello di CtrlGit e quello del terminale) nel sottomodulo del caso 37;
+la tabella di 6.3 con l'antivirus aziendale.
+
 ## 8. Cosa resta dopo il piano
 
 Dopo le fasi 1–4, per i casi di questa revisione:
@@ -879,7 +1078,7 @@ Dopo le fasi 1–4, per i casi di questa revisione:
 | File fantasma dell'untracked cache con lo sparse index (S2) | **eliminato**: CtrlGit mostra i file come sono e dice che git ha una vista vecchia (fase 2) |
 | Azioni che dicono "fatto" senza aver fatto nulla (S2, S3, S4) | **dette** all'utente invece che taciute (fase 3) |
 | CtrlGit che spinge gli utenti ad accendere il monitor | **eliminato** (fase 4) |
-| Checkout a metà con un file in uso, stash salvato ma detto fallito (W1, W2) | **detti** all'utente, e su Windows evitati chiedendo "riprovo?" (fase 3b) |
+| Checkout a metà con un file in uso, stash salvato ma detto fallito (W1, W2) | **detti** all'utente (fase 3b), e su Windows evitati chiedendo "riprovo?" nella finestra *File in Use* (fase 5) |
 
 Cosa il piano **non** può eliminare:
 
@@ -898,7 +1097,9 @@ Cosa il piano **non** può eliminare:
   di Git for Windows, `core.symlinks=false` e `autocrlf` con la config di sistema di Git for
   Windows, l'untracked cache su NTFS, l'antivirus, i percorsi lunghi. Su Linux tutto quello che
   si poteva simulare è stato provato; questi casi possono ancora far uscire problemi nuovi, che
-  diventano casi qui se la fase 5 li trova.
+  diventano casi qui se la fase 5 li trova. Fase 5 sul PC di sviluppo: tutti uguali nei due
+  lettori; un caso nuovo (46, il checkout annullato) che non dipende da Windows; l'antivirus
+  aziendale resta da misurare.
 - **Un file aperto in un altro programma mentre git lavora** si può solo segnalare (W1) o far
   ritentare (fase 3b): né git né CtrlGit possono sostituire un file che Windows tiene bloccato.
 

@@ -246,6 +246,80 @@ fn e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push() {
     );
 }
 
+/// Git for Windows asks "Should I try again?" through `GIT_ASK_YESNO` when a file it must
+/// replace is open in another program (review 2026-11-20, phase 5), once per file: Retry (Enter)
+/// answers yes, Skip (Escape) no, and Skip All answers no to the rest of that command's without
+/// a dialog, while another command still asks.
+#[test]
+fn e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command() {
+    run_isolated!(
+        "e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let endpoint = d
+                .app
+                .askpass
+                .as_ref()
+                .expect("the askpass server runs")
+                .endpoint()
+                .clone();
+            let ask = |file: &str, command: &'static str| {
+                let endpoint = endpoint.clone();
+                let prompt = format!("Unlink of file '{file}' failed. Should I try again?");
+                std::thread::spawn(move || {
+                    ctrlgit_core::askpass::ask_in_command(&endpoint, &prompt, None, Some(command))
+                        .expect("the question reaches CtrlGit")
+                })
+            };
+
+            let asked = ask("dir/b.txt", "1");
+            d.run_until("the retry dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            assert!(
+                d.has("File in Use")
+                    && d.has("A file is open in another program")
+                    && d.has("dir/b.txt")
+                    && d.has("Retry")
+                    && d.has("Skip")
+                    && d.has("Skip All"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(asked.join().unwrap(), Some("yes".to_string()));
+            assert!(d.app.askpass_dialog.is_none());
+
+            let asked = ask("dir/b.txt", "1");
+            d.run_until("the retry dialog again", |app| app.askpass_dialog.is_some());
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(asked.join().unwrap(), None, "Skip: git is told no");
+
+            let asked = ask("dir/c.txt", "1");
+            d.run_until("the next file's dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            d.click_label("Skip All");
+            assert_eq!(asked.join().unwrap(), None);
+            // The command's next files: no, without a dialog.
+            for file in ["dir/d.txt", "dir/e.txt"] {
+                let asked = ask(file, "1");
+                d.run_until("the question answered", |_| asked.is_finished());
+                assert_eq!(asked.join().unwrap(), None, "{file}");
+                assert!(d.app.askpass_dialog.is_none(), "{file} was asked");
+            }
+            // Another command asks again.
+            let asked = ask("dir/d.txt", "2");
+            d.run_until("another command's dialog", |app| {
+                app.askpass_dialog.is_some()
+            });
+            d.settle();
+            assert!(d.has("dir/d.txt"), "{:?}", d.visible_labels());
+            d.click_label("Retry");
+            assert_eq!(asked.join().unwrap(), Some("yes".to_string()));
+        }
+    );
+}
+
 #[test]
 fn e2e_git_and_ssh_questions_are_answered_in_a_dialog() {
     run_isolated!(

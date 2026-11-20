@@ -2331,16 +2331,21 @@ fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
                 &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
             );
             fs::write(side.join("work.txt"), "not committed\n").expect("write work.txt");
-            let side_path = canonical_path(&side)
-                .expect("canonical worktree")
-                .to_string_lossy()
-                .into_owned();
             let mut d = Driver::open(&repo);
             d.run_until("the worktree to be listed", |app| {
                 app.repo_state
                     .as_ref()
                     .is_some_and(|r| r.worktrees.len() == 2)
             });
+            // As the sidebar passes it: the path git lists (forward slashes on Windows), not a
+            // canonical one with backslashes, which names no worktree there.
+            let side_path = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.worktrees.iter().find(|w| !w.main))
+                .map(|w| w.path.clone())
+                .expect("the side worktree is listed");
             let ctx = d.ctx.clone();
             let ask = |d: &mut Driver| {
                 d.app.handle_sidebar_action(

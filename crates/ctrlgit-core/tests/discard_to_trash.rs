@@ -89,8 +89,22 @@ impl Drop for TestRepo {
     }
 }
 
+/// The fixture's own git reads neither the system's nor the user's git configuration: Git for
+/// Windows' system file turns `core.autocrlf` on, and a `core.fsmonitor=true` in the user's file
+/// starts a daemon in every test repository, which keeps its folder open. CtrlGit's own commands
+/// still read both, as on the user's machine.
+fn isolated(command: &mut Command) -> &mut Command {
+    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
+    if !empty.exists() {
+        let _ = fs::write(&empty, "");
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", empty)
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = isolated(&mut Command::new("git"))
         .args(args)
         .current_dir(root)
         .output()
@@ -457,6 +471,11 @@ fn a_submodule_discard_bins_its_changed_files_and_the_untracked_ones_it_deletes(
         ],
     );
     git(parent.path(), &["commit", "-qm", "add lib"]);
+    // As in the parent: CtrlGit's discard would read Git for Windows' `core.autocrlf=true`.
+    git(
+        &parent.path().join("deps/lib"),
+        &["config", "core.autocrlf", "false"],
+    );
     parent.write("deps/lib/lib-s1.txt", "edited s1\n");
     parent.write("deps/lib/untracked-s2.txt", "untracked s2\n");
 

@@ -17,8 +17,22 @@ use ctrlgit_core::ops;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The fixture's own git reads neither the system's nor the user's git configuration: a
+/// `core.fsmonitor=true` in the user's file starts a daemon in every test repository (which also
+/// keeps git's untracked cache right, so a stale one could not be made), and Git for Windows'
+/// system file turns `core.autocrlf` on. CtrlGit's own commands still read both.
+fn isolated(command: &mut Command) -> &mut Command {
+    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
+    if !empty.exists() {
+        let _ = std::fs::write(&empty, "");
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", empty)
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = isolated(&mut Command::new("git"))
         .args(args)
         .current_dir(dir)
         .output()
@@ -73,7 +87,7 @@ fn repo_with_other_branch(area: &Area) -> PathBuf {
     std::fs::write(repo.join("dir/b.txt"), "other\n").unwrap();
     git(&repo, &["commit", "-q", "-am", "other"]);
     git(&repo, &["checkout", "-q", "main"]);
-    repo.canonicalize().unwrap()
+    ctrlgit_core::git::discover::canonical_path(&repo).unwrap()
 }
 
 /// `file` (relative to `repo`) cannot be replaced or deleted while this lives.
@@ -595,8 +609,7 @@ fn repo_with_submodules(area: &Area, names: &[&str]) -> (PathBuf, String) {
     for name in names {
         let sub = sub_repo(area, &format!("{name}-origin"));
         other = git(&sub, &["rev-parse", "HEAD"]).trim().to_string();
-        let url = sub
-            .canonicalize()
+        let url = ctrlgit_core::git::discover::canonical_path(&sub)
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
@@ -618,7 +631,10 @@ fn repo_with_submodules(area: &Area, names: &[&str]) -> (PathBuf, String) {
     for name in names {
         git(&repo.join(name), &["checkout", "-q", "HEAD~1"]);
     }
-    (repo.canonicalize().unwrap(), other)
+    (
+        ctrlgit_core::git::discover::canonical_path(&repo).unwrap(),
+        other,
+    )
 }
 
 fn sub_head(repo: &Path, sub: &str) -> String {
@@ -721,7 +737,7 @@ fn a_submodule_conflict_resolved_with_a_file_in_use_is_an_error_that_says_it_is_
     );
     git(&repo, &["commit", "-q", "-m", "ours"]);
     git(&sub, &["checkout", "-q", &commits[0]]);
-    let merge = Command::new("git")
+    let merge = isolated(&mut Command::new("git"))
         .args(["merge", "-q", "--no-edit", "theirs"])
         .current_dir(&repo)
         .output()
