@@ -12,7 +12,8 @@ use ctrlgit_core::git::parse::{
     SubmoduleLook, detect_submodules, read_submodules, submodule_worktree_status,
 };
 use ctrlgit_core::ops::{
-    delete_submodule, discard_submodule_changes, move_submodule, remove_worktree_and_branch,
+    delete_submodule, discard_all, discard_files, discard_submodule_changes,
+    discard_unstaged_changes, discard_unstaged_files, move_submodule, remove_worktree_and_branch,
     set_submodule_branch, set_submodule_url, submodule_discard_preview,
     update_submodule_from_remote, update_submodules, worktree_add,
 };
@@ -573,6 +574,191 @@ fn discard_is_refused_while_an_operation_runs_inside_the_submodule() {
         git(&sub, &["status", "--porcelain"]).contains("lib.txt"),
         "nothing was touched"
     );
+}
+
+/// `git status --porcelain` of the parent, without the untracked files.
+fn tracked_status(f: &Fixture) -> String {
+    git(
+        &f.parent,
+        &["status", "--porcelain", "--untracked-files=no"],
+    )
+}
+
+/// The unstaged list as `discard_unstaged_changes` gets it.
+fn unstaged_list(f: &Fixture) -> Vec<ctrlgit_core::types::FileChange> {
+    let status = ctrlgit_core::repo::working_status(root(&f.parent)).expect("status");
+    ctrlgit_core::git::parse::parse_status(&status).unstaged
+}
+
+/// Case 42 (docs/reviews/GIT_SEMANTICS_AUDIT.md): `git restore` and `git checkout -- <path>`
+/// leave a submodule at another commit and exit 0; every Discard puts it back at the commit the
+/// index records, as VS Code, GitHub Desktop and GitKraken do.
+#[test]
+fn every_discard_puts_a_submodule_at_another_commit_back_at_the_recorded_one() {
+    let f = Fixture::new("discard_moved");
+    let sub = f.sub();
+    let moved = |f: &Fixture| git(&f.sub(), &["checkout", "-q", &f.second]);
+
+    // git alone does nothing.
+    moved(&f);
+    git(&f.parent, &["restore", "--worktree", "--", "deps/lib"]);
+    git(&f.parent, &["checkout", "--", "."]);
+    assert_eq!(head(&sub), f.second, "git leaves it");
+    assert_eq!(tracked_status(&f), " M deps/lib\n");
+
+    // Discard of the file in the unstaged list.
+    discard_unstaged_files(root(&f.parent), &["deps/lib".to_string()]).expect("discard");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(tracked_status(&f), "");
+
+    // Discard all of the unstaged list, with a file of the parent.
+    moved(&f);
+    std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
+    let list = unstaged_list(&f);
+    assert_eq!(list.len(), 2, "{list:?}");
+    discard_unstaged_changes(root(&f.parent), &list).expect("discard all of the list");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(tracked_status(&f), "");
+    assert_eq!(
+        std::fs::read_to_string(f.parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+
+    // The graph's Discard all changes.
+    moved(&f);
+    std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
+    discard_all(root(&f.parent)).expect("discard all");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(tracked_status(&f), "");
+
+    // What is staged stays staged: the unstaged discard goes back to the staged pointer...
+    moved(&f);
+    git(&f.parent, &["add", "deps/lib"]);
+    git(&sub, &["checkout", "-q", &f.first]);
+    assert_eq!(tracked_status(&f), "MM deps/lib\n");
+    discard_unstaged_files(root(&f.parent), &["deps/lib".to_string()]).expect("discard");
+    assert_eq!(head(&sub), f.second, "back at the staged commit");
+    assert_eq!(tracked_status(&f), "M  deps/lib\n");
+    // ... and the discard of staged and unstaged changes to the one HEAD records.
+    discard_files(root(&f.parent), &["deps/lib".to_string()]).expect("discard staged too");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(tracked_status(&f), "");
+}
+
+#[test]
+fn a_discard_keeps_a_submodule_with_uncommitted_changes_where_it_is_and_says_why() {
+    let f = Fixture::new("discard_moved_dirty");
+    let sub = f.sub();
+    git(&sub, &["checkout", "-q", &f.second]);
+    std::fs::write(sub.join("lib.txt"), "mine\n").unwrap();
+    std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
+
+    // With a file of the parent: the file goes, the submodule stays, the message says both.
+    let err = discard_unstaged_files(
+        root(&f.parent),
+        &["root.txt".to_string(), "deps/lib".to_string()],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, ctrlgit_core::AppError::PartlyDone(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "Discarded the other changes, but could not put submodule 'deps/lib' back at the commit \
+         this repository records: it has uncommitted changes in 1 file. Discard Submodule \
+         Changes in its sidebar menu shows what it holds and puts it back."
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+    assert_eq!(head(&sub), f.second, "the submodule stays");
+    assert_eq!(
+        std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
+        "mine\n"
+    );
+
+    // Alone: refused, nothing else to say done.
+    let err = discard_unstaged_files(root(&f.parent), &["deps/lib".to_string()]).unwrap_err();
+    assert!(matches!(err, ctrlgit_core::AppError::Refused(_)), "{err:?}");
+    assert!(
+        err.to_string()
+            .starts_with("Could not put submodule 'deps/lib' back at the commit"),
+        "{err}"
+    );
+    // Discard all changes too.
+    let err = discard_all(root(&f.parent)).unwrap_err();
+    assert!(
+        err.to_string().starts_with(
+            "Discarded the other changes, but could not put submodule 'deps/lib' back"
+        ),
+        "{err}"
+    );
+    assert_eq!(head(&sub), f.second);
+    assert_eq!(
+        std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
+        "mine\n"
+    );
+
+    // An untracked file of its own is no reason: git keeps it (and would refuse to overwrite
+    // one).
+    git(&sub, &["checkout", "--", "lib.txt"]);
+    std::fs::write(sub.join("notes.txt"), "kept\n").unwrap();
+    discard_unstaged_files(root(&f.parent), &["deps/lib".to_string()]).expect("discard");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(
+        std::fs::read_to_string(sub.join("notes.txt")).unwrap(),
+        "kept\n"
+    );
+}
+
+#[test]
+fn a_discard_keeps_a_submodule_with_a_commit_no_branch_has_and_says_why() {
+    let f = Fixture::new("discard_moved_orphan");
+    let sub = f.sub();
+    git(&sub, &["checkout", "-q", "--detach"]);
+    commit_file(&sub, "orphan.txt", "o\n", "on no branch");
+    let orphan = head(&sub);
+
+    let err = discard_unstaged_files(root(&f.parent), &["deps/lib".to_string()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Could not put submodule 'deps/lib' back at the commit this repository records: it has \
+         1 commit on no branch, which only its reflog would keep. Discard Submodule Changes in \
+         its sidebar menu shows what it holds and puts it back."
+    );
+    assert_eq!(head(&sub), orphan, "nothing moved");
+
+    // On a branch the commits stay reachable: the submodule goes back, the branch stays.
+    git(&sub, &["checkout", "-q", "-B", "work"]);
+    discard_unstaged_files(root(&f.parent), &["deps/lib".to_string()]).expect("discard");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(git(&sub, &["rev-parse", "work"]).trim(), orphan);
+}
+
+#[test]
+fn a_discard_leaves_a_submodule_the_ignore_setting_hides_and_costs_nothing_without_one() {
+    let f = Fixture::new("discard_moved_ignored");
+    let sub = f.sub();
+    // A file of the parent: no git command about the submodule.
+    std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
+    let before = last_command_id();
+    discard_unstaged_files(root(&f.parent), &["root.txt".to_string()]).expect("discard");
+    let commands = commands_under(&f.parent, before);
+    assert!(
+        commands
+            .iter()
+            .all(|c| !c.command.contains("submodule") && !c.command.contains("deps/lib")),
+        "{:?}",
+        commands.iter().map(|c| &c.command).collect::<Vec<_>>()
+    );
+
+    // `submodule.<name>.ignore=all`: git status does not list it, Discard all leaves it.
+    git(&f.parent, &["config", "submodule.deps/lib.ignore", "all"]);
+    git(&sub, &["checkout", "-q", &f.second]);
+    discard_all(root(&f.parent)).expect("discard all");
+    assert_eq!(head(&sub), f.second);
 }
 
 #[test]

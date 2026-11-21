@@ -207,8 +207,9 @@ pub fn put_back_half_done(root: &str, paths: &[String]) -> AppResult<usize> {
 
 /// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index
 /// before the first commit), untracked ones are deleted. A staged rename is undone by passing
-/// both of its paths. A handful of git commands for any number of paths, not two per path: on
-/// Windows each one can take a second.
+/// both of its paths. A submodule at another commit goes back to the one `HEAD` records, as in
+/// [`discard_unstaged_files`]. A handful of git commands for any number of paths, not two per
+/// path: on Windows each one can take a second.
 pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Ok(());
@@ -244,7 +245,7 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     if !untracked.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
     }
-    Ok(())
+    super::submodule::put_back_discarded_submodules(root, paths, paths.len())
 }
 
 /// `paths` as `:(literal)` pathspecs, split into those git tracks (a directory counts when it
@@ -334,7 +335,9 @@ fn is_a_repository(dir: &Path) -> bool {
 /// Throws away the unstaged changes to `paths`, as Discard does in the list of unstaged files:
 /// tracked files go back to their staged version (`git restore --worktree`, the index is left
 /// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
-/// staged; [`discard_files`] would take that back to `HEAD` too.
+/// staged; [`discard_files`] would take that back to `HEAD` too. A submodule at another commit
+/// goes back to the commit the index records, unless that would cost its own work
+/// (`put_back_discarded_submodules`, which says why it stayed).
 pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Ok(());
@@ -351,7 +354,7 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     if !untracked.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
     }
-    Ok(())
+    super::submodule::put_back_discarded_submodules(root, paths, paths.len())
 }
 
 /// Throws away every change of `unstaged`, the list of unstaged files — *Discard all* there —
@@ -422,7 +425,13 @@ pub fn discard_unstaged_changes(
             &literal_pathspecs(&intent_to_add),
         )?;
     }
-    Ok(())
+    // The submodules the list showed at another commit: back at the commit the index records.
+    let tracked: Vec<String> = unstaged
+        .iter()
+        .filter(|f| f.status != "?")
+        .map(|f| f.path.clone())
+        .collect();
+    super::submodule::put_back_discarded_submodules(root, &tracked, unstaged.len())
 }
 
 /// The files under `pathspecs` whose content in the working tree differs from `base` (`HEAD`),
@@ -606,8 +615,12 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
     Ok(())
 }
 
+/// Every uncommitted change thrown away, the graph's *Discard all changes*: the files back to
+/// `HEAD`, the untracked ones deleted, and the submodules at another commit back at the commit
+/// `HEAD` records (`put_back_discarded_submodules`).
 pub fn discard_all(root: &str) -> AppResult<()> {
-    discard_all_changes(root, true)
+    discard_all_changes(root, true)?;
+    super::submodule::put_back_discarded_submodules(root, &[".".to_string()], usize::MAX)
 }
 
 /// [`discard_all`], the untracked files kept unless `remove_untracked`.

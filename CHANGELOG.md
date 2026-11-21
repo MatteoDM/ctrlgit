@@ -93,6 +93,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   rather than on Windows and macOS only.
 
 ### Fixed
+- **Discard of a submodule checked out at another commit did nothing.** `git restore` and `git
+  checkout -- .` leave a submodule's commit as it is and exit without an error. Discard,
+  *Discard all* of the unstaged list and *Discard all changes* now put it back at the commit this
+  repository records (`git submodule update --checkout`), as VS Code, GitHub Desktop and
+  GitKraken do. Never at the cost of its own work: a submodule with uncommitted changes, with
+  commits on no branch (which only its reflog would keep) or with a merge, rebase, cherry-pick
+  or revert in progress stays where it is, and the status bar says why while the rest is
+  discarded; *Discard Submodule Changes…* shows what it holds and puts it back. The confirmation
+  says first which submodules go back, which stay, and that a submodule does not go to the
+  Recycle Bin.
 - **Cancel during a checkout left the repository locked and its files half switched, saying only
   "Checkout cancelled".** Stopping git on Windows left its `index.lock`, so every later command
   that writes the index failed until CtrlGit offered, 30 s later, to remove a lock "another
@@ -140,9 +150,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Stage, Unstage and Discard said "Staged", "Unstaged" or "Discarded" whatever git did.**
   git can exit without an error and leave a file as it was. The list read right after the action
   is now compared with what it should have done, with no git command of its own, and a file still
-  listed is named in the status bar instead (*Not discarded: …*, in red). A submodule checked out
-  at another commit, which Discard leaves alone as git does, is said as such, with *Discard
-  Submodule Changes…* to put it back. A folder that is a Git repository of its own (`nested/`)
+  listed is named in the status bar instead (*Not discarded: …*, in red). A submodule still at
+  another commit after a discard is said as such, with *Discard Submodule Changes…* to put it
+  back. A folder that is a Git repository of its own (`nested/`)
   is never deleted: the confirmation says so first, Discard of it is refused before git runs,
   saying why, and *Discard all* discards the rest and names it; delete it from the file manager
   if you mean to.

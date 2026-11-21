@@ -339,6 +339,251 @@ pub fn discard_submodule_changes(root: &str, path: &str, remove_untracked: bool)
     Ok(())
 }
 
+/// After a discard of `under` (paths as the list shows them, `.` for the whole tree): puts each
+/// checked-out submodule there whose HEAD is not at the commit the index records back at that
+/// commit, `git submodule update --checkout -- <paths>` in one command, as VS Code, GitHub
+/// Desktop and GitKraken do (docs/reviews/GIT_SEMANTICS_AUDIT.md, 42): `git restore` and
+/// `git checkout -- <path>` leave a submodule's HEAD where it is and exit 0. A submodule whose
+/// work the checkout could cost stays where it is and is named with why: uncommitted changes
+/// (git would carry them onto the other commit or refuse), commits that no branch, tag or
+/// remote branch has (only its reflog would keep them), an operation in progress in it. Its
+/// untracked files are git's to guard: `checkout` refuses to overwrite one. `discarded` is how
+/// many paths the discard was given: whether anything else went decides the message.
+///
+/// Costs nothing without a `.gitmodules`; otherwise its paths are read in process and one `git
+/// diff` looks at the submodules under `under` only (following `submodule.<name>.ignore`, so one
+/// the list does not show is left alone), and only the changed ones are read further.
+pub(crate) fn put_back_discarded_submodules(
+    root: &str,
+    under: &[String],
+    discarded: usize,
+) -> AppResult<()> {
+    let changed = changed_submodules(root, under)?;
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut to_update: Vec<String> = Vec::new();
+    for path in changed {
+        let preview = match submodule_discard_preview(root, &path) {
+            Ok(preview) => preview,
+            Err(error) => {
+                kept.push((path, format!("could not be read: {}", git_message(&error))));
+                continue;
+            }
+        };
+        // Changed inside only: Discard leaves a submodule's files to Discard Submodule Changes.
+        if preview.target.is_some() && !preview.moves_head() {
+            continue;
+        }
+        match why_a_submodule_stays(root, &path, &preview) {
+            Some(why) => kept.push((path, why)),
+            None => to_update.push(path),
+        }
+    }
+    let update_error = if to_update.is_empty() {
+        None
+    } else {
+        let mut args = vec!["submodule", "update", "--checkout", "--"];
+        args.extend(to_update.iter().map(String::as_str));
+        submodule_update_step(root, &args, None).err()
+    };
+    if kept.is_empty() && update_error.is_none() {
+        return Ok(());
+    }
+    let not_updated = match &update_error {
+        Some(AppError::PartlyDone(_)) | None => 0,
+        Some(_) => to_update.len(),
+    };
+    let anything_else = under.iter().any(|p| p == ".") || discarded > kept.len() + not_updated;
+
+    let mut sentences: Vec<String> = Vec::new();
+    if !kept.is_empty() {
+        let one = kept.len() == 1;
+        let names: Vec<String> = kept.iter().map(|(path, _)| format!("'{path}'")).collect();
+        let reasons = if one {
+            format!("it {}", kept[0].1)
+        } else {
+            kept.iter()
+                .map(|(path, why)| format!("'{path}' {why}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let (submodule, commit, its, it) = if one {
+            ("submodule", "commit", "its sidebar menu", "it")
+        } else {
+            ("submodules", "commits", "their sidebar menus", "them")
+        };
+        sentences.push(format!(
+            "could not put {submodule} {} back at the {commit} this repository records: \
+             {reasons}. Discard Submodule Changes in {its} shows what {it} holds and puts {it} \
+             back.",
+            and_list(&names)
+        ));
+    }
+    match update_error {
+        None => {}
+        // git checked it out but could not replace a file in it: its message says all.
+        Some(AppError::PartlyDone(message)) => sentences.push(message),
+        Some(error) => {
+            let names: Vec<String> = to_update.iter().map(|path| format!("'{path}'")).collect();
+            let (submodule, commit) = if to_update.len() == 1 {
+                ("submodule", "commit")
+            } else {
+                ("submodules", "commits")
+            };
+            sentences.push(format!(
+                "could not put {submodule} {} back at the {commit} this repository records: {}",
+                and_list(&names),
+                git_message(&error).trim()
+            ));
+        }
+    }
+    let text = sentences
+        .iter()
+        .map(|sentence| capitalized(sentence))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !anything_else {
+        return Err(AppError::Refused(text));
+    }
+    let bin = if crate::trash::discards_go_to_trash() {
+        format!(" (in the {})", crate::trash::bin_name())
+    } else {
+        String::new()
+    };
+    let first = &sentences[0];
+    let rest: Vec<String> = sentences[1..].iter().map(|s| capitalized(s)).collect();
+    let mut message = if first.starts_with("could not ") {
+        format!("Discarded the other changes{bin}, but {first}")
+    } else {
+        format!("Discarded the other changes{bin}. {}", capitalized(first))
+    };
+    for sentence in rest {
+        message.push(' ');
+        message.push_str(&sentence);
+    }
+    Err(AppError::PartlyDone(message))
+}
+
+/// Why the submodule at `path`, at another commit, stays there after a discard; `None` when
+/// nothing of its own would be lost by checking out the commit recorded.
+fn why_a_submodule_stays(
+    root: &str,
+    path: &str,
+    preview: &SubmoduleDiscardPreview,
+) -> Option<String> {
+    if preview.target.is_none() {
+        return Some("is in conflict in this repository (resolve it first)".to_string());
+    }
+    if let Some(operation) = crate::git::gitdir::detect_operation(&Path::new(root).join(path)) {
+        return Some(format!(
+            "has a {operation} in progress (open it to continue or abort it first)"
+        ));
+    }
+    let changes = preview.changed.len();
+    let commits = preview.unreachable_commits;
+    let changes_text = match changes {
+        1 => "uncommitted changes in 1 file".to_string(),
+        n => format!("uncommitted changes in {n} files"),
+    };
+    let commits_text = match commits {
+        1 => "1 commit on no branch, which only its reflog would keep".to_string(),
+        n => format!("{n} commits on no branch, which only its reflog would keep"),
+    };
+    match (changes > 0, commits > 0) {
+        (false, false) => None,
+        (true, false) => Some(format!("has {changes_text}")),
+        (false, true) => Some(format!("has {commits_text}")),
+        (true, true) => Some(format!("has {changes_text} and {commits_text}")),
+    }
+}
+
+/// The checked-out submodules under `under` that `git diff` (working tree against the index)
+/// lists as changed: at another commit, or changed inside.
+fn changed_submodules(root: &str, under: &[String]) -> AppResult<Vec<String>> {
+    if under.is_empty() || !Path::new(root).join(".gitmodules").is_file() {
+        return Ok(Vec::new());
+    }
+    // No allocation: *Discard all* of a list of 100 000 files compares each with each submodule.
+    let covers = |given: &str, path: &str| {
+        let given = given.trim_end_matches('/');
+        given == "."
+            || given.is_empty()
+            || path
+                .strip_prefix(given)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let candidates: Vec<String> = declared_submodule_paths(root)
+        .into_iter()
+        .filter(|path| under.iter().any(|given| covers(given, path)))
+        .filter(|path| Path::new(root).join(path).join(".git").exists())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec![
+        "diff".to_string(),
+        "--name-only".to_string(),
+        "-z".to_string(),
+        "--".to_string(),
+    ];
+    args.extend(candidates.iter().map(|path| format!(":(literal){path}")));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = git_exec(root, &args)?;
+    Ok(output
+        .split('\0')
+        .filter(|path| !path.is_empty() && candidates.iter().any(|c| c == path))
+        .map(str::to_string)
+        .collect())
+}
+
+/// The `path` of every submodule `.gitmodules` declares, read in process when it can.
+fn declared_submodule_paths(root: &str) -> Vec<String> {
+    let output = crate::git::inproc::enabled()
+        .then(|| crate::git::inproc_state::gitmodules_output(root).ok())
+        .flatten()
+        .unwrap_or_else(|| {
+            git_exec(
+                root,
+                &[
+                    "config",
+                    "--file",
+                    ".gitmodules",
+                    "--get-regexp",
+                    "^submodule\\..*\\.path$",
+                ],
+            )
+            .unwrap_or_default()
+        });
+    output
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(' ')?;
+            (key.starts_with("submodule.") && key.ends_with(".path"))
+                .then(|| value.trim().to_string())
+        })
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
+/// `'a'`, `'a' and 'b'`, `'a', 'b' and 'c'`.
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+fn capitalized(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// Removes the submodule at `path` from the repository: `git submodule deinit -f`, then
 /// `git rm -f`, which deletes its folder, takes it out of `.gitmodules` and stages both, to
 /// commit. Its clone in the Git directory (`.git/modules/<name>`) is kept, as git keeps it, so

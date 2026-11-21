@@ -1541,25 +1541,90 @@ All, Stage seguito da Unstage, Discard: nessun falso allarme),
 ### 42. Discard di un sottomodulo a un altro commit: git esce con 0 e non fa nulla
 
 Trovato il 20/11/2026 durante la fase 3 della revisione `REVISIONE_VISTA_GIT_2026-11-20.md`.
-**Detto, non cambiato.**
+**Corretto** il 21/11/2026 (decisione di Matteo: Discard lo rimette da solo al commit registrato,
+superando quella della fase 3, che lo diceva soltanto).
 
-Dove: `app/action_check.rs`.
+Dove: `ops/submodule.rs` (`put_back_discarded_submodules`), `ops/index.rs` (`discard_files`,
+`discard_unstaged_files`, `discard_unstaged_changes`, `discard_all`), nella UI
+`app/prompt_modal.rs` (`submodules_note`, `discard_error`) e `app/action_check.rs`.
 
 Il caso: un sottomodulo il cui HEAD è su un altro commit rispetto a quello registrato è nella lista
 dei non in stage (` M deps/lib`). Discard dalla lista lancia `git restore --worktree --
 :(literal)deps/lib` (o `restore --source=HEAD --staged --worktree`), che per un sottomodulo non
 cambia il commit estratto ed esce con 0; anche `git checkout -- .` di *Discard all changes* lo
-lascia. CtrlGit scriveva "Discarded 1 file(s)".
+lascia. CtrlGit scriveva "Discarded 1 file(s)"; dalla fase 3 diceva "Not discarded: … which
+Discard leaves alone" e rimandava a *Discard Submodule Changes*.
 
-Canonico (verificato con git 2.56): `restore` e `checkout -- <path>` non muovono un sottomodulo
-senza `--recurse-submodules`; si rimette al commit registrato con `git submodule update`, che in
-CtrlGit è *Discard Submodule Changes…* nel menu del sottomodulo. Ora il controllo del caso 41 lo
-dice: "Not discarded: 'deps/lib' is a submodule at another commit, which Discard leaves alone:
-Discard Submodule Changes in its sidebar menu puts it back at the commit this repository
-records" (con altri file scartati: "Discarded 2 file(s), but 'deps/lib' is a submodule …").
-Discard non lo cambia: deciso da Matteo, resta detto all'utente (punto aperto nella roadmap).
+Canonico (git 2.56): `restore` e `checkout -- <path>` non muovono un sottomodulo senza
+`--recurse-submodules`; lo rimette al commit registrato `git submodule update`. I client
+(verificato sul codice o sulla documentazione il 21/11/2026):
 
-Test: `e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`, `a_discard_names_a_submodule_and_a_nested_repository_for_what_they_are`.
+- **VS Code** (`extensions/git/src/repository.ts`, `clean`): un percorso che è un sottomodulo
+  (da `.gitmodules`) va in `submodulesToUpdate` e riceve `git submodule update -- <paths>`, senza
+  `--force` né `--recursive`, sia da *Discard Changes* sia da *Discard All Changes*. Nessun
+  controllo prima: le modifiche dentro le protegge il rifiuto di git (o le porta sull'altro
+  commit), i commit su nessun branch restano solo nel reflog senza dirlo.
+- **GitHub Desktop** (`app/src/lib/git/submodule.ts`, `resetSubmodulePaths`): `git
+  --literal-pathspecs submodule update --recursive --force -- <paths>`; nessun controllo, e
+  `--force` butta le modifiche dentro il sottomodulo. Il sottomodulo non va nel Cestino.
+- **GitKraken** (documentazione *Submodules*): un sottomodulo "Out of sync" si risolve con
+  *Commit Changes* o *Discard Submodule Changes*, che lo riporta al commit registrato; avvisa
+  "A submodule has changes that will be lost" su *Discard all changes* e reset, e chiede prima
+  di lasciare un commit su nessun branch.
+- **Fork**: le note di rilascio dicono "Allow to discard submodule changes" e "Reset --hard must
+  update submodules" (1.69); il comando non è documentato.
+- **Sublime Merge**: Discard di un puntatore di sottomodulo non lo rimette (segnalazione sul forum
+  del 2020, nessuna correzione nel changelog fino alla build 2136).
+
+Tutti quelli che lo fanno (VS Code, Desktop, GitKraken) lo fanno col Discard stesso, singolo e di
+tutto; si dividono su cosa proteggere, e lì vale la regola di CtrlGit di non perdere dati (le
+guardie di D3 della revisione vista git): nessun `--force`, e prima di aggiornare si guarda.
+
+Ora ogni Discard di file (uno, *Discard all* della lista, *Discard all changes* del grafo), dopo
+il suo restore, rimette i sottomoduli spostati fra i percorsi al commit dell'indice (quello in
+stage, se c'è; per *Discard all changes* quello di `HEAD`) con un solo `git submodule update
+--checkout -- <percorsi>` (`--checkout`: anche con `submodule.<name>.update` diverso, come
+*Discard Submodule Changes*). Resta dov'è, e lo si dice, un sottomodulo con modifiche non salvate
+(git le porterebbe sull'altro commit o rifiuterebbe), con commit che nessun branch, tag o branch
+remoto raggiunge (solo il reflog li terrebbe), con un merge, rebase, cherry-pick o revert in corso
+o in conflitto qui: il resto si scarta e l'errore (`AppError::PartlyDone`, mostrato così com'è, in
+rosso) dice "Discarded the other changes (in the Recycle Bin), but could not put submodule
+'deps/lib' back at the commit this repository records: it has uncommitted changes in 1 file.
+Discard Submodule Changes in its sidebar menu shows what it holds and puts it back."; se non c'era
+altro, `AppError::Refused` ("Discard failed: Could not put submodule 'deps/lib' back …"). I file
+non tracciati del sottomodulo li protegge git (`checkout` rifiuta di sovrascriverne uno); un
+aggiornamento che git rifiuta o fa a metà (un file in uso, caso 43) è detto allo stesso modo.
+La conferma lo dice prima, dallo stato della barra laterale (nessun git): "Submodule 'deps/lib'
+goes back to the commit this repository records (not to the Recycle Bin); with commits on no
+branch it stays where it is, and the status bar says so." (con il branch che lascia, se ne ha
+uno), oppure "… has uncommitted changes, so it stays at its commit: Discard Submodule Changes …";
+la frase del Cestino non promette nulla per un sottomodulo, che non ci va (`changed_files` usa
+`--ignore-submodules=all`).
+
+Costo: senza `.gitmodules` nessuno (una `stat`). Altrimenti i percorsi di `.gitmodules` letti in
+process, e solo se uno è sotto i percorsi scartati un `git diff --name-only` di quei sottomoduli
+(segue `submodule.<name>.ignore`: uno che la lista non mostra resta com'è); solo per quelli
+cambiati la lettura di *Discard Submodule Changes* (tre o quattro git). Il Discard di un file
+del repository con un sottomodulo accanto non lancia nessun git in più (test).
+
+Il controllo dopo l'azione (caso 41) resta: la lista mostra un sottomodulo solo se è a un altro
+commit (`--ignore-submodules=dirty`), e uno ancora lì dopo un Discard riuscito è stato spostato
+di nuovo: "Not discarded: 'deps/lib' is a submodule still at another commit (another program may
+have moved it again): Discard Submodule Changes in its sidebar menu puts it back at the commit
+this repository records". Un Discard che non ha potuto aggiornarlo è un errore e non arma il
+controllo.
+
+Test (`tests/submodule_management.rs`):
+`every_discard_puts_a_submodule_at_another_commit_back_at_the_recorded_one` (git da solo non lo
+muove; Discard, *Discard all* della lista, *Discard all changes*; il puntatore in stage resta in
+stage), `a_discard_keeps_a_submodule_with_uncommitted_changes_where_it_is_and_says_why` (col file
+accanto, da solo, *Discard all changes*; un file non tracciato non lo ferma),
+`a_discard_keeps_a_submodule_with_a_commit_no_branch_has_and_says_why` (e su un branch va, il
+branch resta), `a_discard_leaves_a_submodule_the_ignore_setting_hides_and_costs_nothing_without_one`;
+e2e `e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back` (le tre conferme e i tre
+Discard), `e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded` (la conferma e il
+messaggio di un sottomodulo con modifiche), unit
+`a_discard_names_a_submodule_and_a_nested_repository_for_what_they_are`.
 
 ### 43. Un checkout con un file in uso: git esce con 0 a metà (W1)
 

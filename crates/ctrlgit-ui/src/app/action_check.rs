@@ -1,7 +1,8 @@
 //! Whether Stage, Unstage and Discard did what they said. git can exit 0 and leave a file as it
-//! was: a submodule checked out at another commit is left alone by `git restore`, a nested
-//! repository by `git clean -fd`, and a change a cache of git missed is not seen at all
-//! (docs/reviews/GIT_SEMANTICS_AUDIT.md, 37 and 41). The job leaves what it expects
+//! was: a nested repository is left by `git clean -fd`, a submodule at another commit by `git
+//! restore` (the discard puts it back itself, case 42, and says when it cannot), and a change a
+//! cache of git missed is not seen at all (docs/reviews/GIT_SEMANTICS_AUDIT.md, 37 and 41). The
+//! job leaves what it expects
 //! ([`super::JobFollowUp::Expect`]) and the state read by the refresh that follows is compared
 //! with it: no git command of its own, a pass over lists already in memory, only after an
 //! action.
@@ -38,8 +39,8 @@ pub struct Expectation {
 impl Expectation {
     /// The status message to show instead of the job's, when `working` (the state read after
     /// it) still lists what it should have taken away; `None` when everything went. A
-    /// submodule left at another commit or a nested repository left by a discard is said as
-    /// such; anything else as git having done nothing to it.
+    /// submodule still at another commit or a nested repository left by a discard is said as such;
+    /// anything else as git having done nothing to it.
     pub fn unmet(&self, working: &WorkingState, submodules: &HashSet<&str>) -> Option<String> {
         let lists: Vec<_> = match self.kind {
             Expected::Staged | Expected::Discarded => vec![&working.unstaged],
@@ -111,15 +112,18 @@ impl Expectation {
         }
         if !kept_submodules.is_empty() {
             let (names, one) = listed(&kept_submodules);
-            let (what, its, it) = if one {
-                ("is a submodule", "its", "it")
+            // The list shows a submodule only at another commit (`--ignore-submodules=dirty`),
+            // and Discard puts one back or fails saying why (case 42): one still listed after a
+            // discard git and CtrlGit reported done was moved again meanwhile.
+            let (what, it, its, commit) = if one {
+                ("is a submodule", "it", "its sidebar menu", "commit")
             } else {
-                ("are submodules", "their", "them")
+                ("are submodules", "them", "their sidebar menus", "commits")
             };
             parts.push(format!(
-                "{names} {what} at another commit, which Discard leaves alone: Discard Submodule \
-                 Changes in {its} sidebar menu puts {it} back at the commit this repository \
-                 records"
+                "{names} {what} still at another commit (another program may have moved {it} \
+                 again): Discard Submodule Changes in {its} puts {it} back at the {commit} this \
+                 repository records"
             ));
         }
         if !repositories.is_empty() {
@@ -381,11 +385,28 @@ mod tests {
         assert_eq!(
             discard.unmet(&after, &submodules).as_deref(),
             Some(
-                "Not discarded: 'deps/lib' is a submodule at another commit, which Discard \
-                 leaves alone: Discard Submodule Changes in its sidebar menu puts it back at the \
-                 commit this repository records"
+                "Not discarded: 'deps/lib' is a submodule still at another commit (another \
+                 program may have moved it again): Discard Submodule Changes in its sidebar menu \
+                 puts it back at the commit this repository records"
             )
         );
+        // Several, with a file discarded next to them: the file's discard is said first.
+        let submodules: HashSet<&str> = ["deps/a", "deps/b"].into_iter().collect();
+        let discard = expect(
+            Expected::Discarded,
+            &["a.txt", "deps/a", "deps/b"],
+            "Discarded 3 file(s)",
+        );
+        let after = working(&[], &[change("M", "deps/a"), change("M", "deps/b")]);
+        assert_eq!(
+            discard.unmet(&after, &submodules).as_deref(),
+            Some(
+                "Discarded 3 file(s), but 'deps/a' and 'deps/b' are submodules still at another \
+                 commit (another program may have moved them again): Discard Submodule Changes \
+                 in their sidebar menus puts them back at the commits this repository records"
+            )
+        );
+        let submodules: HashSet<&str> = ["deps/lib"].into_iter().collect();
 
         // Discard all of the unstaged list: the rest went, the repository stayed.
         let all = expect(

@@ -816,7 +816,8 @@ repository annidato è rifiutato prima di git, e la conferma lo dice già.
   successo con ", but …"; altrimenti diventa un avviso.
 - Caso 42 (Discard di un sottomodulo a un altro commit: git esce con 0 e non fa nulla): CtrlGit
   lo dice e rimanda a *Discard Submodule Changes*; il comportamento non cambia (decisione di
-  Matteo), punto aperto nella roadmap.
+  Matteo), punto aperto nella roadmap. Poi corretto il 21/11/2026 su nuova decisione di Matteo:
+  Discard lo rimette da solo al commit registrato (`GIT_SEMANTICS_AUDIT.md`, 42).
 - `verify` su `main` dopo il merge: fmt e clippy puliti, 1817 test passati, 0 falliti, 19
   ignorati.
 

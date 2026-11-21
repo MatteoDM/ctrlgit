@@ -63,14 +63,30 @@ per file; if the bin refuses, git does not run. Partial discards (lines, hunks) 
 as in GitHub Desktop. Tests never reach the user's bin (a stand-in folder):
 `tests/discard_to_trash.rs`, `e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`.
 
+**Discard of a submodule.** `git restore` and `git checkout -- <path>` leave a submodule at
+another commit and exit 0; every discard of files (one, *Discard all* of the list, the graph's
+*Discard all changes*) then puts it back at the commit the index records, `git submodule update
+--checkout -- <paths>` in one command (`ops::put_back_discarded_submodules`), as VS Code, GitHub
+Desktop and GitKraken do. Never at the cost of its work, and never `--force` (GitHub Desktop's,
+which throws its changes away): a submodule with uncommitted changes, commits no branch, tag or
+remote branch has, or an operation in progress stays, the rest is discarded, and the error
+(`AppError::PartlyDone`, or `Refused` when nothing else went) says why and names *Discard
+Submodule Changes*; git guards its untracked files. Without a `.gitmodules` it costs nothing;
+otherwise one `git diff` of the submodules under the paths, following `submodule.<name>.ignore`.
+The confirmation says it first from the sidebar (`submodules_note`), and that a submodule does
+not go to the bin. Tests: `every_discard_puts_a_submodule_at_another_commit_back_at_the_recorded_one`
+and its neighbours in `tests/submodule_management.rs`,
+`e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back`,
+`e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`.
+
 **Exit 0 is not "done".** git exits 0 and changes nothing more often than it seems: `git clean
 -fd` skips a nested repository, `git restore` leaves a submodule at its commit, a cache of git
 can hide a change. Stage, Unstage and Discard (of files, a list, everything) leave what they
 expect in their follow-up (`JobFollowUp::Expect`), and the state read by the refresh after the
 queue of jobs is compared with it (`app/action_check.rs`): no git command of its own, one pass
 over the lists, only after an action. A file still listed turns the message into a warning that
-names it (`Not staged: …`); a submodule or a nested repository a discard left is said for what
-it is. Never a false alarm: a filter that makes the file equal to the index (it leaves the list,
+names it (`Not staged: …`); a submodule still at another commit or a nested repository a
+discard left is said for what it is. Never a false alarm: a filter that makes the file equal to the index (it leaves the list,
 as with git) and an unstage of nothing pass, and another job or git action in between drops the
 check. A refusal CtrlGit can know before git runs is said then instead: a nested repository is
 never discarded (`refuse_nested_repositories`; no `-ff`, as GitHub Desktop and VS Code), the

@@ -491,10 +491,122 @@ impl DialogRun {
     }
 }
 
-/// What a discard of files will not do, said before it runs, from the list as it was on the
-/// click (no git): a folder that is a Git repository of its own is never deleted. A discard
-/// of files naming one is refused (`ops::discard_unstaged_files`); a *Discard all* keeps it.
-pub(super) fn destructive_note(action: &DestructiveAction) -> Option<String> {
+/// What a discard of files does beyond the files, said before it runs, from the list and the
+/// sidebar as they were on the click (no git): the nested repositories it keeps
+/// ([`repositories_note`]) and the submodules it puts back ([`submodules_note`]).
+pub(super) fn destructive_note(
+    action: &DestructiveAction,
+    repo: Option<&ctrlgit_core::types::RepoState>,
+) -> Option<String> {
+    let notes: Vec<String> = [repositories_note(action), submodules_note(action, repo)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!notes.is_empty()).then(|| notes.join("\n\n"))
+}
+
+/// The submodules at another commit a discard of files puts back at the commit this repository
+/// records (`git submodule update --checkout`, docs/reviews/GIT_SEMANTICS_AUDIT.md, 42), read
+/// from the sidebar's state: one with uncommitted changes stays where it is, and so does one
+/// with commits on no branch, which only the job can count; neither goes to the bin.
+fn submodules_note(
+    action: &DestructiveAction,
+    repo: Option<&ctrlgit_core::types::RepoState>,
+) -> Option<String> {
+    let repo = repo?;
+    // The graph's Discard all goes back to `HEAD`, the others to the index.
+    let to_head = match action {
+        DestructiveAction::DiscardFiles(_) | DestructiveAction::DiscardUnstaged(_) => false,
+        DestructiveAction::DiscardAll { .. } => true,
+        _ => return None,
+    };
+    // Drawn on every frame of the dialog: the submodules at another commit first (usually
+    // none), and only for those a look through the paths, without allocating.
+    let covers = |given: &str, path: &str| {
+        let given = given.trim_end_matches('/');
+        path.strip_prefix(given)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let discarded = |path: &str| match action {
+        DestructiveAction::DiscardFiles(paths) => paths.iter().any(|given| covers(given, path)),
+        DestructiveAction::DiscardUnstaged(files) => files
+            .iter()
+            .any(|file| file.status != "?" && covers(&file.path, path)),
+        _ => true,
+    };
+    let moved: Vec<&ctrlgit_core::types::Submodule> = repo
+        .submodules
+        .iter()
+        // `ignore = all`: git does not list it, and the discard leaves it.
+        .filter(|s| s.ignore.as_deref() != Some("all"))
+        .filter(|s| {
+            let target = if to_head {
+                s.recorded.as_deref()
+            } else {
+                s.target()
+            };
+            s.initialized && matches!((s.head.as_deref(), target), (Some(h), Some(t)) if h != t)
+        })
+        .filter(|s| discarded(&s.path))
+        .collect();
+    if moved.is_empty() {
+        return None;
+    }
+    let (staying, going): (Vec<_>, Vec<_>) =
+        moved.into_iter().partition(|s| s.changes.unwrap_or(0) > 0);
+    let quoted = |list: &[&ctrlgit_core::types::Submodule]| {
+        listed_names(
+            &list
+                .iter()
+                .map(|s| format!("'{}'", s.path))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut sentences = Vec::new();
+    if !going.is_empty() {
+        let bin = if ctrlgit_core::trash::discards_go_to_trash() {
+            format!(" (not to the {})", ctrlgit_core::trash::bin_name())
+        } else {
+            String::new()
+        };
+        sentences.push(match going.as_slice() {
+            [one] => format!(
+                "Submodule '{}' goes back to the commit this repository records{bin}{}; with \
+                 commits on no branch it stays where it is, and the status bar says so.",
+                one.path,
+                one.head_branch
+                    .as_ref()
+                    .map(|b| format!(", leaving its branch '{b}', which keeps its commits"))
+                    .unwrap_or_default()
+            ),
+            more => format!(
+                "Submodules {} go back to the commits this repository records{bin}; one with \
+                 commits on no branch stays where it is, and the status bar says so.",
+                quoted(more)
+            ),
+        });
+    }
+    if !staying.is_empty() {
+        sentences.push(match staying.as_slice() {
+            [one] => format!(
+                "Submodule '{}' has uncommitted changes, so it stays at its commit: Discard \
+                 Submodule Changes in its sidebar menu shows them and puts it back.",
+                one.path
+            ),
+            more => format!(
+                "Submodules {} have uncommitted changes, so they stay at their commits: Discard \
+                 Submodule Changes in their sidebar menus shows them and puts them back.",
+                quoted(more)
+            ),
+        });
+    }
+    Some(sentences.join(" "))
+}
+
+/// What a discard of files will not do, from the list as it was on the click (no git): a folder
+/// that is a Git repository of its own is never deleted. A discard of files naming one is
+/// refused (`ops::discard_unstaged_files`); a *Discard all* keeps it.
+fn repositories_note(action: &DestructiveAction) -> Option<String> {
     // In a list of every untracked file, a folder is a repository of its own.
     let (repositories, refused): (Vec<&str>, bool) = match action {
         DestructiveAction::DiscardFiles(paths) => (
@@ -756,6 +868,16 @@ fn in_the_bin() -> String {
     }
 }
 
+/// A discard's error as the status bar says it: one git did in part (the files discarded, a
+/// submodule left at its commit, `ops::put_back_discarded_submodules`) as it is, since it says
+/// both; any other after "<what> failed: ".
+fn discard_error(failed: &str, error: ctrlgit_core::AppError) -> String {
+    match error {
+        ctrlgit_core::AppError::PartlyDone(message) => message,
+        other => format!("{failed}: {other}"),
+    }
+}
+
 /// The first few of `names`, for a question about all of them.
 fn listed_names(names: &[String]) -> String {
     let shown: Vec<&str> = names.iter().map(String::as_str).take(4).collect();
@@ -785,7 +907,7 @@ pub(super) fn run_destructive(
     Ok(match action {
         DestructiveAction::DiscardFiles(paths) => match discard_unstaged_files(repo_root, paths) {
             Ok(()) => format!("Discarded {} file(s){}", paths.len(), in_the_bin()),
-            Err(e) => return Err(format!("Discard failed: {}", e)),
+            Err(e) => return Err(discard_error("Discard failed", e)),
         },
         DestructiveAction::DiscardUnstaged(files) => {
             match ctrlgit_core::ops::discard_unstaged_changes(repo_root, files) {
@@ -794,12 +916,12 @@ pub(super) fn run_destructive(
                     files.len(),
                     in_the_bin()
                 ),
-                Err(e) => return Err(format!("Discard failed: {}", e)),
+                Err(e) => return Err(discard_error("Discard failed", e)),
             }
         }
         DestructiveAction::DiscardAll { .. } => match discard_all(repo_root) {
             Ok(()) => format!("Discarded all working tree changes{}", in_the_bin()),
-            Err(e) => return Err(format!("Discard all failed: {}", e)),
+            Err(e) => return Err(discard_error("Discard all failed", e)),
         },
         DestructiveAction::HardReset { hash } => match reset(repo_root, hash, "hard") {
             Ok(()) => format!("Reset (hard) to {}", &hash[..7.min(hash.len())]),
@@ -1191,7 +1313,7 @@ pub(super) fn render_prompt_modal(
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
                         ui.label(egui::RichText::new(question).color(text_secondary()));
-                        if let Some(note) = destructive_note(action) {
+                        if let Some(note) = destructive_note(action, repo) {
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new(note).color(warning()));
                         }
