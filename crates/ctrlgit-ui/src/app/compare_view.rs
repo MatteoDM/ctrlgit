@@ -1261,11 +1261,13 @@ impl CtrlGitApp {
                 editor.reload_if_clean(&self.repo_root);
                 if self.compare_editing.as_deref() != Some(path.as_str()) {
                     editor.go_to_spot(target, spot);
+                    editor.take_keyboard();
                 }
             }
             None => {
                 if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
                     editor.go_to_spot(target, spot);
+                    editor.take_keyboard();
                     self.editors.insert(path.clone(), editor);
                 }
             }

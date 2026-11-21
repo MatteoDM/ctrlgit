@@ -673,6 +673,16 @@ impl CtrlGitApp {
                                         if let Some(editor) = self.editors.get_mut(&file.path) {
                                             editor.reload_if_clean(&self.repo_root);
                                             editor.go_to_spot(target, spot);
+                                            editor.take_keyboard();
+                                        } else if let Ok(mut editor) =
+                                            CodeEditor::open(&self.repo_root, &file.path)
+                                        {
+                                            // Opened here rather than on its first frame, so the
+                                            // keyboard goes in with it (a file that cannot be
+                                            // read is said by the view).
+                                            editor.go_to_spot(target, spot);
+                                            editor.take_keyboard();
+                                            self.editors.insert(file.path.clone(), editor);
                                         }
                                     } else if is_working_tree
                                         && let Some(spot) = self.editors.get(&file.path).and_then(|e| e.spot())
@@ -1200,6 +1210,12 @@ impl CtrlGitApp {
                         if let Some(editor) = self.editors.get_mut(file_path) {
                             editor.reload_if_clean(&self.repo_root);
                             editor.go_to_spot(target, spot);
+                            editor.take_keyboard();
+                        } else if let Ok(mut editor) = CodeEditor::open(&self.repo_root, file_path)
+                        {
+                            editor.go_to_spot(target, spot);
+                            editor.take_keyboard();
+                            self.editors.insert(file_path.to_string(), editor);
                         }
                     } else {
                         // Back to the view where the editor left the file, caret and all.

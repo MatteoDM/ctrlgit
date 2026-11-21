@@ -97,6 +97,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   rather than on Windows and macOS only.
 
 ### Fixed
+- **Edit clicked as a diff appeared could leave the keyboard outside the editor.** The editor
+  took the keyboard only when the diff gave it a line or a scroll position, which it has once it
+  is drawn: on a busy machine what was typed next went nowhere. *Edit* (in the diff, in the file
+  view and in Compare) now always puts the keyboard in the editor it opens.
 - **Opening *Cloud & Forge Integrations* without Git Credential Manager flagged an error.** Its
   check (`git credential-manager --version`) failing is its answer: the console still lists it,
   but the ⚠ beside *Git Console* no longer counts it.

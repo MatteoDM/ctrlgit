@@ -352,6 +352,13 @@ impl CodeEditor {
         }
     }
 
+    /// The keyboard goes to the text on the next frame with no click, wherever its caret is:
+    /// *Edit* opened the editor. Without it the keyboard went in only when the view gave a line
+    /// or a scroll spot, so an *Edit* clicked before the diff was drawn typed nowhere.
+    pub fn take_keyboard(&mut self) {
+        self.pending_focus = true;
+    }
+
     /// Opens where a view of the file left it: scrolled as `spot` says, the caret at `target`
     /// (the view's caret), or at the start of the line at the top when the view had none.
     /// Without a spot, as [`CodeEditor::go_to`].
@@ -1490,6 +1497,38 @@ mod tests {
         };
         editor_frame(&ctx, &mut second, time, vec![undo]);
         assert_eq!(second.text, "repository B\n");
+    }
+
+    /// *Edit* clicked before the diff was drawn had no line and no scroll spot to give the
+    /// editor, and the keyboard stayed out of it: what was typed went nowhere (found by
+    /// `e2e_save_asks_before_writing_over_a_change_made_outside` under load, 27 of 48).
+    #[test]
+    fn an_editor_opened_by_edit_takes_the_keyboard_without_a_line_to_go_to() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut without = CodeEditor::from_text("a.txt", "one\n");
+        without.go_to_spot(None, None);
+        for _ in 0..4 {
+            editor_frame(&ctx, &mut without, time, Vec::new());
+            time += 0.1;
+        }
+        assert!(
+            !without.has_focus(&ctx),
+            "nothing asked for the keyboard: it stays where it was"
+        );
+        drop(without);
+
+        let mut editor = CodeEditor::from_text("a.txt", "one\n");
+        editor.go_to_spot(None, None);
+        editor.take_keyboard();
+        for _ in 0..4 {
+            editor_frame(&ctx, &mut editor, time, Vec::new());
+            time += 0.1;
+        }
+        assert!(editor.has_focus(&ctx), "Edit gives the editor the keyboard");
+        editor_frame(&ctx, &mut editor, time, vec![Event::Text("mine ".into())]);
+        assert!(editor.is_dirty(), "what is typed goes into the text");
+        assert!(editor.text.contains("mine "), "{:?}", editor.text);
     }
 
     #[test]
