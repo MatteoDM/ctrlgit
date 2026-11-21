@@ -401,6 +401,80 @@ fn e2e_a_failed_commit_is_read_again_by_itself_with_a_token() {
     );
 }
 
+/// A tag pushed on a commit already passed starts its CI (a release workflow) there: once the
+/// push worked, the commit the tag points at (an annotated tag, peeled) is read again a minute
+/// later, without a token too, and a failed release shows. A push the server refuses reads
+/// nothing again.
+#[test]
+fn e2e_a_tag_pushed_reads_its_commit_again() {
+    run_isolated!("e2e_a_tag_pushed_reads_its_commit_again", |area| {
+        let (repo, [_, second, head]) = pushed_repo(area);
+        git(&repo, &["tag", "-a", "v1.0.0", "-m", "Release", &head]);
+        git(&repo, &["tag", "v0.9", &head]);
+        // Pushes go to a repository on disk; the remote's address stays the server's. It
+        // already has a v0.9 elsewhere: pushing ours is refused.
+        let server = area.join("server.git");
+        let server = server.to_string_lossy().into_owned();
+        git(area, &["init", "-q", "--bare", &server]);
+        git(
+            &repo,
+            &["push", "-q", &server, &format!("{second}:refs/tags/v0.9")],
+        );
+        git(&repo, &["config", "remote.origin.pushurl", &server]);
+        let mut d = Driver::open(&repo);
+        d.run_until("a batch of CI reads", |app| !app.ci.asked.is_empty());
+        d.app.ci.answer(&head, Ok(passed(&head)));
+        d.app.ci.answer(&second, Ok(passed(&second)));
+        d.app.ci.finish(false);
+        d.settle();
+        let ctx = d.ctx.clone();
+        let ahead = |secs: u64| std::time::Duration::from_secs(secs);
+
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::PushTags(vec!["v0.9".to_string()]));
+        d.run_until("the refused push", |app| app.local_jobs_pending == 0);
+        d.settle();
+        d.app.ci.clock_ahead = ahead(120);
+        d.settle();
+        d.settle();
+        assert_eq!(
+            d.app.ci.asked.len(),
+            1,
+            "a refused push reads nothing again"
+        );
+
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::PushTag("v1.0.0".to_string()));
+        d.run_until("the tag pushed", |app| app.local_jobs_pending == 0);
+        d.settle();
+        assert_eq!(
+            git_stdout(&repo, &["ls-remote", &server, "refs/tags/v1.0.0^{}"])
+                .split_whitespace()
+                .next(),
+            Some(head.as_str()),
+            "pushed"
+        );
+        d.app.ci.clock_ahead = ahead(120 + 50);
+        d.settle();
+        d.settle();
+        assert_eq!(d.app.ci.asked.len(), 1, "not before a minute");
+        d.app.ci.clock_ahead = ahead(120 + 61);
+        d.run_until("the tagged commit read again", |app| {
+            app.ci.asked.len() == 2
+        });
+        assert_eq!(
+            d.app.ci.asked[1],
+            std::slice::from_ref(&head),
+            "the commit, not the tag object"
+        );
+        d.app.ci.answer(&head, Ok(failed()));
+        d.app.ci.finish(false);
+        d.settle();
+        let release_failed = mark_of(&format!("commit {}", &head[..7]), "1 of 2 checks failed");
+        assert!(d.has(&release_failed), "{:?}", d.visible_labels());
+    });
+}
+
 /// A token added in Settings, where no mark is drawn: back on the graph, the commits drawn are
 /// read again (finished ones too), which also says the reads are signed now, and the failed
 /// one is then read again by itself.

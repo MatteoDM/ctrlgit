@@ -376,6 +376,27 @@ impl CtrlGitApp {
         self.set_status("Reading the CI status again…");
     }
 
+    /// What pushing the tags `names` asks for once it worked: the commits they point at
+    /// (annotated tags peeled), whose CI is read again.
+    pub(super) fn tags_pushed_follow_up(&self, names: &[String]) -> Option<JobFollowUp> {
+        let tags = &self.repo_state.as_ref()?.tags;
+        let mut commits: Vec<String> = tags
+            .iter()
+            .filter(|tag| names.contains(&tag.name))
+            .map(|tag| tag.hash.clone())
+            .collect();
+        commits.sort();
+        commits.dedup();
+        (!commits.is_empty()).then_some(JobFollowUp::TagsPushed { commits })
+    }
+
+    /// Tags were pushed on `commits`: their own CI (a release workflow) runs there, so a
+    /// finished status is read again a minute later and followed while it runs.
+    pub(super) fn ci_tags_pushed(&mut self, commits: &[String]) {
+        let now = self.ci.now();
+        self.ci.cache.pushed(commits, now);
+    }
+
     /// `View: Toggle CI Status`: the setting of Settings → Cloud & Forge Integrations.
     pub(super) fn toggle_ci_status(&mut self) {
         self.config.forge_ci_status = !self.config.forge_ci_status;
