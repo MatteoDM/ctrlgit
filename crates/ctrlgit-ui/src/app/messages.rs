@@ -583,8 +583,9 @@ impl CtrlGitApp {
                     .is_ok();
         }
 
-        while let Ok((root, provider, res)) = self.pull_requests_rx.try_recv() {
-            if root != self.repo_root {
+        while let Ok((epoch, root, provider, res)) = self.pull_requests_rx.try_recv() {
+            // Started before the pull requests were turned off or the repository was left.
+            if epoch != self.pull_requests_epoch || root != self.repo_root {
                 continue;
             }
             self.sidebar_state.pull_requests_loading = false;

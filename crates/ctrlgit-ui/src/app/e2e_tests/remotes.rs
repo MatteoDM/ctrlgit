@@ -2069,6 +2069,15 @@ fn e2e_a_click_on_a_remote_row_opens_and_closes_it() {
 fn bitbucket_server_counting(
     token: &'static str,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    bitbucket_server_held(token, None)
+}
+
+/// [`bitbucket_server_counting`] that, given `gate`, holds each answer for pull requests until
+/// the test sends one `()`: what the app does while a read is in flight.
+fn bitbucket_server_held(
+    token: &'static str,
+    gate: Option<std::sync::mpsc::Receiver<()>>,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{BufRead, BufReader, Write};
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = asked.clone();
@@ -2080,9 +2089,7 @@ fn bitbucket_server_counting(
             let mut reader = BufReader::new(stream.try_clone().expect("stream"));
             let mut request = String::new();
             let _ = reader.read_line(&mut request);
-            if request.contains("pull-requests") {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
+            let for_pull_requests = request.contains("pull-requests");
             let mut signed = false;
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
@@ -2090,6 +2097,12 @@ fn bitbucket_server_counting(
                     .trim()
                     .eq_ignore_ascii_case(&format!("authorization: bearer {token}"));
                 line.clear();
+            }
+            if for_pull_requests {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(gate) = &gate {
+                    let _ = gate.recv_timeout(std::time::Duration::from_secs(60));
+                }
             }
             let (status, body) = if signed {
                 (
@@ -2235,6 +2248,114 @@ fn e2e_pull_requests_off_send_nothing_and_load_only_when_asked() {
             d.settle();
             assert!(d.app.sidebar_state.pull_requests.is_empty());
             assert!(!d.has("PULL REQUESTS"));
+        }
+    );
+}
+
+/// Pull requests turned off while their read is in flight: the answer that arrives afterwards
+/// is dropped, so the list the switch emptied stays empty and the dialog it closed stays closed;
+/// turned on again, they are read anew.
+#[test]
+fn e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer() {
+    run_isolated!(
+        "e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            use std::sync::atomic::Ordering;
+            let (release, gate) = std::sync::mpsc::channel();
+            let (server, asked) = bitbucket_server_held("dc-token", Some(gate));
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "ssh://git@127.0.0.1:2222/PROJ/app.git",
+                ],
+            );
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.forge_ci_status = false;
+                app.config.pull_requests_enabled = false;
+            });
+            d.app
+                .config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: server.clone(),
+                    username: "ada".to_string(),
+                    token: "dc-token".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::BitbucketDataCenter),
+                    ..Default::default()
+                });
+            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            d.app.sidebar_state.pull_requests_open = true;
+            d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+            d.app.refresh_state();
+            d.run_until("the service of the remote", |app| {
+                app.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::BitbucketDataCenter
+                    && !app.is_refreshing
+            });
+
+            // On, read automatically: the server holds the answer.
+            assert!(d.app.config.pull_requests_auto_load);
+            d.app
+                .execute_palette_command(PaletteCommand::TogglePullRequests);
+            d.run_until("the read to reach the server", |app| {
+                asked.load(Ordering::SeqCst) == 1 && app.sidebar_state.pull_requests_loading
+            });
+            d.app.open_pull_requests_modal();
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::PullRequests { .. })
+            ));
+
+            // Off while it is in flight, then the answer comes.
+            d.app
+                .execute_palette_command(PaletteCommand::TogglePullRequests);
+            assert!(!d.app.config.pull_requests_enabled);
+            assert!(
+                !d.app.sidebar_state.pull_requests_loading,
+                "no read waited on"
+            );
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "the dialog of the list closes"
+            );
+            // The frames that follow the switch run before the answer arrives.
+            d.settle();
+            release.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while d.app.pull_requests_rx.is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the answer of the read never came"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            d.settle();
+            assert!(d.app.pull_requests_rx.is_empty(), "the answer was taken");
+            assert!(
+                d.app.sidebar_state.pull_requests.is_empty(),
+                "the late answer fills nothing: {:?}",
+                d.app.sidebar_state.pull_requests
+            );
+            assert!(!d.app.sidebar_state.pull_requests_loaded);
+            assert!(d.app.prompt_modal.is_none());
+            assert!(!d.has("PULL REQUESTS"), "{:?}", d.visible_labels());
+            assert!(!d.has("#12: Fix the build"), "{:?}", d.visible_labels());
+
+            // On again: a new read, whose answer is taken.
+            release.send(()).unwrap();
+            d.app
+                .execute_palette_command(PaletteCommand::TogglePullRequests);
+            d.run_until("the pull requests read again", |app| {
+                !app.sidebar_state.pull_requests.is_empty()
+            });
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+            d.settle();
+            assert!(d.has("#12: Fix the build"), "{:?}", d.visible_labels());
         }
     );
 }

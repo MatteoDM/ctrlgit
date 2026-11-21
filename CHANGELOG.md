@@ -93,6 +93,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   rather than on Windows and macOS only.
 
 ### Fixed
+- **Pull requests turned off while their list was being read came back.** The answer that
+  arrived after the switch filled the PULL REQUESTS list (and the *Pull Requests* dialog) it had
+  just emptied. An answer read before the switch, or in a repository since left, is now dropped;
+  turning pull requests off also closes the *Pull Requests* dialog.
 - **Cancel during a checkout left the repository locked and its files half switched, saying only
   "Checkout cancelled".** Stopping git on Windows left its `index.lock`, so every later command
   that writes the index failed until CtrlGit offered, 30 s later, to remove a lock "another
