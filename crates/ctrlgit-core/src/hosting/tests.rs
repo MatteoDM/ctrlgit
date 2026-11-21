@@ -2,7 +2,8 @@
 //! the machine.
 
 use super::*;
-use crate::test_http::{Server, answer, header};
+use crate::forge::curl_processes_started;
+use crate::test_http::{Server, answer, header, kept_answer, path_of};
 
 fn bearer(token: &str) -> Credential {
     Credential::Bearer(token.to_string())
@@ -722,10 +723,16 @@ fn a_listing_stops_after_its_last_page_or_at_the_page_limit() {
 
 #[test]
 fn github_lists_the_account_and_every_organization_page_by_page() {
-    let server = Server::answering(vec![
-        answer(200, &array(100, |i| format!(r#"{{"login":"org-{i:03}"}}"#))),
-        answer(200, r#"[{"login":"Acme"}]"#),
-    ]);
+    let server = Server::routing(|request| {
+        let path = path_of(request);
+        if path.ends_with("&page=1") {
+            kept_answer(200, &array(100, |i| format!(r#"{{"login":"org-{i:03}"}}"#)))
+        } else if path.ends_with("&page=2") {
+            kept_answer(200, r#"[{"login":"Acme"}]"#)
+        } else {
+            kept_answer(200, "[]")
+        }
+    });
     let api = cloud(HostingKind::GitHub, &server, bearer("t"));
     let listing = list_namespaces(&api).unwrap();
     assert!(!listing.truncated);
@@ -754,6 +761,184 @@ fn github_lists_the_account_and_every_organization_page_by_page() {
             "/user/orgs?per_page=100&page=1",
             "/user/orgs?per_page=100&page=2"
         ]
+    );
+}
+
+/// The page a request asks for (`page=` from 1, or Azure's `$skip` in pages).
+fn page_number(path: &str) -> usize {
+    let query = path.split_once('?').map(|(_, q)| q).unwrap_or_default();
+    query
+        .split('&')
+        .find_map(|pair| {
+            pair.strip_prefix("page=")
+                .and_then(|n| n.parse().ok())
+                .or_else(|| {
+                    pair.strip_prefix("$skip=")
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .map(|skip| skip / 100 + 1)
+                })
+        })
+        .unwrap_or(1)
+}
+
+/// A server whose listings have `pages` full pages of 100, then `last` items, then nothing.
+fn paged_server(pages: usize, last: usize) -> Server {
+    Server::routing(move |request| {
+        let page = page_number(&path_of(request));
+        let count = match page {
+            n if n <= pages => 100,
+            n if n == pages + 1 => last,
+            _ => 0,
+        };
+        kept_answer(
+            200,
+            &array(count, |i| {
+                let n = (page - 1) * 100 + i;
+                format!(
+                    r#"{{"id":{n},"login":"org-{n:04}","name":"r{n}","path_with_namespace":"g/r{n}","visibility":"private"}}"#
+                )
+            }),
+        )
+    })
+}
+
+#[test]
+fn a_long_listing_asks_its_pages_a_few_at_a_time_in_one_curl_process_each() {
+    // 5 full pages and a sixth of 42: pages 1 and 2 alone, then 3-4, then 5-8, of which the
+    // 7th and 8th, past the end, are not looked at.
+    let server = paged_server(5, 42);
+    let api = cloud(HostingKind::GitHub, &server, bearer("t"));
+    let started = curl_processes_started();
+    let orgs = list_namespaces(&api).unwrap();
+    assert_eq!(curl_processes_started() - started, 4);
+    assert!(!orgs.truncated);
+    // The account itself, then every organization, each once, in order.
+    assert_eq!(orgs.items.len(), 1 + 542);
+    let mut logins: Vec<&str> = orgs.items[1..].iter().map(|ns| ns.id.as_str()).collect();
+    logins.dedup();
+    assert_eq!(logins.len(), 542);
+    assert_eq!(logins[0], "org-0000");
+    assert_eq!(logins[541], "org-0541");
+    let mut pages: Vec<usize> = server.paths().iter().map(|p| page_number(p)).collect();
+    pages.sort();
+    assert_eq!(pages, (1..=8).collect::<Vec<_>>());
+    // Each request signed, as one alone is.
+    let server = paged_server(3, 0);
+    let api = cloud(HostingKind::GitHub, &server, bearer("secret-t"));
+    list_namespaces(&api).unwrap();
+    for request in server.requests() {
+        assert_eq!(header(&request, "Authorization"), Some("Bearer secret-t"));
+        assert_eq!(header(&request, "X-GitHub-Api-Version"), Some("2022-11-28"));
+    }
+
+    // A listing that never ends stops at its limit, in 10 processes instead of 50.
+    let server = paged_server(1000, 0);
+    let api = cloud(HostingKind::GitLabSelfManaged, &server, bearer("t"));
+    let group = Namespace {
+        kind: NamespaceKind::Group,
+        id: "7".into(),
+        name: "g".into(),
+        depth: 0,
+    };
+    let started = curl_processes_started();
+    let listing = list_repositories(&api, &group).unwrap();
+    // The archived ones, asked apart, are the same endless listing: 10 more.
+    assert_eq!(curl_processes_started() - started, 20);
+    assert!(listing.truncated);
+    assert_eq!(listing.items.len(), MAX_PAGES * 100);
+    let simple: Vec<String> = server
+        .paths()
+        .into_iter()
+        .filter(|p| !p.contains("archived=true"))
+        .collect();
+    assert_eq!(simple.len(), MAX_PAGES);
+}
+
+#[test]
+fn a_page_that_fails_fails_the_listing_but_not_one_past_its_end() {
+    // Page 3 of 5 refused: the listing says why.
+    let server = Server::routing(|request| {
+        let page = page_number(&path_of(request));
+        if page == 3 {
+            kept_answer(500, r#"{"message":"the database is down"}"#)
+        } else {
+            kept_answer(
+                200,
+                &array(100, |i| format!(r#"{{"login":"o{page}-{i}"}}"#)),
+            )
+        }
+    });
+    let api = cloud(HostingKind::GitHub, &server, bearer("t"));
+    let error = list_namespaces(&api).unwrap_err();
+    assert_eq!(error.status, Some(500));
+    assert!(
+        error.message.contains("the database is down"),
+        "{}",
+        error.message
+    );
+
+    // A page asked past the end, with page 3, that fails is not looked at.
+    let server = Server::routing(|request| match page_number(&path_of(request)) {
+        page @ (1 | 2) => kept_answer(
+            200,
+            &array(100, |i| format!(r#"{{"login":"o{page}-{i}"}}"#)),
+        ),
+        3 => kept_answer(200, r#"[{"login":"last"}]"#),
+        _ => kept_answer(500, r#"{"message":"no such page"}"#),
+    });
+    let api = cloud(HostingKind::GitHub, &server, bearer("t"));
+    assert_eq!(list_namespaces(&api).unwrap().items.len(), 1 + 201);
+    assert_eq!(server.paths().len(), 4);
+
+    // A server that went away: what curl said of each page.
+    let gone = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    let api = HostingApi::new(HostingKind::GitHub, "", bearer("t")).at(&gone, &gone);
+    let answers = api.get_json_many(&["a".to_string(), "b".to_string()]);
+    assert_eq!(answers.len(), 2);
+    for answer in answers {
+        let message = answer.unwrap_err().message;
+        // "GitHub.com: Failed to connect to 127.0.0.1 port 5911…"
+        assert!(message.starts_with("GitHub.com: "), "{message}");
+        assert!(message.contains("127.0.0.1"), "{message}");
+    }
+}
+
+#[test]
+fn an_older_gitlab_gets_the_token_of_each_page_it_refused_once_more() {
+    // A server that takes the token only as `PRIVATE-TOKEN`.
+    let server = Server::routing(|request| {
+        if header(request, "PRIVATE-TOKEN") != Some("glpat-old") {
+            return kept_answer(401, r#"{"message":"401 Unauthorized"}"#);
+        }
+        let page = page_number(&path_of(request));
+        let count = if page <= 2 { 100 } else { 7 };
+        // Page 4, past the end, is asked with page 3.
+        kept_answer(
+            200,
+            &array(count, |i| {
+                format!(
+                    r#"{{"id":{page}{i:03},"full_path":"g{page}-{i}","full_name":"G {page} {i}"}}"#
+                )
+            }),
+        )
+    });
+    let api = cloud(HostingKind::GitLab, &server, bearer("glpat-old"));
+    let started = curl_processes_started();
+    let groups = list_namespaces(&api).unwrap();
+    assert_eq!(groups.items.len(), 1 + 207);
+    // Pages 1 and 2 alone, each with its second try; pages 3-4 together, then their second
+    // try together.
+    assert_eq!(curl_processes_started() - started, 6);
+    // The second try follows no redirect: the header would go with it.
+    assert!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| header(r, "PRIVATE-TOKEN").is_some())
+            .all(|r| header(r, "Authorization").is_none())
     );
 }
 
@@ -1218,4 +1403,43 @@ fn an_azure_server_lists_its_collections_and_finds_the_version_its_repositories_
             "/tfs/DefaultCollection/_apis/git/repositories?api-version=5.0",
         ]
     );
+}
+
+#[test]
+fn several_requests_in_one_curl_process_give_each_answer_in_the_order_asked() {
+    let server = Server::routing(|request| match path_of(request).as_str() {
+        "/empty" => kept_answer(204, ""),
+        "/missing" => kept_answer(404, r#"{"message":"Not Found"}"#),
+        path => kept_answer(200, &format!(r#"{{"path":"{path}"}}"#)),
+    });
+    let urls: Vec<String> = ["/a", "/missing", "/b", "/empty", "/c", "/d"]
+        .iter()
+        .map(|path| format!("{}{path}", server.base))
+        .collect();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let started = curl_processes_started();
+    let answers = crate::forge::curl_get_many(&urls, &[("X-Test", "yes")], true, 10, &never);
+    assert_eq!(curl_processes_started() - started, 1);
+    let seen: Vec<(String, u16, String)> = answers
+        .into_iter()
+        .map(|answer| {
+            let (body, status, url) = answer.unwrap();
+            (String::from_utf8(body).unwrap(), status, url)
+        })
+        .collect();
+    let expected: Vec<(String, u16, String)> = urls
+        .iter()
+        .map(|url| {
+            let path = url.trim_start_matches(&server.base);
+            match path {
+                "/empty" => (String::new(), 204, url.clone()),
+                "/missing" => (r#"{"message":"Not Found"}"#.to_string(), 404, url.clone()),
+                _ => (format!(r#"{{"path":"{path}"}}"#), 200, url.clone()),
+            }
+        })
+        .collect();
+    assert_eq!(seen, expected);
+    let requests = server.requests();
+    assert_eq!(requests.len(), urls.len());
+    assert!(requests.iter().all(|r| header(r, "X-Test") == Some("yes")));
 }

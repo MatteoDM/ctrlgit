@@ -234,7 +234,7 @@ impl Drop for MergeFiles {
 /// in conflict are the user's code, and on Linux `/tmp` is shared by every user of the machine.
 /// Its name has random bytes, and `create` refuses one that is already there (planted by
 /// someone else, or a link to elsewhere).
-fn private_temp_dir(prefix: &str) -> AppResult<PathBuf> {
+pub(crate) fn private_temp_dir(prefix: &str) -> AppResult<PathBuf> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes)
         .map_err(|error| AppError::General(format!("Could not get random bytes: {error}")))?;

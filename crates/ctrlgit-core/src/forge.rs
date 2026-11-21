@@ -1246,6 +1246,28 @@ fn curl_config(
     timeout_secs: u32,
 ) -> String {
     let mut config = String::from("silent\nshow-error\n");
+    config.push_str(&curl_transfer(
+        url,
+        headers,
+        body,
+        follow_redirects,
+        timeout_secs,
+        "\n%{http_code}\n%{url_effective}",
+    ));
+    config
+}
+
+/// The options of one transfer in a curl config file, which `next` ends: what curl forgets
+/// before the next one.
+fn curl_transfer(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    follow_redirects: bool,
+    timeout_secs: u32,
+    write_out: &str,
+) -> String {
+    let mut config = String::new();
     if follow_redirects {
         config.push_str("location\n");
         // A redirect never takes a request that started on https (and its token) to http.
@@ -1257,10 +1279,7 @@ fn curl_config(
         }
     }
     config.push_str(&format!("max-time = \"{timeout_secs}\"\n"));
-    config.push_str(&format!(
-        "write-out = {}\n",
-        curl_config_quote("\n%{http_code}\n%{url_effective}")
-    ));
+    config.push_str(&format!("write-out = {}\n", curl_config_quote(write_out)));
     config.push_str(&format!("url = {}\n", curl_config_quote(url)));
     for (name, value) in headers {
         config.push_str(&format!(
@@ -1296,6 +1315,17 @@ pub fn curl_request(
     )
 }
 
+thread_local! {
+    /// How many `curl` processes the requests to a service's API have started on this thread:
+    /// what the tests and the benchmarks count, apart from the other tests running at once.
+    static CURL_PROCESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The `curl` processes the requests to a service's API have started on the calling thread.
+pub fn curl_processes_started() -> usize {
+    CURL_PROCESSES.with(|count| count.get())
+}
+
 /// [`curl_request`], which ends as soon as `cancel` is set.
 pub fn curl_request_stoppable(
     url: &str,
@@ -1305,39 +1335,170 @@ pub fn curl_request_stoppable(
     timeout_secs: u32,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(Vec<u8>, u16, String), String> {
-    use crate::git::exec::{RunStop, run_stoppable};
-    let curl_bin = find_installed_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
-    let mut cmd = Command::new(&curl_bin);
-    crate::git::exec::hide_console_window(&mut cmd);
-    // `-q` first: not `~/.curlrc`, whose `insecure` would turn off the certificate check.
-    cmd.args(["-q", "--config", "-"]);
     let config = curl_config(url, headers, body, follow_redirects, timeout_secs);
     // curl stops at `timeout_secs`, with its own message: this is only for one that hangs.
     let patience = std::time::Duration::from_secs(u64::from(timeout_secs) + 10);
-    let output =
-        run_stoppable(cmd, config.as_bytes(), patience, cancel).map_err(|stop| match stop {
-            RunStop::Failed(error) => format!("Failed to run curl: {error}"),
-            RunStop::TimedOut => "The request timed out".to_string(),
-            RunStop::Cancelled => "The request was cancelled".to_string(),
-        })?;
+    let output = run_curl_config(&config, None, patience, cancel)?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if stderr.to_lowercase().contains("certificate") {
-            return Err(format!(
-                "{stderr}. The server's certificate is not trusted: add your organization's \
-                 certificate authority to the system's trusted certificates (or point \
-                 CURL_CA_BUNDLE to it)."
-            ));
-        }
-        return Err(if stderr.is_empty() {
-            "HTTP request failed".into()
-        } else {
-            stderr
-        });
+        return Err(curl_failure(&String::from_utf8_lossy(&output.stderr)));
     }
 
     let (body, status, eff_url) = split_curl_stdout(&output.stdout);
     Ok((body.to_vec(), status, eff_url))
+}
+
+/// The `curl` CtrlGit runs, looked up once: on PATH and in the usual folders
+/// ([`find_installed_binary`]), each a file probe the antivirus of a corporate machine slows
+/// down. Not kept while it is not found, so a curl installed later is found.
+fn curl_binary() -> PathBuf {
+    static FOUND: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(found) = FOUND.get() {
+        return found.clone();
+    }
+    match find_installed_binary("curl") {
+        Some(found) => FOUND.get_or_init(|| found).clone(),
+        None => PathBuf::from("curl"),
+    }
+}
+
+/// Runs curl with `config` on its standard input, in `folder` when given.
+fn run_curl_config(
+    config: &str,
+    folder: Option<&Path>,
+    patience: std::time::Duration,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<std::process::Output, String> {
+    use crate::git::exec::{RunStop, run_stoppable};
+    let mut cmd = Command::new(curl_binary());
+    crate::git::exec::hide_console_window(&mut cmd);
+    // `-q` first: not `~/.curlrc`, whose `insecure` would turn off the certificate check.
+    cmd.args(["-q", "--config", "-"]);
+    if let Some(folder) = folder {
+        cmd.current_dir(folder);
+    }
+    CURL_PROCESSES.with(|count| count.set(count.get() + 1));
+    run_stoppable(cmd, config.as_bytes(), patience, cancel).map_err(|stop| match stop {
+        RunStop::Failed(error) => format!("Failed to run curl: {error}"),
+        RunStop::TimedOut => "The request timed out".to_string(),
+        RunStop::Cancelled => "The request was cancelled".to_string(),
+    })
+}
+
+/// What to say of a transfer curl could not make, from its message.
+fn curl_failure(message: &str) -> String {
+    let message = message.trim();
+    if message.to_lowercase().contains("certificate") {
+        return format!(
+            "{message}. The server's certificate is not trusted: add your organization's \
+             certificate authority to the system's trusted certificates (or point \
+             CURL_CA_BUNDLE to it)."
+        );
+    }
+    if message.is_empty() {
+        "HTTP request failed".into()
+    } else {
+        message.to_string()
+    }
+}
+
+/// How many transfers of [`curl_get_many`] run at once: a few, to spare the server (GitHub
+/// refuses more than 100 at once from one account, and asks integrations not to crowd it).
+pub const CURL_PARALLEL_MAX: usize = 4;
+
+/// `GET`s of `urls` with the same `headers`, by one `curl` process, [`CURL_PARALLEL_MAX`] at a
+/// time on as many connections, each kept alive for the next: the answer of each, in the order
+/// of `urls`, as [`curl_request_stoppable`] gives it. A curl older than 7.66 (2019) does not
+/// know `parallel`, which a config file only warns about: it makes them one after the other,
+/// still in one process.
+///
+/// Each answer goes to a file of a private temporary folder (transfers made at once would mix
+/// on curl's output), read and deleted before this returns: about 12 ms a page on Windows with
+/// its antivirus, which a server answering a page in more than 20 ms gives back many times
+/// over. The URLs and headers reach curl on its standard input, as in [`curl_request`].
+pub fn curl_get_many(
+    urls: &[String],
+    headers: &[(&str, &str)],
+    follow_redirects: bool,
+    timeout_secs: u32,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Vec<Result<(Vec<u8>, u16, String), String>> {
+    if urls.is_empty() {
+        return Vec::new();
+    }
+    let folder = match crate::mergetool::private_temp_dir("ctrlgit-api") {
+        Ok(folder) => TempFolder(folder),
+        Err(error) => {
+            let message = format!("Could not make a temporary folder for the answers: {error}");
+            return urls.iter().map(|_| Err(message.clone())).collect();
+        }
+    };
+    // One line per transfer: `<file> <status> <url> <curl's error>`, in the order they end.
+    // The file is the transfer's number; a URL curl was given has no space.
+    let write_out = "%{filename_effective} %{http_code} %{url_effective} %{errormsg}\n";
+    // `parallel-immediate`: the connections at once, instead of waiting for the first answer to
+    // see whether the server multiplexes (HTTP/2), which the curl of Windows doesn't ask for:
+    // pages 2-5 of a group on gitlab.com in 1.2-1.4 s instead of 1.9-2.4 s (3.7-4.6 s in turn).
+    let mut config = format!(
+        "silent\nshow-error\nparallel\nparallel-max = {CURL_PARALLEL_MAX}\nparallel-immediate\n"
+    );
+    for (index, url) in urls.iter().enumerate() {
+        if index > 0 {
+            config.push_str("next\n");
+        }
+        config.push_str(&curl_transfer(
+            url,
+            headers,
+            None,
+            follow_redirects,
+            timeout_secs,
+            write_out,
+        ));
+        config.push_str(&format!("output = \"{index}\"\n"));
+    }
+    // Each transfer may take `timeout_secs`, then curl stops it with its own message: this is
+    // only for one that hangs, so as long as a curl that makes them in turn may take.
+    let patience = std::time::Duration::from_secs(u64::from(timeout_secs) * urls.len() as u64 + 10);
+    let output = match run_curl_config(&config, Some(&folder.0), patience, cancel) {
+        Ok(output) => output,
+        Err(error) => return urls.iter().map(|_| Err(error.clone())).collect(),
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut answers: Vec<Result<(Vec<u8>, u16, String), String>> =
+        urls.iter().map(|_| Err(curl_failure(&stderr))).collect();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut parts = line.splitn(4, ' ');
+        let (Some(file), Some(status), Some(url)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Some(index) = file.parse::<usize>().ok().filter(|i| *i < urls.len()) else {
+            continue;
+        };
+        let status: u16 = status.parse().unwrap_or(0);
+        let error = parts.next().unwrap_or_default().trim();
+        answers[index] = if !error.is_empty() {
+            // Stopped, perhaps after part of the answer (`max-time`).
+            Err(curl_failure(error))
+        } else if status == 0 {
+            // No answer, from a curl older than 7.75, which doesn't know `errormsg`: all it
+            // said.
+            Err(curl_failure(&stderr))
+        } else {
+            // curl makes the file at the first byte: an empty answer leaves none.
+            let body = std::fs::read(folder.0.join(index.to_string())).unwrap_or_default();
+            Ok((body, status, url.to_string()))
+        };
+    }
+    answers
+}
+
+/// A folder deleted with what it holds when dropped.
+struct TempFolder(PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Whether `url`, which came from a forge server (a pull request's page), is a web page to open

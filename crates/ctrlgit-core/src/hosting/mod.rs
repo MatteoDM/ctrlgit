@@ -546,12 +546,7 @@ impl HostingApi {
     /// A `GET` of `url` (absolute, or a path after [`Self::api_base`]), read as JSON.
     pub(crate) fn get_json(&self, url: &str) -> Result<serde_json::Value, HostingError> {
         let body = self.request(url, None)?;
-        serde_json::from_slice(&body).map_err(|e| {
-            HostingError::new(format!(
-                "{}: the answer could not be read ({e})",
-                self.kind.label()
-            ))
-        })
+        self.json(&body)
     }
 
     /// A `GET` of `url`, its body as text.
@@ -593,11 +588,71 @@ impl HostingApi {
     /// One request, signed; a refused or failed answer is an error saying what to check.
     fn request(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, HostingError> {
         let url = self.url(url);
-        let (bytes, status, effective) = self.exchange(&url, body)?;
+        let answer = self.exchange(&url, body)?;
+        self.data(answer)
+    }
+
+    /// The body of an answer, or, refused or failed, an error saying what to check.
+    fn data(
+        &self,
+        (bytes, status, effective): (Vec<u8>, u16, String),
+    ) -> Result<Vec<u8>, HostingError> {
         if status >= 400 || status == 203 || is_html_response(&bytes) {
             return Err(self.http_error(status, &effective, &bytes));
         }
         Ok(bytes)
+    }
+
+    fn json(&self, body: &[u8]) -> Result<serde_json::Value, HostingError> {
+        serde_json::from_slice(body).map_err(|e| {
+            HostingError::new(format!(
+                "{}: the answer could not be read ({e})",
+                self.kind.label()
+            ))
+        })
+    }
+
+    /// [`Self::get_json`] of each of `urls`, by one `curl` process that makes several at once
+    /// ([`crate::forge::curl_get_many`]): the answers in the order of `urls`.
+    pub(crate) fn get_json_many(
+        &self,
+        urls: &[String],
+    ) -> Vec<Result<serde_json::Value, HostingError>> {
+        if let [url] = urls {
+            // Alone, on curl's output: no folder for the answers.
+            return vec![self.get_json(url)];
+        }
+        let urls: Vec<String> = urls.iter().map(|url| self.url(url)).collect();
+        let mut headers = self.headers(false);
+        let mut answers = self.send_many(&urls, &headers, true);
+        // Older GitLab servers: the refused ones once more with `PRIVATE-TOKEN`, as
+        // [`Self::exchange`] does, all in one process.
+        if self.kind.family() == HostingKind::GitLab
+            && let Credential::Bearer(token) = &self.credential
+        {
+            let refused: Vec<usize> = (0..answers.len())
+                .filter(|&i| matches!(&answers[i], Ok((_, 401, _))))
+                .collect();
+            if !refused.is_empty() {
+                headers.retain(|(name, _)| *name != "Authorization");
+                headers.push(("PRIVATE-TOKEN", token.clone()));
+                let again: Vec<String> = refused.iter().map(|&i| urls[i].clone()).collect();
+                for (i, retry) in refused
+                    .into_iter()
+                    .zip(self.send_many(&again, &headers, false))
+                {
+                    if let Ok(retry) = retry
+                        && retry.1 < 400
+                    {
+                        answers[i] = Ok(retry);
+                    }
+                }
+            }
+        }
+        answers
+            .into_iter()
+            .map(|answer| self.json(&self.data(answer?)?))
+            .collect()
     }
 
     /// One request to the absolute `url`, signed: the answer, its status and the URL that gave
@@ -607,24 +662,7 @@ impl HostingApi {
         url: &str,
         body: Option<&str>,
     ) -> Result<(Vec<u8>, u16, String), HostingError> {
-        let mut headers: Vec<(&str, String)> = vec![("User-Agent", "CtrlGit".to_string())];
-        headers.push((
-            "Accept",
-            match self.kind.family() {
-                HostingKind::GitHub => "application/vnd.github+json",
-                _ => "application/json",
-            }
-            .to_string(),
-        ));
-        if self.kind.family() == HostingKind::GitHub {
-            headers.push(("X-GitHub-Api-Version", "2022-11-28".to_string()));
-        }
-        if body.is_some() {
-            headers.push(("Content-Type", "application/json".to_string()));
-        }
-        if let Some(auth) = self.credential.header() {
-            headers.push(("Authorization", auth));
-        }
+        let mut headers = self.headers(body.is_some());
         let mut answer = self.send(url, &headers, body, true)?;
         // Older GitLab servers take a personal token only as `PRIVATE-TOKEN`, a header curl
         // would carry to another host on a redirect: that second try follows none.
@@ -643,6 +681,29 @@ impl HostingApi {
         Ok(answer)
     }
 
+    /// The headers of a request, signed; `json_body` when it sends JSON.
+    fn headers(&self, json_body: bool) -> Vec<(&'static str, String)> {
+        let mut headers: Vec<(&str, String)> = vec![("User-Agent", "CtrlGit".to_string())];
+        headers.push((
+            "Accept",
+            match self.kind.family() {
+                HostingKind::GitHub => "application/vnd.github+json",
+                _ => "application/json",
+            }
+            .to_string(),
+        ));
+        if self.kind.family() == HostingKind::GitHub {
+            headers.push(("X-GitHub-Api-Version", "2022-11-28".to_string()));
+        }
+        if json_body {
+            headers.push(("Content-Type", "application/json".to_string()));
+        }
+        if let Some(auth) = self.credential.header() {
+            headers.push(("Authorization", auth));
+        }
+        headers
+    }
+
     fn send(
         &self,
         url: &str,
@@ -656,6 +717,25 @@ impl HostingApi {
             .collect();
         curl_request_stoppable(url, &headers, body, follow_redirects, 20, &self.cancel)
             .map_err(|e| HostingError::new(format!("{}: {e}", self.kind.label())))
+    }
+
+    /// [`Self::send`] of `GET`s of `urls`, by one `curl` process.
+    fn send_many(
+        &self,
+        urls: &[String],
+        headers: &[(&str, String)],
+        follow_redirects: bool,
+    ) -> Vec<Result<(Vec<u8>, u16, String), HostingError>> {
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        crate::forge::curl_get_many(urls, &headers, follow_redirects, 20, &self.cancel)
+            .into_iter()
+            .map(|answer| {
+                answer.map_err(|e| HostingError::new(format!("{}: {e}", self.kind.label())))
+            })
+            .collect()
     }
 
     /// What to tell the user about an answer that is not the data asked for.
@@ -914,6 +994,49 @@ pub(crate) fn read_pages<T>(
                 truncated: false,
             });
         }
+    }
+    Ok(Listing {
+        items,
+        truncated: true,
+    })
+}
+
+/// How many items a page of a listing asks for (`per_page`, `$top`): a page with fewer is the
+/// last.
+pub(crate) const PAGE_SIZE: usize = 100;
+
+/// How many pages [`numbered_pages`] asks at once, at most.
+pub(crate) const PAGES_AT_ONCE: usize = 8;
+
+/// Reads a listing whose pages are numbered, until a page with fewer than [`PAGE_SIZE`]
+/// items: `url(page)` is the address of page `page` (from 0). It asks as many pages at once as
+/// it has read, from 1 to [`PAGES_AT_ONCE`] (1, 1, 2, 4, 8, 8…), each group by one `curl`
+/// process that makes several requests at once ([`HostingApi::get_json_many`]): the first two
+/// alone, as a listing of one or two pages, the most common, costs what it did when every page
+/// was asked by itself (a group's answers go through files, ~12 ms a page). A page asked past
+/// the end answers an empty list, and is not looked at. Stops at [`MAX_PAGES`].
+pub(crate) fn numbered_pages(
+    api: &HostingApi,
+    url: impl Fn(usize) -> String,
+) -> Result<Listing<serde_json::Value>, HostingError> {
+    let mut items = Vec::new();
+    let mut next = 0;
+    while next < MAX_PAGES {
+        let at_once = next.clamp(1, PAGES_AT_ONCE);
+        let pages = next..(next + at_once).min(MAX_PAGES);
+        let urls: Vec<String> = pages.clone().map(&url).collect();
+        for answer in api.get_json_many(&urls) {
+            let mut found = listed(&answer?);
+            let full = found.len() == PAGE_SIZE;
+            items.append(&mut found);
+            if !full {
+                return Ok(Listing {
+                    items,
+                    truncated: false,
+                });
+            }
+        }
+        next = pages.end;
     }
     Ok(Listing {
         items,

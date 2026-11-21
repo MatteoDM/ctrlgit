@@ -5,8 +5,8 @@
 //! them) — and each organization (`/user/orgs`). Pages of 100 (`per_page`, `page`).
 
 use super::{
-    HostingApi, HostingError, HostingUser, Listing, Namespace, NamespaceKind, RemoteRepository,
-    listed, read_pages, text_at,
+    HostingApi, HostingError, HostingUser, Listing, Namespace, NamespaceKind, PAGE_SIZE,
+    RemoteRepository, numbered_pages, text_at,
 };
 use crate::forge::url_encode_component;
 
@@ -19,20 +19,16 @@ pub(super) fn whoami(api: &HostingApi) -> Result<HostingUser, HostingError> {
     })
 }
 
-/// One page of `path` (which has its own query), and whether another may follow.
-fn page(
-    api: &HostingApi,
-    path: &str,
-    page: usize,
-) -> Result<(Vec<serde_json::Value>, bool), HostingError> {
+/// Every page of `path` (which may have its own query).
+fn pages(api: &HostingApi, path: &str) -> Result<Listing<serde_json::Value>, HostingError> {
     let sep = if path.contains('?') { '&' } else { '?' };
-    let items = listed(&api.get_json(&format!("{path}{sep}per_page=100&page={}", page + 1))?);
-    let more = items.len() == 100;
-    Ok((items, more))
+    numbered_pages(api, |page| {
+        format!("{path}{sep}per_page={PAGE_SIZE}&page={}", page + 1)
+    })
 }
 
 pub(super) fn namespaces(api: &HostingApi) -> Result<Listing<Namespace>, HostingError> {
-    let orgs = read_pages(|n| page(api, "user/orgs", n))?;
+    let orgs = pages(api, "user/orgs")?;
     let mut items = vec![Namespace {
         kind: NamespaceKind::Mine,
         id: String::new(),
@@ -70,10 +66,10 @@ pub(super) fn repositories(
         ),
         _ => "user/repos?affiliation=owner,collaborator,organization_member".to_string(),
     };
-    let pages = read_pages(|n| page(api, &path, n))?;
+    let listing = pages(api, &path)?;
     Ok(Listing {
-        items: pages.items.iter().map(repository).collect(),
-        truncated: pages.truncated,
+        items: listing.items.iter().map(repository).collect(),
+        truncated: listing.truncated,
     })
 }
 
