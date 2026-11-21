@@ -97,6 +97,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   arrived after the switch filled the PULL REQUESTS list (and the *Pull Requests* dialog) it had
   just emptied. An answer read before the switch, or in a repository since left, is now dropped;
   turning pull requests off also closes the *Pull Requests* dialog.
+- **A system keychain that never answers no longer leaves the pull requests waiting forever.**
+  On Linux with no Secret Service, *Create Pull Request* stayed on "Reading the commits and the
+  account…" and PULL REQUESTS never answered, waiting for the password saved in the keychain.
+  Every call to the keychain now waits at most 5 seconds; after one with no answer CtrlGit goes
+  on without the keychain until it closes, the status bar says so once and *Settings* says the
+  tokens are kept for the session only.
+- **A token given as the user name of a URL** (`https://ghp_…@github.com/…`) is shown as `***` in
+  the Git Console, as a password already was. Names such as `git@` stay.
+- **A diff tool git is set to that is a batch file is refused on Windows** instead of started by
+  git's shell, which does not quote for `cmd.exe`: with `difftool.<name>.cmd` or `.path` (or
+  `mergetool.<name>.…`) on a `.cmd` or `.bat`, opening a file named `x&evil&.txt` ran the
+  repository's `evil.bat`. The message says to choose the tool in *Settings → External Tools*,
+  where CtrlGit starts it with the names quoted.
+- **The `ctrlgit-no-hooks-*` folders no longer pile up in `%TEMP%`** on Windows (one per session
+  that skipped hooks in a rebase, cherry-pick or revert): CtrlGit removes its own when it closes,
+  and the empty ones of CtrlGit processes that have ended when it makes its own; never one of a
+  process still running.
 - **Cancel during a checkout left the repository locked and its files half switched, saying only
   "Checkout cancelled".** Stopping git on Windows left its `index.lock`, so every later command
   that writes the index failed until CtrlGit offered, 30 s later, to remove a lock "another

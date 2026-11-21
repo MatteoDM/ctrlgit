@@ -190,7 +190,23 @@ impl DiffTool {
 /// falls back. With `diff.tool=vimdiff` and `diff.guitool=meld` the terminal tool was refused
 /// instead of Meld run (review 2026-11-18, M5).
 pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
-    let pattern = r"^(diff|merge)\.(gui)?tool$";
+    git_tool_config(root).map(|config| (config.tool, config.key))
+}
+
+/// The tool git is set to compare with ([`git_diff_tool`]) and the program it starts, as git
+/// difftool reads it.
+struct GitToolConfig {
+    tool: String,
+    key: &'static str,
+    /// The key and value of the tool's command line (`difftool.<tool>.cmd`, else
+    /// `mergetool.<tool>.cmd`), or else of its program (`difftool.<tool>.path`, else
+    /// `mergetool.<tool>.path`) for a tool git knows; `None` when none is set.
+    program: Option<(String, String)>,
+}
+
+/// See [`GitToolConfig`]: one `git config` reads the tool and every tool's command and path.
+fn git_tool_config(root: &str) -> Option<GitToolConfig> {
+    let pattern = r"^((diff|merge)\.(gui)?tool|(diff|merge)tool\..+\.(cmd|path))$";
     let listing = if root.trim().is_empty() {
         crate::git::exec::git_exec(
             std::env::temp_dir(),
@@ -204,6 +220,9 @@ pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
     let mut merge = None;
     let mut diff_gui = None;
     let mut merge_gui = None;
+    // The tools' commands and paths, by key: the section and the name lowercase, the tool's name
+    // as written, which git compares exactly.
+    let mut tools = std::collections::HashMap::new();
     for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
         let value = value.trim();
@@ -215,14 +234,42 @@ pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
             "merge.tool" => merge = Some(value.to_string()),
             "diff.guitool" => diff_gui = Some(value.to_string()),
             "merge.guitool" => merge_gui = Some(value.to_string()),
-            _ => {}
+            _ => {
+                tools.insert(key.to_string(), value.to_string());
+            }
         }
     }
-    diff_gui
+    let (tool, key) = diff_gui
         .map(|tool| (tool, "diff.guitool"))
         .or_else(|| merge_gui.map(|tool| (tool, "merge.guitool")))
         .or_else(|| diff.map(|tool| (tool, "diff.tool")))
-        .or_else(|| merge.map(|tool| (tool, "merge.tool")))
+        .or_else(|| merge.map(|tool| (tool, "merge.tool")))?;
+    // A command line comes first: git's `setup_user_tool` overrides a tool it knows with it.
+    let program = ["cmd", "path"].iter().find_map(|name| {
+        ["difftool", "mergetool"].iter().find_map(|section| {
+            let key = format!("{section}.{tool}.{name}");
+            tools.remove(&key).map(|value| (key, value))
+        })
+    });
+    Some(GitToolConfig { tool, key, program })
+}
+
+/// The batch file (`.bat`, `.cmd`) git's shell would start for the tool of `config`, with the
+/// key naming it: the program of its command line, or its path. git's shell (the MSYS bash of
+/// Git for Windows) starts a batch file through `cmd.exe` without quoting its arguments for
+/// `cmd.exe`, so a file of the repository named `x&evil&.txt` ran the repository's `evil.bat`
+/// (review 2026-11-18, phase 12). Only on Windows.
+fn batch_program(config: &GitToolConfig) -> Option<(&str, String)> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let (key, value) = config.program.as_ref()?;
+    let program = if key.ends_with(".cmd") {
+        split_command(value).into_iter().next()?
+    } else {
+        value.trim().to_string()
+    };
+    crate::git::exec::runs_through_cmd(Path::new(&program)).then_some((key.as_str(), program))
 }
 
 /// Which diff tool would run in `root` with `configured` (Settings' command, empty for git's
@@ -241,7 +288,13 @@ pub fn resolve_diff_tool(root: &str, configured: &str) -> Result<DiffTool, Strin
             name,
         });
     }
-    if let Some((tool, key)) = git_diff_tool(root) {
+    if let Some(config) = git_tool_config(root) {
+        if let Some((program_key, program)) = batch_program(&config) {
+            return Err(format!(
+                "git's {program_key} starts the batch file '{program}', which git cannot start safely (a file name with & in it would run as a command): choose the tool in Settings → External Tools, where CtrlGit starts it"
+            ));
+        }
+        let GitToolConfig { tool, key, .. } = config;
         if !is_tool_name(&tool) {
             return Err(format!(
                 "git's {key} is '{tool}', which is not the name of a tool: git would run a file of that path. Choose a tool in Settings → External Tools"

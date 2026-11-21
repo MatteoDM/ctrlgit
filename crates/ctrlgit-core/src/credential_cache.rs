@@ -14,6 +14,9 @@
 //! credential worked, `erase` after it was refused. Nothing is written to CtrlGit's files,
 //! nothing is logged, and passwords in memory are overwritten when forgotten.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 /// The parts of a git credential exchange CtrlGit reads; any other line is ignored.
 #[derive(Default)]
 struct Fields {
@@ -117,11 +120,132 @@ fn keychain_service() -> &'static str {
 /// The entry listing the others (no secret in it), so that they can all be forgotten.
 const SAVED_LIST: &str = "git:saved";
 
+/// How long a call to the system's keychain is waited for.
+pub const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What a call to a keychain given up on answers.
+pub const KEYCHAIN_DID_NOT_ANSWER: &str = "the keychain did not answer";
+
 /// The system's keychain: the Secret Service (GNOME Keyring, KWallet) on Linux, the Keychain on
-/// macOS, the Credential Manager on Windows.
+/// macOS, the Credential Manager on Windows. A call that has no answer in [`KEYCHAIN_TIMEOUT`]
+/// makes it given up on for the rest of the session ([`BoundedKeychain`]): on Linux a new D-Bus
+/// session without a Secret Service never answers, and the pull requests waited for their token
+/// forever (review 2026-11-18, phase 10).
 pub struct SystemKeychain;
 
+static SYSTEM_KEYCHAIN: BoundedKeychain = BoundedKeychain::new(&KeyringKeychain, KEYCHAIN_TIMEOUT);
+
+/// Whether the system's keychain has answered every call so far; once `false`, CtrlGit goes on
+/// without it until it closes (the status bar and Settings say so). An atomic load: for a frame.
+pub fn system_keychain_answers() -> bool {
+    !SYSTEM_KEYCHAIN.given_up()
+}
+
+/// Gives the system's keychain up, as a call with no answer in time does: for a test of what
+/// the app says then, in a process of its own. The app never calls it.
+#[doc(hidden)]
+pub fn give_up_system_keychain_for_tests() {
+    SYSTEM_KEYCHAIN.given_up.store(true, Ordering::Relaxed);
+}
+
 impl Keychain for SystemKeychain {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        SYSTEM_KEYCHAIN.read(account)
+    }
+
+    fn write(&self, account: &str, secret: &str) -> Result<(), String> {
+        SYSTEM_KEYCHAIN.write(account, secret)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        SYSTEM_KEYCHAIN.delete(account)
+    }
+}
+
+/// A keychain whose calls are waited for at most a time: each runs on a thread of its own, and
+/// one with no answer by then fails with [`KEYCHAIN_DID_NOT_ANSWER`], as does every later call
+/// at once (no thread more waits on a keychain that does not answer). What the late call does
+/// in the end is dropped. A failed call already leaves the memory only, for the session
+/// ([`CredentialCache`], [`crate::secrets`]).
+pub struct BoundedKeychain {
+    inner: &'static (dyn Keychain + Sync),
+    limit: Duration,
+    given_up: AtomicBool,
+}
+
+impl BoundedKeychain {
+    pub const fn new(inner: &'static (dyn Keychain + Sync), limit: Duration) -> Self {
+        Self {
+            inner,
+            limit,
+            given_up: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a call went without an answer for the time limit.
+    pub fn given_up(&self) -> bool {
+        self.given_up.load(Ordering::Relaxed)
+    }
+
+    fn call<T: Send + 'static>(
+        &self,
+        what: impl FnOnce(&dyn Keychain) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        if self.given_up() {
+            return Err(KEYCHAIN_DID_NOT_ANSWER.into());
+        }
+        let inner = self.inner;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("ctrlgit-keychain".into())
+            .spawn(move || {
+                let _ = tx.send(what(inner));
+            })
+            .map_err(|error| error.to_string())?;
+        match rx.recv_timeout(self.limit) {
+            Ok(answer) => answer,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                if !self.given_up.swap(true, Ordering::Relaxed) {
+                    log::warn!(
+                        "The system keychain did not answer in {} s: CtrlGit goes on without it until it closes",
+                        self.limit.as_secs_f32()
+                    );
+                }
+                Err(KEYCHAIN_DID_NOT_ANSWER.into())
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                Err("the keychain call stopped without an answer".into())
+            }
+        }
+    }
+}
+
+impl Keychain for BoundedKeychain {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        let account = account.to_string();
+        self.call(move |keychain| keychain.read(&account))
+    }
+
+    fn write(&self, account: &str, secret: &str) -> Result<(), String> {
+        let account = account.to_string();
+        let secret = secret.to_string();
+        self.call(move |keychain| {
+            let written = keychain.write(&account, &secret);
+            crate::askpass::wipe(secret);
+            written
+        })
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        let account = account.to_string();
+        self.call(move |keychain| keychain.delete(&account))
+    }
+}
+
+/// The system's keychain through the `keyring` crate, with no time limit.
+struct KeyringKeychain;
+
+impl Keychain for KeyringKeychain {
     fn read(&self, account: &str) -> Result<Option<String>, String> {
         match keyring::Entry::new(keychain_service(), account)
             .and_then(|entry| entry.get_password())
@@ -494,6 +618,73 @@ mod tests {
         cache.forget_all(&keychain).unwrap();
         assert!(keychain.entries.borrow().is_empty());
         assert_eq!(cache.handle("get", AZURE, Some(&keychain)), None);
+    }
+
+    /// A keychain whose `read` of "slow" never answers in a test; counts the calls it got.
+    struct Stuck {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Keychain for Stuck {
+        fn read(&self, account: &str) -> Result<Option<String>, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if account == "slow" {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            Ok(Some(format!("secret of {account}")))
+        }
+        fn write(&self, _: &str, _: &str) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// Review 2026-11-18, phase 10: a keychain that never answers is given up on after the
+    /// limit, and for the rest of the session, without a thread more waiting on it.
+    #[test]
+    fn a_keychain_that_does_not_answer_is_given_up_on_for_the_session() {
+        static STUCK: Stuck = Stuck {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let keychain = BoundedKeychain::new(&STUCK, Duration::from_millis(300));
+        assert_eq!(
+            keychain.read("fast"),
+            Ok(Some("secret of fast".to_string()))
+        );
+        assert!(!keychain.given_up());
+
+        let started = std::time::Instant::now();
+        assert_eq!(keychain.read("slow"), Err(KEYCHAIN_DID_NOT_ANSWER.into()));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(keychain.given_up());
+
+        // Every later call fails at once, and reaches the keychain no more.
+        let started = std::time::Instant::now();
+        assert_eq!(keychain.read("fast"), Err(KEYCHAIN_DID_NOT_ANSWER.into()));
+        assert_eq!(
+            keychain.write("fast", "s"),
+            Err(KEYCHAIN_DID_NOT_ANSWER.into())
+        );
+        assert_eq!(keychain.delete("fast"), Err(KEYCHAIN_DID_NOT_ANSWER.into()));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(STUCK.calls.load(Ordering::Relaxed), 2);
+
+        // A git credential exchange goes on with the memory only.
+        let mut cache = CredentialCache::default();
+        cache.handle("store", STORED, Some(&keychain));
+        assert!(cache.keychain_failed);
+        assert_eq!(
+            cache.handle("get", AZURE, Some(&keychain)),
+            Some("username=me\npassword=pat-1\n".to_string())
+        );
     }
 
     #[test]

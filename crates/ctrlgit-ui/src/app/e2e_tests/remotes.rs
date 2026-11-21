@@ -1485,6 +1485,48 @@ fn e2e_settings_cloud_and_forge_integrations() {
     });
 }
 
+/// Review 2026-11-18, phase 10: a system keychain that does not answer is given up on after
+/// 5 s (`credential_cache::BoundedKeychain`), and the window says so once in the status bar and
+/// in Settings, where the tokens typed now are kept for the session only.
+#[test]
+fn e2e_a_keychain_that_does_not_answer_is_said_once_and_in_settings() {
+    run_isolated!(
+        "e2e_a_keychain_that_does_not_answer_is_said_once_and_in_settings",
+        |area| {
+            let repo = fixture_repo(area);
+            ctrlgit_core::secrets::use_keychain(Box::new(FakeKeychain::default()));
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let said = |d: &Driver| {
+                d.app
+                    .status_message
+                    .as_ref()
+                    .is_some_and(|(message, _)| message == crate::app::KEYCHAIN_GIVEN_UP)
+            };
+            assert!(!said(&d));
+
+            ctrlgit_core::credential_cache::give_up_system_keychain_for_tests();
+            d.settle();
+            assert!(said(&d), "{:?}", d.app.status_message);
+            // Once: not said again on the next frames.
+            d.app.status_message = None;
+            d.settle();
+            assert_eq!(d.app.status_message, None);
+
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            d.settle();
+            assert!(
+                d.has(
+                    "The system keychain can't be used (the keychain did not answer): kept in memory for this session only"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
     run_isolated!(

@@ -792,6 +792,8 @@ pub struct CtrlGitApp {
     pub terminal_state: TerminalDrawerState,
 
     pub status_message: Option<(String, Instant)>,
+    /// The status bar said the system keychain was given up on ([`Self::say_keychain_given_up`]).
+    keychain_given_up_said: bool,
     pub watcher_tx: crossbeam_channel::Sender<String>,
     pub watcher_rx: Receiver<String>,
     pub _watcher_handle: Option<WatcherHandle>,
@@ -1384,6 +1386,7 @@ impl CtrlGitApp {
             terminal_state: TerminalDrawerState::default(),
 
             status_message: None,
+            keychain_given_up_said: false,
             watcher_tx: tx,
             watcher_rx: rx,
             _watcher_handle: watcher_handle,
@@ -1673,6 +1676,18 @@ impl CtrlGitApp {
             let _ = tx.send((root, AiCommitAnswer::Message(answer)));
             repaint.request_repaint();
         });
+    }
+
+    /// Says once, in the status bar, that the system keychain did not answer and CtrlGit goes
+    /// on without it (review 2026-11-18, phase 10): the pull requests are then read without the
+    /// token saved there. An atomic load per frame.
+    fn say_keychain_given_up(&mut self) {
+        if self.keychain_given_up_said || ctrlgit_core::credential_cache::system_keychain_answers()
+        {
+            return;
+        }
+        self.keychain_given_up_said = true;
+        self.set_status(KEYCHAIN_GIVEN_UP);
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -4345,6 +4360,7 @@ impl eframe::App for CtrlGitApp {
             self.set_pull_requests_enabled(pull_requests.0);
         }
         self.stop_ai_turned_off();
+        self.say_keychain_given_up();
         crate::external_editor::publish_tools(
             &ctx,
             &self.repo_root,
@@ -5118,6 +5134,8 @@ impl eframe::App for CtrlGitApp {
         // Removes the askpass socket and its folder now: a question still open is cancelled.
         self.askpass_dialog = None;
         self.askpass = None;
+        // The folder with no hooks a rebase got, if one did (Windows).
+        ctrlgit_core::git::exec::remove_no_hooks_dir();
         // A clone left running would go on without CtrlGit: stop it, and give it a moment
         // to remove what it downloaded.
         if self.clone_repo_modal.is_cloning {
@@ -5242,6 +5260,9 @@ fn render_too_large_diff(ui: &mut egui::Ui, size: u64) -> bool {
 
 /// What the status bar says once when `config.json` was not read in full: what was lost and
 /// where the file as it was is kept.
+/// What the status bar says once the system keychain is given up on.
+pub(crate) const KEYCHAIN_GIVEN_UP: &str = "The system keychain did not answer in 5 s: CtrlGit goes on without the tokens and passwords saved there until it closes";
+
 fn config_problem_message(problem: &ConfigProblem) -> String {
     let what = if problem.unreadable {
         "Could not read config.json: the settings are back to their defaults.".to_string()

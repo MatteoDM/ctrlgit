@@ -146,7 +146,10 @@ impl SecretStore {
         while state.loading {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                self.give_up(&mut state, "the keychain did not answer".into());
+                self.give_up(
+                    &mut state,
+                    crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER.into(),
+                );
                 break;
             }
             state = self
@@ -517,9 +520,15 @@ pub fn ai_key(provider: AiProvider) -> String {
     STORE.ai_key(provider)
 }
 
-/// See [`SecretStore::status`].
+/// See [`SecretStore::status`]; the system's keychain given up on by another read (the token
+/// of a pull request, a git credential) is said too: the secrets typed now stay in memory.
 pub fn status() -> SecretsStatus {
-    STORE.status()
+    match STORE.status() {
+        SecretsStatus::Keychain if !crate::credential_cache::system_keychain_answers() => {
+            SecretsStatus::SessionOnly(crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER.into())
+        }
+        status => status,
+    }
 }
 
 #[cfg(test)]
