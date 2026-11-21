@@ -6381,6 +6381,7 @@ mod prompt_modal;
 mod ref_picker;
 pub mod reflog_view;
 mod refresh;
+mod repo_tab_bar;
 mod repo_tabs;
 mod repo_view;
 mod repo_work;

@@ -1045,6 +1045,7 @@ impl CtrlGitApp {
             PickKind::OpenRecent => self.open_repository(value),
             PickKind::OpenRecentHere => self.open_repository_here(value),
             PickKind::OpenRecentInBackground => self.open_repository_in_background(value),
+            PickKind::SwitchRepoTab => self.open_repository(value),
             PickKind::MoveToCategory => {
                 let root = self.repo_root.clone();
                 let mut next_open_repo = None;
@@ -1810,6 +1811,25 @@ impl CtrlGitApp {
             }
             PaletteCommand::PrevRepoTab => {
                 self.prev_repo_tab();
+            }
+            PaletteCommand::SwitchRepoTab => {
+                // Every tab but the one shown, in the bar's order, named as its tab is: the
+                // palette's search finds one among many, the bar's menu only those left out.
+                let items = self
+                    .repo_tab_faces()
+                    .into_iter()
+                    .filter(|face| !face.active)
+                    .map(|face| PickItem {
+                        label: face.label,
+                        detail: face.path.to_owned(),
+                        value: face.path.to_owned(),
+                    })
+                    .collect();
+                self.command_palette.open_pick(
+                    PickKind::SwitchRepoTab,
+                    "Switch to a repository tab",
+                    items,
+                );
             }
         }
     }

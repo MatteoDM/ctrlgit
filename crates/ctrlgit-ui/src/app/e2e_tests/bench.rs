@@ -1445,3 +1445,63 @@ fn bench_markdown() {
         live_mb()
     );
 }
+/// The bar of repository tabs drawn alone, with 3 tabs (all on the bar) and with 40 and 100 (most
+/// of them in the menu), the tab shown in the middle: what a frame spends on it, against a frame
+/// with nothing in it.
+/// `cargo test --release -p ctrlgit-ui --lib bench_repo_tab_bar -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn bench_repo_tab_bar() {
+    isolate_bench_config();
+    let config_dir =
+        std::env::temp_dir().join(format!("ctrlgit_bench_tabs_{}", std::process::id()));
+    // SAFETY: before the app and its threads start; the benchmarks run one at a time.
+    unsafe { std::env::set_var(ctrlgit_core::config::CONFIG_DIR_ENV, &config_dir) };
+    let ctx = egui::Context::default();
+    let mut app = CtrlGitApp::started(&ctx, None, bench_config());
+    let mut frame = 0;
+    let mut time_frames = |app: &mut CtrlGitApp, bar: bool| {
+        let mut times = Vec::new();
+        for i in 0..1200 {
+            frame += 1;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+                time: Some(frame as f64 / 60.0),
+                ..Default::default()
+            };
+            let started = std::time::Instant::now();
+            let _ = ctx.run_ui(input, |ui| {
+                egui::Panel::top("repo_tabs_bar").show(ui, |ui| {
+                    if bar {
+                        let (mut open, mut close) = (None, None);
+                        app.render_repo_tabs_bar(ui, &mut open, &mut close);
+                        assert!(open.is_none() && close.is_none());
+                    }
+                });
+            });
+            if i >= 200 {
+                times.push(started.elapsed());
+            }
+        }
+        times.sort();
+        let us = |d: Duration| d.as_secs_f64() * 1e6;
+        (
+            us(times[times.len() / 2]),
+            us(times[times.len() * 9 / 10]),
+            us(*times.last().unwrap()),
+        )
+    };
+    let (median, p90, max) = time_frames(&mut app, false);
+    eprintln!("empty frame: median {median:.0} µs, p90 {p90:.0} µs, max {max:.0} µs");
+    for count in [3usize, 40, 100] {
+        app.open_repo_tabs = (0..count)
+            .map(|i| format!("/work/firmware-platform-library-{i:03}"))
+            .collect();
+        app.repo_root = app.open_repo_tabs[count / 2].clone();
+        let (median, p90, max) = time_frames(&mut app, true);
+        eprintln!(
+            "{count} tabs: median {median:.0} µs, p90 {p90:.0} µs, max {max:.0} µs per frame"
+        );
+    }
+    let _ = fs::remove_dir_all(&config_dir);
+}

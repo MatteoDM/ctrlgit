@@ -142,6 +142,7 @@ ctrlgit/
         │   │   ├── ref_picker.rs # Compare tab's revision picker
         │   │   ├── reflog_view.rs # Reflog tab
         │   │   ├── refresh.rs    # Refreshes, history pages, auto-fetch, hidden refs, solo
+        │   │   ├── repo_tab_bar.rs # The bar of repository tabs: whole tabs only, the others in the arrow's menu
         │   │   ├── repo_tabs.rs  # Opening, switching and closing repositories and the window
         │   │   ├── repo_view.rs  # What belongs to one repository: searches, filters, commit message, comparison
         │   │   ├── repo_work.rs  # One write at a time per repository; the local Git worker
@@ -149,7 +150,7 @@ ctrlgit/
         │   │   ├── shortcuts.rs  # Keyboard shortcuts
         │   │   ├── status_bar.rs # Status bar: repository, notifications, Terminal, Git Console, zoom
         │   │   ├── tabs.rs       # Tabs of the title bar and the bars below it
-        │   │   ├── top_bar.rs    # Title bar: menus, primary tabs, Settings gear, panel toggles; the repository tabs bar
+        │   │   ├── top_bar.rs    # Title bar: menus, primary tabs, Settings gear, panel toggles
         │   │   ├── update_check.rs # The daily update check and its notice
         │   │   └── working_changes.rs # Working changes: stage, discard, the commit
         │   ├── askpass_dialog.rs # The dialog that answers git's and ssh's questions

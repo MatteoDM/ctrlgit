@@ -92,6 +92,11 @@ Sicurezza e flusso:
 - [ ] Layout a scala 150% (review 2026-11-16, W2): con lo zoom dell'app al 150% e la finestra
   larga 800 px i pannelli si sovrappongono (inspector tagliato sui due lati) e in *Settings* il
   testo a destra è tagliato. Provato solo con lo zoom dell'app, non con la scala di Windows.
+- [ ] `// WIP` della riga delle modifiche nel grafo (trovato il 21/11/2026 provando le schede che
+  non entrano): a 1100 px con lo zoom al 150% è tagliato al bordo invece di finire con "…".
+- [ ] Percorsi con `/` e `\` mescolati in `open_repo_tabs` (trovato lo stesso giorno, con una config
+  scritta a mano): scegliere la scheda ne apre una seconda per lo stesso repository. L'app non
+  scrive mai percorsi così; confrontarli normalizzati costerebbe poco.
 - [ ] *Conflict Preview* sotto la dimensione minima (review 2026-11-16, W21): a 400×300
   (ottenibile solo con `MoveWindow`) esce in alto e in basso, pulsanti compresi.
 - [ ] Rami impilati detti prima del rebase (review 2026-11-16, B20): oggi la barra di stato

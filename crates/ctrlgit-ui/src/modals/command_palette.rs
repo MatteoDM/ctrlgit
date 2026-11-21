@@ -56,6 +56,8 @@ pub enum PickKind {
     DeleteSubmodule,
     /// The linked worktree removed.
     RemoveWorktree,
+    /// The open repository tab shown (*Switch to Repository Tab…*).
+    SwitchRepoTab,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -312,6 +314,7 @@ pub enum PaletteCommand {
     CloseRepoTab,
     NextRepoTab,
     PrevRepoTab,
+    SwitchRepoTab,
     OpenCompare,
     TakeFileFromBranch,
     RestoreShownVersion,
@@ -437,6 +440,7 @@ impl PaletteCommand {
         PaletteCommand::CloseRepoTab,
         PaletteCommand::NextRepoTab,
         PaletteCommand::PrevRepoTab,
+        PaletteCommand::SwitchRepoTab,
         PaletteCommand::OpenSettings,
         PaletteCommand::OpenIdentitySettings,
         PaletteCommand::OpenAccountsSettings,
@@ -689,6 +693,7 @@ impl PaletteCommand {
             PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
             PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
             PaletteCommand::PrevRepoTab => "Tabs: Previous Repository Tab",
+            PaletteCommand::SwitchRepoTab => "Tabs: Switch to Repository Tab…",
             PaletteCommand::ChooseSparseFolders => "Git: Choose Sparse-Checkout Folders…",
             PaletteCommand::DisableSparseCheckout => {
                 "Git: Turn Off Sparse Checkout (git sparse-checkout disable)"
@@ -765,6 +770,7 @@ impl PaletteCommand {
                 | CloseRepoTab
                 | NextRepoTab
                 | PrevRepoTab
+                | SwitchRepoTab
                 | OpenSettings
                 | OpenIdentitySettings
                 | OpenAccountsSettings
@@ -958,7 +964,7 @@ impl PaletteCommand {
             RestoreShownVersion | SaveShownVersionAs if !c.version_shown => {
                 Some("Open a file of a commit, or a commit of a file's history, first")
             }
-            CloseRepoTab | NextRepoTab | PrevRepoTab if c.repo_tabs < 2 => {
+            CloseRepoTab | NextRepoTab | PrevRepoTab | SwitchRepoTab if c.repo_tabs < 2 => {
                 Some("Only one repository is open")
             }
             OpenRecent | OpenRecentHere if !c.has_recent_repos => Some("No recent repositories"),
@@ -1101,6 +1107,7 @@ impl PaletteCommand {
             CloseRepoTab => Codicon::Close,
             NextRepoTab => Codicon::ChevronRight,
             PrevRepoTab => Codicon::ArrowLeft,
+            SwitchRepoTab => Codicon::Repo,
             ChooseSparseFolders | DisableSparseCheckout => Codicon::ListTree,
             FetchFullHistory => Codicon::RepoFetch,
             WriteCommitGraph | StartMaintenance => Codicon::Refresh,

@@ -13,6 +13,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Repository tabs that don't fit go to a menu**: with more repositories open than the window
+  holds, the bar shows only whole tabs and an arrow left of the `+` lists the others (name, `*`
+  for changes, branch); choosing one shows it. The tab shown always stays on the bar, and the `+`
+  and the arrow keep their place at its right end. *Tabs: Switch to Repository Tab…* in the
+  palette lists every open tab, to find one by typing. A middle click on a tab closes it.
 - **Submodule status in the sidebar**, as in GitKraken: orange circling arrows before a submodule
   with uncommitted changes inside (changed or untracked files, read in process on every refresh,
   following `submodule.<name>.ignore`), a green check when it is clean at the recorded commit, a ⚠
@@ -105,6 +110,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   instead of on every request.
 
 ### Fixed
+- The bar of repository tabs no longer cuts its last tab in half nor pushes the `+` out of the
+  window when the tabs don't fit.
 - **A keychain that does not answer no longer keeps the window black for 5 seconds at
   startup** (on Linux with no Secret Service). The window opens at once and gets the tokens and
   the AI key a moment later; a setting saved meanwhile leaves the ones saved in the keychain as

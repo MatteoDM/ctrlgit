@@ -1,6 +1,7 @@
 //! Repositories and tabs: opening, trust, groups, quitting.
 
 use super::*;
+use crate::app::repo_tab_bar::HIDDEN_TABS_MENU;
 
 /// A repository whose own settings run commands is not read before the user trusts it: git
 /// would run them on the first `git status`. Trusting it opens it and is remembered.
@@ -1684,4 +1685,220 @@ fn flowb_remove_the_open_repository_with_its_x() {
         assert_ne!(disk.last_opened_repo.as_deref(), Some(other.as_str()));
         assert_eq!(d.layout_problems(), Vec::<String>::new());
     });
+}
+/// The repository tabs drawn on the bar, left to right: their names, and where each is.
+fn tabs_on_bar(d: &Driver) -> Vec<(String, Rect)> {
+    let mut tabs: Vec<(String, Rect)> = d
+        .widgets
+        .iter()
+        .filter(|w| w.role == Role::Tab)
+        .map(|w| (w.label.clone(), w.rect))
+        .collect();
+    tabs.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    tabs
+}
+
+/// [`Driver::layout_problems`] of the title bar and the bar of tabs only: the texts above the
+/// bottom of the tabs.
+fn top_bars_layout_problems(d: &Driver) -> Vec<String> {
+    let bottom = tabs_on_bar(d)
+        .iter()
+        .map(|(_, rect)| rect.bottom())
+        .fold(0.0, f32::max);
+    text_problems(
+        d.texts.iter().filter(|t| t.rect.bottom() <= bottom + 1.0),
+        &d.inputs,
+    )
+}
+
+/// What is wrong with the bar of repository tabs on the last frame: a tab not whole in the
+/// window, a name cut instead of whole, the "+" or the arrow missing or out of the window (or
+/// the arrow there when every tab fits), the tab shown missing from the bar.
+fn tab_bar_problems(d: &Driver, step: &str, arrow: bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    let window = Rect::from_min_size(Pos2::ZERO, d.viewport);
+    let faces: Vec<(String, bool)> = d
+        .app
+        .repo_tab_faces()
+        .into_iter()
+        .map(|face| (face.label, face.active))
+        .collect();
+    let tabs = tabs_on_bar(d);
+    for (label, rect) in &tabs {
+        if !window.contains_rect(*rect) {
+            problems.push(format!(
+                "{step}: the tab `{label}` {rect:?} is not whole in the window"
+            ));
+        }
+        let text = d.texts.iter().find(|t| t.text == *label);
+        match text {
+            Some(text) if text.clip.contains_rect(text.rect) && rect.contains_rect(text.rect) => {}
+            _ => problems.push(format!("{step}: the name of `{label}` is not drawn whole")),
+        }
+    }
+    let active = faces.iter().find(|(_, active)| *active).map(|(l, _)| l);
+    if let Some(active) = active
+        && !tabs.iter().any(|(label, _)| label == active)
+    {
+        problems.push(format!(
+            "{step}: the tab shown `{active}` is not on the bar"
+        ));
+    }
+    let plus = crate::keys::Shortcut::NewTab.hint("Open repository in a new tab");
+    let last_tab = tabs.iter().map(|(_, r)| r.right()).fold(0.0, f32::max);
+    for (name, wanted) in [(plus.as_str(), true), (HIDDEN_TABS_MENU, arrow)] {
+        let found = d.widgets.iter().find(|w| w.label == name);
+        match (found, wanted) {
+            (Some(w), true) if window.contains_rect(w.rect) && w.rect.left() >= last_tab => {}
+            (None, false) => {}
+            (found, _) => problems.push(format!(
+                "{step}: `{name}` wanted {wanted}, found {:?} (tabs end at {last_tab})",
+                found.map(|w| w.rect)
+            )),
+        }
+    }
+    if !arrow && tabs.len() != faces.len() {
+        problems.push(format!(
+            "{step}: {} tabs of {} on the bar",
+            tabs.len(),
+            faces.len()
+        ));
+    }
+    problems
+}
+
+/// Review 2026-11-21: with more repositories open than the bar holds, the last tab was cut in
+/// half, the "+" pushed out of the window, and the tabs past the edge out of reach. Now the bar
+/// shows only whole tabs, the "+" and an arrow keep their place at its right end, the arrow's
+/// menu lists exactly the tabs left out, and choosing one shows its repository with its tab on
+/// the bar; at 125% and 150% too. *Tabs: Switch to Repository Tab…* finds any of them.
+#[test]
+fn e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut() {
+    run_isolated!(
+        "e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut",
+        |area| {
+            let (mut d, root, other, third) = repositories_in_categories(area, false);
+            d.app.sidebar_state.show_repo_manager = false;
+            // Tabs of repositories not read yet show their folder's name: long ones, as at work.
+            let mut tabs = vec![root.clone()];
+            for i in 0..12 {
+                let filler = area.join(format!("firmware-platform-library-{i:02}"));
+                tabs.push(filler.to_string_lossy().to_string());
+            }
+            tabs.push(other.clone());
+            tabs.push(third.clone());
+            d.app.open_repo_tabs = tabs.clone();
+            let mut problems = Vec::new();
+
+            for zoom in [1.0, 1.25, 1.5] {
+                let ctx = d.ctx.clone();
+                d.app.set_zoom_factor(&ctx, zoom);
+                d.viewport = vec2(1100.0, 760.0) / zoom;
+                d.settle_until_still();
+                let step = format!("zoom {zoom}");
+                problems.extend(tab_bar_problems(&d, &step, true));
+                problems.extend(
+                    top_bars_layout_problems(&d)
+                        .into_iter()
+                        .map(|p| format!("{step}: {p}")),
+                );
+
+                // The menu lists exactly the tabs left out, in the bar's order.
+                let on_bar: Vec<String> = tabs_on_bar(&d).into_iter().map(|t| t.0).collect();
+                let before = d.texts.clone();
+                d.click_label(HIDDEN_TABS_MENU);
+                problems.extend(
+                    d.overlay_problems(&before)
+                        .into_iter()
+                        .map(|p| format!("{step}, menu: {p}")),
+                );
+                let mut items: Vec<&Widget> = d
+                    .widgets
+                    .iter()
+                    .filter(|w| w.role == Role::MenuItem)
+                    .collect();
+                items.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+                let listed: Vec<String> = items.iter().map(|w| w.label.clone()).collect();
+                let left_out: Vec<String> = d
+                    .app
+                    .repo_tab_faces()
+                    .into_iter()
+                    .map(|face| face.label)
+                    .filter(|label| !on_bar.contains(label))
+                    .collect();
+                assert!(!left_out.is_empty(), "{step}: every tab fits: {on_bar:?}");
+                assert_eq!(listed, left_out, "{step}: bar {on_bar:?}");
+                // The last tab, a repository, is left out.
+                let third_label = left_out.last().cloned().expect("a tab left out");
+                assert!(third_label.starts_with("third"), "{step}: {left_out:?}");
+
+                // Choosing it shows its repository, with its tab on the bar.
+                d.click_label(&third_label);
+                d.run_until("the chosen tab's repository shown", |app| {
+                    app.repo_root == third
+                        && app.repo_state.as_ref().is_some_and(|r| r.root == third)
+                });
+                d.settle_until_still();
+                let chosen = format!("{step}, third chosen");
+                problems.extend(tab_bar_problems(&d, &chosen, true));
+                problems.extend(
+                    top_bars_layout_problems(&d)
+                        .into_iter()
+                        .map(|p| format!("{chosen}: {p}")),
+                );
+                let on_bar = tabs_on_bar(&d);
+                assert!(
+                    on_bar
+                        .last()
+                        .is_some_and(|(label, _)| label.starts_with("third")),
+                    "{chosen}: in place of the last tab that fits: {on_bar:?}"
+                );
+                assert_eq!(d.app.open_repo_tabs, tabs, "{chosen}: the order is kept");
+
+                // Back to the first tab for the next zoom.
+                d.click_label(&on_bar[0].0);
+                d.run_until("the first repository shown", |app| {
+                    app.repo_root == root && app.repo_state.as_ref().is_some_and(|r| r.root == root)
+                });
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+
+            // In a wide window every tab fits: no arrow, the "+" after the last tab.
+            let ctx = d.ctx.clone();
+            d.app.set_zoom_factor(&ctx, 1.0);
+            d.app.open_repo_tabs = vec![root.clone(), other.clone(), third.clone()];
+            d.viewport = vec2(1440.0, 900.0);
+            d.settle_until_still();
+            assert_eq!(tab_bar_problems(&d, "wide", false), Vec::<String>::new());
+
+            // The palette lists every tab but the one shown, in the bar's order, and shows the
+            // one chosen.
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("switch to repository tab");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::SwitchRepoTab)
+            );
+            let offered: Vec<String> = d
+                .app
+                .command_palette
+                .pick_items
+                .iter()
+                .map(|item| item.value.clone())
+                .collect();
+            assert_eq!(offered, [other.clone(), third.clone()]);
+            d.type_text("other");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the other repository shown", |app| app.repo_root == other);
+        }
+    );
 }
