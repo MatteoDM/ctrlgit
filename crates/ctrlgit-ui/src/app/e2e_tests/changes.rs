@@ -2496,13 +2496,13 @@ fn e2e_file_menus_name_the_built_in_and_the_external_editor() {
             d.settle();
 
             // Without an editor the entry says why, and does nothing.
-            d.app.config.editor_command = "no-such-editor-for-ctrlgit-tests".into();
+            d.app.config.editor_command = NO_EDITOR.into();
             d.app.editor_file_path = None;
             // The lookup runs on a thread, and the entry stays enabled until it answers: on
             // Windows, with a long PATH and every PATHEXT extension, that takes longer than a
             // few frames (review 2026-11-18, W8).
             d.run_until("the editor looked up", |_| {
-                !ctrlgit_core::is_editor_available("no-such-editor-for-ctrlgit-tests")
+                !ctrlgit_core::is_editor_available(NO_EDITOR)
             });
             d.settle();
             d.context_click_label("b.txt");

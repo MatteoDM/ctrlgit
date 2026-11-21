@@ -59,7 +59,7 @@ fn mark() -> u64 {
     get_git_command_log().last().map_or(0, |e| e.id)
 }
 
-/// The git commands run in `dir` since `since` whose words contain `words`.
+/// The git commands run in `dir` since `since` whose words contain `words` (all with `""`).
 fn runs(dir: &Path, since: u64, words: &str) -> usize {
     let name = dir.file_name().unwrap().to_string_lossy().to_string();
     get_git_command_log()
@@ -101,12 +101,9 @@ fn a_sparse_index_status_is_read_by_the_faster_reader_and_is_always_gits() {
         0,
         "status.showUntrackedFiles read in process"
     );
-    assert_eq!(
-        get_git_command_log().len(),
-        1,
-        "{:?}",
-        get_git_command_log()
-    );
+    // Only this repository's: the other tests of this binary write the same log at the same
+    // time (seen under load: `stale_untracked_cache`'s `git status` counted here).
+    assert_eq!(runs(&dir, since, ""), 1, "{:?}", get_git_command_log());
     assert!(status_choice::times(root).1.is_some());
     assert!(!status_choice::git_view_out_of_date(root), "git agrees");
 

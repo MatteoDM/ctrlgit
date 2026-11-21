@@ -380,9 +380,10 @@ fn adversarial_markdown_is_read_in_bounded_time() {
         ("backticks", "`".repeat(100_000) + "x"),
         ("html", "<div>".repeat(100_000)),
         ("entities", "&amp;&#x1F600;&bogus;".repeat(50_000)),
+        // Without a language: the parser alone. With one, below.
         (
             "unterminated fence",
-            format!("```rust\n{}", "fn x() {}\n".repeat(50_000)),
+            format!("```\n{}", "fn x() {}\n".repeat(50_000)),
         ),
         ("long line", "é".repeat(200_000)),
         (
@@ -422,6 +423,24 @@ fn adversarial_markdown_is_read_in_bounded_time() {
         if took > Duration::from_secs(5) {
             slow.push(format!("{what}: {took:?}"));
         }
+    }
+    // The same fence in Rust is coloured whole by syntect (up to `MAX_HIGHLIGHTED_BYTES` a
+    // document), work that grows with the text and takes all of a core: 1.4 s alone in a debug
+    // build, 5.4 s under the load of the whole suite on Windows. The parser's limit measured the
+    // machine's load there, so the colouring has a limit of its own, still far from a parser
+    // that would go back over the text.
+    let text = format!("```rust\n{}", "fn x() {}\n".repeat(50_000));
+    let started = Instant::now();
+    let doc = crate::markdown::parse::parse(&text);
+    let took = started.elapsed();
+    eprintln!(
+        "unterminated Rust fence: {} KB, {} blocks in {:.0} ms",
+        text.len() >> 10,
+        doc.blocks.len(),
+        took.as_secs_f64() * 1e3
+    );
+    if took > Duration::from_secs(20) {
+        slow.push(format!("unterminated Rust fence: {took:?}"));
     }
     assert!(slow.is_empty(), "{slow:?}");
 }

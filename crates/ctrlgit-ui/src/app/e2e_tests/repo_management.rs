@@ -274,6 +274,12 @@ fn e2e_repository_management_connects_a_server_and_lists_its_groups() {
                     r#"[{"name":"linter","path_with_namespace":"platform/tools/linter","namespace":{"full_path":"platform/tools"},"http_url_to_repo":"https://example.invalid/linter.git","ssh_url_to_repo":"git@example.invalid:platform/tools/linter.git","visibility":"private"}]"#.to_string(),
                 ),
                 "/api/v4/groups/9/projects" => (401, r#"{"message":"401 Unauthorized"}"#.to_string()),
+                // None archived, as usual: answered with 100 a page too, they were 50 more
+                // requests, each a `curl` (about 70 ms in a debug build here, and past the 30 s
+                // of `wait_for_listings` under the load of other builds).
+                "/api/v4/groups/7/projects" if query.contains("archived=true") => {
+                    (200, "[]".to_string())
+                }
                 // 100 a page, every page: the listing stops at its limit.
                 "/api/v4/groups/7/projects" => {
                     let first = (page_of(query) - 1) * 100;

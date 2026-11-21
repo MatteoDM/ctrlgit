@@ -36,8 +36,10 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
 - [ ] **Prova dal vivo su Windows e macOS** delle sette fasi: lì sono passati solo clippy e i test di Linux (scala
   dello schermo 125%/150% per l'edit mode e le icone; antivirus per il rilevamento degli strumenti esterni).
 - [ ] **Un test instabile sotto carico**, che da solo passa: `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name`
-  (fase 2). L'altro, `e2e_ci_statuses_survive_a_first_visit_to_another_repository`, falliva perché il `gh` vero
-  scriveva nella cartella del test dopo la fine: corretto con B20 della review 2026-11-18 (fase 11).
+  (fase 2). Non riprodotto nella fase 3 del piano delle correzioni piccole (48 su 48 sotto
+  carico, 21/11/2026): la causa probabile, il `gh` vero che scriveva nella cartella del test
+  dopo la fine, è corretta da B20 della review 2026-11-18 (fase 11), come per
+  `e2e_ci_statuses_survive_a_first_visit_to_another_repository`.
 - [ ] **Anteprima Markdown**: un file di diversi MB compare dopo circa 430 ms (5 MB, letto in background): mostrare
   subito l'inizio e colorare i blocchi di codice solo quando entrano in vista; `Ctrl+A` nell'anteprima; la voce in
   Compare; le immagini remote a richiesta (oggi mai scaricate). Solo se servono davvero.
@@ -259,36 +261,14 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - [ ] **Firma del codice**: installer Windows e app macOS non firmati (SmartScreen e Gatekeeper
   avvisano al primo avvio).
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
-  passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; la causa va cercata la
-  prossima volta che capita.
-- [ ] **Test instabile `e2e_repository_management_connects_a_server_and_lists_its_groups`**: con
-  altre sessioni che compilano in parallelo è andato in timeout (54 s, limite 30 s) il
-  15/11/2026; da solo passa in 10 s. Il limite di 30 s di `wait_until` è stretto sotto carico.
-- [ ] **Test instabile `e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`**: con le
-  sessioni dei filoni che compilavano è fallito (la modifica raggiunta non era nel mezzo della
-  vista) il 15/11/2026; da solo passa in 1–8 s. Dipende dai tempi dei frame sotto carico.
+  passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; non riprodotto nella
+  fase 3 del piano delle correzioni piccole (60 giri del binario sotto carico, 21/11/2026) e
+  nessuna causa trovata leggendo il codice: la si cerca la prossima volta che capita.
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
-- [ ] **Limite di tempo di `adversarial_markdown_is_read_in_bounded_time`** (review 2026-11-18,
-  fase 12): il caso "unterminated fence" colora 488 KB di Rust con syntect, 1,4 s da solo in debug
-  e 5,4 s con la suite intera su Windows (limite 5 s). Misurare il parser senza linguaggio, o
-  alzare il limite per quel caso.
-- [ ] **Test e2e e la macchina** (review 2026-11-18, fase 12): `Driver::open` usa l'editor di
-  default `code`, quindi con VS Code installato la barra ha il pulsante *Editor* e va a capo a
-  800 px; due test sono stati corretti, gli altri non sono stati cercati. Su Windows
+- [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): su Windows
   `CTRLGIT_CONFIG_DIR` non isola il portachiavi (Gestione credenziali).
 - [ ] **`exercise_window` alla finestra minima** (review 2026-11-18, fase 11): `Driver::window`
   conta come "dentro" un dialogo anche i controlli della finestra principale che copre; per
   provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit.
-- [ ] **Test della passphrase con un percorso lungo** (review 2026-11-18, fase 11):
-  `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back` fallisce
-  quando il percorso della chiave del test passa i 100 byte (ssh lo taglia nella domanda); su
-  Windows passa con `C:\Users\white\AppData\Local\Temp`, un nome utente lungo ci arriva. Una
-  cartella dal nome più corto, e una guardia che la cancella anche se fallisce.
-- [ ] **Test instabile `e2e_every_background_answer_waits_for_the_dialog_on_screen`** (review
-  2026-11-18, fase 11): fallito una volta su cinque suite, sotto carico, dopo 30 s; da solo passa
-  in 0,3 s.
-- [ ] **Avatar nei test e2e** (review 2026-11-18, fase 11): `Driver::open` usa la configurazione
-  di default, che scarica gli avatar; non verificato se una suite fa partire `curl` verso
-  Gravatar con gli indirizzi `@example.invalid` dei fixture.
 - [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto.

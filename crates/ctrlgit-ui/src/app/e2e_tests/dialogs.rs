@@ -408,16 +408,24 @@ fn e2e_every_background_answer_waits_for_the_dialog_on_screen() {
                 d.dialog_title()
             );
             assert_eq!(d.app.pending_modal.len(), 2, "both wait, neither is lost");
+            // The two reads run on threads of their own, so either answer can come first: they
+            // open in the order they came (seen under load: the second's first, one run in six).
+            let lfs_locks = |modal: &PromptModal| matches!(modal, PromptModal::LfsLocks { .. });
+            let clear_stashes =
+                |modal: &PromptModal| matches!(modal, PromptModal::DestructiveConfirm { .. });
+            let order: Vec<fn(&PromptModal) -> bool> =
+                if d.app.pending_modal.front().is_some_and(lfs_locks) {
+                    vec![lfs_locks, clear_stashes]
+                } else {
+                    vec![clear_stashes, lfs_locks]
+                };
             d.key(Key::Escape, Modifiers::NONE);
             d.run_until("the first answer's dialog", |app| {
-                matches!(app.prompt_modal, Some(PromptModal::LfsLocks { .. }))
+                app.prompt_modal.as_ref().is_some_and(order[0])
             });
             d.app.prompt_modal = None;
             d.run_until("then the second's", |app| {
-                matches!(
-                    app.prompt_modal,
-                    Some(PromptModal::DestructiveConfirm { .. })
-                )
+                app.prompt_modal.as_ref().is_some_and(order[1])
             });
         }
     );

@@ -1383,9 +1383,17 @@ fn e2e_compare_keeps_the_change_stepped_to_through_the_whole_file() {
             let mut d = Driver::open(&repo);
             open_compare(&mut d);
             d.click_label("gamma.txt");
-            for _ in 0..5 {
-                d.settle();
-            }
+            // Compare reads each file's diff on a thread, again when the whole files are
+            // turned on or off, and `settle` does not wait for it: under load five frames
+            // ended before the diff came (the change was not in view, one run in four).
+            let diff_shown = |d: &mut Driver| {
+                d.run_until("gamma's diff read", |app| {
+                    app.compare_diff_cache.contains_key("gamma.txt")
+                        && app.compare_diff_pending.is_empty()
+                });
+                d.settle_until_still();
+            };
+            diff_shown(&mut d);
             let file = d.app.compare_index["gamma.txt"];
             let step_to = |d: &mut Driver, block: usize| {
                 for _ in 0..10 {
@@ -1412,17 +1420,13 @@ fn e2e_compare_keeps_the_change_stepped_to_through_the_whole_file() {
             in_middle(&d, "before");
 
             d.click_label("Show Full File");
-            for _ in 0..5 {
-                d.settle();
-            }
+            diff_shown(&mut d);
             assert!(!d.app.config.flow_diff_collapse_unchanged);
             assert_eq!(d.app.compare_stream.active_change, Some((file, 1)));
             in_middle(&d, "with the whole file");
 
             d.click_label("Show Changes Only");
-            for _ in 0..5 {
-                d.settle();
-            }
+            diff_shown(&mut d);
             assert_eq!(d.app.compare_stream.active_change, Some((file, 1)));
             in_middle(&d, "with the changes only again");
         },

@@ -17,6 +17,19 @@ const VIEWPORT: Vec2 = vec2(1440.0, 900.0);
 const CHILD_TEST_ENV: &str = "CTRLGIT_E2E_CHILD_TEST";
 const CHILD_AREA_ENV: &str = "CTRLGIT_E2E_AREA";
 const TOOLBAR_HEIGHT: f32 = 40.0;
+/// The external editor of the app a test opens: one no machine has, so the toolbar is the same
+/// with VS Code installed or not (`code`, the default, put an *Editor* button in it that wrapped
+/// the bar at 800 px on a machine that has it; review 2026-11-18, W8). A test about the editor
+/// sets one of its own.
+const NO_EDITOR: &str = "no-such-editor-for-ctrlgit-tests";
+
+/// The settings a test opens the app with: the defaults, with [`NO_EDITOR`].
+fn test_config() -> CtrlGitConfig {
+    CtrlGitConfig {
+        editor_command: NO_EDITOR.into(),
+        ..CtrlGitConfig::default()
+    }
+}
 
 /// Runs `body` in a child process whose config directory is a throwaway folder. The app writes
 /// its configuration on several actions, and those writes must never reach the real one:
@@ -373,13 +386,17 @@ impl Driver {
             .expect("a repository");
         let config = CtrlGitConfig {
             trusted_repositories: vec![key],
-            ..CtrlGitConfig::default()
+            ..test_config()
         };
         Self::open_with_config(repo, config)
     }
 
-    /// Opens the repository with `config`, as the app does at startup with the saved one.
-    fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
+    /// Opens the repository with `config`, as the app does at startup with the saved one. The
+    /// default editor (`code`) is replaced by [`NO_EDITOR`], as in [`test_config`].
+    fn open_with_config(repo: &Path, mut config: CtrlGitConfig) -> Self {
+        if config.editor_command == CtrlGitConfig::default().editor_command {
+            config.editor_command = NO_EDITOR.into();
+        }
         Self::open_with(repo, |app| {
             *app = CtrlGitApp::started(&app.repaint, Some(repo.to_path_buf()), config);
         })
@@ -390,7 +407,7 @@ impl Driver {
     fn open_with(repo: &Path, setup: impl FnOnce(&mut CtrlGitApp)) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), CtrlGitConfig::default());
+        let mut app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), test_config());
         setup(&mut app);
         let mut driver = Self {
             ctx,
@@ -408,6 +425,13 @@ impl Driver {
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
         });
+        // The editor is looked up on a thread and counts as there until it answers: the
+        // toolbar and the menus are the same from the first frame the test looks at.
+        if driver.app.config.editor_command == NO_EDITOR {
+            driver.run_until("the editor looked up", |_| {
+                !ctrlgit_core::is_editor_available(NO_EDITOR)
+            });
+        }
         driver
     }
 
