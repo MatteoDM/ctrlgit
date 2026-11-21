@@ -56,6 +56,17 @@ fn docs_repo(area: &Path) -> (PathBuf, String) {
     )
 }
 
+/// Waits until the preview's document is read (on a thread, `markdown::Markdown::doc`) and the
+/// view has stopped moving: drawn, and at the heading a link went to.
+fn markdown_shown(d: &mut Driver, what: &str) {
+    d.run_until(what, |app| {
+        app.editor_file_content
+            .as_ref()
+            .is_some_and(|text| app.markdown.has_doc(text))
+    });
+    d.settle_until_still();
+}
+
 fn status(app: &CtrlGitApp) -> String {
     app.status_message
         .as_ref()
@@ -110,16 +121,14 @@ fn e2e_markdown_preview_switches_and_follows_links_at_the_same_revision() {
             );
             // The document is read on a thread: under load ("Reading the Markdown…") its link
             // was not drawn yet (review 2026-11-18, W8).
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while !d.has("the guide") && std::time::Instant::now() < deadline {
-                d.step(Vec::new());
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            markdown_shown(&mut d, "README.md at the first commit, read");
             d.click_label("the guide");
             d.run_until("the guide at the first commit", |app| {
                 app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
             });
-            d.settle();
+            // The guide is read on a thread too, and the view goes to its heading once drawn:
+            // under load `settle` ended first (the heading not at the top, most runs).
+            markdown_shown(&mut d, "the guide read");
             assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
             assert!(d.app.editor_preview, "a Markdown link opens in the preview");
             assert!(
@@ -144,7 +153,7 @@ fn e2e_markdown_preview_switches_and_follows_links_at_the_same_revision() {
             d.run_until("back to the README", |app| {
                 app.editor_file_path.as_deref() == Some("README.md")
             });
-            d.settle();
+            markdown_shown(&mut d, "the README read again");
             assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
 
             // A link to a file the commit doesn't have says so and stays, read in process: no
@@ -648,15 +657,9 @@ fn e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view() {
         "e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view",
         |area| {
             let repo = md_repo(area, &[("TABLE.md", wide_table(24, 3))]);
-            // The toolbar of a machine without the editor, as on CI: with VS Code installed its
-            // Editor button wraps the bar at 800 px, and the text below the table is out of
-            // view (review 2026-11-18, W8).
-            let mut d = Driver::open_with(&repo, |app| {
-                app.config.editor_command = "no-such-editor-for-ctrlgit-tests".into();
-            });
-            d.run_until("the editor looked up", |_| {
-                !ctrlgit_core::is_editor_available("no-such-editor-for-ctrlgit-tests")
-            });
+            // The toolbar has no Editor button (`NO_EDITOR`): with one it wraps at 800 px, and
+            // the text below the table is out of view (review 2026-11-18, W8).
+            let mut d = Driver::open(&repo);
             open_preview(&mut d, "TABLE.md");
             for size in [vec2(1280.0, 820.0), vec2(800.0, 500.0)] {
                 d.viewport = size;

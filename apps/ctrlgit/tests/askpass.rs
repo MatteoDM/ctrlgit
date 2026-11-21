@@ -14,15 +14,41 @@ use std::time::{Duration, Instant};
 /// The server is one per process: the tests take turns.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-fn temp_dir(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("cg_askpass_{name}_{}_{nanos}", std::process::id()));
+/// A test's folder, removed when it goes out of scope, also when the test fails.
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A folder with a short name, process and count: ssh cuts the key's path at 100 bytes in its
+/// question (`'%.100s'`), after which the passphrase is no longer known to be for that key, and
+/// Windows refuses paths over 260 characters, which the nested submodules' packs reach. With a
+/// name of 45 characters (the test's name and the time in nanoseconds) both happened as soon as
+/// the temporary folder's own path passed 42 and 113 characters.
+fn temp_dir() -> TempDir {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("cgap{}_{count}", std::process::id()));
+    // Left by a process of the same number that ended before removing it.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 /// Started on the test thread, which answers: the git it runs itself may not ask.
@@ -98,7 +124,7 @@ fn init_repo(dir: &Path) {
 #[test]
 fn an_https_remote_asks_the_user_name_and_password_in_ctrlgit() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("https");
+    let dir = temp_dir();
     init_repo(&dir);
     let (url, seen) = password_protected_remote();
     let server = start_server();
@@ -166,13 +192,13 @@ fn an_https_remote_asks_the_user_name_and_password_in_ctrlgit() {
             .contains("could not read Username")
     );
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 #[test]
 fn the_background_fetch_and_the_answering_thread_never_ask() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("background");
+    let dir = temp_dir();
     init_repo(&dir);
     let (url, seen) = password_protected_remote();
     let server = start_server();
@@ -205,7 +231,7 @@ fn the_background_fetch_and_the_answering_thread_never_ask() {
     assert!(server.next_request().is_none());
     assert!(seen.lock().unwrap().is_empty());
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 // Unix only: not tried with the ssh-keygen of Git for Windows.
@@ -217,7 +243,7 @@ fn ssh_asks_the_passphrase_of_a_key_in_ctrlgit() {
         eprintln!("ssh-keygen not found: skipped");
         return;
     }
-    let dir = temp_dir("ssh");
+    let dir = temp_dir();
     init_repo(&dir);
     let created = Command::new("ssh-keygen")
         .args([
@@ -274,7 +300,7 @@ fn ssh_asks_the_passphrase_of_a_key_in_ctrlgit() {
     assert!(asked.is_empty(), "{asked:?}");
     assert!(result.is_err());
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 #[test]
@@ -338,7 +364,7 @@ fn envs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
 #[test]
 fn a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (first, second) = (temp_dir("cred_a"), temp_dir("cred_b"));
+    let (first, second) = (temp_dir(), temp_dir());
     init_repo(&first);
     init_repo(&second);
     let config = isolated_config(&first);
@@ -415,8 +441,8 @@ fn a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused() {
         );
     }
     drop(server);
-    let _ = std::fs::remove_dir_all(first);
-    let _ = std::fs::remove_dir_all(second);
+    drop(first);
+    drop(second);
 }
 
 /// A Git server over HTTP (`git http-backend` as CGI) for the bare repositories under `root`,
@@ -621,7 +647,7 @@ fn publish(
 #[test]
 fn submodules_on_the_same_host_ask_the_password_once() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("submodules_http");
+    let dir = temp_dir();
     let (work, served) = (dir.join("work"), dir.join("served"));
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(&served).unwrap();
@@ -680,7 +706,7 @@ fn submodules_on_the_same_host_ask_the_password_once() {
     assert!(checkout.join("second/second.txt").is_file());
 
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 #[test]
@@ -688,7 +714,7 @@ fn a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused() 
     use ctrlgit_core::config::{ForgeAccountConfig, IntegrationsConfig};
     use ctrlgit_core::hosting::HostingKind;
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("account_token");
+    let dir = temp_dir();
     let (work, served) = (dir.join("work"), dir.join("served"));
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(&served).unwrap();
@@ -744,7 +770,7 @@ fn a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused() 
 
     ctrlgit_core::account_credentials::set_accounts(&IntegrationsConfig::default());
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 /// The real keychain under a service of this test process's own, set once for all its tests:
@@ -807,7 +833,7 @@ fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
         }
     }
     let _forget = ForgetTheTestEntries;
-    let dir = temp_dir("keychain");
+    let dir = temp_dir();
     init_repo(&dir);
     let config = isolated_config(&dir);
     // A host of its own, so the test touches no real entry.
@@ -865,7 +891,7 @@ fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
     assert_eq!(asked.len(), 1, "{asked:?}");
     ctrlgit_core::askpass::set_save_credentials(false);
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
     // Nothing of the test is left in the keychain: not even the list of saved entries.
     use ctrlgit_core::credential_cache::{Keychain, SystemKeychain};
     assert_eq!(
@@ -901,6 +927,18 @@ fn asking_for_key(path: &str) -> String {
     format!("alias.askkey=!\"$SSH_ASKPASS\" \"Enter passphrase for key '{path}': \"")
 }
 
+/// Where a test's key goes, in `dir`: a path ssh names whole in its question, or the test says
+/// why it can't pass instead of waiting for a passphrase never known to be for that key.
+fn key_path(dir: &Path) -> PathBuf {
+    let key = dir.join("id_ed25519");
+    assert!(
+        slashed(&key).len() <= 100,
+        "ssh cuts the key's path at 100 bytes in its question: run with a shorter TMP ({})",
+        key.display()
+    );
+    key
+}
+
 /// `path` with forward slashes, as CtrlGit gives it to ssh on Windows.
 fn slashed(path: &Path) -> String {
     path.to_string_lossy()
@@ -929,10 +967,10 @@ fn a_kept_passphrase_answers_ssh_for_its_key_only_and_the_background_fetch_too()
     use ctrlgit_core::ssh::passphrase::{self, PassphraseStorage};
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let _reset = SshReset;
-    let dir = temp_dir("kept");
+    let dir = temp_dir();
     init_repo(&dir);
     // The user's own key: the System mode, ssh finds it by itself.
-    let own = dir.join("id_ed25519");
+    let own = key_path(&dir);
     ctrlgit_core::ssh::keys::generate_ed25519(&own, "test", "correct horse").expect("a key");
     apply_ssh(None, PassphraseStorage::Session);
     let server = start_server();
@@ -1031,7 +1069,7 @@ fn a_kept_passphrase_answers_ssh_for_its_key_only_and_the_background_fetch_too()
     .unwrap();
     assert!(ssh_command.contains("BatchMode=yes"), "{ssh_command}");
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 /// A keychain in memory: tests never reach the system's.
@@ -1067,9 +1105,9 @@ fn a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_rea
     let _reset = SshReset;
     let keychain = MemoryKeychain::default();
     ctrlgit_core::secrets::use_keychain(Box::new(keychain.clone()));
-    let dir = temp_dir("keychain");
+    let dir = temp_dir();
     init_repo(&dir);
-    let key = dir.join("id_ed25519");
+    let key = key_path(&dir);
     ctrlgit_core::ssh::keys::generate_ed25519(&key, "test", "correct horse").expect("a key");
     let entry = format!(
         "ssh-passphrase:{}",
@@ -1192,7 +1230,7 @@ fn a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_rea
     passphrase::forget();
     settle();
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 /// Git for Windows asks "Should I try again?" about a file another program holds open through
@@ -1203,7 +1241,7 @@ fn a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_rea
 #[test]
 fn a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("retry");
+    let dir = temp_dir();
     init_repo(&dir);
     let server = start_server();
     const RETRY: &str = "alias.retry=!\"$GIT_ASK_YESNO\" \"Unlink of file 'dir/b.txt' failed. Should I try again?\" && echo retried || echo skipped";
@@ -1265,7 +1303,7 @@ fn a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code() 
     assert_eq!(unattended.unwrap(), "unset", "a git that may not ask");
     assert!(asked.is_empty(), "{asked:?}");
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }
 
 /// With Git for Windows and a file really open (read sharing only, as Excel opens it): the
@@ -1278,7 +1316,7 @@ fn a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("retry_checkout");
+    let dir = temp_dir();
     fixture_git(&dir, &["init", "-q"]);
     fixture_git(&dir, &["config", "core.autocrlf", "false"]);
     std::fs::create_dir_all(dir.join("dir")).unwrap();
@@ -1348,5 +1386,5 @@ fn a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried
         "other"
     );
     drop(server);
-    let _ = std::fs::remove_dir_all(dir);
+    drop(dir);
 }

@@ -157,4 +157,12 @@ impl Markdown {
     pub fn kept_docs(&self) -> usize {
         self.docs.len()
     }
+
+    /// Whether `text` has been read, so the next frame draws it, for tests.
+    #[cfg(test)]
+    pub fn has_doc(&self, text: &Arc<str>) -> bool {
+        self.docs
+            .iter()
+            .any(|(weak, _)| std::ptr::addr_eq(weak.as_ptr(), Arc::as_ptr(text)))
+    }
 }

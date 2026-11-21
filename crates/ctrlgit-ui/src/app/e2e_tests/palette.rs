@@ -375,10 +375,14 @@ fn e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box() {
             d.settle();
             assert!(d.app.settings_state.sign_commits_input);
             d.click_label("Apply Signing to Current Repository");
+            // The switch writes `commit.gpgSign` by itself (review 2026-11-18, B15): its read
+            // back can come after the click, before Apply has written the format and the key.
             d.run_until("the signing settings read again", |app| {
-                app.repo_state
-                    .as_ref()
-                    .is_some_and(|repo| repo.identity.sign_commits)
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.identity.sign_commits
+                        && repo.identity.signing_format == "ssh"
+                        && repo.identity.signing_key.starts_with("key::ssh-ed25519")
+                })
             });
             assert_eq!(
                 git_stdout(&repo, &["config", "--local", "gpg.format"]).trim(),
