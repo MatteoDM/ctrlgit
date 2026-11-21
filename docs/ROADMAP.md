@@ -9,9 +9,10 @@ nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-18 (le verifi
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
 2026-11-18, con la sua fase 13).
 
-Sedici voci piccole delle sezioni 1 e 4 sono nel piano
-[`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md), da fare dopo
-la release: restano qui finché la loro fase non le chiude.
+Piano chiuso il 21/11/2026: sedici voci piccole delle sezioni 1 e 4 (più i testi con spazi in mezzo) in
+[`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md). Restano qui
+il test instabile `inproc_setting` (punto 14, causa non trovata), un test del punto 13 non riprodotto e l'avvio
+con un portachiavi che non risponde, trovato provando il punto 2 su Linux.
 
 ## 1. Funzionalità
 
@@ -73,11 +74,15 @@ Pull request e CI (dallo stesso piano):
   senza porta né path, che dall'URL SSH non si sanno.
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
-- [ ] **Un portachiavi che non risponde, provato su Linux** (review 2026-11-18, fase 10): corretto
-  nella fase 1 del piano `PIANO_CORREZIONI_PICCOLE_2026-11-18.md` (ogni chiamata al portachiavi
-  aspetta al più 5 s, poi CtrlGit va avanti senza fino alla chiusura e lo dice), provato solo con
-  un portachiavi finto. Resta da vederlo su omarchy con una sessione D-Bus senza Secret Service
-  (fase 4 del piano).
+- [ ] **Avvio con un portachiavi che non risponde** (trovato il 21/11/2026 provando il punto 2 del
+  piano `PIANO_CORREZIONI_PICCOLE_2026-11-18.md` su omarchy, con `dbus-run-session`): la finestra
+  resta nera per 5 s, perché `CtrlGitApp::new` → `load_config_checked` → `config::with_secrets` →
+  `secrets::fill` aspetta il portachiavi (`LOAD_TIMEOUT`, `secrets.rs`) sul thread della UI prima
+  del primo frame; con un portachiavi che fallisce subito la finestra c'è dopo 1,5 s. E la riga
+  di stato dice "The system keychain did not answer…" nello stesso secondo in cui la sostituisce
+  "Repository refreshed": resta solo nella scheda *Messages* della console e in *Settings*.
+  Da decidere: leggere i token dopo il primo frame (le richieste ai servizi aspettano già) e dire
+  il messaggio dopo il primo refresh.
 
 Sicurezza e flusso:
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
@@ -263,7 +268,12 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
   passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; non riprodotto nella
   fase 3 del piano delle correzioni piccole (60 giri del binario sotto carico, 21/11/2026) e
-  nessuna causa trovata leggendo il codice: la si cerca la prossima volta che capita.
+  nessuna causa trovata leggendo il codice: la si cerca la prossima volta che capita. Visto di
+  nuovo su Windows il 21/11/2026 (suite su `main` con un'altra compilazione in parallelo):
+  `["for-each-ref"] ran in process`, e tutti i fallback dicono "the repository's configuration
+  changed while it was opened". Pista: una lettura in-process partita con le letture spente, o il
+  config del repository riscritto da un test vicino mentre è aperto. Passato nella suite nativa
+  Linux del 21/11/2026 (omarchy).
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
 - [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): su Windows
