@@ -964,7 +964,7 @@ pub(super) fn render_remove_worktree(
                 sentence(
                     ui,
                     format!(
-                        "'{upstream}' is kept if its commits are on no other branch: deleting it would lose them."
+                        "'{upstream}' is kept if its commits are on no other branch, or if someone pushed to it since it was last fetched: deleting it would lose them."
                     ),
                     text_muted(),
                 );

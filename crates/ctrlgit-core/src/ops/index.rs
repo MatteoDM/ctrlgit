@@ -189,20 +189,155 @@ pub fn clear_all_skip_worktree(root: &str) -> AppResult<usize> {
 /// and writes the index last, so both are still those of the branch of before: a tracked file
 /// goes back to its version in the index (`git restore --worktree`, the index untouched), and a
 /// file git had created, untracked now, is deleted (it is in the commit git was checking out).
-/// Never to the bin: none of it is the user's work, whose changes are not among `paths`. A
-/// handful of git commands for any number of paths. Returns how many paths were put back.
-pub fn put_back_half_done(root: &str, paths: &[String]) -> AppResult<usize> {
+/// Not to the bin: what goes is the target's version, which the target still has. A handful of
+/// git commands for any number of paths.
+///
+/// `paths` are what the list shows now and did not before, and "before" is the list on screen,
+/// which may not have seen a change saved a moment earlier (code review 2026-11-21, 1): only a
+/// file whose content is the version `target` has (or a tracked file git had removed, which
+/// `restore` brings back) is git's, and put back. Any other is left as it is and named in
+/// [`PutBack::kept`]. Two more git commands, each reading its paths on its standard input.
+pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResult<PutBack> {
     if paths.is_empty() {
-        return Ok(0);
+        return Ok(PutBack::default());
     }
+    let target = not_an_option(target.trim(), "revision")?;
+    let commit = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{target}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| AppError::General(format!("'{target}' names no commit any more")))?;
+    let commit = commit.trim();
     let (tracked, untracked) = split_tracked(root, paths, true)?;
-    if !tracked.is_empty() {
-        run_or_one_by_one(root, &["restore", "--worktree"], &tracked)?;
+    let plain = |literal: &String| {
+        literal
+            .strip_prefix(":(literal)")
+            .unwrap_or(literal)
+            .to_string()
+    };
+
+    // The untracked files under each untracked path (git lists a new folder as `dir/`).
+    let mut untracked_files = std::collections::BTreeSet::new();
+    for batch in command_line_batches(&untracked) {
+        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        untracked_files.extend(
+            git_exec(root, &args)?
+                .split('\0')
+                .filter(|file| !file.is_empty())
+                .map(str::to_string),
+        );
     }
-    if !untracked.is_empty() {
-        run_or_one_by_one(root, &["clean", "-f"], &untracked)?;
+    let files_under = |path: &str| -> Vec<String> {
+        if path.ends_with('/') {
+            untracked_files
+                .range(path.to_string()..)
+                .take_while(|file| file.starts_with(path))
+                .cloned()
+                .collect()
+        } else {
+            untracked_files.get(path).into_iter().cloned().collect()
+        }
+    };
+
+    // Which files are the target's version: their content hashed as git would store it (with
+    // the attributes' filters), against the target's blob at the same path.
+    let mut to_compare: Vec<String> = tracked.iter().map(plain).collect();
+    for path in untracked.iter().map(plain) {
+        to_compare.extend(files_under(&path));
     }
-    Ok(paths.len())
+    let is_regular_file = |path: &str| {
+        std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_file())
+    };
+    to_compare.retain(|path| !path.contains('\n') && is_regular_file(path));
+    let targets_version = same_as_in_commit(root, commit, &to_compare)?;
+
+    let mut kept = Vec::new();
+    let mut restore = Vec::new();
+    for literal in &tracked {
+        let path = plain(literal);
+        let missing = std::fs::symlink_metadata(Path::new(root).join(&path)).is_err();
+        if missing || targets_version.contains(&path) {
+            restore.push(literal.clone());
+        } else {
+            kept.push(path);
+        }
+    }
+    let mut clean = Vec::new();
+    for literal in &untracked {
+        let path = plain(literal);
+        let files = files_under(&path);
+        if files.iter().all(|file| targets_version.contains(file)) {
+            clean.push(literal.clone());
+        } else {
+            kept.push(path);
+        }
+    }
+    if !restore.is_empty() {
+        run_or_one_by_one(root, &["restore", "--worktree"], &restore)?;
+    }
+    if !clean.is_empty() {
+        run_or_one_by_one(root, &["clean", "-fd"], &clean)?;
+    }
+    // In the order the list showed them.
+    let order: std::collections::HashMap<&str, usize> = paths
+        .iter()
+        .enumerate()
+        .map(|(at, path)| (path.as_str(), at))
+        .collect();
+    kept.sort_by_key(|path| order.get(path.as_str()).copied());
+    Ok(PutBack {
+        put_back: restore.len() + clean.len(),
+        kept,
+    })
+}
+
+/// The files of `files` (regular files, paths from the top of the working tree) whose content
+/// is the blob `commit` has at the same path: `git hash-object --stdin-paths` (no `-w`: nothing
+/// is written) against `git cat-file --batch-check`.
+fn same_as_in_commit(
+    root: &str,
+    commit: &str,
+    files: &[String],
+) -> AppResult<std::collections::HashSet<String>> {
+    if files.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut paths = files.join("\n");
+    paths.push('\n');
+    let hashed = git_exec_stdin(root, &["hash-object", "--stdin-paths"], &paths)?;
+    let names: String = files
+        .iter()
+        .map(|file| format!("{commit}:{file}\n"))
+        .collect();
+    let blobs = git_exec_stdin(
+        root,
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        &names,
+    )?;
+    Ok(files
+        .iter()
+        .zip(hashed.lines().zip(blobs.lines()))
+        .filter(|(_, (hash, blob))| {
+            blob.strip_suffix(" blob")
+                .is_some_and(|blob| blob == hash.trim())
+        })
+        .map(|(file, _)| file.clone())
+        .collect())
+}
+
+/// What [`put_back_half_done`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PutBack {
+    /// How many of the paths were put back.
+    pub put_back: usize,
+    /// The paths left as they are: not what the checkout target has, so not written by git.
+    pub kept: Vec<String>,
 }
 
 /// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index

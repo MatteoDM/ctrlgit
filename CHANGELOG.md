@@ -38,7 +38,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in its menu.
 - **Remove Worktree and Delete Branch…** and **…(Local & Remote)…** in a worktree's menu, and
   *Open This Worktree* / *Open in New Tab* / *Open in Background Tab*. The local branch goes with
-  `git branch -d` only, and the remote one only when its commits are on another branch too.
+  `git branch -d` only, and the remote one only when its commits are on another branch too,
+  those someone else pushed there included, and with a lease on the commit last fetched
+  (`git push --force-with-lease`): a branch someone pushed to since is refused, not deleted.
 - *Git: Edit Submodule…*, *Git: Discard Submodule Changes…*, *Git: Delete Submodule…* and
   *Git: Remove Worktree…* in the command palette.
 - **Refresh Git's View** (*Repository* menu, the note below, and *Git: Refresh Git's View of
@@ -115,7 +117,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A keychain that does not answer no longer keeps the window black for 5 seconds at
   startup** (on Linux with no Secret Service). The window opens at once and gets the tokens and
   the AI key a moment later; a setting saved meanwhile leaves the ones saved in the keychain as
-  they are. The status bar's note that the keychain did not answer now comes after the
+  they are, and a token cleared in *Settings* meanwhile stays cleared. The status bar's note that the keychain did not answer now comes after the
   repository's refresh, instead of being replaced by "Repository refreshed" in the same second.
 - **Edit clicked as a diff appeared could leave the keyboard outside the editor.** The editor
   took the keyboard only when the diff gave it a line or a scroll position, which it has once it
@@ -144,7 +146,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   on without the keychain until it closes, the status bar says so once and *Settings* says the
   tokens are kept for the session only.
 - **A token given as the user name of a URL** (`https://ghp_…@github.com/…`) is shown as `***` in
-  the Git Console, as a password already was. Names such as `git@` stay.
+  the Git Console, as a password already was, in the command and in what git printed (`git
+  remote -v`, `git config`, an error naming the URL). Names such as `git@` stay.
 - **A diff tool git is set to that is a batch file is refused on Windows** instead of started by
   git's shell, which does not quote for `cmd.exe`: with `difftool.<name>.cmd` or `.path` (or
   `mergetool.<name>.…`) on a `.cmd` or `.bat`, opening a file named `x&evil&.txt` ran the
@@ -169,14 +172,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   that writes the index failed until CtrlGit offered, 30 s later, to remove a lock "another
   program may be using"; and the files git had already written for the other branch showed as
   thousands of changes on the branch you were on, which *Stage all* and a commit would have
-  recorded. CtrlGit now removes the lock its own stopped git left at once (never one that was
-  there before the command), and after a checkout, reset, pull, stash or other command stopped
+  recorded. CtrlGit now removes the lock its own stopped git left at once: never one that was
+  there before the command, nor one another program holds open (Windows), nor any after a git
+  that removed its own on being asked to stop (Linux, macOS), and a submodule's only after a
+  command that updates submodules. After a checkout, reset, pull, stash or other command stopped
   while it was updating the files, the status bar says how many files git had already changed,
-  that they show as changes on that branch and that Discard puts them back (your own changes
-  are not among them), naming the stash that holds your changes after a checkout with autostash,
+  that they show as changes on that branch and that Discard puts them back (your changes
+  listed before are not among them), naming the stash that holds your changes after a checkout with autostash,
   and, after a stash, that the stash was saved while the files were not all put back yet. After
   a checkout a **Checkout Cancelled** dialog offers **Put Back 'main'** (only the files git had
-  written, as they were) or **Finish Checking Out 'other'** (those files put back, then the
+  written, as they were: a file that is not the other branch's version, such as one you saved
+  while the checkout ran, is left as it is and named) or **Finish Checking Out 'other'** (those files put back, then the
   checkout again, which carries your own changes as any checkout does), or **Leave As Is**;
   never a forced checkout, which would throw your own changes away too.
 - **With `submodule.recurse`, a checkout that could not update a submodule said to "use Discard

@@ -262,7 +262,7 @@ fn e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed() {
                 format!(
                     "Checkout cancelled: git had already changed {count} files, which \
                      now show as changes on 'main'. Discard them to go back to where you were \
-                     (your own changes are not among them)."
+                     (your changes listed before are not among them)."
                 )
             );
             assert_eq!(
@@ -278,7 +278,7 @@ fn e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed() {
             assert!(
                 d.has(&format!(
                     "git had already changed {count} files, which now show as changes on \
-                     'main'. Your own changes are not among them."
+                     'main'. Your changes listed before the checkout are not among them."
                 )),
                 "{:?}",
                 d.visible_labels()

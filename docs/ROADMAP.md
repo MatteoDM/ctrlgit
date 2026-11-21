@@ -74,6 +74,25 @@ Pull request e CI (dallo stesso piano):
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
 
+Azioni che dicono "fatto" senza averlo fatto (code review 2026-11-21, prima della v0.24; i punti
+1–4 e 7 sono corretti nel `CHANGELOG.md`):
+- [ ] **Discard di una cartella non tracciata con un repository più in profondità**
+  (`ops/index.rs`, `refuse_nested_repositories`): il controllo guarda solo `.git` direttamente
+  nel percorso scelto. Con `?? tools/` e un clone in `tools/vendor/`, `git clean -fd tools/`
+  lascia `tools/vendor/` ed esce 0, e Discard dice fatto; *Discard all* (`discard_all`, `git
+  clean -fd` su tutto) non controlla nulla. Correzione proposta: dopo il `clean`, guardare se i
+  percorsi non tracciati esistono ancora (uno `stat` ciascuno, sul thread del job) e dire quali
+  repository sono rimasti e perché, come fa già il rifiuto; per *Discard all*, `git clean -nd`
+  prima (dice `Would skip repository …`) per nominarli nella conferma.
+- [ ] **Sottomoduli con spazi nel nome** (`ops/submodule.rs`, `declared_submodule_paths`; lo
+  stesso parser in `git/parse.rs`, `read_submodules` e `submodule_ignore_overrides`): la lettura
+  in-process di `.gitmodules` rifiuta i nomi con spazi e il ripiego `git config --get-regexp`
+  taglia la riga al primo spazio, quindi un sottomodulo aggiunto con `git submodule add <url>
+  "my lib"` non è mai rimesso al commit registrato dopo un Discard (caso 42), senza dirlo, e
+  manca nella sidebar. Correzione proposta: `git config -z --file .gitmodules --get-regexp`
+  (chiave e valore separati da un a capo, record da NUL) nei tre punti, e la lettura in-process che
+  accetta i nomi con spazi producendo lo stesso formato.
+
 Sicurezza e flusso:
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
@@ -82,6 +101,10 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
+- [ ] *Move Submodule* (`ops/submodule.rs`, `move_submodule`) crea le cartelle sopra il nuovo
+  percorso prima di `git mv`; se git rifiuta, restano vuote nella cartella di lavoro (code review
+  2026-11-21, punto 8). Correzione proposta: ricordare le cartelle create e toglierle (solo se
+  vuote) quando `git mv` fallisce.
 - [ ] *Create Pull Request* aperta mentre si spengono le pull request (trovato il 21/11/2026 con
   la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
   dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è

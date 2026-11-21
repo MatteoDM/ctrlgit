@@ -8,8 +8,18 @@
 //! git of CtrlGit runs there. It is removed at once, when it was not there before the command:
 //! one that was is someone else's, and is never touched.
 //!
+//! Not being there before is not enough (code review 2026-11-21, 2): a pull spends most of its
+//! time fetching without the lock, and a git in a terminal or an editor can take it then. So a
+//! lock is removed only when CtrlGit's git could not remove it itself, and nobody holds it:
+//! - on Unix git answers the `SIGTERM` of a cancel by removing its locks, so after a git that
+//!   ended by itself, any lock is another program's; only after a `SIGKILL` are they looked at;
+//! - on Windows, where a cancel always stops git by force, a lock some process still holds
+//!   open (a git writing the index keeps it open until it renames it) is never removed: one of
+//!   the git just stopped, whose end Windows has not finished, is waited for up to a second.
+//!
 //! Cost: for a command that writes the index, resolving the Git directory and two `stat`s before
-//! it starts; after a cancel, a look at the submodules' Git directories. Nothing for the others.
+//! it starts; after a cancel, a look at the submodules' Git directories for a command that
+//! updates them. Nothing for the others.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -47,6 +57,30 @@ pub(crate) struct LocksBefore {
     present: [bool; 2],
     /// When the command started: a submodule's lock older than this was not left by it.
     started: SystemTime,
+    /// Whether the command may check submodules out (`submodule update`, a checkout with
+    /// `submodule.recurse`): only then are their locks looked at.
+    submodules: bool,
+}
+
+/// Whether git `subcommand` may update submodules: `git submodule`, and the commands that
+/// check a commit out, which do with `submodule.recurse` set. Not `commit`, `add`, `stash` or
+/// `status`: a submodule's lock found after stopping one of them is another program's.
+fn may_update_submodules(subcommand: &str) -> bool {
+    matches!(
+        subcommand,
+        "submodule"
+            | "checkout"
+            | "switch"
+            | "reset"
+            | "restore"
+            | "merge"
+            | "pull"
+            | "rebase"
+            | "cherry-pick"
+            | "revert"
+            | "read-tree"
+            | "bisect"
+    )
 }
 
 /// What is there before git starts in `repo_path` with `args`; `None` for a command that does
@@ -74,14 +108,21 @@ pub(crate) fn before(repo_path: &Path, args: &[&str]) -> Option<LocksBefore> {
         common_dir: dirs.common_dir,
         present,
         started: SystemTime::now(),
+        submodules: may_update_submodules(args[at]),
     })
 }
 
 /// Removes the locks the stopped command left: those of its Git directory that were not there
-/// before it, and those of its submodules' Git directories written since it started. Returns
-/// the paths removed. A lock git still holds open for a moment (Windows, a process that has not
-/// finished exiting) is tried again for up to a second.
-pub(crate) fn remove_left(before: &LocksBefore) -> Vec<PathBuf> {
+/// before it, and, for a command that updates submodules, those of its submodules' Git
+/// directories written since it started. `stopped_by_force`: git was stopped without the chance
+/// to remove them itself (always on Windows); otherwise nothing is removed. A lock a process
+/// holds open is waited for up to a second (Windows, a process that has not finished exiting),
+/// then left. Returns the paths removed.
+pub(crate) fn remove_left(before: &LocksBefore, stopped_by_force: bool) -> Vec<PathBuf> {
+    if !stopped_by_force {
+        // git removed its own locks on `SIGTERM`: any there now is another program's.
+        return Vec::new();
+    }
     let mut left: Vec<PathBuf> = LOCKS
         .iter()
         .zip(before.present)
@@ -90,7 +131,7 @@ pub(crate) fn remove_left(before: &LocksBefore) -> Vec<PathBuf> {
         .filter(|path| path.exists())
         .collect();
     let modules = before.common_dir.join("modules");
-    if modules.is_dir() {
+    if before.submodules && modules.is_dir() {
         submodule_locks(&modules, before.started, &mut left, 0);
     }
     left.into_iter().filter(|path| remove(path)).collect()
@@ -131,8 +172,37 @@ fn submodule_locks(dir: &Path, since: SystemTime, found: &mut Vec<PathBuf>, dept
     }
 }
 
+/// Whether a process holds `path` open, which a git writing the index does with its lock until
+/// it renames it: Windows refuses to open it with no sharing then. Never on Unix, which cannot
+/// tell, and needs not: only a git stopped by force left locks there.
+fn held_open(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn remove(path: &Path) -> bool {
     for attempt in 0..20 {
+        if held_open(path) {
+            if attempt == 19 {
+                log::info!("Left {}: another program holds it open", path.display());
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         match std::fs::remove_file(path) {
             Ok(()) => {
                 log::info!("Removed {} left by a cancelled git", path.display());
@@ -213,10 +283,88 @@ mod tests {
         assert!(super::before(&dir, &["fetch", "origin"]).is_none());
         // The checkout took index.lock and was stopped.
         std::fs::write(git_dir.join("index.lock"), "").unwrap();
-        let removed = remove_left(&before);
+        let removed = remove_left(&before, true);
         assert_eq!(removed, vec![git_dir.join("index.lock")]);
         assert!(!git_dir.join("index.lock").exists());
         assert!(git_dir.join("HEAD.lock").exists(), "not CtrlGit's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Code review 2026-11-21, 2: a lock that was not there before the command is not CtrlGit's
+    /// for that alone. A pull spends most of its time fetching, without the lock, and a git in a
+    /// terminal can take it then. On Unix CtrlGit's git, stopped with `SIGTERM`, removes its own
+    /// locks: one still there after it ended by itself is another program's. On Windows a lock
+    /// another program holds open is never removed.
+    #[test]
+    fn a_lock_another_program_took_during_the_command_is_never_removed() {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_left_locks_other_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+        std::fs::write(
+            git_dir.join("HEAD"),
+            "ref: refs/heads/main
+",
+        )
+        .unwrap();
+        let before = before(&dir, &["pull", "origin"]).expect("a pull may write the index");
+        // A git in a terminal takes the lock while the pull fetches, and is writing the index.
+        let lock = git_dir.join("index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let held = std::fs::File::open(&lock).unwrap();
+        // Unix: CtrlGit's git ended on SIGTERM. Windows: it was stopped by force, as always there.
+        let stopped_by_force = cfg!(windows);
+        assert_eq!(
+            remove_left(&before, stopped_by_force),
+            Vec::<PathBuf>::new()
+        );
+        assert!(lock.exists(), "another program's lock");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A submodule's lock written while a commit ran (a git in a terminal, in the submodule) is
+    /// not the commit's: only a command that updates submodules has its submodules' looked at.
+    #[test]
+    fn only_a_command_that_updates_submodules_removes_their_locks() {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_left_locks_modules_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let git_dir = dir.join(".git");
+        let module = git_dir.join("modules").join("lib");
+        std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            git_dir.join("HEAD"),
+            "ref: refs/heads/main
+",
+        )
+        .unwrap();
+        std::fs::write(
+            module.join("HEAD"),
+            "ref: refs/heads/main
+",
+        )
+        .unwrap();
+        let commit = before(&dir, &["commit", "-m", "x"]).expect("a commit writes the index");
+        let update = before(&dir, &["submodule", "update", "--", "lib"]).expect("an update");
+        let lock = module.join("index.lock");
+        std::fs::write(&lock, "").unwrap();
+        assert_eq!(remove_left(&commit, true), Vec::<PathBuf>::new());
+        assert!(lock.exists());
+        assert_eq!(remove_left(&update, true), vec![lock.clone()]);
+        assert!(!lock.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

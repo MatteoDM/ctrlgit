@@ -135,6 +135,50 @@ fn without_url_password(arg: &str) -> std::borrow::Cow<'_, str> {
     format!("{}{user}{password}{}", &arg[..start], &arg[start + at..]).into()
 }
 
+/// `text` (what git printed: `git remote -v`, `git config`, a fetch's error) with the secrets of
+/// every URL in it hidden as [`without_url_password`] hides them (code review 2026-11-21, 4). A
+/// URL's host ends at a `/`, `?`, `#`, a quote or a space. The text itself when there is nothing
+/// to hide: one look for `://`, no copy.
+fn without_url_secrets(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut shown: Option<String> = None;
+    // How much of `text` is in `shown` already, and where to look for the next URL.
+    let (mut copied, mut search) = (0, 0);
+    while let Some(found) = text[search..].find("://") {
+        let start = search + found + 3;
+        let end = text[start..]
+            .find(|c: char| matches!(c, '/' | '?' | '#' | '\'' | '"' | '`') || c.is_whitespace())
+            .map_or(text.len(), |at| start + at);
+        search = end;
+        let authority = &text[start..end];
+        let Some(at) = authority.rfind('@') else {
+            continue;
+        };
+        let userinfo = &authority[..at];
+        let (user, password) = match userinfo.find(':') {
+            Some(colon) => (&userinfo[..colon], Some(&userinfo[colon + 1..])),
+            None => (userinfo, None),
+        };
+        let hide_user = looks_like_token(user);
+        if !hide_user && password.is_none() {
+            continue;
+        }
+        let shown = shown.get_or_insert_with(|| String::with_capacity(text.len()));
+        shown.push_str(&text[copied..start]);
+        shown.push_str(if hide_user { "***" } else { user });
+        if password.is_some() {
+            shown.push_str(":***");
+        }
+        copied = start + at;
+    }
+    match shown {
+        None => text.into(),
+        Some(mut shown) => {
+            shown.push_str(&text[copied..]);
+            shown.into()
+        }
+    }
+}
+
 /// Whether the user of a URL is a token rather than a name (review 2026-11-18): it starts with
 /// the prefix of a GitHub or GitLab token, or it is 32 characters or more of letters, digits,
 /// `_` and `-` only (an old GitHub token is 40 hex digits, an Azure DevOps one 52 letters). A
@@ -156,6 +200,22 @@ fn looks_like_token(user: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
 }
 
+/// What the console keeps of `text`, git's output: the secrets of its URLs hidden
+/// ([`without_url_secrets`]), then cut at `limit` bytes. Hidden before the cut, so that a URL
+/// the cut would split is still recognised, but only in the part kept and a margin past it: an
+/// output of megabytes is not read whole for the console.
+fn for_console(text: &str, limit: usize) -> String {
+    let hidden = without_url_secrets(safe_truncate_str(text, limit + 512));
+    if text.len() <= limit {
+        return hidden.into_owned();
+    }
+    format!(
+        "{}...\n[truncated {} bytes]",
+        safe_truncate_str(&hidden, limit),
+        text.len() - safe_truncate_str(text, limit).len()
+    )
+}
+
 pub fn log_git_command(
     repo_path: &Path,
     args: &[&str],
@@ -171,16 +231,7 @@ pub fn log_git_command(
     let now = chrono::Local::now();
     let timestamp_str = now.format("%H:%M:%S%.3f").to_string();
 
-    let mut logged_stdout = if stdout.len() > 8_000 {
-        let truncated = safe_truncate_str(stdout, 8_000);
-        format!(
-            "{}...\n[truncated {} bytes]",
-            truncated,
-            stdout.len() - truncated.len()
-        )
-    } else {
-        stdout.to_string()
-    };
+    let mut logged_stdout = for_console(stdout, 8_000);
     // `-z` output separates its records with NULs, which the console can't show: one per line.
     if logged_stdout.contains('\0') {
         logged_stdout = logged_stdout.replace('\0', "\n");
@@ -197,16 +248,7 @@ pub fn log_git_command(
         success,
         exit_code,
         stdout: logged_stdout,
-        stderr: if stderr.len() > 4_000 {
-            let truncated = safe_truncate_str(stderr, 4_000);
-            format!(
-                "{}...\n[truncated {} bytes]",
-                truncated,
-                stderr.len() - truncated.len()
-            )
-        } else {
-            stderr.to_string()
-        },
+        stderr: for_console(stderr, 4_000),
     };
 
     let mut lock = COMMAND_LOG
@@ -608,8 +650,13 @@ impl Drop for Job {
 /// `SIGKILL`. On Windows the processes of the job ([`Job`]) are stopped, but for the daemons git
 /// leaves running on purpose ([`GIT_DAEMONS`]), then `taskkill /T` for what started before the
 /// process joined it.
+///
+/// Returns whether the process was stopped by force, without the chance to remove its lock
+/// files: always on Windows; on Unix when it had not ended on `SIGTERM` by itself.
 #[cfg_attr(not(windows), allow(unused_variables))]
-pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
+pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) -> bool {
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut forced = true;
     #[cfg(unix)]
     if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
         // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the
@@ -619,6 +666,7 @@ pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessT
         while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(20));
         }
+        forced = matches!(child.try_wait(), Ok(None));
         // SAFETY: as above.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     }
@@ -640,6 +688,7 @@ pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessT
     }
     let _ = child.kill();
     let _ = child.wait();
+    forced
 }
 
 /// Stops a console program started from the GUI from opening its own console window on
@@ -1102,6 +1151,7 @@ fn wait_for_output(
     input: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
     tree: &ProcessTree,
+    stopped_by_force: &std::cell::Cell<bool>,
 ) -> std::io::Result<Option<std::process::Output>> {
     fn read_all(mut pipe: impl Read) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -1124,7 +1174,7 @@ fn wait_for_output(
             None => child.wait().map(Some),
             Some(cancel) => loop {
                 if cancel.load(Ordering::Relaxed) {
-                    stop_process_tree(child, tree);
+                    stopped_by_force.set(stop_process_tree(child, tree));
                     break Ok(None);
                 }
                 match child.try_wait() {
@@ -1205,16 +1255,23 @@ fn git_exec_raw<S: AsRef<str>>(
     } else {
         ProcessTree::default()
     };
-    let output = wait_for_output(&mut child, stdin_data, cancel.as_deref(), &tree);
+    let stopped_by_force = std::cell::Cell::new(false);
+    let output = wait_for_output(
+        &mut child,
+        stdin_data,
+        cancel.as_deref(),
+        &tree,
+        &stopped_by_force,
+    );
     let output = match output {
         Ok(Some(output)) => output,
         Ok(None) => {
             let duration_ms = start_time.elapsed().as_millis() as u64;
-            // Stopped by CtrlGit, which runs one write at a time in a repository: the locks it
-            // left are CtrlGit's own, removed now rather than offered 30 s later.
+            // Stopped by CtrlGit: the locks its git could not remove are removed now rather
+            // than offered 30 s later, never one another program holds (`left_locks`).
             let error = match &locks_before {
                 Some(before) => {
-                    super::left_locks::remove_left(before);
+                    super::left_locks::remove_left(before, stopped_by_force.get());
                     format!("{STOPPED_WHILE_WRITING}. {GIT_CANCELLED}")
                 }
                 None => GIT_CANCELLED.to_string(),
@@ -2100,6 +2157,57 @@ mod tests {
             .find(|entry| entry.command.contains(marker))
             .expect("logged");
         assert!(!entry.command.contains("t0kenvalue"), "{}", entry.command);
+    }
+
+    /// Code review 2026-11-21, 4: the console showed the token of a URL in what git printed:
+    /// `git remote -v` (read by git when the in-process read is off or fails), `git config`,
+    /// a fetch's error. Hidden there as in the command line.
+    #[test]
+    fn a_token_in_a_url_git_printed_is_not_shown_in_the_console() {
+        let token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+        let stdout = format!(
+            "origin\thttps://{token}@github.com/acme/app.git (fetch)\n\
+             corp\thttps://me:hunter2@tfs.corp:8080/tfs/r (push)\n\
+             mine\thttps://matteo@github.com/acme/app (fetch)\n"
+        );
+        let stderr =
+            format!("fatal: unable to access 'https://{token}@github.com/acme/app.git/': 403\n");
+        let marker = "url-token-output-test";
+        log_git_command(
+            Path::new("/tmp"),
+            &["remote", "-v", marker],
+            1,
+            false,
+            Some(128),
+            &stdout,
+            &stderr,
+        );
+        let logs = get_git_command_log();
+        let entry = logs
+            .iter()
+            .rev()
+            .find(|entry| entry.command.contains(marker))
+            .expect("logged");
+        assert_eq!(
+            entry.stdout,
+            "origin\thttps://***@github.com/acme/app.git (fetch)\n\
+             corp\thttps://me:***@tfs.corp:8080/tfs/r (push)\n\
+             mine\thttps://matteo@github.com/acme/app (fetch)\n"
+        );
+        assert_eq!(
+            entry.stderr,
+            "fatal: unable to access 'https://***@github.com/acme/app.git/': 403\n"
+        );
+        // A URL the console's cut at 8 000 bytes splits: still hidden.
+        let long = format!("{} https://{token}@github.com/r\n", "x".repeat(7_990));
+        let kept = for_console(&long, 8_000);
+        assert!(!kept.contains("ghp_0123"), "{}", &kept[7_980..]);
+        assert!(kept.ends_with("bytes]"), "{}", &kept[7_980..]);
+        // Nothing to hide: the text itself, not a copy.
+        assert!(matches!(
+            without_url_secrets("a://b c://d@e"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[test]

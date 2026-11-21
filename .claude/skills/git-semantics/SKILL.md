@@ -378,16 +378,23 @@ executable; `apps/ctrlgit/tests/askpass.rs`), `e2e_a_file_in_use_asks_to_retry_a
 Windows git cannot clean up, and a checkout stopped halfway leaves HEAD where it was (git moves
 it last), the files it had written, and its `index.lock`. A git CtrlGit stopped that writes the
 index or HEAD (`left_locks::writes_index`: checkout, reset, stash, pull, merge, submodule…) has
-its `index.lock` and `HEAD.lock` removed at once, and those of the submodules' Git directories
-written since it started: CtrlGit's writes run one at a time per repository, so they are its own.
+its `index.lock` and `HEAD.lock` removed at once, and, for a command that updates submodules,
+those of the submodules' Git directories written since it started. Not being there before is not
+enough (code review 2026-11-21, 2): a pull fetches for minutes without the lock, and a git in a
+terminal may take it then. So: on Unix git removes its locks on `SIGTERM`, and after a git that
+ended by itself nothing is removed (`stop_process_tree` says whether it took `SIGKILL`); on
+Windows a lock some process holds open is never removed (an open with no sharing is refused).
 A lock that was there before the command, or one found after stopping a command that never
 takes it (a fetch), is someone else's: never touched. Its error says it was stopped while
 updating the files (`stopped_while_writing`), and the UI compares the state read once nothing
 runs there with what the working tree held when the run of jobs started (`BeforeWrites`, paths
 already in memory, no git): HEAD unmoved and files listed that were not, or a stash added, are
 said instead of "cancelled"; after a checkout the *Checkout Cancelled* dialog puts back only those
-files (`ops::put_back_half_done`: `restore --worktree` from the index git did not rewrite, `clean -f`
-for the ones it created) or does that and checks out again. Never `checkout -f`: it would throw
+files (`ops::put_back_half_done`: `restore --worktree` from the index git did not rewrite, `clean -fd`
+for the ones it created) or does that and checks out again. "Before" is the list on screen, which
+may not have seen a file saved a moment earlier (code review 2026-11-21, 1): only a file whose
+content is the target's blob (`hash-object --stdin-paths` against `cat-file --batch-check`), or a
+tracked file git removed, is put back; any other is kept and named. Never `checkout -f`: it would throw
 away the user's own changes too. Tests: `tests/cancelled_checkout.rs` (a `smudge` filter that sleeps, so the cancel
 arrives halfway), `e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`.
 

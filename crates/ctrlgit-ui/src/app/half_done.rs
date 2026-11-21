@@ -42,13 +42,36 @@ impl CancelledCheckout {
 
 /// Puts back the files git wrote, as they were before the checkout.
 fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
-    let (paths, from) = (form.paths.clone(), form.where_from());
+    let (paths, from, target) = (form.paths.clone(), form.where_from(), form.target.clone());
     queue(format!("Putting back {from}"), None, move |root| {
-        let count = ctrlgit_core::ops::put_back_half_done(root, &paths)
+        let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
-        Ok(format!(
-            "Put back {count} file(s): {from} is as it was before the checkout"
-        ))
+        let mut message = format!(
+            "Put back {} file(s): {from} is as it was before the checkout",
+            done.put_back
+        );
+        if let Some(kept) = kept_sentence(&done.kept, &target) {
+            message.push_str(". ");
+            message.push_str(&kept);
+        }
+        Ok(message)
+    })
+}
+
+/// What Put Back left as it was, said: the files that are not what `target` has, so git did
+/// not write them as they are (a change saved after the list was read, or the file git was
+/// writing when it was stopped). `None` when there is none.
+fn kept_sentence(kept: &[String], target: &str) -> Option<String> {
+    let first = kept.first()?;
+    Some(match kept.len() {
+        1 => format!(
+            "'{first}' was left as it is: it is not the version of '{target}', so it may be a \
+             change of yours (Discard puts it back, to the bin)"
+        ),
+        n => format!(
+            "{n} files were left as they are ('{first}'…): they are not the version of \
+             '{target}', so they may be changes of yours (Discard puts them back, to the bin)"
+        ),
     })
 }
 
@@ -60,8 +83,11 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         target: target.clone(),
     });
     queue(format!("Checking out '{target}'"), follow_up, move |root| {
-        ctrlgit_core::ops::put_back_half_done(root, &paths)
+        let put_back = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
+        // A file of the user's left as it is goes with the checkout, as any change does, or
+        // stops it: git says which.
+        let kept = kept_sentence(&put_back.kept, &target);
         let run = || checkout(root, &target);
         let done = if autostash {
             checkout_with_autostash(root, &target, run).map(|(message, note)| match note {
@@ -71,7 +97,11 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         } else {
             run()
         };
-        done.map_err(|e| failed("Checkout failed", e))
+        let done = done.map_err(|e| failed("Checkout failed", e))?;
+        Ok(match kept {
+            Some(kept) => format!("{done}. {kept}"),
+            None => done,
+        })
     })
 }
 
@@ -91,9 +121,9 @@ pub(super) fn render_cancelled_checkout(
         ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
     };
     let mine = if form.paths.len() == 1 {
-        "It is not one of your own changes."
+        "It was not among your changes listed before the checkout."
     } else {
-        "Your own changes are not among them."
+        "Your changes listed before the checkout are not among them."
     };
     sentence(
         ui,
