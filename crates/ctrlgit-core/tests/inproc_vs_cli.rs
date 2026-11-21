@@ -2,13 +2,14 @@
 //! commands they replace. Each test builds a repository covering one family of cases and
 //! compares both paths on every commit and every changed file.
 
+mod common;
+
 use ctrlgit_core::git::inproc;
 use ctrlgit_core::ops::{get_compare_file_diff, get_file_diff_cli};
 use ctrlgit_core::repo::get_commit_detail_cli;
 use ctrlgit_core::{DiffSource, git_exec};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -43,7 +44,7 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = common::git()
             .args(args)
             .current_dir(&self.0)
             .env("GIT_AUTHOR_DATE", "2026-01-02T03:04:05+01:00")
@@ -759,7 +760,7 @@ fn conflicted_status_matches_git() {
     fx.write("deleted-by-them.txt", "ours\n");
     fs::remove_file(fx.path().join("deleted-by-us.txt")).unwrap();
     fx.commit("ours");
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "-q", "theirs"])
         .current_dir(fx.path())
         .output()
@@ -798,7 +799,7 @@ fn submodule_status_matches_git() {
     assert!(status_matches_git(&fx, "a dirty submodule"));
     let sub_dir = fx.path().join("sub");
     let run = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = common::git()
             .args(args)
             .current_dir(&sub_dir)
             .status()
@@ -975,7 +976,7 @@ fn worktree_diffs_match_git_test() {
 }
 
 fn git_at(fx: &Fixture, date: &str, args: &[&str]) {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(fx.path())
         .env("GIT_AUTHOR_DATE", date)
@@ -1836,7 +1837,7 @@ fn conflict_reads_match_git(fx: &Fixture, what: &str) {
         "REVERT_HEAD",
         "refs/heads/nope",
     ] {
-        let expected = Command::new("git")
+        let expected = common::git()
             .args(["rev-parse", "--verify", "--quiet", "--short", rev])
             .current_dir(fx.path())
             .output()
@@ -1885,7 +1886,7 @@ fn conflict_reads_match_git(fx: &Fixture, what: &str) {
             "{what}: branches at HEAD's id"
         );
     }
-    let expected = Command::new("git")
+    let expected = common::git()
         .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
         .current_dir(fx.path())
         .output()
@@ -1935,7 +1936,7 @@ fn conflict_reads_match_git_test() {
     ]);
 
     let run = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = common::git()
             .args(args)
             .current_dir(fx.path())
             .output()
@@ -2018,7 +2019,7 @@ fn a_config_edit_made_outside_the_app_just_before_a_read_is_seen() {
 /// What `git config --type=bool --get <key>` answers: `Some`, `None` (unset), or `Err` (git
 /// refuses the value as a boolean).
 fn git_config_bool(fx: &Fixture, key: &str) -> Result<Option<bool>, ()> {
-    let out = Command::new("git")
+    let out = common::git()
         .args(["config", "--type=bool", "--get", key])
         .current_dir(fx.path())
         .output()

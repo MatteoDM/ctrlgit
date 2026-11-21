@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; verdi su Windows e su Linux nativo); fase 6 (i punti aperti, decisi da Matteo il 21/11/2026) da fare; fase 7 (passata sul PC aziendale) da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; verdi su Windows e su Linux nativo); fase 6 (i punti aperti, decisi da Matteo il 21/11/2026) fatta il 21/11/2026; fase 7 (passata sul PC aziendale) chiusa senza passata, per decisione di Matteo del 21/11/2026 (sul PC aziendale non c'è Claude): piano concluso il 21/11/2026**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -41,7 +41,7 @@ clean*, `git -c core.fsmonitor=false status` dice ` M a.txt`.
 | C1 | Stage di un file che i filtri rendono uguale: sparisce dalla lista, "Staged 1 file(s)" | cosmetico (come git) | come git, nessun avviso (fase 3) |
 | W1 | Checkout di un branch con un file che git non può sostituire (su Windows: aperto in un altro programma): esce con 0 a metà, "Checked out", e la lista mostra una modifica che annulla il branch | **azione sbagliata silenziosa**, che diventa perdita se si fa Stage all e commit | sì (fase 3b): errore che nomina i file e dice cosa fare |
 | W2 | Stash che non riesce a pulire il working tree: git esce con errore ma lo stash c'è | azione sbagliata silenziosa (CtrlGit dice "fallito", riprovando si fanno due stash) | sì (fase 3b): "The stash was saved, but …" |
-| W3 | *Cancel* durante un checkout lungo: `index.lock` rimasto, HEAD fermo, migliaia di file già del branch nuovo mostrati come modifiche, "Checkout cancelled" e nient'altro (caso 46) | azione sbagliata silenziosa, che diventa perdita se si fa Stage all e commit | **no**: trovato dalla fase 5, proposte nel caso 46 |
+| W3 | *Cancel* durante un checkout lungo: `index.lock` rimasto, HEAD fermo, migliaia di file già del branch nuovo mostrati come modifiche, "Checkout cancelled" e nient'altro (caso 46) | azione sbagliata silenziosa, che diventa perdita se si fa Stage all e commit | sì (fase 6): il lock di CtrlGit tolto subito, il messaggio dice quanti file git aveva già cambiato, e una finestra offre di rimetterli o di finire il checkout |
 
 W1 e W2 non dipendono dal monitor: li ha trovati la seconda passata (sezione 3.1), chiesta da
 Matteo per provare anche ciò che la prima aveva lasciato fuori.
@@ -1133,7 +1133,115 @@ Da fare (decisioni di Matteo sopra; le domande sotto si fanno a lui, non si indo
 Non è della fase 6: la passata sul PC aziendale e le due scelte che aspettano i suoi numeri (fase
 7); il caso 42 (Discard di un sottomodulo a un altro commit, nella roadmap).
 
+**Fatta** (21/11/2026, commit da fare su richiesta di Matteo): i cinque punti.
+
+#### Decisioni prese per la fase 6 (21/11/2026)
+
+- **Caso 46, il lock** (`git/left_locks.rs`). Il controllo è nel core, dove git viene fermato
+  (`git_exec_raw`): prima di avviare un git annullabile che scrive l'indice o HEAD (una lista di
+  comandi, `writes_index`: checkout, reset, stash, pull, merge, rebase, submodule, add, commit…),
+  due `stat` di `index.lock` e `HEAD.lock`; dopo un *Cancel* si tolgono quelli che prima non
+  c'erano, più i lock delle cartelle di git dei sottomoduli scritti dopo l'avvio (`submodule
+  update`, checkout con `submodule.recurse`). Un comando che non li prende (fetch, push, un alias)
+  non tocca nulla: un lock trovato dopo è di un altro programma (test con un `index.lock` creato
+  durante un comando fermato). Lista dei comandi e non "ogni comando": un fetch lungo con un git
+  del terminale che prende il lock nel frattempo non deve perderlo. Nessuna lettura per frame;
+  costo: risolvere la cartella di git e due `stat` per comando di scrittura dentro un job (contro
+  i 50–100 ms di un processo git sotto l'antivirus).
+- **Caso 46, il messaggio**. L'errore del git fermato dice "git was stopped while it was updating
+  the files" (`stopped_while_writing`); la UI tiene, al primo job o azione git di un giro in un
+  repository, HEAD, branch, numero di stash e l'insieme dei percorsi delle tre liste già in memoria
+  (`BeforeWrites`), e sullo stato letto quando il giro finisce dice cosa è rimasto (`HalfDone`):
+  file nuovi in lista con HEAD fermo, lo stash che tiene le modifiche dopo un autostash (prima
+  anche questo si perdeva: restava "Checkout cancelled"), uno stash in più dopo uno *Stash*
+  fermato. Nessun git in più. Generico per ogni job e azione git, ma acceso solo se il git fermato
+  scriveva i file: un fetch annullato mentre l'utente modifica un file non dà falsi allarmi.
+  Testo: "Checkout cancelled: git had already changed N files, which now show as changes on
+  'main'. Discard them to go back to where you were (your own changes are not among them)." Il
+  file che git stava scrivendo quando è stato fermato può risultare cancellato (` D`):
+  si conta fra i cambiati. Numeri (release, Windows, PC di sviluppo con Defender): il controllo
+  dei lock prima di un comando di scrittura 0,12 ms (1000 in 115 ms; un processo git costa
+  50–100 ms); la fotografia della lista all'inizio di un giro 9,8 ms con 100 000 file in lista
+  (una volta per giro di job, non per job né per frame); il confronto dopo un cancel 5,6 ms con
+  100 000 file. Nessuna lettura del disco né git per frame.
+- **Rimettere o finire il checkout** (risposta di Matteo, 21/11/2026: "due pulsanti"): dopo un
+  checkout fermato con file scritti, la finestra *Checkout Cancelled* (`app/half_done.rs`) offre
+  **Put Back 'main'** (`ops::put_back_half_done`: `restore --worktree` e `clean -f` sui soli file
+  scritti da git, mai nel Cestino), **Finish Checking Out 'other'** (gli stessi file rimessi, poi
+  il checkout normale con l'autostash di Settings) e **Leave As Is**. Mai `checkout -f`. Gli altri
+  comandi fermati hanno solo il messaggio.
+- **Quali comandi**: tutti quelli che riscrivono file hanno lo stesso problema e ora lo dicono
+  (checkout di `checkout_step`, reset `--hard`, pull, *Apply*/*Pop stash*, merge, cherry-pick,
+  revert; *Stash* con lo stash in più); *Discard all* toglie solo modifiche, il lock ora si toglie.
+  Su Linux git riceve prima `SIGTERM` e di norma toglie da sé i suoi lock; su Windows no (provato:
+  il test core fallisce senza la correzione).
+- **L'untracked cache** (caso 47 dell'audit): tolta da `Speedup`, dalla nota, da *Speed Up*, da
+  `SpeedupAction::All` e dalla palette; la scheda *Untracked Cache* resta, con stato neutro e il
+  testo `UNTRACKED_CACHE_NOT_USED`. Anche la frase della nota ("git log and the graph", non più
+  "git status") e il tooltip di *Large Repository Settings…* (il "tooltip di *Speed Up*" del
+  brief: è lì che `app/top_bar.rs` elencava monitor e untracked cache).
+- **Le conferme che dipendono dallo stato** (caso 48): *Discard all* era già sulla lista
+  in-process; *Delete Submodule* ora legge il sottomodulo quando si apre (prima: conteggi del
+  refresh, che con `submodule.<name>.ignore = dirty` non guarda dentro, e `deinit -f` cancellava
+  senza avviso); l'anteprima di *Discard Submodule Changes* legge con `repo::working_status`
+  invece di un `git status` suo (l'untracked cache poteva nascondere un file che `git clean`
+  cancella). Correzioni dentro il punto 3, non oltre.
+- **La frase con `submodule.recurse`**: "Switched to 'next', but submodule 's1' could not be
+  updated: another program may have a file in it open. Close it, then use Discard Submodule
+  Changes in the submodule's sidebar menu to bring the branch's version." (`not_updated` riceve i
+  sottomoduli da `submodules_git_could_not_update`; con file e sottomoduli insieme dice Discard per
+  i file e Discard Submodule Changes per i sottomoduli). Il test core ora prova anche il rimedio.
+- **Le fixture core isolate**: `crates/ctrlgit-core/tests/common/mod.rs` (`common::git()`,
+  `common::isolated`), usato da tutti i 53 file di test core che lanciavano `git` (i cinque della
+  fase 5 compresi, che perdono il loro `isolated`); `speedups.rs` resta com'è (ogni test gira già
+  in un processo figlio con la sua config globale e di sistema). I comandi di CtrlGit sotto test
+  leggono ancora la config dell'utente.
+- **Trovato e non toccato**: in `git/status_choice.rs:211` (un `log::warn!`),
+  `app/prompt_modal.rs:2843` (la conferma *Deinitialize submodule*) e `modals/clone_repo.rs:862,
+  902` (due tooltip del clone) le stringhe hanno decine di spazi in mezzo: una continuazione `\`
+  persa da uno script di una sessione precedente (lo stesso errore è capitato qui con un heredoc, e
+  corretto). Nella roadmap come piccola correzione.
+- **La frase della nota** di un repository grande diceva "It has no a commit-graph, no background
+  maintenance": ora "It lacks a commit-graph and background maintenance (git maintenance)", anche
+  in Settings.
+- **Fixture**: con `git` isolato un test di `ops_workflows_e2e.rs`
+  (`clone_and_selected_submodule_updates_use_local_repositories`) falliva su Windows: il
+  sottomodulo l'aveva clonato CtrlGit con `core.autocrlf=true` della config di sistema, e il
+  `git` della fixture, che non la legge, vedeva i file come modificati. Il passo nel sottomodulo
+  ora usa il git di CtrlGit (`ctrlgit_core::git_exec`), come il clone; lo stesso caso della fase 5.
+  Alcuni file di test solo Unix perdevano l'import di `Command` (trovati da clippy per Linux e
+  macOS).
+- **Daemon del monitor**: prima della suite completa 5 `fsmonitor--daemon` vivi (del 20/11 e
+  delle 00:55), dopo la suite (1 828 test) gli stessi 5, **nessuno nuovo**, con
+  `core.fsmonitor=true` nella config globale di questo PC.
+- **Finestra vera** (build di debug, config in una cartella scratch, repository usa e getta di
+  10 200 file con un filtro `smudge` lento su 200 file): la nota propone solo commit-graph e
+  manutenzione; checkout di `other` dalla barra laterale, *Cancel* dopo qualche secondo → nessun
+  `index.lock`, HEAD su `main`, la finestra *Checkout Cancelled* ("git had already changed 35
+  files, which now show as changes on 'main'. Your own changes are not among them.", con 36
+  modifiche in lista: le 35 più quella vera); *Finish Checking Out 'other'* → su `other`, una sola
+  modifica (quella vera). La config vera di Matteo non è cambiata (hash uguale) e l'istanza
+  installata non è stata toccata.
+- **`verify` su Windows** (worktree della fase, 21/11/2026): `cargo fmt --all --check` pulito;
+  clippy `-D warnings` pulito nativo e per `x86_64-unknown-linux-gnu` e `aarch64-apple-darwin`
+  (ctrlgit-core e ctrlgit-ui), sul codice finale. Suite completa (`cargo test --workspace --locked
+  --no-fail-fast`, 970 s) sul codice prima della finestra *Checkout Cancelled*: **1 827 passati,
+  1 fallito, 20 ignorati**; il fallito è il test della fixture sopra (`autocrlf`), corretto e
+  passato da solo. Dopo la finestra, i test toccati: `cancelled_checkout` (3), `action_check` (7),
+  gli e2e del caso 46 (2), di Large Repositories, della palette e dei sottomoduli (6). Matteo ha
+  chiesto di non rilanciare la suite completa. Suite nativa Linux non lanciata.
+- **Punto aperto**: dopo un `submodule update` annullato i file già scritti *dentro* il
+  sottomodulo non si vedono dalla lista del repository (`--ignore-submodules=dirty`), quindi il
+  messaggio resta "cancelled"; la sua icona nella barra laterale (arancione, modifiche dentro) li
+  segnala al refresh successivo. Il lock del sottomodulo si toglie.
+
 ### Fase 7 — Passata sul PC aziendale
+
+**Chiusa senza passata** (decisione di Matteo, 21/11/2026: sul PC aziendale non c'è Claude).
+Con i numeri del PC di sviluppo (6.3): `status_choice` **non** cronometra i due lettori senza
+sparse index (resta com'è), e il testo della scheda *File System Monitor* resta quello attuale. Il
+caso 37 resta spiegato dalla pista della sezione 6.2 (un Git < 2.36), non provata. Se un giorno
+servisse, la passata sotto resta valida.
 
 Sul PC aziendale di Matteo, non su quello di sviluppo. Il binario di prova della fase 5 era nella
 cartella scratch di quella sessione: da ricreare (un crate fuori dal repository con

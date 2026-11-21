@@ -1,10 +1,11 @@
 //! The submodules of a new linked worktree are cloned, recursively. Alone in its test binary:
 //! it lets git clone local submodules (`protocol.file.allow`) for every git of the process.
 
+mod common;
+
 use ctrlgit_core::ops::{worktree_add, worktree_update_submodules};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -45,11 +46,7 @@ impl Drop for TestArea {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output = common::git().args(args).current_dir(dir).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",

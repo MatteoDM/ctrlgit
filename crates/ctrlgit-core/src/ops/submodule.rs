@@ -168,7 +168,8 @@ pub fn move_submodule(root: &str, from: &str, to: &str) -> AppResult<()> {
 pub struct SubmoduleDiscardPreview {
     /// Tracked files with uncommitted changes, staged or not.
     pub changed: Vec<String>,
-    /// Untracked files and folders (`git clean -fd` would delete them).
+    /// Untracked files (`git clean -fd` would delete them), each one, as the list of changes
+    /// shows them.
     pub untracked: Vec<String>,
     /// The submodule's HEAD now.
     pub head: Option<String>,
@@ -239,17 +240,10 @@ pub fn submodule_discard_preview(root: &str, path: &str) -> AppResult<SubmoduleD
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty());
     preview.branch = crate::git::gitdir::read_head_branch(&sub);
-    let status = git_exec(
-        &sub_root,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=normal",
-            "--ignore-submodules=dirty",
-        ],
-    )?;
-    let working = parse_status(&status);
+    // Read as the list of changes is, from the files (in process when it can): what the
+    // confirmation lists is what the discard throws away, whatever git's caches hold (review
+    // 2026-11-20, section 4).
+    let working = parse_status(&crate::repo::working_status(&sub_root)?);
     for file in working
         .staged
         .iter()
@@ -289,6 +283,35 @@ pub fn submodule_discard_preview(root: &str, path: &str) -> AppResult<SubmoduleD
         }
     }
     Ok(preview)
+}
+
+/// What deleting the submodule at `path` ([`delete_submodule`], `git submodule deinit -f`)
+/// loses with its folder: its changed tracked files and its untracked files, counted from the
+/// files as the list of changes reads them, whatever `submodule.<name>.ignore` says (the refresh
+/// does not look inside a submodule set to `dirty` or `all`, and the deletion still deletes what
+/// is there). `(0, 0)` for a submodule that is not checked out. Read when the confirmation
+/// opens, on a thread.
+pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<(usize, usize)> {
+    let sub = Path::new(root).join(path);
+    if !sub.join(".git").exists() {
+        return Ok((0, 0));
+    }
+    let working = parse_status(&crate::repo::working_status(&sub.to_string_lossy())?);
+    let mut changed = std::collections::HashSet::new();
+    let mut untracked = 0;
+    for file in working
+        .staged
+        .iter()
+        .chain(&working.unstaged)
+        .chain(&working.conflicts)
+    {
+        if file.status == "?" {
+            untracked += 1;
+        } else {
+            changed.insert(file.path.as_str());
+        }
+    }
+    Ok((changed.len(), untracked))
 }
 
 /// Puts the submodule at `path` back as the parent records it: its uncommitted changes

@@ -257,8 +257,8 @@ CtrlGit and the label says it. Every pull goes through `ops::pull_args` / `PullM
 what git is configured to do); its label comes from `PullMode::label`. Submodules are left to
 git's `submodule.recurse` unless *Update submodules after checkout* is on, and even then never
 `--init`. The speed-ups of large repositories (`ops::RepoHealth::suggestions`) never propose a
-key the user set, to any value (`core.untrackedCache=false`, `core.commitGraph=false`,
-`feature.manyFiles`), and never the file system monitor (below). Tests:
+key the user set, to any value (`core.commitGraph=false`), and never the file system monitor
+nor the untracked cache (below). Tests:
 `pull_follows_the_git_configuration_unless_a_mode_is_chosen` (`tests/pull_config.rs`), `clone_and_selected_submodule_updates_use_local_repositories`,
 `what_the_user_configured_is_never_proposed` (`tests/speedups.rs`).
 
@@ -289,7 +289,7 @@ git that runs says it has the daemon (`ops::builtin_fsmonitor`, `git version --b
 ask that git, never guess from the platform or the version. The system
 configuration is the git installation's (Git for Windows' installer turns the monitor on there):
 never written; `false` goes in the repository or the global configuration, and the message says
-so. Tests: `the_file_system_monitor_is_never_proposed`,
+so. Tests: `neither_the_file_system_monitor_nor_the_untracked_cache_is_proposed`,
 `where_the_file_system_monitor_is_set_is_read_for_each_scope`,
 `e2e_turning_the_file_system_monitor_on_asks_first`.
 
@@ -303,7 +303,13 @@ wrong stops it in that repository until two in a row agree. A disagreement is sa
 **Refresh Git's View**, `ops::refresh_git_view`: `status` with `core.untrackedCache=false` *and*
 the optional locks, which CtrlGit's reads never take). Never read `git status` for the refresh
 without the sandwich, never repair git's view on the user's behalf without saying so, and never
-change `core.untrackedCache` to repair it. Tests:
+change `core.untrackedCache` to repair it. Never **propose** it either (decision of 2026-11-21,
+GIT_SEMANTICS_AUDIT 47: no gain measured on Windows, where `core.fscache` makes `git status`
+fast): the *Untracked Cache* card of Settings turns it on or off by hand and says why. A
+confirmation that lists what an action deletes (Discard all, *Delete Submodule*, *Discard
+Submodule Changes*) is built from the files as the list of changes reads them
+(`repo::working_status`), never from a `git status` of its own nor from what
+`submodule.<name>.ignore` let the refresh read. Tests:
 `a_stale_untracked_cache_never_shows_even_with_git_timed_as_the_faster_reader`,
 `tests/refresh_git_view.rs`, `e2e_a_file_the_untracked_cache_missed_stays_listed`,
 `e2e_repository_health_refreshes_gits_view`.
@@ -335,7 +341,8 @@ goes through `ops::submodule_update_step`, which names the submodule when it upd
 (`Submodule path '…': checked out` on stdout). A checkout with `submodule.recurse` names
 `Submodule '…' could not be updated.`: that submodule stands for the files before it. After a
 checkout done in part the submodule update still runs (HEAD moved), and its message adds to the
-checkout's. Never force such a file: say it. Tests: `tests/file_in_use.rs` (a read-only folder on
+checkout's; that submodule is said as one, put back by *Discard Submodule Changes*, not by
+Discard (`submodules_git_could_not_update`). Never force such a file: say it. Tests: `tests/file_in_use.rs` (a read-only folder on
 Linux and macOS, a file opened with read sharing only on Windows),
 `e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`,
 `e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`.
@@ -350,6 +357,23 @@ CtrlGit may be parsing. `forbid_prompts` removes the variable, so a background g
 no by itself and the rule above is the safety net. Tests: `a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code`,
 `a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried` (Windows, the real
 executable; `apps/ctrlgit/tests/askpass.rs`), `e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command`.
+
+**Cancel.** *Cancel* kills the git running in the repository (`git::exec::cancellable`): on
+Windows git cannot clean up, and a checkout stopped halfway leaves HEAD where it was (git moves
+it last), the files it had written, and its `index.lock`. A git CtrlGit stopped that writes the
+index or HEAD (`left_locks::writes_index`: checkout, reset, stash, pull, merge, submodule…) has
+its `index.lock` and `HEAD.lock` removed at once, and those of the submodules' Git directories
+written since it started: CtrlGit's writes run one at a time per repository, so they are its own.
+A lock that was there before the command, or one found after stopping a command that never
+takes it (a fetch), is someone else's: never touched. Its error says it was stopped while
+updating the files (`stopped_while_writing`), and the UI compares the state read once nothing
+runs there with what the working tree held when the run of jobs started (`BeforeWrites`, paths
+already in memory, no git): HEAD unmoved and files listed that were not, or a stash added, are
+said instead of "cancelled"; after a checkout the *Checkout Cancelled* dialog puts back only those
+files (`ops::put_back_half_done`: `restore --worktree` from the index git did not rewrite, `clean -f`
+for the ones it created) or does that and checks out again. Never `checkout -f`: it would throw
+away the user's own changes too. Tests: `tests/cancelled_checkout.rs` (a `smudge` filter that sleeps, so the cancel
+arrives halfway), `e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`.
 
 **Restoring a file.** *Restore This Version*, *Restore Version Before This Commit* and *Take
 File from Branch…* do what `git checkout <rev> -- <path>` does: `git restore --source=<rev>

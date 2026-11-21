@@ -9,16 +9,17 @@
 //! files with the index see the change, and those that would overwrite or delete it refuse
 //! (review 2026-11-20, D1–D5).
 
+mod common;
+
 use ctrlgit_core::ops;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     git_with(dir, args, &[])
 }
 
 fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .envs(env.iter().copied())
@@ -259,7 +260,7 @@ fn a_checkout_never_overwrites_a_change_the_monitor_missed() {
     let repo = repo("checkout");
     let root = repo.to_str().unwrap();
     // Another branch with another a.txt, made without touching the working tree.
-    let blob = Command::new("git")
+    let blob = common::git()
         .args(["hash-object", "-w", "--stdin"])
         .current_dir(&repo)
         .stdin(std::process::Stdio::piped())
@@ -277,7 +278,7 @@ fn a_checkout_never_overwrites_a_change_the_monitor_missed() {
         "100644 blob {blob}\ta.txt\n100644 blob {}\tb.txt\n",
         b_blob.trim()
     );
-    let tree = Command::new("git")
+    let tree = common::git()
         .args(["mktree"])
         .current_dir(&repo)
         .stdin(std::process::Stdio::piped())

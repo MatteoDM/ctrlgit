@@ -13,26 +13,13 @@
 //! with read sharing only, as those programs open it. Running as root (the Docker fallback)
 //! a read-only folder does not stop anything, and the tests say they are skipped.
 
+mod common;
+
 use ctrlgit_core::ops;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-/// The fixture's own git reads neither the system's nor the user's git configuration: a
-/// `core.fsmonitor=true` in the user's file starts a daemon in every test repository (which also
-/// keeps git's untracked cache right, so a stale one could not be made), and Git for Windows'
-/// system file turns `core.autocrlf` on. CtrlGit's own commands still read both.
-fn isolated(command: &mut Command) -> &mut Command {
-    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-    if !empty.exists() {
-        let _ = std::fs::write(&empty, "");
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
-}
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = isolated(&mut Command::new("git"))
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -737,7 +724,7 @@ fn a_submodule_conflict_resolved_with_a_file_in_use_is_an_error_that_says_it_is_
     );
     git(&repo, &["commit", "-q", "-m", "ours"]);
     git(&sub, &["checkout", "-q", &commits[0]]);
-    let merge = isolated(&mut Command::new("git"))
+    let merge = common::git()
         .args(["merge", "-q", "--no-edit", "theirs"])
         .current_dir(&repo)
         .output()
@@ -776,21 +763,30 @@ fn a_checkout_with_submodule_recurse_names_the_submodule_it_could_not_update() {
     git(&repo, &["commit", "-q", "-m", "s1 at base"]);
     git(&repo, &["config", "submodule.recurse", "true"]);
     assert_eq!(status(&repo), "");
-    let Some(_in_use) = hold(&repo, "s1/dir/b.txt") else {
+    let Some(in_use) = hold(&repo, "s1/dir/b.txt") else {
         return;
     };
 
     let error = ops::checkout(root(&repo), "next")
         .expect_err("a checkout that left a submodule behind is not a success")
         .to_string();
-    // The submodule is named, not its file as if it were the repository's.
+    // The submodule is named, not its file as if it were the repository's, and said as a
+    // submodule: Discard Submodule Changes puts it at the branch's commit, Discard would not
+    // (phase 6 of the review of 2026-11-20).
     assert_eq!(
         error,
-        "Switched to 'next', but 's1' could not be updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version."
+        "Switched to 'next', but submodule 's1' could not be updated: another program may have a file in it open. Close it, then use Discard Submodule Changes in the submodule's sidebar menu to bring the branch's version."
     );
     assert_eq!(head(&repo), "next");
     assert_eq!(sub_head(&repo, "s1"), base);
     assert_ne!(base, other);
+
+    // What the message says to do does it.
+    drop(in_use);
+    ops::discard_submodule_changes(root(&repo), "s1", false)
+        .expect("Discard Submodule Changes once the file is closed");
+    assert_eq!(sub_head(&repo, "s1"), other);
+    assert_eq!(status(&repo), "");
 }
 
 #[test]

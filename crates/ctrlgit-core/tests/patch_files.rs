@@ -5,13 +5,14 @@
 //! The stash case is the bug of 2026-11-20: `git format-patch -1 <stash>` skips merges (a stash
 //! is one) and wrote the commit the stash was made on instead, without a word.
 
+mod common;
+
 use ctrlgit_core::ops::{
     CommitPatchKind, PatchApply, WorkingPatch, am_patch, apply_patch, check_patch,
     commit_patch_kind, export_commit_patch, export_working_patch,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -72,7 +73,7 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = common::git()
             .args(args)
             .current_dir(&self.0)
             .output()

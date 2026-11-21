@@ -5,6 +5,8 @@
 //! The bin is left off here (`trash::set_discard_to_trash` is global): the discard reuses
 //! `discard_all`'s, whose files going to the bin `tests/discard_to_trash.rs` checks.
 
+mod common;
+
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::git::parse::{
     SubmoduleLook, detect_submodules, read_submodules, submodule_worktree_status,
@@ -18,7 +20,6 @@ use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, refresh_repo_state};
 use ctrlgit_core::types::{RepoState, Submodule, WorkingState};
 use ctrlgit_core::{GitCommandLogEntry, get_git_command_log};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -78,23 +79,8 @@ fn configure(repo: &Path) {
     git(repo, &["config", "protocol.file.allow", "always"]);
 }
 
-/// The fixture's own git reads neither the system's nor the user's git configuration: Git for
-/// Windows' system file turns `core.autocrlf` on (a submodule cloned with it gets CRLF files that
-/// `configure` then calls changed), and a `core.fsmonitor=true` in the user's file starts a
-/// daemon in every test repository, which keeps its folder open. CtrlGit's own commands still
-/// read both, as on the user's machine.
-fn isolated(command: &mut Command) -> &mut Command {
-    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-    if !empty.exists() {
-        let _ = std::fs::write(&empty, "");
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
-}
-
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = isolated(&mut Command::new("git"))
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -567,7 +553,7 @@ fn discard_is_refused_while_an_operation_runs_inside_the_submodule() {
     let side = head(&sub);
     git(&sub, &["checkout", "-q", "-B", "other", &f.first]);
     commit_file(&sub, "lib.txt", "other\n", "other");
-    let output = Command::new("git")
+    let output = common::git()
         .args(["cherry-pick", &side])
         .current_dir(&sub)
         .output()

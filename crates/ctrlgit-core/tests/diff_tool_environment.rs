@@ -2,12 +2,13 @@
 //! own: it sets environment variables, which every test of a binary shares.
 #![cfg(unix)]
 
+mod common;
+
 use ctrlgit_core::difftool::{DiffToolRange, run_diff_tool};
 use std::path::Path;
-use std::process::Command;
 
 fn git(root: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = common::git()
         .args(args)
         .current_dir(root)
         .status()

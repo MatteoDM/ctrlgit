@@ -2,6 +2,8 @@
 //! worktree or submodule) and the ways back from them: skip, a stale lock file, the interactive
 //! rebase's message files, and telling the parent repository about it.
 
+mod common;
+
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::git::parse::detect_submodules;
 use ctrlgit_core::interactive_rebase::{
@@ -14,7 +16,6 @@ use ctrlgit_core::ops::{
 use ctrlgit_core::repo::assemble_repo_state;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -60,7 +61,7 @@ impl Drop for TestArea {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -245,7 +246,7 @@ fn an_operation_inside_a_submodule_or_another_worktree_is_reported() {
         &submodule,
         &["config", "user.email", "ctrlgit@example.invalid"],
     );
-    let pick = Command::new("git")
+    let pick = common::git()
         .args(["cherry-pick", &conflicting])
         .current_dir(&submodule)
         .output()

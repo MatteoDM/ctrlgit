@@ -1,8 +1,9 @@
 //! Searching the files of a commit (`ops::grep_at_revision`, `git grep` at a revision).
 
+mod common;
+
 use ctrlgit_core::ops::{GrepHit, GrepOptions, grep_at_revision};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -56,7 +57,7 @@ impl Drop for TestRepo {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .output()

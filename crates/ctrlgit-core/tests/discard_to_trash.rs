@@ -2,10 +2,11 @@
 //! GitHub Desktop does). Tests never reach the system's bin: `ctrlgit_core::trash` gives them a
 //! folder of their own, [`ctrlgit_core::trash::stand_in_folder`], which is read here.
 
+mod common;
+
 use ctrlgit_core::ops::{discard_all, discard_files, discard_unstaged_files};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,22 +90,8 @@ impl Drop for TestRepo {
     }
 }
 
-/// The fixture's own git reads neither the system's nor the user's git configuration: Git for
-/// Windows' system file turns `core.autocrlf` on, and a `core.fsmonitor=true` in the user's file
-/// starts a daemon in every test repository, which keeps its folder open. CtrlGit's own commands
-/// still read both, as on the user's machine.
-fn isolated(command: &mut Command) -> &mut Command {
-    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-    if !empty.exists() {
-        let _ = fs::write(&empty, "");
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
-}
-
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = isolated(&mut Command::new("git"))
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -330,7 +317,7 @@ fn a_discard_during_a_conflict_leaves_the_conflicted_file_in_place() {
     git(repo.path(), &["checkout", "-q", "main"]);
     repo.write("conflict-c1.txt", "main\n");
     git(repo.path(), &["commit", "-qam", "main"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "side"])
         .current_dir(repo.path())
         .output()

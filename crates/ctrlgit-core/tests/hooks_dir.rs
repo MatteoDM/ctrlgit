@@ -2,13 +2,14 @@
 //! `TMPDIR` before the first git command of the process, which other tests running alongside in
 //! the same binary would see.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

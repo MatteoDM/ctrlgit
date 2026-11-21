@@ -149,12 +149,11 @@ pub struct PaletteContext {
     pub merge_tool_missing: bool,
     /// What the repository's health read said (`app/large_repo.rs`): its sparse checkout is
     /// on, it is a shallow clone, background maintenance runs on it, and why maintenance can't
-    /// run or the untracked cache can't be turned on (already on, or not read yet).
+    /// run (not read yet, or git too old).
     pub sparse_checkout: bool,
     pub shallow: bool,
     pub maintenance_on: bool,
     pub maintenance_unavailable: Option<&'static str>,
-    pub untracked_cache_unavailable: Option<&'static str>,
     /// A remote branch was fetched (`origin/HEAD` aside), which a local branch can track.
     pub has_remote_branches: bool,
     /// The branch checked out tracks an upstream.
@@ -319,7 +318,6 @@ pub enum PaletteCommand {
     FetchFullHistory,
     WriteCommitGraph,
     StartMaintenance,
-    EnableUntrackedCache,
     OpenLargeRepoSettings,
     ToggleFirstParent,
     SearchCode,
@@ -492,7 +490,6 @@ impl PaletteCommand {
         PaletteCommand::FetchFullHistory,
         PaletteCommand::WriteCommitGraph,
         PaletteCommand::StartMaintenance,
-        PaletteCommand::EnableUntrackedCache,
         PaletteCommand::OpenLargeRepoSettings,
         PaletteCommand::RerereRun,
         PaletteCommand::RerereToggle,
@@ -697,7 +694,6 @@ impl PaletteCommand {
             PaletteCommand::StartMaintenance => {
                 "Git: Start Background Maintenance (git maintenance start)"
             }
-            PaletteCommand::EnableUntrackedCache => "Git: Turn On Untracked Cache",
             PaletteCommand::OpenLargeRepoSettings => {
                 "Preferences: Large Repositories (Speed-Ups, Sparse Checkout)"
             }
@@ -974,7 +970,6 @@ impl PaletteCommand {
             StartMaintenance if c.maintenance_on => {
                 Some("Background maintenance already runs on this repository")
             }
-            EnableUntrackedCache => c.untracked_cache_unavailable,
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
             ShowLineHistory if c.line_history.is_some() => c.line_history,
@@ -1099,7 +1094,7 @@ impl PaletteCommand {
             PrevRepoTab => Codicon::ArrowLeft,
             ChooseSparseFolders | DisableSparseCheckout => Codicon::ListTree,
             FetchFullHistory => Codicon::RepoFetch,
-            WriteCommitGraph | StartMaintenance | EnableUntrackedCache => Codicon::Refresh,
+            WriteCommitGraph | StartMaintenance => Codicon::Refresh,
             OpenLargeRepoSettings => Codicon::Settings,
             ToggleFirstParent => Codicon::GitMerge,
             SearchCode => Codicon::Search,
@@ -1834,7 +1829,6 @@ mod tests {
             shallow: true,
             maintenance_on: false,
             maintenance_unavailable: None,
-            untracked_cache_unavailable: None,
             has_remote_branches: true,
             has_upstream: true,
             conflict_preview_unavailable: None,

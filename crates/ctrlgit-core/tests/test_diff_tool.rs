@@ -3,9 +3,10 @@
 //! the folders of a whole commit. The tool is a shell script that writes what it was given.
 #![cfg(unix)]
 
+mod common;
+
 use ctrlgit_core::difftool::{DiffTool, DiffToolRange, resolve_diff_tool, run_diff_tool};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,7 +38,7 @@ impl Drop for TestArea {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

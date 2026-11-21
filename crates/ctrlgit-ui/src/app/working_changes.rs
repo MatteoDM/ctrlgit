@@ -3,7 +3,7 @@
 //! walks down the list. Each Stage, Unstage and Discard is checked against the state read
 //! after it (`action_check`).
 
-use super::action_check::{Expectation, Expected};
+use super::action_check::{BeforeWrites, Expectation, Expected, HalfDone};
 use super::*;
 
 impl CtrlGitApp {
@@ -129,6 +129,104 @@ impl CtrlGitApp {
             .collect();
         if !unmet.is_empty() {
             self.status_after_refresh = Some(unmet.join(". "));
+        }
+    }
+
+    /// A job or Git action is about to be queued in the repository shown: when it is the first
+    /// of a run, what the working tree holds now is kept, to tell what a cancel left.
+    pub(super) fn remember_before_writes(&mut self) {
+        if self.before_writes.contains_key(&self.repo_root) {
+            return;
+        }
+        // A cancel of an earlier run never told (its repository was left before its refresh)
+        // is not this run's.
+        if self
+            .half_done
+            .as_ref()
+            .is_some_and(|half| half.root == self.repo_root)
+        {
+            self.half_done = None;
+            self.half_done_due = false;
+        }
+        if let Some(repo) = self.repo_state.as_ref() {
+            self.before_writes
+                .insert(self.repo_root.clone(), BeforeWrites::of(repo));
+        }
+    }
+
+    /// A job or Git action of `root` ended, with `error` when it failed (`cancelled`: the
+    /// status it gets once cancelled). One stopped while it was updating the files waits for
+    /// the state read once nothing runs there; when nothing does any more, the run is over.
+    /// `checkout`: what was being checked out, when it was a checkout.
+    pub(super) fn writes_ended(
+        &mut self,
+        root: &str,
+        error: Option<&str>,
+        cancelled: &str,
+        checkout: Option<&str>,
+    ) {
+        if let Some(error) = error
+            && ctrlgit_core::git::exec::stopped_while_writing(error)
+            && let Some(before) = self.before_writes.get(root)
+        {
+            self.half_done = Some(HalfDone {
+                root: root.to_string(),
+                before: before.clone(),
+                cancelled: cancelled.to_string(),
+                stash: action_check::autostash_named(error),
+                target: checkout.map(str::to_string),
+            });
+        }
+        if !self.repo_busy(root) {
+            self.before_writes.remove(root);
+            // The refresh the caller starts now reads what the run left.
+            self.half_done_due = self
+                .half_done
+                .as_ref()
+                .is_some_and(|half| half.root == root);
+        }
+    }
+
+    /// The state read after a run with a command stopped midway has arrived: the status says
+    /// what git had already written, instead of only "cancelled". No git command.
+    pub(super) fn settle_half_done(&mut self) {
+        if !std::mem::take(&mut self.half_done_due) {
+            return;
+        }
+        let Some(half_done) = self.half_done.take() else {
+            return;
+        };
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        if half_done.root != self.repo_root {
+            return;
+        }
+        if let Some(message) = half_done.left(repo) {
+            self.status_after_refresh = Some(message);
+        }
+        // A checkout: put back what git wrote, or finish it, from a dialog.
+        let written: Vec<String> = half_done
+            .written(repo)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if let Some(target) = half_done.target.clone()
+            && !written.is_empty()
+        {
+            let from = repo
+                .branch
+                .clone()
+                .or_else(|| half_done.before.branch.clone());
+            self.offer_modal(PromptModal::CheckoutCancelled(Box::new(
+                super::half_done::CancelledCheckout {
+                    target,
+                    from,
+                    paths: written,
+                    stash: half_done.stash.clone(),
+                    autostash: self.config.checkout_autostash,
+                },
+            )));
         }
     }
 

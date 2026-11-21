@@ -2,6 +2,8 @@
 //! how they were started. A real CLI must never run here, as it would send the text out.
 #![cfg(unix)]
 
+mod common;
+
 use ctrlgit_core::ai::{self, AiConfig, AiPromptStyle, AiProvider};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -40,7 +42,7 @@ impl Drop for TestArea {
 }
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .current_dir(root)
         .args(args)
         .output()

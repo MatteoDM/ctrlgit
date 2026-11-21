@@ -2,6 +2,8 @@
 //! checkout changed afterwards, and the reads (status, the file list, diffs) that must stay
 //! right in a sparse checkout, with or without a sparse index.
 
+mod common;
+
 use ctrlgit_core::ops::{
     CloneFilter, CloneOptions, clone_repository_with_options, fetch_full_history, get_file_diff,
     get_repo_files, is_shallow, sparse_checkout, sparse_checkout_add, sparse_checkout_disable,
@@ -10,7 +12,6 @@ use ctrlgit_core::ops::{
 use ctrlgit_core::types::DiffSource;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -41,11 +42,7 @@ impl Drop for Scratch {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output = common::git().args(args).current_dir(dir).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",

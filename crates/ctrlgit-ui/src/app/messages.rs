@@ -228,7 +228,14 @@ impl CtrlGitApp {
         while let Ok((root, result, follow_up, conflicts)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             self.repo_work.answered(&root);
+            let stopped = result.as_ref().err().cloned();
             let result = result.map_err(cancelled_message);
+            let cancelled = result.as_ref().err().cloned().unwrap_or_default();
+            let checkout = match &follow_up {
+                Some(JobFollowUp::Checkout { target }) => Some(target.as_str()),
+                _ => None,
+            };
+            self.writes_ended(&root, stopped.as_deref(), &cancelled, checkout);
             if root != self.repo_root {
                 // A job queued before switching repository: a failure there is still reported.
                 match &follow_up {
@@ -652,6 +659,7 @@ impl CtrlGitApp {
                         self.repo_state = Some(natural_order(repo));
                         self.maybe_auto_open_conflict_view();
                         self.settle_expectations();
+                        self.settle_half_done();
                         if let Some(status) = self.status_after_refresh.take() {
                             self.set_status(status);
                         } else if let Some(error) = selected_diff_error {
@@ -668,6 +676,7 @@ impl CtrlGitApp {
                     // Nothing changed since the last read: what the jobs expected is checked
                     // against the state shown.
                     self.settle_expectations();
+                    self.settle_half_done();
                     if let Some(status) = self.status_after_refresh.take() {
                         self.set_status(status);
                     }
@@ -728,6 +737,7 @@ impl CtrlGitApp {
                 }
                 self.maybe_auto_open_conflict_view();
                 self.settle_expectations();
+                self.settle_half_done();
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(status);
                 } else if let Some(error) = selected_diff_error {
@@ -742,6 +752,8 @@ impl CtrlGitApp {
                 // Nothing read to check against.
                 self.expectations.clear();
                 self.expectations_due = false;
+                self.half_done = None;
+                self.half_done_due = false;
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(format!("{} (repository refresh failed)", status));
                 } else {
@@ -753,6 +765,12 @@ impl CtrlGitApp {
 
         while let Ok((root, label, result, conflicts)) = self.git_action_rx.try_recv() {
             self.git_actions.remove(&root);
+            self.writes_ended(
+                &root,
+                result.as_ref().err().map(String::as_str),
+                &format!("{label} cancelled"),
+                None,
+            );
             if let Err(error) = &result
                 && ctrlgit_core::git::exec::is_cancelled(error)
             {

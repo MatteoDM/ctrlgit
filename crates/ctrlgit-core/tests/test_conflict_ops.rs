@@ -1,3 +1,5 @@
+mod common;
+
 use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces, widen_conflicts};
 use ctrlgit_core::git::parse::detect_submodules;
 use ctrlgit_core::ops::{
@@ -6,7 +8,6 @@ use ctrlgit_core::ops::{
     resolve_conflict_with_side, save_conflict_resolution, stash_push,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,7 +43,7 @@ impl Drop for TestRepo {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -75,7 +76,7 @@ fn repo_with_merge_conflict() -> TestRepo {
     std::fs::write(repo.path().join("conflict.txt"), "current\n").expect("write current");
     git(repo.path(), &["commit", "-qam", "current change"]);
 
-    let output = Command::new("git")
+    let output = common::git()
         .args(["merge", "incoming"])
         .current_dir(repo.path())
         .output()
@@ -103,7 +104,7 @@ fn repo_with_delete_modify_conflict() -> TestRepo {
     git(repo.path(), &["rm", "-q", "conflict.txt"]);
     git(repo.path(), &["commit", "-qm", "delete file"]);
 
-    let output = Command::new("git")
+    let output = common::git()
         .args(["merge", "incoming"])
         .current_dir(repo.path())
         .output()
@@ -175,7 +176,7 @@ fn repo_with_submodule_conflict() -> (TestRepo, PathBuf, String, String) {
     git(&repo, &["add", "deps/example"]);
     git(&repo, &["commit", "-qm", "current gitlink"]);
 
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "incoming"])
         .current_dir(&repo)
         .output()
@@ -355,7 +356,7 @@ fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
     // Forced: where files have no executable bit, `run.sh` differs from the index in its mode.
     git(path, &["rm", "-qrf", "dir"]);
     git(path, &["commit", "-qm", "delete"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "incoming"])
         .current_dir(path)
         .output()
@@ -394,7 +395,7 @@ fn a_conflict_without_a_base_refuses_to_keep_it() {
     std::fs::write(path.join("new.txt"), "current\n").expect("write current");
     git(path, &["add", "-A"]);
     git(path, &["commit", "-qm", "current"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "incoming"])
         .current_dir(path)
         .output()
@@ -586,7 +587,7 @@ fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
     git(path, &["commit", "-qam", "main change"]);
     git(path, &["checkout", "-q", "feature"]);
     let before = git(path, &["rev-parse", "feature"]);
-    let rebase = Command::new("git")
+    let rebase = common::git()
         .args(["rebase", "main"])
         .current_dir(path)
         .output()
@@ -608,7 +609,7 @@ fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
     assert_eq!(git(path, &["branch", "--show-current"]).trim(), "feature");
 
     // Again, resolving and continuing without an editor.
-    let rebase = Command::new("git")
+    let rebase = common::git()
         .args(["rebase", "main"])
         .current_dir(path)
         .output()
@@ -708,7 +709,7 @@ fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
     let root = path.to_str().unwrap();
 
     git(path, &["checkout", "-q", "feature"]);
-    let rebase = Command::new("git")
+    let rebase = common::git()
         .args(["rebase", "main"])
         .current_dir(path)
         .output()
@@ -751,7 +752,7 @@ fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
     std::fs::write(path.join("f.txt"), "other\n").unwrap();
     git(path, &["commit", "-qam", "other change"]);
     git(path, &["checkout", "-q", "-b", "pick", "main"]);
-    let pick = Command::new("git")
+    let pick = common::git()
         .args(["cherry-pick", "other"])
         .current_dir(path)
         .output()
@@ -843,7 +844,7 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
     git(path, &["commit", "-qam", "main change"]);
     git(path, &["checkout", "-q", "feature"]);
 
-    let rebase = Command::new("git")
+    let rebase = common::git()
         .args(["rebase", "main"])
         .current_dir(path)
         .output()
@@ -869,7 +870,7 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
 
     // Multi-commit cherry-pick counter matches both with in-process reads enabled and with git CLI fallback.
     git(path, &["checkout", "-qb", "pick-target", "main"]);
-    let pick = Command::new("git")
+    let pick = common::git()
         .args(["cherry-pick", &c1, &c2])
         .current_dir(path)
         .output()
@@ -913,7 +914,7 @@ fn repo_with_markdown_conflict(extra: &str) -> TestRepo {
     git(path, &["checkout", "-q", "main"]);
     std::fs::write(path.join("README.md"), format!("current\n\n{extra}")).unwrap();
     git(path, &["commit", "-qam", "current"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "incoming"])
         .current_dir(path)
         .output()
@@ -1026,7 +1027,7 @@ fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
         &["commit", "-qam", "other change\n\n## Summary\n#123 fixed"],
     );
     git(path, &["checkout", "-q", "main"]);
-    let pick = Command::new("git")
+    let pick = common::git()
         .args(["cherry-pick", "other"])
         .current_dir(path)
         .output()
@@ -1054,7 +1055,7 @@ fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
     git(path, &["add", "later.txt"]);
     git(path, &["commit", "-qm", "second of two"]);
     git(path, &["checkout", "-q", "main"]);
-    let pick = Command::new("git")
+    let pick = common::git()
         .args(["cherry-pick", "two~1", "two"])
         .current_dir(path)
         .output()
@@ -1092,7 +1093,7 @@ fn test_am_conflict_detection_abort_and_continue() {
     std::fs::write(path.join("file.txt"), "feature line\n").unwrap();
     git(path, &["commit", "-qam", "add feature"]);
 
-    let patch = Command::new("git")
+    let patch = common::git()
         .args(["format-patch", "-1", "HEAD", "--stdout"])
         .current_dir(path)
         .output()
@@ -1107,7 +1108,7 @@ fn test_am_conflict_detection_abort_and_continue() {
     git(path, &["commit", "-qam", "main conflicting commit"]);
 
     // 1. Run git am which fails with conflict
-    let am_res = Command::new("git")
+    let am_res = common::git()
         .args(["am", patch_path.to_str().unwrap()])
         .current_dir(path)
         .output()
@@ -1135,7 +1136,7 @@ fn test_am_conflict_detection_abort_and_continue() {
     );
 
     // 4. Re-run git am to test conflict resolution and continue
-    let am_res2 = Command::new("git")
+    let am_res2 = common::git()
         .args(["am", patch_path.to_str().unwrap()])
         .current_dir(path)
         .output()
@@ -1198,7 +1199,7 @@ fn merge_of(
     std::fs::write(root.join("a.txt"), current).expect("write current");
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "current"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "incoming"])
         .current_dir(root)
         .output()
@@ -1352,7 +1353,7 @@ impl Random {
 }
 
 fn merge_file(dir: &Path, extra: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(["merge-file", "-p", "--diff-algorithm=histogram"])
         .args(extra)
         .args(["current", "base", "incoming"])

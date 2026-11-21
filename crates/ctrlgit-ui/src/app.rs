@@ -974,6 +974,13 @@ pub struct CtrlGitApp {
     /// Set when the queue of jobs drained and its refresh started: the next state read comes
     /// after every job of `expectations`.
     expectations_due: bool,
+    /// What each repository's working tree held when its current run of jobs and Git actions
+    /// started (`action_check::BeforeWrites`): dropped when they end, kept for a cancel.
+    before_writes: HashMap<String, action_check::BeforeWrites>,
+    /// A command of the repository shown stopped while it was updating the files, waiting for
+    /// the state read once nothing runs there; `half_done_due` once that refresh started.
+    half_done: Option<action_check::HalfDone>,
+    half_done_due: bool,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
@@ -1455,6 +1462,9 @@ impl CtrlGitApp {
             status_after_refresh: None,
             expectations: Vec::new(),
             expectations_due: false,
+            before_writes: HashMap::new(),
+            half_done: None,
+            half_done_due: false,
 
             folder_pick_tx,
             folder_pick_rx,
@@ -3141,6 +3151,7 @@ impl CtrlGitApp {
             return;
         }
         self.redo_available = false;
+        self.remember_before_writes();
 
         let root = self.repo_root.clone();
         self.git_actions.insert(root.clone(), label.to_string());
@@ -3167,6 +3178,7 @@ impl CtrlGitApp {
             })
         {
             self.git_actions.remove(&self.repo_root);
+            self.writes_ended(&self.repo_root.clone(), None, "", None);
             self.set_status(format!("Could not start {}: {}", label, error));
         }
     }
@@ -3179,8 +3191,10 @@ impl CtrlGitApp {
         F: FnOnce(&str) -> Result<String, String> + Send + 'static,
     {
         self.redo_available = false;
+        self.remember_before_writes();
         let root = self.repo_root.clone();
         if !self.repo_work.queue(&root, label, Box::new(job), follow_up) {
+            self.writes_ended(&root, None, "", None);
             self.set_status(format!("Could not start {label}"));
             return false;
         }
@@ -6278,6 +6292,7 @@ mod git_check;
 mod git_view;
 mod graph_search;
 mod graph_tab;
+mod half_done;
 mod large_repo;
 mod latest;
 mod message_history;

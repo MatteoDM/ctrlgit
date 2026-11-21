@@ -1,10 +1,10 @@
 //! `ops::ref_name_problem`, the check a dialog makes while a name is typed, agrees with
 //! `git check-ref-format`, which decides when the branch or tag is made.
 
-use std::process::Command;
+mod common;
 
 fn git_takes(name: &str) -> bool {
-    Command::new("git")
+    common::git()
         .args(["check-ref-format", &format!("refs/heads/{name}")])
         .output()
         .expect("git runs")
@@ -77,7 +77,7 @@ fn a_branch_beside_a_folder_of_the_same_name_is_refused_as_git_refuses_it() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temporary repository");
     let git = |args: &[&str]| {
-        Command::new("git")
+        common::git()
             .args(args)
             .current_dir(&dir)
             .output()

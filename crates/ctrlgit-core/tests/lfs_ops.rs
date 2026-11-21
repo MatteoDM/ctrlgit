@@ -2,12 +2,13 @@
 //! server): what Settings → Git LFS reads, Pull, and Prune keeping the retention period.
 //! Skipped where git-lfs is not installed.
 
+mod common;
+
 use ctrlgit_core::lfs_pointer_oid;
 use ctrlgit_core::ops::{get_lfs_state, is_lfs_installed, lfs_locks, lfs_prune, lfs_pull};
 use ctrlgit_core::types::{DiffSource, FileChange};
 use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -21,7 +22,7 @@ impl Drop for Area {
 }
 
 fn git_env(repo: &Path, args: &[&str], env: &[(&str, String)]) {
-    let status = Command::new("git")
+    let status = common::git()
         .args(args)
         .current_dir(repo)
         .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
@@ -154,7 +155,7 @@ fn prune_keeps_the_objects_of_the_retention_period() {
 
     // A commit's two versions are the files, from the LFS cache, not the pointers git stores.
     let head = String::from_utf8(
-        Command::new("git")
+        common::git()
             .args(["rev-parse", "HEAD"])
             .current_dir(&work)
             .output()

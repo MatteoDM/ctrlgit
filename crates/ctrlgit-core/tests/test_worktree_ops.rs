@@ -1,10 +1,11 @@
 //! Adding linked worktrees as `git worktree add` does: from a reference, with or without a new
 //! branch. The submodules of a new worktree: `worktree_submodules.rs`.
 
+mod common;
+
 use ctrlgit_core::ops::worktree_add;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -45,11 +46,7 @@ impl Drop for TestArea {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output = common::git().args(args).current_dir(dir).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -98,7 +95,7 @@ fn a_worktree_checks_out_a_branch_a_new_branch_or_a_detached_tag() {
     let tag = trees.join("v1");
     worktree_add(s(&repo), s(&tag), "v1", None).expect("tag");
     assert!(
-        Command::new("git")
+        common::git()
             .args(["symbolic-ref", "-q", "HEAD"])
             .current_dir(&tag)
             .status()

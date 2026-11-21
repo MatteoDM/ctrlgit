@@ -1,13 +1,14 @@
 //! What a merge or a rebase would leave in conflict, read with `git merge-tree --write-tree`
 //! and never touching the working tree, the index or a branch.
 
+mod common;
+
 use ctrlgit_core::ops::{
     MERGE_TREE_GIT, MERGE_TREE_TREES_GIT, conflict_preview_unavailable, git_version, preview_merge,
     preview_rebase,
 };
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -44,7 +45,7 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = common::git()
             .args(args)
             .current_dir(&self.0)
             .output()

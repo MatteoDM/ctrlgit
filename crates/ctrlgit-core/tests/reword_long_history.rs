@@ -1,13 +1,15 @@
 //! Rewording a commit far back in a long history: the commits after it are read and written
 //! with one git command each, fed on stdin, more than a pipe holds.
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = common::git()
         .current_dir(dir)
         .args(args)
         .output()
@@ -36,7 +38,7 @@ fn long_history(count: usize) -> PathBuf {
             content.len()
         ));
     }
-    let mut import = Command::new("git")
+    let mut import = common::git()
         .current_dir(&dir)
         .args(["fast-import", "--quiet"])
         .stdin(Stdio::piped())

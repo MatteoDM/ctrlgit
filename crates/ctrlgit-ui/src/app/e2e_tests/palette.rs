@@ -773,13 +773,14 @@ fn e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal() {
     );
 }
 
-/// Review 2026-11-20 (section 6.1): no command of the palette turns on the file system
-/// monitor. *Git: Turn On Untracked Cache* (typed, Enter) writes `core.untrackedCache` alone,
-/// even where git's daemon runs, and then says why it can't run again.
+/// Review 2026-11-20 (section 6.1) and Matteo's decision of 2026-11-21: no command of the
+/// palette turns on the file system monitor or the untracked cache, which CtrlGit does not use,
+/// even where git's daemon runs; *Preferences: Large Repositories* is where both are switched
+/// by hand.
 #[test]
-fn e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor() {
+fn e2e_the_palette_turns_on_neither_the_untracked_cache_nor_the_monitor() {
     run_isolated!(
-        "e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor",
+        "e2e_the_palette_turns_on_neither_the_untracked_cache_nor_the_monitor",
         |area| {
             let repo = fixture_repo(area);
             // A git with the builtin daemon: the monitor could be turned on.
@@ -789,54 +790,35 @@ fn e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor() {
                 app.repo_health().is_some()
             });
 
-            palette_with(&mut d, "turn on untracked cache");
-            let rows: Vec<(&str, Option<&str>)> = d
-                .app
-                .command_palette
-                .matching_commands
-                .iter()
-                .map(|row| (row.command.title(), row.unavailable))
-                .collect();
-            assert_eq!(rows.first(), Some(&("Git: Turn On Untracked Cache", None)));
-            assert!(
-                !rows
-                    .iter()
-                    .any(|(title, _)| title.to_lowercase().contains("monitor")),
-                "{rows:?}"
-            );
-            d.key(Key::Enter, Modifiers::default());
-            d.run_until("the untracked cache", |app| {
-                app.local_jobs_pending == 0
-                    && app.repo_health().is_some_and(|h| h.untracked_cache_on())
-            });
-            assert_eq!(
-                git_stdout(&repo, &["config", "--local", "core.untrackedCache"]).trim(),
-                "true"
-            );
-            assert_eq!(
-                git_config_origins(&repo, "core.fsmonitor"),
-                "",
-                "the monitor is never turned on from the palette"
-            );
-
-            palette_with(&mut d, "turn on untracked cache");
-            assert_eq!(
-                d.app
+            for typed in ["untracked cache", "file system monitor"] {
+                palette_with(&mut d, typed);
+                let rows: Vec<&str> = d
+                    .app
                     .command_palette
                     .matching_commands
-                    .first()
-                    .map(|row| (row.command.title(), row.unavailable)),
-                Some((
-                    "Git: Turn On Untracked Cache",
-                    Some("The untracked cache is already on")
-                ))
-            );
-            assert!(
-                !PaletteCommand::ALL
                     .iter()
-                    .any(|command| command.title().to_lowercase().contains("monitor")),
-                "no command of the palette names the monitor"
+                    .map(|row| row.command.title())
+                    .collect();
+                assert!(
+                    !rows.iter().any(|title| title.contains("Turn On")),
+                    "{typed}: {rows:?}"
+                );
+                d.key(Key::Escape, Modifiers::default());
+            }
+            for named in ["untracked", "monitor"] {
+                assert!(
+                    !PaletteCommand::ALL
+                        .iter()
+                        .any(|command| command.title().to_lowercase().contains(named)),
+                    "no command of the palette names the {named}"
+                );
+            }
+            assert_eq!(
+                git_config_origins(&repo, "core.untrackedCache"),
+                "",
+                "nothing was written"
             );
+            assert_eq!(git_config_origins(&repo, "core.fsmonitor"), "");
         }
     );
 }

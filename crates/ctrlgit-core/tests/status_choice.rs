@@ -7,29 +7,16 @@
 //! `core.fsmonitor` points at a hook that doesn't exist, so no daemon is started by the tests:
 //! git would count the monitor as on, say it can't run the hook and scan everything.
 
+mod common;
+
 use ctrlgit_core::get_git_command_log;
 use ctrlgit_core::git::status_choice::{self, Reader};
 use ctrlgit_core::repo::working_status;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
-/// The fixture's own git reads neither the system's nor the user's git configuration: a
-/// `core.fsmonitor=true` in the user's file starts a daemon in every test repository (which also
-/// keeps git's untracked cache right, so a stale one could not be made), and Git for Windows'
-/// system file turns `core.autocrlf` on. CtrlGit's own commands still read both.
-fn isolated(command: &mut Command) -> &mut Command {
-    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-    if !empty.exists() {
-        let _ = std::fs::write(&empty, "");
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
-}
-
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = isolated(&mut Command::new("git"))
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -184,7 +171,7 @@ fn without_a_sparse_index_the_status_is_always_read_in_process_monitor_or_not() 
 /// git with its optional locks: a `git status` that may write the index, as git in a terminal
 /// does (the untracked cache is saved there).
 fn git_writing_the_index(dir: &Path, args: &[&str]) -> String {
-    let out = isolated(&mut Command::new("git"))
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .env_remove("GIT_OPTIONAL_LOCKS")

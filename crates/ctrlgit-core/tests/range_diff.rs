@@ -1,8 +1,9 @@
 //! Two versions of a branch compared commit by commit (`ops::range_diff`, `git range-diff`).
 
+mod common;
+
 use ctrlgit_core::ops::{RangeDiffKind, range_diff};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,7 +58,7 @@ impl Drop for TestRepo {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .output()

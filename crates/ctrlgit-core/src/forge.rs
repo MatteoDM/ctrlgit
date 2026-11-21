@@ -2155,9 +2155,15 @@ pub fn checkout_pull_request(
                         "#"
                     }
                 );
-                return Err(
-                    crate::ops::not_updated(&done, &left, "pull request's", None).to_string(),
-                );
+                let submodules = crate::ops::submodules_git_could_not_update(&stderr);
+                return Err(crate::ops::not_updated(
+                    &done,
+                    &left,
+                    &submodules,
+                    "pull request's",
+                    None,
+                )
+                .to_string());
             }
             return Ok(if !stdout.is_empty() {
                 stdout

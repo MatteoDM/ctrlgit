@@ -2,11 +2,12 @@
 //! with git alike, as `git commit` resolves and strips it; and written by Settings. Also the
 //! authors offered as co-authors.
 
+mod common;
+
 use ctrlgit_core::commit_message::{CommitTemplate, set_commit_template};
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::repo::assemble_repo_state;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TestRepo(PathBuf);
@@ -45,7 +46,7 @@ impl Drop for TestRepo {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -76,7 +77,7 @@ fn read(root: &str) -> Option<CommitTemplate> {
 
 /// What git itself starts its editor from, as `GIT_EDITOR=cat git commit` prints it.
 fn git_editor_text(root: &Path) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(["commit", "--allow-empty"])
         .env("GIT_EDITOR", "cat")
         .current_dir(root)
@@ -151,7 +152,7 @@ fn settings_write_the_template_where_asked_and_refuse_a_missing_file() {
         "{refused}"
     );
     let local = |key: &str| {
-        Command::new("git")
+        common::git()
             .args(["config", "--local", "--get", key])
             .current_dir(repo.path())
             .output()

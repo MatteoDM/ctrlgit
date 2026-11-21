@@ -1635,7 +1635,14 @@ in one of them … open the submodule that lists it as changed …"; sul conflit
 risolto con quel commit. Con `submodule.recurse` il checkout stesso aggiorna i sottomoduli e, con
 un file in uso, lascia il sottomodulo dov'era e scrive `error: Submodule 's1' could not be
 updated.` dopo i file (relativi al sottomodulo): il messaggio nomina 's1', non 'dir/b.txt' come
-se fosse del repository. Dopo un checkout a metà l'aggiornamento automatico dei sottomoduli parte
+se fosse del repository, e (fase 6) lo dice come sottomodulo, con il rimedio giusto: "Switched to
+'next', but submodule 's1' could not be updated: another program may have a file in it open.
+Close it, then use Discard Submodule Changes in the submodule's sidebar menu to bring the
+branch's version." (prima: "use Discard on that file", che su un sottomodulo non fa nulla, caso
+42; `submodules_git_could_not_update`; test
+`a_submodule_left_by_a_recursive_checkout_is_said_as_a_submodule` e
+`a_checkout_with_submodule_recurse_names_the_submodule_it_could_not_update`, che ora prova anche
+il rimedio). Dopo un checkout a metà l'aggiornamento automatico dei sottomoduli parte
 lo stesso (HEAD si è spostato) e il suo esito si aggiunge al messaggio del checkout, che resta un
 errore. Test: `a_submodule_update_that_cannot_update_a_file_is_an_error_that_names_the_submodule`
 (HEAD del sottomodulo, il file, e il Discard nel sottomodulo),
@@ -1753,7 +1760,8 @@ git 2.56 su Linux falliva, Turn On non c'era).
 ### 46. Un checkout annullato lascia il working tree a metà, e CtrlGit dice solo "cancelled"
 
 Trovato il 20/11/2026 dalla fase 5 di `REVISIONE_VISTA_GIT_2026-11-20.md` (passata su Windows,
-sezione 5, ultima riga). **Aperto: proposta sotto, decide Matteo.**
+sezione 5, ultima riga). **Corretto nella fase 6 (21/11/2026)**: il lock, il messaggio e, dopo
+un checkout, una finestra per rimettere o finire (decisioni di Matteo del 21/11; sotto, "Ora").
 
 Dove: `git/exec.rs` (`cancellable`, che ferma git con il job object e `taskkill /T`),
 `app/repo_work.rs`, `app.rs` (*Cancel* nella barra quando qualcosa gira), `app/messages.rs`
@@ -1798,3 +1806,131 @@ Proposta (da decidere):
 
 Test da scrivere (su Linux con un checkout lento: un filtro `smudge` che dorme, così il cancel
 arriva a metà; su Windows uguale): HEAD, il lock, i file; il messaggio; il lock tolto subito.
+
+**Ora** (fase 6). Dove: `git/left_locks.rs` (nuovo), `git/exec.rs` (`git_exec_raw`,
+`stopped_while_writing`), `app/action_check.rs` (`BeforeWrites`, `HalfDone`),
+`app/working_changes.rs` (`remember_before_writes`, `writes_ended`, `settle_half_done`),
+`app/messages.rs`.
+
+- **Il lock.** Prima di avviare un git che si può annullare e che scrive l'indice o HEAD
+  (`left_locks::writes_index`: checkout, switch, reset, restore, stash, merge, pull, rebase,
+  cherry-pick, revert, am, apply, add, rm, mv, commit, read-tree, checkout-index, update-index,
+  submodule, bisect, sparse-checkout, status, `lfs pull`/`checkout`), CtrlGit guarda se
+  `index.lock` e `HEAD.lock` ci sono già (risolvere la cartella di git e due `stat`, solo per quei
+  comandi e solo dentro un job o un'azione: nulla per le letture). Se *Cancel* lo ferma, toglie
+  subito quelli che prima non c'erano, e quelli delle cartelle di git dei sottomoduli
+  (`.git/modules/**`) scritti dopo l'avvio del comando (`submodule update`, un checkout con
+  `submodule.recurse`); su Windows riprova per un secondo se il processo non ha ancora finito di
+  uscire. È il lock di CtrlGit: le scritture di un repository girano una alla volta
+  (`cancellable` gira dentro il suo write lock). Un lock che c'era già, o uno trovato dopo aver
+  fermato un comando che non lo prende (un fetch: lo ha preso un altro programma nel frattempo),
+  non si tocca. Su Linux e macOS git riceve prima `SIGTERM`, a cui di norma toglie da sé i suoi lock
+  (i gestori dei file temporanei di git): il controllo allora non trova nulla. L'errore diventa "git was stopped while it was updating the files. Cancelled
+  before it finished" (`stopped_while_writing`; `is_cancelled` resta vero).
+- **Il messaggio.** Quando parte il primo job o la prima azione git di un giro in un repository,
+  la UI tiene HEAD, il branch, quanti stash ci sono e l'insieme dei percorsi delle tre liste già
+  in memoria (`BeforeWrites::of`; nessun git, nessuna lettura del disco; 100 000 file in lista:
+  vedi i numeri nel piano). Se un comando del giro è stato fermato mentre scriveva, sullo stato
+  letto quando nel repository non gira più nulla (come il controllo del caso 41): HEAD uguale e
+  file in lista che prima non c'erano → "Checkout cancelled: git had already changed 4265 files,
+  which now show as changes on 'main'. Discard them to go back to where you were (your own
+  changes are not among them)."; con l'autostash si aggiunge "Your own changes are kept in the
+  stash 'CtrlGit autostash before checking out 'other''." (prima si perdeva anche questo: il
+  messaggio diceva solo "Checkout cancelled" e il pop fallito restava muto); uno stash in più
+  senza autostash (uno *Stash* fermato mentre rimetteva i file) → "git had already saved your
+  changes in a stash (stash@{0}) and had not finished putting the files back: your changes are
+  both in the stash and in the files." HEAD spostato: il comando aveva fatto la sua parte, resta
+  "cancelled". Il file che git stava scrivendo quando è stato fermato può mancare (git toglie
+  prima il vecchio): conta fra i cambiati.
+- **Quali altri comandi.** Lo stesso controllo vale per ogni job e azione git, ma scatta solo se
+  il comando fermato scriveva i file: i checkout di `ops::checkout_step` (branch, commit, tag,
+  remoto, Undo/Redo, bisect, pull request), *Reset to Here* (`reset --hard`), il pull (il
+  fast-forward o il merge), *Apply*/*Pop stash*, merge, cherry-pick e revert lasciano file nuovi
+  con HEAD fermo; lo *Stash* lascia uno stash in più e i file rimessi a metà; *Discard all* toglie
+  solo modifiche (niente di nuovo da dire: il lock ora si toglie). `submodule update`: il lock del
+  sottomodulo si toglie, ma i file scritti dentro il sottomodulo non si vedono dalla lista del
+  repository (`--ignore-submodules=dirty`): punto aperto nel piano.
+- **Rimettere o finire** (scelta di Matteo, 21/11/2026, `app/half_done.rs`,
+  `ops::put_back_half_done`). Dopo un checkout fermato a metà (un job con
+  `JobFollowUp::Checkout`) con file scritti, la finestra *Checkout Cancelled* dice lo stesso
+  messaggio e offre **Put Back 'main'** (solo quei file: `git restore --worktree` per quelli
+  tracciati, dall'indice che git non ha ancora riscritto, e `git clean -f` per quelli che git aveva
+  creato; mai nel Cestino, non sono lavoro dell'utente), **Finish Checking Out 'other'** (quei
+  file rimessi, poi lo stesso checkout del pulsante della barra, con l'autostash come in Settings:
+  le modifiche vere dell'utente seguono come in ogni checkout) e **Leave As Is** (`Esc`, la
+  risposta sicura). Mai `checkout -f`. Per gli altri comandi fermati (reset, pull, stash) resta
+  il messaggio.
+
+Test: `tests/cancelled_checkout.rs` (`a_cancelled_checkout_leaves_head_and_no_lock_and_says_it_stopped_while_writing`:
+filtro `smudge` che dorme 0,2 s per file, 40 file, cancel dopo tre; HEAD, nessun lock, i file
+scritti, lo stato; `a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone`),
+`left_locks::tests` (un `HEAD.lock` che c'era prima resta), `action_check::tests`
+(`a_cancel_that_left_files_written_says_how_many_on_which_branch`,
+`a_cancelled_autostash_or_stash_says_where_the_changes_are`), e2e
+`e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed` (Cancel dalla barra, il
+messaggio, la modifica vera dell'utente non contata, nessun lock, poi *Finish Checking Out*: su
+'slow', tutti i file, la modifica vera ancora lì), `e2e_put_back_after_a_cancelled_checkout_leaves_only_the_users_change`,
+`put_back_half_done_touches_only_the_files_git_wrote` (core). Falliscono tutti sul codice di
+`766be9b` (le funzioni nuove non ci sono; il lock restava).
+
+### 47. CtrlGit proponeva l'untracked cache, che non usa
+
+Trovato il 20/11/2026 dalla fase 5 di `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 6.3) e deciso
+da Matteo il 21/11/2026. **Corretto nella fase 6.**
+
+Dove: `ops/speedups.rs` (`Speedup`, `RepoHealth::suggestions`, `SpeedupAction::All`),
+`modals/command_palette.rs`, `app/actions.rs`, `app/large_repo.rs`, `app/top_bar.rs`,
+`settings/large_repos.rs`.
+
+Il caso: la nota sopra il grafo di un repository grande, *Speed Up*, *Turn Them All On* e il
+comando *Git: Turn On Untracked Cache* proponevano `core.untrackedCache=true`. Solo `git status`
+la usa; CtrlGit legge lo stato dai file (in-process); su Windows con `core.fscache` non ha reso
+nulla (96 contro 96 ms su 100 000 file, 294 contro 288 su 600 000, sezione 6.3); e quando resta
+indietro (S2, sezione 1.1, riprodotto anche su NTFS) `git status` fuori da CtrlGit mostra un file
+che non c'è e ne nasconde uno nuovo. È la stessa natura del monitor (caso 45), senza perdita di
+dati.
+
+Ora `Speedup::UntrackedCache` non c'è più: la nota e *Speed Up* propongono commit-graph e
+manutenzione in background; *Git: Turn On Untracked Cache* è tolto dalla palette (nessun comando
+nomina l'untracked cache o il monitor). La scheda *Untracked Cache* di *Settings → Large
+Repositories* resta per accenderla e spegnerla a mano, con lo stato neutro (né spunta né avviso)
+e il testo `UNTRACKED_CACHE_NOT_USED` (non proposta, solo `git status` la usa, nessun guadagno
+misurato su Windows, una vecchia mostra un file che non c'è). Il tooltip di *Large Repository
+Settings…* e la nota ("git log and the graph") non la citano più fra gli acceleratori.
+
+Test: `neither_the_file_system_monitor_nor_the_untracked_cache_is_proposed` (falliva con
+`[CommitGraph, Maintenance, UntrackedCache]`), `the_health_of_a_repository_says_what_it_has`,
+`what_the_user_configured_is_never_proposed` in `tests/speedups.rs`;
+`e2e_the_palette_turns_on_neither_the_untracked_cache_nor_the_monitor` (sostituisce
+`e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor`),
+`e2e_a_large_repository_gets_one_note_that_speeds_it_up` (*Speed Up* lascia la chiave non
+scritta), `e2e_large_repository_settings_name_the_keys_and_apply_them` (la scheda, il testo,
+Turn On e Turn Off a mano).
+
+### 48. Le conferme di *Delete Submodule* e *Discard Submodule Changes* non leggevano i file
+
+Trovato il 21/11/2026 dalla fase 6 di `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 4: "le
+conferme che dipendono dallo stato vanno costruite sulla lettura in-process"). **Corretto.**
+
+Dove: `ops/submodule.rs` (`submodule_uncommitted`, `submodule_discard_preview`),
+`app/submodules.rs` (`open_delete_submodule`, `render_delete_submodule`).
+
+Verificato nel codice: *Discard all* (lista e grafo) costruisce la conferma dalla lista mostrata
+(`discard_all_action`: `repo_state.working`, la lettura in-process dalla fase 2) e nessun'altra
+conferma che dipende dallo stato legge il lettore scelto. Due eccezioni, corrette:
+
+- *Delete Submodule* (`git submodule deinit -f`, che cancella la cartella qualunque cosa contenga)
+  diceva il lavoro perso dai conteggi del refresh, che **non guarda dentro** un sottomodulo con
+  `submodule.<name>.ignore = dirty` o `all` (e non conta i non tracciati con `untracked`): la
+  conferma non diceva nulla e la modifica spariva con la cartella. Ora la finestra legge il
+  sottomodulo quando si apre, su un thread (`submodule_uncommitted`: `repo::working_status` del
+  sottomodulo, cioè i file, qualunque sia `ignore`), e mostra "Reading what 'deps/lib' holds…"
+  finché non ha la risposta.
+- *Discard Submodule Changes…* elencava cosa butta con un `git status --untracked-files=normal`
+  dentro il sottomodulo: con l'untracked cache indietro un file non tracciato mancava dalla lista,
+  e `git clean` (che non usa la cache) lo cancellava. Ora legge con `repo::working_status`, come la
+  lista delle modifiche (i non tracciati uno per uno, come `-uall`).
+
+Test: `e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost` (fallisce sul
+codice di `766be9b`: nessun avviso), `e2e_delete_submodule_takes_it_out_and_stages_the_change`
+(aspetta la lettura), `tests/submodule_management.rs` (l'anteprima).

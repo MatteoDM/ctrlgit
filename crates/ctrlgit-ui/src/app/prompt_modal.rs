@@ -144,6 +144,8 @@ pub enum PromptModal {
     EditSubmodule(Box<super::submodules::SubmoduleEditor>),
     DiscardSubmodule(Box<super::submodules::SubmoduleDiscardForm>),
     DeleteSubmodule(Box<super::submodules::SubmoduleDeleteForm>),
+    /// A checkout stopped halfway by Cancel: put back what git wrote, or finish it.
+    CheckoutCancelled(Box<super::half_done::CancelledCheckout>),
     RemoveWorktree(Box<super::submodules::WorktreeRemoveForm>),
     AddRemote {
         name: String,
@@ -1073,6 +1075,7 @@ pub(super) fn render_prompt_modal(
             PromptModal::EditSubmodule(_) => "Edit Submodule",
             PromptModal::DiscardSubmodule(_) => "Discard Submodule Changes",
             PromptModal::DeleteSubmodule(_) => "Delete Submodule",
+            PromptModal::CheckoutCancelled(_) => "Checkout Cancelled",
             PromptModal::RemoveWorktree(_) => "Remove Worktree",
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
@@ -3674,6 +3677,9 @@ Commits on your local branches will not be affected."
                     }
                     PromptModal::DeleteSubmodule(form) => {
                         super::submodules::render_delete_submodule(ui, form, focus_now, run, &mut close);
+                    }
+                    PromptModal::CheckoutCancelled(form) => {
+                        super::half_done::render_cancelled_checkout(ui, form, focus_now, run, &mut close);
                     }
                     PromptModal::RemoveWorktree(form) => {
                         super::submodules::render_remove_worktree(ui, form, focus_now, run, &mut close);

@@ -1,11 +1,12 @@
 //! The Compare tab's *Working Tree* side: a revision compared with the files on disk, either
 //! way round, as `git diff <rev>` (and `-R`) shows it.
 
+mod common;
+
 use ctrlgit_core::ops::{WORKING_TREE, get_compare_change_diff, get_compare_files};
 use ctrlgit_core::read_diff_images_raw_bytes;
 use ctrlgit_core::types::{DiffSource, FileChange};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -19,7 +20,7 @@ impl Drop for Area {
 }
 
 fn git(repo: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = common::git()
         .args(args)
         .current_dir(repo)
         .status()
@@ -147,7 +148,7 @@ fn tracked_files_have_their_real_names_and_no_submodules() {
     git(&area.0, &["add", "café.txt"]);
     // A gitlink, as `git submodule add` records it.
     let head = String::from_utf8(
-        Command::new("git")
+        common::git()
             .args(["rev-parse", "HEAD"])
             .current_dir(&area.0)
             .output()

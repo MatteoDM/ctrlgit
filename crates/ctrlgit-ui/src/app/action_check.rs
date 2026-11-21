@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ctrlgit_core::types::WorkingState;
+use ctrlgit_core::types::{RepoState, WorkingState};
 
 /// What a job on the working changes leaves when git did it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +147,131 @@ impl Expectation {
             format!("{}, but {text}", self.message)
         })
     }
+}
+
+/// What the working tree held when a run of jobs and Git actions started in a repository: HEAD,
+/// the paths listed as changed and how many stashes there were. Kept until the run ends, so
+/// that a command stopped while it was updating the files can be told by what it left
+/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 46). A set of the paths already in memory, once per
+/// run: no git, no file read.
+#[derive(Debug, Clone, Default)]
+pub struct BeforeWrites {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub changed: HashSet<String>,
+    pub stashes: usize,
+}
+
+impl BeforeWrites {
+    /// From the state shown.
+    pub fn of(repo: &RepoState) -> Self {
+        Self {
+            head: repo.head.clone(),
+            branch: repo.branch.clone(),
+            changed: changed_paths(&repo.working).map(str::to_string).collect(),
+            stashes: repo.stashes.len(),
+        }
+    }
+}
+
+/// Every path a change list holds. Files git rewrites show among the unstaged ones (index
+/// untouched: HEAD did not move) or the conflicts; the staged list counts too, so a file the
+/// user had staged is never taken for one git wrote.
+fn changed_paths(working: &WorkingState) -> impl Iterator<Item = &str> {
+    working
+        .unstaged
+        .iter()
+        .chain(&working.staged)
+        .chain(&working.conflicts)
+        .map(|file| file.path.as_str())
+}
+
+/// A command stopped while it was updating the files (*Cancel* during a checkout, a reset, a
+/// pull, a stash...), waiting for the state read once nothing runs in its repository.
+#[derive(Debug, Clone)]
+pub struct HalfDone {
+    pub root: String,
+    pub before: BeforeWrites,
+    /// What the status said: "Checkout cancelled".
+    pub cancelled: String,
+    /// The stash holding the user's own changes, when a checkout with autostash was stopped.
+    pub stash: Option<String>,
+    /// What was being checked out, when the command stopped was a checkout: it can be put back
+    /// or finished (`half_done`).
+    pub target: Option<String>,
+}
+
+impl HalfDone {
+    /// What to say instead of "… cancelled", from `repo` as read after it; `None` when there
+    /// is nothing more to say. HEAD did not move (git moves it last) and:
+    /// - files are listed as changed that were not before: git had already written them, and
+    ///   they now look like changes of the user's on the branch of before;
+    /// - a stash was added: git had saved the changes and not finished putting the files back.
+    ///
+    /// When HEAD moved the command had done its part, and "cancelled" says the rest.
+    pub fn left(&self, repo: &RepoState) -> Option<String> {
+        if repo.head != self.before.head {
+            return None;
+        }
+        let written = self.written(repo).len();
+        let mut parts = Vec::new();
+        if written > 0 {
+            let on = match repo.branch.as_ref().or(self.before.branch.as_ref()) {
+                Some(branch) => format!("on '{branch}'"),
+                None => "on the commit checked out".to_string(),
+            };
+            let (files, it, mine) = if written == 1 {
+                (
+                    "1 file, which now shows as a change".to_string(),
+                    "it",
+                    "it is not one of your own changes",
+                )
+            } else {
+                (
+                    format!("{written} files, which now show as changes"),
+                    "them",
+                    "your own changes are not among them",
+                )
+            };
+            parts.push(format!(
+                "git had already changed {files} {on}. Discard {it} to go back to where you \
+                 were ({mine})."
+            ));
+        }
+        if let Some(stash) = &self.stash {
+            parts.push(format!("Your own changes are kept in the stash '{stash}'."));
+        } else if repo.stashes.len() > self.before.stashes {
+            parts.push(
+                "git had already saved your changes in a stash (stash@{0}) and had not finished \
+                 putting the files back: your changes are both in the stash and in the files."
+                    .to_string(),
+            );
+        }
+        (!parts.is_empty()).then(|| format!("{}: {}", self.cancelled, parts.join(" ")))
+    }
+}
+
+impl HalfDone {
+    /// The paths listed as changed in `repo` that were not before, each once: what git had
+    /// already written. None when HEAD moved.
+    pub fn written<'a>(&self, repo: &'a RepoState) -> Vec<&'a str> {
+        if repo.head != self.before.head {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        changed_paths(&repo.working)
+            .filter(|path| !self.before.changed.contains(*path) && seen.insert(*path))
+            .collect()
+    }
+}
+
+/// The stash a cancelled checkout with autostash left the user's changes in, from its error
+/// ("… Your uncommitted changes are kept in the stash 'CtrlGit autostash …': …").
+pub fn autostash_named(error: &str) -> Option<String> {
+    const KEPT: &str = "kept in the stash '";
+    let start = error.find(KEPT)? + KEPT.len();
+    let rest = &error[start..];
+    rest.rfind("': ").map(|end| rest[..end].to_string())
 }
 
 /// The first three of `paths` quoted, and how many more; whether it is just one.
@@ -316,6 +441,108 @@ mod tests {
         );
     }
 
+    fn repo(head: &str, branch: &str, unstaged: &[FileChange], stashes: usize) -> RepoState {
+        let stash: ctrlgit_core::types::Stash = serde_json::from_value(serde_json::json!({
+            "ref": "stash@{0}", "hash": "s", "message": "m", "date": 0
+        }))
+        .unwrap();
+        RepoState {
+            head: Some(head.to_string()),
+            branch: Some(branch.to_string()),
+            working: working(&[], unstaged),
+            stashes: vec![stash; stashes],
+            ..Default::default()
+        }
+    }
+
+    fn half_done(before: &RepoState, stash: Option<&str>) -> HalfDone {
+        HalfDone {
+            root: "/repo".to_string(),
+            before: BeforeWrites::of(before),
+            cancelled: "Checkout cancelled".to_string(),
+            stash: stash.map(str::to_string),
+            target: None,
+        }
+    }
+
+    /// Case 46: a checkout cancelled halfway leaves the files git had written as changes on the
+    /// branch of before; the user's own changes, listed before, are not counted.
+    #[test]
+    fn a_cancel_that_left_files_written_says_how_many_on_which_branch() {
+        let before = repo("c1", "main", &[change("M", "mine.txt")], 0);
+        let cancelled = half_done(&before, None);
+        let after = repo(
+            "c1",
+            "main",
+            &[
+                change("M", "mine.txt"),
+                change("M", "dir/a.txt"),
+                change("D", "dir/b.txt"),
+                change("?", "dir/new.txt"),
+            ],
+            0,
+        );
+        assert_eq!(
+            cancelled.left(&after).as_deref(),
+            Some(
+                "Checkout cancelled: git had already changed 3 files, which now show as changes \
+                 on 'main'. Discard them to go back to where you were (your own changes are not \
+                 among them)."
+            )
+        );
+        // Nothing written yet: "cancelled" says it all.
+        assert_eq!(cancelled.left(&before), None);
+        // HEAD moved: git had finished the checkout itself.
+        assert_eq!(
+            cancelled.left(&repo("c2", "other", &[change("M", "x")], 0)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_cancelled_autostash_or_stash_says_where_the_changes_are() {
+        let error = "Checkout failed: Error: Git error: git was stopped while it was updating \
+                     the files. Cancelled before it finished\nYour uncommitted changes are kept \
+                     in the stash 'CtrlGit autostash before checking out 'other'': Git error: \
+                     Cancelled before it finished";
+        let stash = autostash_named(error);
+        assert_eq!(
+            stash.as_deref(),
+            Some("CtrlGit autostash before checking out 'other'")
+        );
+        let before = repo("c1", "main", &[], 0);
+        let after = repo("c1", "main", &[change("M", "dir/a.txt")], 1);
+        assert_eq!(
+            half_done(&before, stash.as_deref()).left(&after).as_deref(),
+            Some(
+                "Checkout cancelled: git had already changed 1 file, which now shows as a change \
+                 on 'main'. Discard it to go back to where you were (it is not one of your own \
+                 changes). Your own changes are kept in the stash 'CtrlGit autostash before \
+                 checking out 'other''."
+            )
+        );
+        // A stash push stopped while it put the files back: saved, and still in the files.
+        let before = repo(
+            "c1",
+            "main",
+            &[change("M", "a.txt"), change("M", "b.txt")],
+            0,
+        );
+        let after = repo("c1", "main", &[change("M", "b.txt")], 1);
+        let stopped = HalfDone {
+            cancelled: "Stash cancelled".to_string(),
+            ..half_done(&before, None)
+        };
+        assert_eq!(
+            stopped.left(&after).as_deref(),
+            Some(
+                "Stash cancelled: git had already saved your changes in a stash (stash@{0}) and \
+                 had not finished putting the files back: your changes are both in the stash and \
+                 in the files."
+            )
+        );
+    }
+
     #[test]
     fn a_hundred_thousand_files_are_checked_in_one_pass_over_the_lists() {
         // A hash lookup per listed file and folder of it, never paths × list: the time is
@@ -354,5 +581,29 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(staged.unmet(&others, &HashSet::new()).is_none());
         eprintln!("checked 100 000 other files in {:?}", started.elapsed());
+
+        // Case 46: what a run of jobs keeps when it starts (once per run, not per job), and
+        // the look after a cancel, with 100 000 files listed.
+        let listed = RepoState {
+            head: Some("c1".to_string()),
+            working: others.clone(),
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let before = BeforeWrites::of(&listed);
+        eprintln!("kept 100 000 listed files in {:?}", started.elapsed());
+        let cancelled = HalfDone {
+            root: "/repo".to_string(),
+            before,
+            cancelled: "Checkout cancelled".to_string(),
+            stash: None,
+            target: None,
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(cancelled.left(&listed), None);
+        eprintln!(
+            "looked at 100 000 files after a cancel in {:?}",
+            started.elapsed()
+        );
     }
 }

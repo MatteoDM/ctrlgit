@@ -916,11 +916,6 @@ impl CtrlGitApp {
                 Some(h) => h.maintenance_unavailable(),
                 None => Some("Reading the repository's speed-ups…"),
             },
-            untracked_cache_unavailable: match health {
-                Some(h) if h.untracked_cache_on() => Some("The untracked cache is already on"),
-                Some(_) => None,
-                None => Some("Reading the repository's speed-ups…"),
-            },
             has_remote_branches: repo
                 .is_some_and(|r| r.remote_branches.iter().any(|b| !b.name.ends_with("/HEAD"))),
             conflict_preview_unavailable: self
@@ -1747,7 +1742,6 @@ impl CtrlGitApp {
             PaletteCommand::StartMaintenance => {
                 self.run_speedup(ctrlgit_core::ops::SpeedupAction::StartMaintenance)
             }
-            PaletteCommand::EnableUntrackedCache => self.enable_untracked_cache(),
             PaletteCommand::OpenLargeRepoSettings => self.open_large_repo_settings(),
             PaletteCommand::ToggleFirstParent => {
                 self.set_first_parent_history(!self.first_parent_history());

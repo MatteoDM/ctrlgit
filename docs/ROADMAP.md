@@ -105,6 +105,14 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
+- [ ] Testi con decine di spazi in mezzo (trovato dalla fase 6 della revisione della vista di
+  git, 21/11/2026): una continuazione `\` di fine riga persa in `git/status_choice.rs:211` (il
+  `log::warn!` del disaccordo), `app/prompt_modal.rs:2843` (la conferma *Deinitialize
+  submodule*) e `modals/clone_repo.rs:862` e `902` (due tooltip del clone). Cercarne altri con
+  una regex sulle stringhe (`[a-z] {10,}[a-z]`).
+- [ ] File scritti dentro un sottomodulo da un `submodule update` annullato (fase 6, caso 46): la
+  lista del repository non li vede (`--ignore-submodules=dirty`), quindi il messaggio resta
+  "cancelled"; li segnala solo l'icona del sottomodulo al refresh dopo.
 - [ ] Layout a scala 150% (review 2026-11-16, W2): con lo zoom dell'app al 150% e la finestra
   larga 800 px i pannelli si sovrappongono (inspector tagliato sui due lati) e in *Settings* il
   testo a destra è tagliato. Provato solo con lo zoom dell'app, non con la scala di Windows.

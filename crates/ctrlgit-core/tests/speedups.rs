@@ -142,11 +142,7 @@ fn the_health_of_a_repository_says_what_it_has() {
     set_large_repository_thresholds(3, u64::MAX);
     assert_eq!(
         health.suggestions(),
-        [
-            Speedup::CommitGraph,
-            Speedup::Maintenance,
-            Speedup::UntrackedCache
-        ]
+        [Speedup::CommitGraph, Speedup::Maintenance]
     );
 
     // An old git: only what it can do.
@@ -154,10 +150,7 @@ fn the_health_of_a_repository_says_what_it_has() {
         git_version: Some((2, 29, 0)),
         ..health.clone()
     };
-    assert_eq!(
-        old.suggestions(),
-        [Speedup::CommitGraph, Speedup::UntrackedCache]
-    );
+    assert_eq!(old.suggestions(), [Speedup::CommitGraph]);
     assert!(old.maintenance_unavailable().is_some());
 
     // Each action, and what is read afterwards.
@@ -228,11 +221,13 @@ fn what_the_user_configured_is_never_proposed() {
 
     // Turned on for this repository from the note: one action for all of them.
     git(path, &["config", "--unset", "core.fsmonitor"]);
+    git(path, &["config", "--unset", "core.commitGraph"]);
     git(path, &["config", "--unset", "feature.manyFiles"]);
-    let wanted = vec![Speedup::UntrackedCache];
+    let wanted = vec![Speedup::CommitGraph];
     SpeedupAction::All(wanted).run(&root).unwrap();
     let health = read(&root);
-    assert_eq!(health.untracked_cache.as_deref(), Some("true"));
+    assert!(health.commit_graph, "{health:?}");
+    assert!(health.untracked_cache.is_none(), "{health:?}");
 }
 
 #[test]
@@ -349,10 +344,12 @@ fn speed_ups_say_what_git_actually_does() {
 
 /// Review 2026-11-20 (section 6.1): CtrlGit never uses the file system monitor, so it never
 /// proposes it either, not even on a large repository where git's daemon runs and the user
-/// configured nothing; the untracked cache is still proposed.
+/// configured nothing. Nor the untracked cache (decision of 2026-11-21, GIT_SEMANTICS_AUDIT 47):
+/// only `git status` uses it, it made git no faster on Windows, and one out of date hides files.
 #[test]
-fn the_file_system_monitor_is_never_proposed() {
-    let Some(dir) = isolated("the_file_system_monitor_is_never_proposed") else {
+fn neither_the_file_system_monitor_nor_the_untracked_cache_is_proposed() {
+    let Some(dir) = isolated("neither_the_file_system_monitor_nor_the_untracked_cache_is_proposed")
+    else {
         return;
     };
     let root = repo(&dir);
@@ -364,16 +361,13 @@ fn the_file_system_monitor_is_never_proposed() {
         ..read(&root)
     };
     assert!(health.fsmonitor.is_none(), "{health:?}");
+    assert!(health.untracked_cache.is_none() && !health.many_files);
     assert_eq!(
         health.suggestions(),
-        [
-            Speedup::CommitGraph,
-            Speedup::Maintenance,
-            Speedup::UntrackedCache
-        ]
+        [Speedup::CommitGraph, Speedup::Maintenance]
     );
     // What the note's Speed Up turns on (maintenance aside: `git maintenance start` asks the
-    // system's scheduler): the monitor stays unset.
+    // system's scheduler): the monitor and the untracked cache stay unset.
     let wanted: Vec<Speedup> = health
         .suggestions()
         .into_iter()
@@ -382,8 +376,9 @@ fn the_file_system_monitor_is_never_proposed() {
     SpeedupAction::All(wanted).run(&root).unwrap();
     let after = read(&root);
     assert!(after.fsmonitor.is_none(), "{after:?}");
+    assert!(after.commit_graph, "{after:?}");
     assert!(
-        after.commit_graph && after.untracked_cache_on(),
+        after.untracked_cache.is_none() && !after.untracked_cache_on(),
         "{after:?}"
     );
 }

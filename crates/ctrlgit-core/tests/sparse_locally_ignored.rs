@@ -1,11 +1,12 @@
 //! *Locally Ignored Files* in a sparse checkout. A file of its own: it turns the in-process
 //! reads off and on, which every test of a binary shares.
 
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

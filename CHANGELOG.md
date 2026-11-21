@@ -69,12 +69,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   itself, as without the monitor (a sparse index still times both). On 100 000 files on Linux
   with git's daemon the refresh's status takes 58 ms instead of 40 ms, and a commit 73 ms
   instead of 54 ms; staging is unchanged.
-- **CtrlGit no longer proposes git's file system monitor.** The note of a large repository
-  and *Speed Up* propose the commit-graph, background maintenance and the untracked cache only:
+- **CtrlGit no longer proposes git's file system monitor nor its untracked cache.** The note of
+  a large repository and *Speed Up* propose the commit-graph and background maintenance only.
   CtrlGit doesn't use the monitor, and with it on, a change its daemon misses is invisible to the
-  git run outside CtrlGit. The palette's *Git: Turn On File System Monitor and Untracked Cache*
-  is now **Git: Turn On Untracked Cache** (said unavailable when it is already on); no command
-  of the palette turns the monitor on.
+  git run outside CtrlGit. Only `git status` uses the untracked cache, CtrlGit's status reads the
+  files, measured on Windows it made `git status` no faster on 600 000 files, and when it falls
+  behind the files `git status` outside CtrlGit lists a file that is gone and misses a new one.
+  The palette's *Git: Turn On File System Monitor and Untracked Cache* is gone; no command of
+  the palette turns either on. The **Untracked Cache** card of *Settings → Git & Identity →
+  Large Repositories* still turns it on or off by hand, and says all this; the tooltip of
+  *Large Repository Settings…* no longer lists them among the speed-ups.
 - **Settings → Git & Identity → Large Repositories → File System Monitor** says whether the
   repository has it, its value and **where it is set** (the system, global, repository or
   worktree configuration, with the file: `git config --show-origin --show-scope`, read when the
@@ -89,6 +93,29 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   rather than on Windows and macOS only.
 
 ### Fixed
+- **Cancel during a checkout left the repository locked and its files half switched, saying only
+  "Checkout cancelled".** Stopping git on Windows left its `index.lock`, so every later command
+  that writes the index failed until CtrlGit offered, 30 s later, to remove a lock "another
+  program may be using"; and the files git had already written for the other branch showed as
+  thousands of changes on the branch you were on, which *Stage all* and a commit would have
+  recorded. CtrlGit now removes the lock its own stopped git left at once (never one that was
+  there before the command), and after a checkout, reset, pull, stash or other command stopped
+  while it was updating the files, the status bar says how many files git had already changed,
+  that they show as changes on that branch and that Discard puts them back (your own changes
+  are not among them), naming the stash that holds your changes after a checkout with autostash,
+  and, after a stash, that the stash was saved while the files were not all put back yet. After
+  a checkout a **Checkout Cancelled** dialog offers **Put Back 'main'** (only the files git had
+  written, as they were) or **Finish Checking Out 'other'** (those files put back, then the
+  checkout again, which carries your own changes as any checkout does), or **Leave As Is**;
+  never a forced checkout, which would throw your own changes away too.
+- **With `submodule.recurse`, a checkout that could not update a submodule said to "use Discard
+  on that file"**: it now names the submodule as one and says to use *Discard Submodule
+  Changes* in its sidebar menu, which puts it at the branch's commit.
+- **Delete Submodule did not warn about uncommitted work in a submodule set to `ignore = dirty`
+  or `all`**, which the sidebar does not read, though `git submodule deinit -f` deletes it: the
+  dialog now reads what the submodule holds from the files when it opens. *Discard Submodule
+  Changes…* reads what it lists from the files too, as the list of changes does, rather than
+  from `git status`, whose untracked cache can miss a file the discard then deletes.
 - **With a sparse index, a file git's untracked cache missed came and went in the list.** With
   `index.sparse` CtrlGit times its own read of the status against `git status` and uses the
   faster; when git's untracked cache was out of date (a program had put a folder's modification

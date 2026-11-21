@@ -78,6 +78,25 @@ pub fn files_git_could_not_update(stderr: &str) -> Vec<String> {
     files
 }
 
+/// The submodules a recursive checkout (`submodule.recurse`) could not update, which
+/// [`files_git_could_not_update`] lists among the files: git leaves each where it was.
+pub fn submodules_git_could_not_update(stderr: &str) -> Vec<String> {
+    let mut submodules: Vec<String> = Vec::new();
+    for line in stderr.lines() {
+        let Some(submodule) = line
+            .trim()
+            .strip_prefix("error: Submodule '")
+            .and_then(|rest| rest.strip_suffix("' could not be updated."))
+        else {
+            continue;
+        };
+        if !submodules.iter().any(|known| known == submodule) {
+            submodules.push(submodule.to_string());
+        }
+    }
+    submodules
+}
+
 /// `'<path>'` at the start of `text`, followed by nothing or by `: <reason>`.
 fn quoted(text: &str) -> Option<&str> {
     let rest = text.strip_prefix('\'')?;
@@ -112,21 +131,65 @@ fn named(files: &[String]) -> String {
 
 /// What a checkout that moved HEAD but left `files` behind says: `done` is what git did
 /// (`Switched to 'other'`), `whose` the version Discard brings back (`branch's`, `commit's`),
-/// `after` what CtrlGit did not do because of it, if anything.
+/// `after` what CtrlGit did not do because of it, if anything. Those of `files` that are in
+/// `submodules` (a recursive checkout left them where they were) are said as submodules, put
+/// back by *Discard Submodule Changes* in their sidebar menu: Discard is for a file.
 pub(crate) fn not_updated(
     done: &str,
     files: &[String],
+    submodules: &[String],
     whose: &str,
     after: Option<&str>,
 ) -> AppError {
-    left_behind(
-        done,
-        files,
-        "",
-        |_| "use Discard on".to_string(),
-        whose,
-        after,
-    )
+    let (subs, plain): (Vec<String>, Vec<String>) = files
+        .iter()
+        .cloned()
+        .partition(|file| submodules.contains(file));
+    if subs.is_empty() {
+        return left_behind(
+            done,
+            files,
+            "",
+            |_| "use Discard on".to_string(),
+            whose,
+            after,
+        );
+    }
+    let one_submodule = subs.len() == 1;
+    let only_one = plain.len() + subs.len() == 1;
+    let submodule_words = if one_submodule {
+        "submodule"
+    } else {
+        "submodules"
+    };
+    let what = if plain.is_empty() {
+        format!("{submodule_words} {}", named(&subs))
+    } else {
+        format!("{} and {submodule_words} {}", named(&plain), named(&subs))
+    };
+    let (open, close) = match (only_one, plain.is_empty()) {
+        (true, _) => ("a file in it", "it"),
+        (false, true) => ("files in them", "them"),
+        (false, false) => ("them", "them"),
+    };
+    let menu = if one_submodule {
+        "in the submodule's sidebar menu"
+    } else {
+        "in each submodule's sidebar menu"
+    };
+    let how = match plain.len() {
+        0 => format!("use Discard Submodule Changes {menu}"),
+        1 => format!("use Discard on that file and Discard Submodule Changes {menu}"),
+        _ => format!("use Discard on those files and Discard Submodule Changes {menu}"),
+    };
+    let mut message = format!(
+        "{done}, but {what} could not be updated: another program may have {open} open. Close {close}, then {how} to bring the {whose} version."
+    );
+    if let Some(after) = after {
+        message.push(' ');
+        message.push_str(after);
+    }
+    AppError::PartlyDone(message)
 }
 
 /// [`not_updated`]'s message, with `place` after the files (` in submodule 'sub'`) and `how`
@@ -187,7 +250,8 @@ pub(crate) fn checkout_step(
     if files.is_empty() {
         Ok(stdout)
     } else {
-        Err(not_updated(&done(), &files, whose, after))
+        let submodules = submodules_git_could_not_update(&stderr);
+        Err(not_updated(&done(), &files, &submodules, whose, after))
     }
 }
 
@@ -328,7 +392,8 @@ Switched to branch 'other'
     #[test]
     fn the_message_names_up_to_three_files_and_counts_the_rest() {
         let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
-        let message = |n| not_updated("Switched to 'b'", &files(n), "branch's", None).to_string();
+        let message =
+            |n| not_updated("Switched to 'b'", &files(n), &[], "branch's", None).to_string();
         assert_eq!(
             message(1),
             "Switched to 'b', but 'f1' could not be updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version."
@@ -344,6 +409,36 @@ Switched to branch 'other'
         assert!(!is_partly_done(
             "Checkout failed: Git error: pathspec 'x' did not match"
         ));
+    }
+
+    /// Review 2026-11-20, phase 6: with `submodule.recurse` the submodule git could not update
+    /// is named for what it is, and put back by Discard Submodule Changes, not by Discard.
+    #[test]
+    fn a_submodule_left_by_a_recursive_checkout_is_said_as_a_submodule() {
+        let stderr = "error: unable to unlink old 'dir/b.txt': Permission denied\nerror: Submodule 'libs/s1' could not be updated.\nSwitched to branch 'other'\n";
+        let files = files_git_could_not_update(stderr);
+        let submodules = submodules_git_could_not_update(stderr);
+        assert_eq!(submodules, ["libs/s1"]);
+        assert_eq!(
+            not_updated("Switched to 'other'", &files, &submodules, "branch's", None).to_string(),
+            "Switched to 'other', but submodule 'libs/s1' could not be updated: another program may have a file in it open. Close it, then use Discard Submodule Changes in the submodule's sidebar menu to bring the branch's version."
+        );
+        let stderr = format!(
+            "error: unable to unlink old 'top.txt': Permission denied\nwarning: other\n{stderr}"
+        );
+        let files = files_git_could_not_update(&stderr);
+        let submodules = submodules_git_could_not_update(&stderr);
+        assert_eq!(
+            not_updated("Switched to 'other'", &files, &submodules, "branch's", None).to_string(),
+            "Switched to 'other', but 'top.txt' and submodule 'libs/s1' could not be updated: another program may have them open. Close them, then use Discard on that file and Discard Submodule Changes in the submodule's sidebar menu to bring the branch's version."
+        );
+        let two = ["libs/s1".to_string(), "libs/s2".to_string()];
+        let message = not_updated("Switched to 'other'", &two, &two, "branch's", None).to_string();
+        assert!(
+            message.contains("but submodules 'libs/s1' and 'libs/s2' could not be updated: another program may have files in them open. Close them, then use Discard Submodule Changes in each submodule's sidebar menu"),
+            "{message}"
+        );
+        assert!(is_partly_done(&message));
     }
 
     #[test]

@@ -1,9 +1,11 @@
+mod common;
+
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::repo::assemble_repo_state;
 use std::process::Command;
 
 fn run_git(root: &std::path::Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -286,7 +288,7 @@ fn a_commit_dated_before_its_parent_is_still_listed_above_it() {
     run_git(&root, &["config", "user.name", "CtrlGit Test"]);
     run_git(&root, &["config", "user.email", "ctrlgit@example.invalid"]);
     let commit_at = |message: &str, date: &str| {
-        let output = Command::new("git")
+        let output = common::git()
             .args(["commit", "--allow-empty", "-m", message])
             .env("GIT_AUTHOR_DATE", date)
             .env("GIT_COMMITTER_DATE", date)
@@ -420,7 +422,7 @@ fn test_tag_annotated_and_signed_crud() {
     let root = dir.to_str().unwrap();
 
     let run_git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
+        let output = common::git()
             .current_dir(root)
             .args(args)
             .output()
@@ -542,7 +544,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     let root = dir.to_str().unwrap();
 
     let run_git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
+        let output = common::git()
             .current_dir(root)
             .args(args)
             .output()
@@ -564,7 +566,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     run_git(&["add", "file.txt"]);
     ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit", false, true, None)
         .expect("commit with signoff");
-    let log_out = std::process::Command::new("git")
+    let log_out = common::git()
         .current_dir(root)
         .args(["log", "-1"])
         .output()
@@ -577,7 +579,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     run_git(&["add", "file.txt"]);
     ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit amended", true, true, None)
         .expect("amend with signoff");
-    let log_out2 = std::process::Command::new("git")
+    let log_out2 = common::git()
         .current_dir(root)
         .args(["log", "-1"])
         .output()
@@ -611,7 +613,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
         run_git(&["add", "signed.txt"]);
         ctrlgit_core::ops::commit_changes_ext(root, "feat: signed commit", false, true, Some(true))
             .expect("commit with gpg_sign");
-        let log_sig = std::process::Command::new("git")
+        let log_sig = common::git()
             .current_dir(root)
             .args(["log", "-1", "--show-signature"])
             .output()
@@ -637,11 +639,7 @@ fn test_assume_unchanged_and_skip_worktree_crud() {
     let root = dir.to_str().unwrap();
 
     let run_git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .status()
-            .unwrap();
+        let status = common::git().current_dir(root).args(args).status().unwrap();
         assert!(status.success(), "git {:?} failed", args);
     };
 
@@ -718,11 +716,7 @@ fn test_submodule_crud_ops() {
     std::fs::create_dir_all(&parent_dir).unwrap();
 
     let run_git = |cwd: &std::path::Path, args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .current_dir(cwd)
-            .args(args)
-            .status()
-            .unwrap();
+        let status = common::git().current_dir(cwd).args(args).status().unwrap();
         assert!(status.success(), "git {:?} failed in {:?}", args, cwd);
     };
 
@@ -775,11 +769,7 @@ fn test_read_reflog_parsing_and_execution() {
 
     let root = dir.to_str().unwrap();
     let run_git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .status()
-            .unwrap();
+        let status = common::git().current_dir(root).args(args).status().unwrap();
         assert!(status.success(), "git {:?} failed", args);
     };
 
@@ -828,11 +818,7 @@ fn test_patch_and_archive_ops() {
 
     let root = dir.to_str().unwrap();
     let run_git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .status()
-            .unwrap();
+        let status = common::git().current_dir(root).args(args).status().unwrap();
         assert!(status.success(), "git {:?} failed", args);
     };
 
@@ -971,7 +957,7 @@ fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.to_str().unwrap();
 
-    std::process::Command::new("git")
+    common::git()
         .current_dir(&dir)
         .args(["init", "-b", "main"])
         .output()
@@ -1047,7 +1033,7 @@ impl Scratch {
         run_git(&self.0, &["commit", "-qm", message]);
     }
     fn stdout(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = common::git()
             .args(args)
             .current_dir(&self.0)
             .output()
@@ -1148,7 +1134,7 @@ fn the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made() {
     let old = "2001-02-03T04:05:06+00:00";
     std::fs::write(repo.0.join("f.txt"), "1\n").unwrap();
     run_git(&repo.0, &["add", "f.txt"]);
-    let status = Command::new("git")
+    let status = common::git()
         .args(["commit", "-qm", "old commit"])
         .current_dir(&repo.0)
         .env("GIT_AUTHOR_DATE", old)

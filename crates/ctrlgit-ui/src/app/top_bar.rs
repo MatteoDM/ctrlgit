@@ -330,7 +330,7 @@ impl CtrlGitApp {
                                     if ui
                                         .button("Large Repository Settings…")
                                         .on_hover_text(
-                                            "Commit-graph, git maintenance, file system monitor and untracked cache",
+                                            "Commit-graph and git maintenance; the untracked cache and the file system monitor, which CtrlGit does not use, to turn on or off by hand",
                                         )
                                         .clicked()
                                     {

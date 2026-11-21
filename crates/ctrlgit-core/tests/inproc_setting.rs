@@ -3,6 +3,8 @@
 //! ("Collapse unchanged regions") is checked here too. These settings are global to the
 //! process, so the checks live in their own test binary.
 
+mod common;
+
 use ctrlgit_core::git::parse::detect_submodules;
 use ctrlgit_core::git::{inproc, inproc_state};
 use ctrlgit_core::ops::{
@@ -17,10 +19,9 @@ use ctrlgit_core::repo::{
 use ctrlgit_core::{CtrlGitConfig, DiffSource, clear_git_command_log, get_git_command_log};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 fn git(dir: &PathBuf, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -206,7 +207,7 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
     git(&dir, &["commit", "-qam", "main"]);
     fs::write(dir.join("other.txt"), "one\nstashed\n").unwrap();
     git(&dir, &["stash", "-q"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "-q", "dev"])
         .current_dir(&dir)
         .output()
@@ -552,7 +553,7 @@ fn a_chosen_git_with_another_system_configuration_is_read_in_process_with_it() {
 /// The output of a `git` command that may fail (a config key that is not set).
 #[cfg(unix)]
 fn git_status_ok(dir: &PathBuf, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .output()

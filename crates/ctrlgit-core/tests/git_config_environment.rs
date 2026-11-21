@@ -4,12 +4,13 @@
 //! A file of its own: it sets environment variables, which every test of a binary shares.
 #![cfg(unix)]
 
+mod common;
+
 use ctrlgit_core::git::exec::{find_system_git, set_git_executable};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

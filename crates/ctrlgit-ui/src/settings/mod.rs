@@ -33,9 +33,9 @@ use general::*;
 use git::*;
 use integrations::*;
 pub(crate) use integrations::{connect_account_form, receive_sign_in};
-#[cfg(test)]
-pub(crate) use large_repos::FSMONITOR_NOT_USED;
 use large_repos::*;
+#[cfg(test)]
+pub(crate) use large_repos::{FSMONITOR_NOT_USED, UNTRACKED_CACHE_NOT_USED};
 pub(crate) use lfs::*;
 use shortcuts::*;
 pub use ssh::SshPageState;

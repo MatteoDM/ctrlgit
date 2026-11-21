@@ -153,14 +153,23 @@ fn preview_id(path: &str) -> egui::Id {
     egui::Id::unique(("ctrlgit-submodule-discard-preview", path))
 }
 
+/// What deleting a submodule loses, read when its dialog opens: changed and untracked files.
+type LostAnswer = Option<Result<(usize, usize), String>>;
+
+/// Where what deleting `path` loses waits for its dialog.
+fn lost_id(path: &str) -> egui::Id {
+    egui::Id::unique(("ctrlgit-submodule-delete-lost", path))
+}
+
 /// *Delete Submodule*.
 #[derive(Debug, Clone)]
 pub struct SubmoduleDeleteForm {
     pub path: String,
     pub name: String,
-    /// What is lost with its folder, from the last refresh.
-    pub changes: i32,
-    pub untracked: i32,
+    /// What is lost with its folder (changed and untracked files), read from the files when the
+    /// dialog opens (`ops::submodule_uncommitted`), whatever `submodule.<name>.ignore` says:
+    /// `None` while it is read.
+    pub lost: LostAnswer,
     pub remove_clone: bool,
 }
 
@@ -227,22 +236,37 @@ impl CtrlGitApp {
         );
     }
 
-    /// *Delete Submodule…* of the submodule at `path`.
+    /// *Delete Submodule…* of the submodule at `path`. `git submodule deinit -f` deletes its
+    /// folder whatever it holds, so what is lost is read from the files when the dialog opens,
+    /// on a thread: the refresh does not look inside a submodule set to `ignore = dirty`, and
+    /// its counts may be seconds old (review 2026-11-20, section 4).
     pub(crate) fn open_delete_submodule(&mut self, path: &str) {
-        match self.submodule_named(path) {
-            Some(sub) => {
-                self.prompt_modal = Some(PromptModal::DeleteSubmodule(Box::new(
-                    SubmoduleDeleteForm {
-                        path: sub.path.clone(),
-                        name: sub.name.clone(),
-                        changes: sub.changes.unwrap_or(0),
-                        untracked: sub.untracked.unwrap_or(0),
-                        remove_clone: false,
-                    },
-                )));
-            }
-            None => self.set_status(format!("No submodule at '{path}'")),
-        }
+        let Some(sub) = self.submodule_named(path) else {
+            self.set_status(format!("No submodule at '{path}'"));
+            return;
+        };
+        let (path, name) = (sub.path.clone(), sub.name.clone());
+        let id = lost_id(&path);
+        self.repaint.data_mut(|d| d.remove_temp::<LostAnswer>(id));
+        self.prompt_modal = Some(PromptModal::DeleteSubmodule(Box::new(
+            SubmoduleDeleteForm {
+                path: path.clone(),
+                name,
+                lost: None,
+                remove_clone: false,
+            },
+        )));
+        self.read_then(
+            "submodule's changes",
+            move |root| {
+                ctrlgit_core::ops::submodule_uncommitted(root, &path).map_err(|e| e.to_string())
+            },
+            move |app, lost| {
+                app.repaint
+                    .data_mut(|d| d.insert_temp::<LostAnswer>(id, Some(lost)));
+                app.repaint.request_repaint();
+            },
+        );
     }
 
     /// The submodules to choose from in the palette's second step: with `changed`, only those
@@ -800,18 +824,47 @@ pub(super) fn render_delete_submodule(
         ),
         text_bright(),
     );
-    if form.changes > 0 || form.untracked > 0 {
-        ui.add_space(4.0);
-        sentence(
-            ui,
-            format!(
-                "{} Its uncommitted work is lost: {} changed and {} untracked file(s).",
-                Codicon::Warning.glyph(),
-                form.changes,
-                form.untracked
-            ),
-            warning(),
-        );
+    if form.lost.is_none() {
+        form.lost = ui
+            .data_mut(|d| d.remove_temp::<LostAnswer>(lost_id(&form.path)))
+            .flatten();
+    }
+    match &form.lost {
+        None => {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Reading what '{}' holds\u{2026}", form.path));
+            });
+            ui.add_space(6.0);
+            if safe_choice(ui, "Cancel", focus_now) {
+                *close = true;
+            }
+            return;
+        }
+        Some(Ok((changes, untracked))) if *changes > 0 || *untracked > 0 => {
+            ui.add_space(4.0);
+            sentence(
+                ui,
+                format!(
+                    "{} Its uncommitted work is lost: {changes} changed and {untracked} untracked file(s).",
+                    Codicon::Warning.glyph(),
+                ),
+                warning(),
+            );
+        }
+        Some(Ok(_)) => {}
+        Some(Err(error)) => {
+            ui.add_space(4.0);
+            sentence(
+                ui,
+                format!(
+                    "{} What it holds could not be read ({error}): any uncommitted work in it is lost.",
+                    Codicon::Warning.glyph(),
+                ),
+                warning(),
+            );
+        }
     }
     ui.add_space(6.0);
     sentence(

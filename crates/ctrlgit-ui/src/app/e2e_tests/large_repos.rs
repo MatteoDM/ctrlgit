@@ -197,12 +197,10 @@ fn e2e_a_large_repository_gets_one_note_that_speeds_it_up() {
             d.run_until("the note", |app| health(app).is_some());
             d.settle();
             assert!(d.has(note), "{:?}", d.visible_labels());
+            // Neither the monitor nor the untracked cache is proposed (decision of 2026-11-21).
             assert_eq!(
                 health(&d.app).unwrap().suggestions(),
-                [
-                    ctrlgit_core::ops::Speedup::CommitGraph,
-                    ctrlgit_core::ops::Speedup::UntrackedCache
-                ]
+                [ctrlgit_core::ops::Speedup::CommitGraph]
             );
 
             d.click_label("Dismiss");
@@ -214,14 +212,14 @@ fn e2e_a_large_repository_gets_one_note_that_speeds_it_up() {
 
             d.click_label("Speed Up");
             d.run_until("the speed-ups", |app| {
-                app.local_jobs_pending == 0
-                    && health(app).is_some_and(|h| h.commit_graph && h.untracked_cache_on())
+                app.local_jobs_pending == 0 && health(app).is_some_and(|h| h.commit_graph)
             });
             d.settle();
             assert!(!d.has(note), "nothing left to propose");
             assert_eq!(
-                git_stdout(&repo, &["config", "--local", "core.untrackedCache"]).trim(),
-                "true"
+                git_config_origins(&repo, "core.untrackedCache"),
+                "",
+                "Speed Up leaves the untracked cache alone"
             );
             assert_eq!(
                 git_stdout(&repo, &["config", "core.fsmonitor"]).trim(),
@@ -286,13 +284,37 @@ fn e2e_large_repository_settings_name_the_keys_and_apply_them() {
             };
             assert!(graph.join("objects/info/commit-graph").is_file());
 
-            // Below the File System Monitor card: found by the search.
+            // Below the File System Monitor card: found by the search, said for what it is, and
+            // switched by hand.
             d.app.settings_state.search_query = "untracked cache".to_string();
             d.settle();
+            for shown in [
+                "Off: core.untrackedCache is not set",
+                crate::settings::UNTRACKED_CACHE_NOT_USED,
+            ] {
+                assert!(d.has(shown), "{shown}: {:?}", d.visible_labels());
+            }
+            d.click_label("Turn On for This Repository");
+            d.run_until("the untracked cache", |app| {
+                app.local_jobs_pending == 0 && health(app).is_some_and(|h| h.untracked_cache_on())
+            });
+            d.settle();
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "core.untrackedCache"]).trim(),
+                "true"
+            );
             assert!(
-                d.has("core.untrackedCache not set: off"),
+                d.has("On: core.untrackedCache = true"),
                 "{:?}",
                 d.visible_labels()
+            );
+            d.click_label("Turn Off for This Repository");
+            d.run_until("the untracked cache off", |app| {
+                app.local_jobs_pending == 0 && health(app).is_some_and(|h| !h.untracked_cache_on())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "core.untrackedCache"]).trim(),
+                "false"
             );
         }
     );

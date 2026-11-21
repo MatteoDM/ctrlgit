@@ -1,11 +1,12 @@
 //! Creating a repository (the Init tab): `ops::initialize_repository` against real git, in
 //! temporary folders, with a bare repository on disk as the remote.
 
+mod common;
+
 use ctrlgit_core::ops::{
     InitFailure, NewFile, NewRemote, NewRepository, initialize_repository, new_repository_problem,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,7 +58,7 @@ impl Drop for TempArea {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

@@ -4,15 +4,16 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use ctrlgit_core::git::exec::set_skip_hooks_when_replaying;
 use ctrlgit_core::ops::continue_operation;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

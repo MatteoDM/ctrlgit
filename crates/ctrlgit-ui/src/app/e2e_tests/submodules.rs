@@ -406,6 +406,9 @@ fn e2e_delete_submodule_takes_it_out_and_stages_the_change() {
             d.key(Key::Enter, Modifiers::NONE);
             d.settle();
             assert_eq!(d.dialog_title().as_deref(), Some("Delete Submodule"));
+            // What it holds is read when the dialog opens, from the files.
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
             assert!(
                 d.has_text_starting_with(&format!(
                     "{} Its uncommitted work is lost: 1 changed",
@@ -430,6 +433,45 @@ fn e2e_delete_submodule_takes_it_out_and_stages_the_change() {
                 f.parent.join(".git/modules/deps/lib").is_dir(),
                 "the clone is kept"
             );
+        }
+    );
+}
+
+/// Review 2026-11-20, section 4 (phase 6): `git submodule deinit -f` deletes a submodule's
+/// folder whatever `submodule.<name>.ignore` says, and the refresh does not look inside one set
+/// to `dirty`: the confirmation reads what it holds from the files when it opens, and says what
+/// is lost. Before, it said nothing and the change went with the folder.
+#[test]
+fn e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost() {
+    run_isolated!(
+        "e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost",
+        |area| {
+            let f = fixture(area);
+            git(&f.parent, &["config", "submodule.deps/lib.ignore", "dirty"]);
+            fs::write(f.parent.join("deps/lib/lib.txt"), "dirty\n").unwrap();
+            fs::write(f.parent.join("deps/lib/notes.txt"), "mine\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+            d.settle();
+            assert!(
+                submodule(&d.app, "deps/lib").is_some_and(|s| s.changes.is_none()),
+                "the refresh does not look inside: the precondition of this test"
+            );
+            d.app.open_delete_submodule("deps/lib");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Delete Submodule"));
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "{} Its uncommitted work is lost: 1 changed and 1 untracked file(s).",
+                    Codicon::Warning.glyph()
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel");
+            assert!(f.parent.join("deps/lib/notes.txt").is_file());
         }
     );
 }

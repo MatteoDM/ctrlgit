@@ -3,12 +3,13 @@
 //! ask for that full read. In-process reads are a setting global to the process, so these
 //! checks live in their own test binary.
 
+mod common;
+
 use ctrlgit_core::git::inproc;
 use ctrlgit_core::repo::{HistoryPage, assemble_repo_state, load_more_history};
 use ctrlgit_core::types::{Filter, RepoState, Scope};
 use ctrlgit_core::{CtrlGitConfig, clear_git_command_log, get_git_command_log};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The settings are global to the process: the tests take turns.
 static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -66,7 +67,7 @@ impl Drop for TestRepo {
 }
 
 fn git(dir: &Path, args: &[&str], date: Option<i64>) -> String {
-    let mut command = Command::new("git");
+    let mut command = common::git();
     command.args(args).current_dir(dir);
     if let Some(date) = date {
         let date = format!("@{date} +0000");
@@ -807,7 +808,7 @@ fn skewed_history(name: &str, seed: u64, commits: usize) -> TestRepo {
         };
         stream.push_str(&format!("reset refs/heads/{branch}\nfrom :{i}\n\n"));
     }
-    let mut import = Command::new("git")
+    let mut import = common::git()
         .arg("-C")
         .arg(repo.root())
         .args(["fast-import", "--quiet"])
@@ -1181,7 +1182,7 @@ fn long_line(name: &str, count: usize) -> TestRepo {
             date = 1_700_000_000 + i,
         ));
     }
-    let mut import = Command::new("git")
+    let mut import = common::git()
         .current_dir(&repo.0)
         .args(["fast-import", "--quiet"])
         .stdin(std::process::Stdio::piped())

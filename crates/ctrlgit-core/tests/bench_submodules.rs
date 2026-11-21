@@ -5,17 +5,18 @@
 //!
 //! `cargo test --release -p ctrlgit-core --test bench_submodules -- --ignored --nocapture`
 
+mod common;
+
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, refresh_repo_state};
 use ctrlgit_core::{clear_git_command_log, get_git_command_log};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 const RUNS: usize = 15;
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .output()

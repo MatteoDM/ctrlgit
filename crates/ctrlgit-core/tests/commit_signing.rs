@@ -1,13 +1,14 @@
 //! Commit signing as Settings → Git & Identity → Commit Signing writes it, read back with the
 //! repository's identity; and the check of the git CtrlGit runs.
 
+mod common;
+
 use ctrlgit_core::git::parse::{IDENTITY_CONFIG_PATTERN, parse_identity};
 use ctrlgit_core::ops::{
     GitInstallation, SigningSettings, check_git_installation, parse_git_version,
     set_signing_settings,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,7 +49,7 @@ impl Drop for TestRepo {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -63,7 +64,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 
 /// `git config --local --get key`, or `None`.
 fn local(root: &Path, key: &str) -> Option<String> {
-    let output = Command::new("git")
+    let output = common::git()
         .args(["config", "--local", "--get", key])
         .current_dir(root)
         .output()
@@ -75,7 +76,7 @@ fn local(root: &Path, key: &str) -> Option<String> {
 }
 
 fn identity(root: &Path) -> ctrlgit_core::types::Identity {
-    let output = Command::new("git")
+    let output = common::git()
         .args(["config", "--get-regexp", IDENTITY_CONFIG_PATTERN])
         .current_dir(root)
         .output()

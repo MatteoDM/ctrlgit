@@ -2,14 +2,15 @@
 //! of its own: the test points `GIT_CONFIG_GLOBAL` at an empty file so the developer's own
 //! `pull.rebase` does not leak in, which other tests in the same binary would see.
 
+mod common;
+
 use ctrlgit_core::ops::{PullMode, PullOptions, pull_args};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

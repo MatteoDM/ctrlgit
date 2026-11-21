@@ -2,12 +2,13 @@
 //! `base..head` and the repository's templates, and whether the head branch must be published
 //! first — read from throwaway repositories, never from the network.
 
+mod common;
+
 use ctrlgit_core::forge::{
     BranchPublication, ForgeProvider, PROPOSAL_MAX_COMMITS, PublishState, branch_publication,
     propose_pull_request, title_from_branch,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,7 +47,7 @@ impl Drop for TestRepo {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -177,7 +178,7 @@ fn a_branch_far_from_its_base_is_counted_up_to_the_bound_and_titled_by_its_name(
         }
         stream.push('\n');
     }
-    let mut child = Command::new("git")
+    let mut child = common::git()
         .args(["fast-import", "--quiet", "--force"])
         .current_dir(repo.path())
         .stdin(std::process::Stdio::piped())

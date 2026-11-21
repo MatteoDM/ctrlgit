@@ -1,10 +1,11 @@
+mod common;
+
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::ops::fetch_in_background;
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, refresh_repo_state};
 use ctrlgit_core::types::RepoState;
 use ctrlgit_core::{GitCommandLogEntry, get_git_command_log};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,7 +52,7 @@ fn configure(repo: &Path) {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -229,7 +230,7 @@ fn conflicting_merge_is_reported_without_a_history_rebuild() {
     commit_file(&repo, "conflict.txt", "current\n", "current");
     let (_, cursor) = full_state(&repo);
 
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "incoming"])
         .current_dir(&repo)
         .output()

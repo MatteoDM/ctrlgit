@@ -10,11 +10,12 @@
 //!
 //! `CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-core --test bench_discard -- --ignored --nocapture`
 
+mod common;
+
 use ctrlgit_core::ops::discard_all;
 use ctrlgit_core::{clear_git_command_log, get_git_command_log};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
 fn count(name: &str, default: usize) -> usize {
@@ -25,7 +26,7 @@ fn count(name: &str, default: usize) -> usize {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .current_dir(root)
         .args(args)
         .output()

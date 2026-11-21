@@ -1,10 +1,11 @@
 //! Branches and their upstream: set and unset without a push (`git branch --set-upstream-to`,
 //! `--unset-upstream`), and the clean-up of merged and gone branches.
 
+mod common;
+
 use ctrlgit_core::ops::{branch_cleanup, delete_branches, set_upstream, unset_upstream};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -80,11 +81,7 @@ impl Drop for Area {
 }
 
 fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output = common::git().args(args).current_dir(dir).output().unwrap();
     output
         .status
         .success()
@@ -92,11 +89,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output = common::git().args(args).current_dir(dir).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",

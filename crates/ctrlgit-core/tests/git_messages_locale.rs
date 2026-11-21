@@ -2,14 +2,15 @@
 //! (docs/reviews/GIT_SEMANTICS_AUDIT.md, 14). A file of its own: the test sets the locale of the whole
 //! process, which other tests running alongside in the same binary would see.
 
+mod common;
+
 use ctrlgit_core::git::exec::git_exec;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

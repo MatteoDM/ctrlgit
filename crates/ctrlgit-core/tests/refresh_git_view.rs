@@ -4,30 +4,17 @@
 //! CtrlGit's own reads run without git's optional locks and never repair it.
 //! In its own test binary: the status choosers are global to the process.
 
+mod common;
+
 use ctrlgit_core::git::status_choice;
 use ctrlgit_core::ops::{GIT_VIEW_REFRESHED, refresh_git_view};
 use ctrlgit_core::repo::{working_status, working_status_with_git};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
-
-/// The fixture's own git reads neither the system's nor the user's git configuration: a
-/// `core.fsmonitor=true` in the user's file starts a daemon in every test repository (which also
-/// keeps git's untracked cache right, so a stale one could not be made), and Git for Windows'
-/// system file turns `core.autocrlf` on. CtrlGit's own commands still read both.
-fn isolated(command: &mut Command) -> &mut Command {
-    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-    if !empty.exists() {
-        let _ = std::fs::write(&empty, "");
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
-}
 
 /// git as in a terminal: its optional locks, so a `git status` may write the index.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = isolated(&mut Command::new("git"))
+    let out = common::git()
         .args(args)
         .current_dir(dir)
         .env_remove("GIT_OPTIONAL_LOCKS")

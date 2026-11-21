@@ -184,6 +184,27 @@ pub fn clear_all_skip_worktree(root: &str) -> AppResult<usize> {
     Ok(count)
 }
 
+/// Puts back the files a checkout stopped halfway had already written, `paths` as the list of
+/// changes showed them once it stopped (docs/reviews/GIT_SEMANTICS_AUDIT.md, 46). git moves HEAD
+/// and writes the index last, so both are still those of the branch of before: a tracked file
+/// goes back to its version in the index (`git restore --worktree`, the index untouched), and a
+/// file git had created, untracked now, is deleted (it is in the commit git was checking out).
+/// Never to the bin: none of it is the user's work, whose changes are not among `paths`. A
+/// handful of git commands for any number of paths. Returns how many paths were put back.
+pub fn put_back_half_done(root: &str, paths: &[String]) -> AppResult<usize> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let (tracked, untracked) = split_tracked(root, paths, true)?;
+    if !tracked.is_empty() {
+        run_or_one_by_one(root, &["restore", "--worktree"], &tracked)?;
+    }
+    if !untracked.is_empty() {
+        run_or_one_by_one(root, &["clean", "-f"], &untracked)?;
+    }
+    Ok(paths.len())
+}
+
 /// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index
 /// before the first commit), untracked ones are deleted. A staged rename is undone by passing
 /// both of its paths. A handful of git commands for any number of paths, not two per path: on

@@ -1,3 +1,5 @@
+mod common;
+
 use ctrlgit_core::bisect::{
     BisectMark, BisectPhase, BisectVerdict, bisect_mark, bisect_reset, bisect_start, bisect_view,
 };
@@ -27,7 +29,7 @@ use ctrlgit_core::{DiffSource, git_exec};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -77,7 +79,7 @@ impl Drop for TestArea {
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Output {
-    Command::new("git")
+    common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -506,14 +508,14 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
     // The update after a checkout moves initialised submodules only: one the user deinitialised
     // (or never initialised) stays out, as with git.
     let moved = commit_file(&source, "source.txt", "source v2\n", "source v2");
-    git(
-        &superproject.join("vendor/dependency"),
-        &["fetch", "-q", "origin"],
-    );
-    git(
-        &superproject.join("vendor/dependency"),
-        &["checkout", "-q", &moved],
-    );
+    // In the submodule CtrlGit's update checked out, with CtrlGit's git: it reads the machine's
+    // configuration as that update did (Git for Windows' system file turns `core.autocrlf` on),
+    // where the fixture's git, which reads none, would take the files for changed.
+    let dependency = superproject.join("vendor/dependency");
+    ctrlgit_core::git_exec(root(&dependency), &["fetch", "-q", "origin"])
+        .expect("fetch in the submodule");
+    ctrlgit_core::git_exec(root(&dependency), &["checkout", "-q", &moved])
+        .expect("move the submodule");
     git(&superproject, &["commit", "-qam", "move submodule"]);
     git(&superproject, &["checkout", "-q", "HEAD~1"]);
     ctrlgit_core::ops::update_submodules_after_checkout(root(&superproject), true)
@@ -617,7 +619,7 @@ fn terminal_launcher_receives_the_requested_repository_directory() {
             .permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&launcher, permissions).expect("make launcher executable");
-        let output = Command::new(std::env::current_exe().expect("test executable"))
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",
                 "terminal_launcher_receives_the_requested_repository_directory",
@@ -1420,7 +1422,7 @@ fn commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selec
     let at_the_same_second = |content: &str, message: &str| {
         fs::write(repo.join("a.txt"), content).expect("write");
         git(&repo, &["add", "a.txt"]);
-        let output = Command::new("git")
+        let output = common::git()
             .args(["commit", "-qm", message])
             .current_dir(&repo)
             .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
@@ -1531,7 +1533,7 @@ fn the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_
     fs::write(path.join("sub dir/x.txt"), "ours\r\n").expect("write");
     fs::write(path.join("latin.dat"), b"caf\xe9 ours\n").expect("write");
     git(path, &["commit", "-qam", "ours"]);
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "other"])
         .current_dir(path)
         .output()
@@ -1845,7 +1847,7 @@ fn reword_keeps_the_raw_message_of_the_other_commits() {
     let tree = git(&repo, &["write-tree"]);
     let parent = git(&repo, &["rev-parse", "HEAD"]);
     let raw = "## Summary  \n#123 kept\n\n\nbody without final newline";
-    let child = Command::new("git")
+    let child = common::git()
         .args(["commit-tree", &tree, "-p", &parent])
         .current_dir(&repo)
         .stdin(std::process::Stdio::piped())
@@ -2698,7 +2700,7 @@ fn discard_all_of_the_unstaged_list_leaves_conflicts_and_works_before_the_first_
 ", "main",
     );
     assert!(
-        Command::new("git")
+        common::git()
             .args(["merge", "side"])
             .current_dir(&repo)
             .output()
@@ -3993,7 +3995,7 @@ fn file_history_of_branches_made_in_the_same_second_starts_at_the_furthest() {
     let commit = |text: &str, message: &str| {
         fs::write(repo.join("new.txt"), text).expect("write");
         git(&repo, &["add", "-A"]);
-        let status = Command::new("git")
+        let status = common::git()
             .args(["commit", "-qm", message])
             .current_dir(&repo)
             .env("GIT_COMMITTER_DATE", "1700000000 +0000")
@@ -4038,7 +4040,7 @@ fn repo_with_a_long_file_history(area: &TestArea, commits: usize) -> PathBuf {
             text.len(),
         ));
     }
-    let mut child = Command::new("git")
+    let mut child = common::git()
         .args(["fast-import", "--quiet", "--force"])
         .current_dir(&repo)
         .stdin(std::process::Stdio::piped())

@@ -1,11 +1,12 @@
 //! The in-process reader keeps a repository open (handles with their caches) until the app lets
 //! go of it, and opens it again when it is read after that.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = common::git()
         .current_dir(dir)
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)

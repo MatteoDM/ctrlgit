@@ -1,17 +1,19 @@
 //! What makes git fast on a very large repository, as Scalar sets it up: a commit-graph
-//! (`git log` and the graph walk it instead of opening every commit), background maintenance
-//! (`git maintenance`, which keeps it and the packs up to date) and the untracked cache
-//! (`git status` remembers which folders hold untracked files). [`repo_health`] says what a
+//! (`git log` and the graph walk it instead of opening every commit) and background maintenance
+//! (`git maintenance`, which keeps it and the packs up to date). [`repo_health`] says what a
 //! repository has, off the UI thread, and [`SpeedupAction`] turns each one on.
 //!
-//! The file system monitor (`core.fsmonitor`) is read and can be turned on or off by hand, but
-//! is never proposed: CtrlGit's git never uses it (`git::exec::ignore_fsmonitor`), and a
-//! change its daemon misses is invisible to the git run outside CtrlGit (review 2026-11-20,
-//! section 6.1). [`config_origins`] says where it is set.
+//! The file system monitor (`core.fsmonitor`) and the untracked cache (`core.untrackedCache`)
+//! are read and can be turned on or off by hand, but are never proposed. CtrlGit's git never
+//! uses the monitor (`git::exec::ignore_fsmonitor`), and a change its daemon misses is
+//! invisible to the git run outside CtrlGit (review 2026-11-20, section 6.1); only `git status`
+//! uses the untracked cache, CtrlGit's status reads the files, it made `git status` no faster
+//! on Windows (section 6.3), and one out of date lists a file that is gone and hides a new one
+//! (section 1.1). [`config_origins`] says where the monitor is set.
 //!
 //! The user's configuration wins: a key the user set, to any value, is never proposed again
-//! (`core.untrackedCache=false` is a choice, not something missing), and CtrlGit never changes
-//! a `core.fsmonitor` by itself.
+//! (`core.commitGraph=false` is a choice, not something missing), and CtrlGit never changes a
+//! `core.fsmonitor` or a `core.untrackedCache` by itself.
 
 use super::*;
 use std::sync::atomic::AtomicU64;
@@ -53,7 +55,6 @@ pub struct RepoHealth {
 pub enum Speedup {
     CommitGraph,
     Maintenance,
-    UntrackedCache,
 }
 
 impl Speedup {
@@ -62,7 +63,6 @@ impl Speedup {
         match self {
             Speedup::CommitGraph => "a commit-graph",
             Speedup::Maintenance => "background maintenance (git maintenance)",
-            Speedup::UntrackedCache => "the untracked cache (core.untrackedCache)",
         }
     }
 }
@@ -154,7 +154,8 @@ impl RepoHealth {
     }
 
     /// What is worth turning on, for a large repository only: what it lacks and the user did
-    /// not set otherwise, and git here can do. Never the file system monitor (module docs).
+    /// not set otherwise, and git here can do. Never the file system monitor nor the untracked
+    /// cache (module docs).
     pub fn suggestions(&self) -> Vec<Speedup> {
         if !self.is_large() {
             return Vec::new();
@@ -166,9 +167,6 @@ impl RepoHealth {
         }
         if !self.maintenance && self.maintenance_unavailable().is_none() {
             found.push(Speedup::Maintenance);
-        }
-        if self.untracked_cache.is_none() && !self.many_files {
-            found.push(Speedup::UntrackedCache);
         }
         found
     }
@@ -404,10 +402,6 @@ impl SpeedupAction {
                     let action = match speedup {
                         Speedup::CommitGraph => SpeedupAction::WriteCommitGraph,
                         Speedup::Maintenance => SpeedupAction::StartMaintenance,
-                        Speedup::UntrackedCache => SpeedupAction::UntrackedCache {
-                            scope: ConfigScope::Repository,
-                            on: true,
-                        },
                     };
                     match action.run(root) {
                         Ok(_) => done.push(speedup.label()),

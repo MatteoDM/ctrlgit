@@ -6,12 +6,13 @@
 //! The ssh started is the real one, sent to a port nothing listens on: it names the identity
 //! file it was given before it fails to connect, which says which command git ran.
 
+mod common;
+
 use ctrlgit_core::git::exec::{git_exec, git_exec_without_prompts};
 use ctrlgit_core::ops::clone_repository_with_progress;
 use ctrlgit_core::ssh::{current_command, set_ssh};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,7 +23,7 @@ static MODE: Mutex<()> = Mutex::new(());
 const UNREACHABLE: &str = "ssh://git@127.0.0.1:1/nowhere.git";
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()

@@ -1,12 +1,13 @@
 //! Names that git would read as options never reach its command line: git accepts reference
 //! names that start with `-`, and a remote hands them out with any clone or fetch.
 
+mod common;
+
 use ctrlgit_core::ops;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = common::git()
         .current_dir(dir)
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)

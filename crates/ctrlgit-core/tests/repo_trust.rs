@@ -1,11 +1,12 @@
 //! The commands a repository's own settings and hooks would run, found without running them.
 
+mod common;
+
 use ctrlgit_core::trust::{commands_run_by, is_trusted, trust_key};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = common::git()
         .current_dir(dir)
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)

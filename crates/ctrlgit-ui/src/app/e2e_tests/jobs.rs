@@ -183,3 +183,177 @@ fn e2e_a_refresh_started_before_a_local_job_finished_is_not_shown() {
         },
     );
 }
+
+/// How many files `slow` adds; each one git writes takes a fifth of a second.
+const SLOW_FILES: usize = 40;
+
+/// The fixture with a branch `slow` that adds [`SLOW_FILES`] files under `many/`, opened on
+/// `main` (with the fixture's change of `dir/b.txt`); a checkout of `slow` started and cancelled
+/// once git has written a few of them, and the dialog it leaves on screen. Returns the files git
+/// had written by then.
+fn cancel_a_slow_checkout(d: &mut Driver, repo: &Path) -> usize {
+    d.run_until("the repository", |app| !app.is_refreshing);
+    // Set once the repository is open: a filter that runs a program would be asked about first.
+    fs::write(repo.join(".git/info/attributes"), "many/* filter=slow\n").unwrap();
+    git(repo, &["config", "filter.slow.smudge", "sleep 0.2; cat"]);
+    let written = |repo: &Path| {
+        (0..SLOW_FILES)
+            .filter(|i| repo.join(format!("many/f{i:02}.txt")).is_file())
+            .count()
+    };
+    d.app.checkout_branch("slow");
+    d.run_until("git writing the files", |_| written(repo) >= 3);
+    d.click_label("Cancel");
+    d.run_until("what the cancel left", |app| {
+        app.local_jobs_pending == 0
+            && !app.is_refreshing
+            && status_text(app).contains("git had already changed")
+    });
+    d.settle();
+    let count = d
+        .app
+        .repo_state
+        .as_ref()
+        .map(|repo| {
+            repo.working
+                .unstaged
+                .iter()
+                .filter(|file| file.path.starts_with("many/"))
+                .count()
+        })
+        .unwrap_or_default();
+    assert!((3..SLOW_FILES).contains(&count), "{count}");
+    count
+}
+
+fn slow_branch(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["checkout", "-q", "-b", "slow"]);
+    fs::create_dir_all(repo.join("many")).unwrap();
+    for i in 0..SLOW_FILES {
+        fs::write(
+            repo.join(format!("many/f{i:02}.txt")),
+            format!("slow {i}\n"),
+        )
+        .unwrap();
+    }
+    git(&repo, &["add", "many"]);
+    git(&repo, &["commit", "-qm", "slow"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    repo
+}
+
+/// Case 46 (docs/reviews/GIT_SEMANTICS_AUDIT.md): *Cancel* during a long checkout kills git
+/// halfway. HEAD stays on `main`, the files git had already written stay and look like changes
+/// of the user's on it, and git's `index.lock` would stop every later command. The lock is
+/// removed at once, the status says what was left instead of only "Checkout cancelled" (the
+/// user's own change, `dir/b.txt`, not counted), and the *Checkout Cancelled* dialog finishes the
+/// checkout: those files put back, then the checkout again, carrying the user's change.
+#[test]
+fn e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed() {
+    run_isolated!(
+        "e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed",
+        |area| {
+            let repo = slow_branch(area);
+            let mut d = Driver::open(&repo);
+            let count = cancel_a_slow_checkout(&mut d, &repo);
+            assert_eq!(
+                status_text(&d.app),
+                format!(
+                    "Checkout cancelled: git had already changed {count} files, which \
+                     now show as changes on 'main'. Discard them to go back to where you were \
+                     (your own changes are not among them)."
+                )
+            );
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.branch.as_deref()),
+                Some("main")
+            );
+            assert!(
+                !repo.join(".git/index.lock").exists(),
+                "CtrlGit's own lock is removed at once"
+            );
+
+            assert_eq!(d.dialog_title().as_deref(), Some("Checkout Cancelled"));
+            assert!(
+                d.has(&format!(
+                    "git had already changed {count} files, which now show as changes on \
+                     'main'. Your own changes are not among them."
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Finish Checking Out 'slow'");
+            d.run_until("the checkout finished", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("slow")
+            });
+            for i in 0..SLOW_FILES {
+                assert_eq!(
+                    fs::read_to_string(repo.join(format!("many/f{i:02}.txt"))).unwrap(),
+                    format!("slow {i}\n")
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n",
+                "the user's own change follows the checkout"
+            );
+            let unstaged: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|r| r.working.unstaged.iter().map(|f| f.path.clone()).collect())
+                .unwrap_or_default();
+            assert_eq!(unstaged, ["dir/b.txt"]);
+        }
+    );
+}
+
+/// The *Checkout Cancelled* dialog's *Put Back 'main'*: the files git had written go (they were
+/// new on `slow`), the user's own change stays, HEAD is still on `main`, and nothing is in the
+/// bin: none of it was the user's work.
+#[test]
+fn e2e_put_back_after_a_cancelled_checkout_leaves_only_the_users_change() {
+    run_isolated!(
+        "e2e_put_back_after_a_cancelled_checkout_leaves_only_the_users_change",
+        |area| {
+            let repo = slow_branch(area);
+            let mut d = Driver::open(&repo);
+            cancel_a_slow_checkout(&mut d, &repo);
+            d.click_label("Put Back 'main'");
+            d.run_until("the files put back", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).starts_with("Put back")
+            });
+            assert!(
+                status_text(&d.app).ends_with("'main' is as it was before the checkout"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(
+                !repo
+                    .join("many")
+                    .read_dir()
+                    .is_ok_and(|mut dir| dir.any(|entry| entry.is_ok_and(|e| e.path().is_file())))
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n"
+            );
+            let unstaged: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|r| r.working.unstaged.iter().map(|f| f.path.clone()).collect())
+                .unwrap_or_default();
+            assert_eq!(unstaged, ["dir/b.txt"]);
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.branch.as_deref()),
+                Some("main")
+            );
+        }
+    );
+}

@@ -1,10 +1,11 @@
 //! Commits nothing reaches any more, found with `git fsck`: a dropped stash put back in the list,
 //! the commit of a deleted branch whose reflog expired, and what is not lost.
 
+mod common;
+
 use ctrlgit_core::ops::{lost_commits, stash_store};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -40,7 +41,7 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = common::git()
             .args(args)
             .current_dir(&self.0)
             .output()

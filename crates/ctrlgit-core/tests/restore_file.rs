@@ -1,12 +1,13 @@
 //! A file restored as a revision has it, as `git checkout <rev> -- <path>` leaves it, and a
 //! version of a file saved elsewhere through the filters of a checkout.
 
+mod common;
+
 use ctrlgit_core::ops::{
     RestoredFile, RestoredFiles, restore_file_from, restore_files_from, save_file_at_revision,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -79,7 +80,7 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = common::git()
             .args(args)
             .current_dir(&self.0)
             .output()
@@ -196,7 +197,7 @@ fn a_file_in_conflict_is_refused_and_left_as_it_is() {
     repo.git(&["checkout", "-q", "main"]);
     repo.write("c.txt", "ours\n");
     repo.commit("ours");
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "other"])
         .current_dir(&repo.0)
         .output()
@@ -432,7 +433,7 @@ fn an_ignored_file_is_work_a_restore_asks_about_and_bins() {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let run = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = common::git()
             .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
             .args(args)
             .current_dir(&dir)

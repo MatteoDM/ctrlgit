@@ -2,17 +2,18 @@
 //! and on Windows an antivirus inspects every open). A file of its own: the count covers every
 //! thread of the process, so no other test may read alongside.
 
+mod common;
+
 use ctrlgit_core::DiffSource;
 use ctrlgit_core::git::inproc;
 use ctrlgit_core::ops::{get_conflict_versions, get_file_diff, get_merge_side_labels};
 use ctrlgit_core::repo::{get_commit_detail, refresh_repo_state};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
@@ -62,7 +63,7 @@ fn a_request_checks_the_configuration_files_once() {
         hash: hash.clone(),
         parent: Some(git(&dir, &["rev-parse", "HEAD~1"])),
     };
-    let merge = Command::new("git")
+    let merge = common::git()
         .args(["merge", "-q", "theirs"])
         .current_dir(&dir)
         .output()

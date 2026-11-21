@@ -2,6 +2,8 @@
 //! GitKraken and Tower do, unless `rebase.updateRefs=false`: the normal rebase and the
 //! interactive one.
 
+mod common;
+
 use ctrlgit_core::interactive_rebase::{
     PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, run_interactive_rebase,
 };
@@ -11,7 +13,6 @@ use ctrlgit_core::ops::{
 };
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -55,7 +56,7 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = common::git()
             .args(args)
             .current_dir(&self.0)
             .output()
@@ -80,7 +81,7 @@ impl Repo {
     }
 
     fn is_ancestor(&self, ancestor: &str, of: &str) -> bool {
-        Command::new("git")
+        common::git()
             .args(["merge-base", "--is-ancestor", ancestor, of])
             .current_dir(&self.0)
             .status()

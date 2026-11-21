@@ -1028,6 +1028,17 @@ pub fn is_cancelled(error: &str) -> bool {
     error.trim_end().ends_with(GIT_CANCELLED)
 }
 
+/// Said, before [`GIT_CANCELLED`], by a cancelled command that writes the index or the files
+/// (a checkout, a reset, a pull, a stash...): it may have left them half updated
+/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 46). The lock files it left are already removed.
+const STOPPED_WHILE_WRITING: &str = "git was stopped while it was updating the files";
+
+/// Whether a cancelled command was stopped while it was updating the files: the state read
+/// after it is worth a look ([`STOPPED_WHILE_WRITING`]).
+pub fn stopped_while_writing(error: &str) -> bool {
+    is_cancelled(error) && error.contains(STOPPED_WHILE_WRITING)
+}
+
 thread_local! {
     // The flag the git commands this thread runs stop at, inside `cancellable`.
     static CANCEL: std::cell::RefCell<Option<std::sync::Arc<AtomicBool>>> =
@@ -1140,6 +1151,10 @@ fn git_exec_raw<S: AsRef<str>>(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    // A command that can be cancelled and writes the index: the locks it may leave if it is.
+    let locks_before = cancel
+        .as_ref()
+        .and_then(|_| super::left_locks::before(repo_path, &str_args));
 
     let mut child = cmd.spawn().map_err(|e| {
         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -1166,16 +1181,17 @@ fn git_exec_raw<S: AsRef<str>>(
         Ok(Some(output)) => output,
         Ok(None) => {
             let duration_ms = start_time.elapsed().as_millis() as u64;
-            log_git_command(
-                repo_path,
-                &str_args,
-                duration_ms,
-                false,
-                None,
-                "",
-                GIT_CANCELLED,
-            );
-            return Err(AppError::GitError(GIT_CANCELLED.to_string()));
+            // Stopped by CtrlGit, which runs one write at a time in a repository: the locks it
+            // left are CtrlGit's own, removed now rather than offered 30 s later.
+            let error = match &locks_before {
+                Some(before) => {
+                    super::left_locks::remove_left(before);
+                    format!("{STOPPED_WHILE_WRITING}. {GIT_CANCELLED}")
+                }
+                None => GIT_CANCELLED.to_string(),
+            };
+            log_git_command(repo_path, &str_args, duration_ms, false, None, "", &error);
+            return Err(AppError::GitError(error));
         }
         Err(e) => {
             let duration_ms = start_time.elapsed().as_millis() as u64;

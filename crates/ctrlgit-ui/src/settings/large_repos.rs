@@ -1,7 +1,8 @@
-//! *Large Repositories*, a section of the Git & Identity page: what the repository open has of git's speed-ups (commit-graph,
-//! background maintenance, untracked cache) with the git keys they write, each with its
-//! *Apply*; the file system monitor, which CtrlGit doesn't use and doesn't propose, with where
-//! it is set and its switches (turning it on asks first); and the repository's shape (sparse
+//! *Large Repositories*, a section of the Git & Identity page: what the repository open has of
+//! git's speed-ups (commit-graph, background maintenance) with the git keys they write, each
+//! with its *Apply*; the untracked cache and the file system monitor, which CtrlGit doesn't use
+//! and doesn't propose, with their switches (the monitor with where it is set, and turning it on
+//! asks first); and the repository's shape (sparse
 //! checkout, shallow or partial clone). The state comes from the app's health read
 //! ([`SettingsState::repo_health`]); the only git this page runs is the read of where
 //! `core.fsmonitor` is set, on a thread, when the section shows again or after a health read.
@@ -11,6 +12,9 @@ use ctrlgit_core::ops::{ConfigLevel, ConfigScope, SpeedupAction};
 
 /// What the File System Monitor card says of it (review 2026-11-20, section 6.1).
 pub(crate) const FSMONITOR_NOT_USED: &str = "CtrlGit does not use the file system monitor: its status and its commands look at the files themselves. The monitor only speeds up git status run outside CtrlGit, on very large repositories. If its daemon misses a change, git outside CtrlGit does not see it (git adds nothing, a checkout may overwrite it) until a command refreshes the index; CtrlGit's actions do.";
+
+/// What the Untracked Cache card says of it (review 2026-11-20, sections 1.1 and 6.3).
+pub(crate) const UNTRACKED_CACHE_NOT_USED: &str = "CtrlGit does not propose it: only git status uses it, and CtrlGit's status looks at the files themselves. Measured on Windows, it made git status no faster on 600 000 files. When it is out of date, git status run outside CtrlGit can list a file that is no longer there and miss a new one, until Refresh Git's View or another command rewrites the index.";
 
 /// What "the system configuration" is, said when the monitor is set there (section 6.2).
 const FSMONITOR_SYSTEM: &str = "The system configuration belongs to the Git installation CtrlGit runs, not to you: Git for Windows' installer writes core.fsmonitor there when its \"Enable experimental built-in file system monitor\" box is ticked, and a Git chosen in Settings → General → Git executable has a system configuration of its own. CtrlGit leaves that file alone: Turn Off writes false in this repository or in your global configuration, which wins over it.";
@@ -176,7 +180,7 @@ pub(super) fn render_large_repos_section(
                         );
                     } else {
                         let what: Vec<&str> = suggestions.iter().map(|s| s.label()).collect();
-                        setting_status(ui, false, &format!("It has no {}", what.join(", no ")));
+                        setting_status(ui, false, &format!("It lacks {}", what.join(" and ")));
                         if ui
                             .add(solid_button("Turn Them All On", Tone::Accent))
                             .on_hover_text("For this repository, as the note above the graph does")
@@ -285,38 +289,6 @@ pub(super) fn render_large_repos_section(
         );
     }
 
-    let config_card = |ui: &mut Ui,
-                       title: &str,
-                       subtitle: &str,
-                       key: &str,
-                       value: Option<&str>,
-                       on: bool,
-                       make: &dyn Fn(ConfigScope, bool) -> SpeedupAction,
-                       clicked: &mut Option<SpeedupAction>| {
-        card_frame(ui, title, subtitle, |ui| {
-            setting_status(
-                ui,
-                on,
-                &format!("{key} {}", configured(value, "not set: off")),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if !on && ui.button("Turn On for This Repository").clicked() {
-                    *clicked = Some(make(ConfigScope::Repository, true));
-                }
-                if ui
-                    .button("Turn On Globally (--global)")
-                    .on_hover_text(format!("git config --global {key} true"))
-                    .clicked()
-                {
-                    *clicked = Some(make(ConfigScope::Global, true));
-                }
-                if on && ui.button("Turn Off for This Repository").clicked() {
-                    *clicked = Some(make(ConfigScope::Repository, false));
-                }
-            });
-        });
-    };
-
     if matches_filter(
         filter,
         &[
@@ -341,16 +313,7 @@ pub(super) fn render_large_repos_section(
             "status",
         ],
     ) {
-        config_card(
-            ui,
-            "Untracked Cache",
-            "core.untrackedCache: git status remembers which folders hold untracked files",
-            "core.untrackedCache",
-            health.untracked_cache.as_deref(),
-            health.untracked_cache_on(),
-            &|scope, on| SpeedupAction::UntrackedCache { scope, on },
-            &mut clicked,
-        );
+        render_untracked_cache_card(ui, &health, &mut clicked);
     }
 
     if matches_filter(
@@ -418,6 +381,64 @@ pub(super) fn render_large_repos_section(
     if let Some(action) = clicked {
         state.request_speedup = Some(action);
     }
+}
+
+/// The Untracked Cache card: on or off, why CtrlGit no longer proposes it, and its switches,
+/// to turn it on or off by hand. CtrlGit never changes it by itself.
+fn render_untracked_cache_card(
+    ui: &mut Ui,
+    health: &ctrlgit_core::ops::RepoHealth,
+    clicked: &mut Option<SpeedupAction>,
+) {
+    const KEY: &str = "core.untrackedCache";
+    let on = health.untracked_cache_on();
+    card_frame(
+        ui,
+        "Untracked Cache",
+        "core.untrackedCache: git status remembers which folders hold untracked files",
+        |ui| {
+            let status = match (health.untracked_cache.as_deref(), health.many_files) {
+                (Some(value), _) => format!("{}: {KEY} = {value}", if on { "On" } else { "Off" }),
+                (None, true) => format!("On: feature.manyFiles turns it on ({KEY} is not set)"),
+                (None, false) => format!("Off: {KEY} is not set"),
+            };
+            // Neither state is a problem: nothing to warn about, whichever it is.
+            setting_status(ui, true, &status);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(UNTRACKED_CACHE_NOT_USED)
+                        .font(font_small())
+                        .color(text_secondary()),
+                )
+                .wrap(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if !on && ui.button("Turn On for This Repository").clicked() {
+                    *clicked = Some(SpeedupAction::UntrackedCache {
+                        scope: ConfigScope::Repository,
+                        on: true,
+                    });
+                }
+                if !on
+                    && ui
+                        .button("Turn On Globally (--global)")
+                        .on_hover_text(format!("git config --global {KEY} true"))
+                        .clicked()
+                {
+                    *clicked = Some(SpeedupAction::UntrackedCache {
+                        scope: ConfigScope::Global,
+                        on: true,
+                    });
+                }
+                if on && ui.button("Turn Off for This Repository").clicked() {
+                    *clicked = Some(SpeedupAction::UntrackedCache {
+                        scope: ConfigScope::Repository,
+                        on: false,
+                    });
+                }
+            });
+        },
+    );
 }
 
 /// The File System Monitor card: on or off, the value and where it comes from, what it means

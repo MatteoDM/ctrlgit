@@ -121,23 +121,6 @@ impl CtrlGitApp {
         });
     }
 
-    /// Turns on the untracked cache for this repository (*Git: Turn On Untracked Cache*).
-    /// Never the file system monitor: CtrlGit doesn't use it, and doesn't propose it (review
-    /// 2026-11-20, section 6.1); Settings → Large Repositories turns it on by hand, after a
-    /// warning.
-    pub(crate) fn enable_untracked_cache(&mut self) {
-        match self.repo_health() {
-            Some(health) if health.untracked_cache_on() => {
-                self.set_status("The untracked cache is already on");
-            }
-            Some(_) => self.run_speedup(SpeedupAction::UntrackedCache {
-                scope: ctrlgit_core::ops::ConfigScope::Repository,
-                on: true,
-            }),
-            None => self.set_status("Reading the repository's speed-ups: try again in a moment"),
-        }
-    }
-
     /// The note of a large repository that lacks git's speed-ups, above the graph: what it
     /// lacks, *Speed Up* for all of it, *Settings…* for each one, *Dismiss* for good.
     pub(super) fn render_speedup_note(&mut self, ui: &mut egui::Ui) {
@@ -177,9 +160,9 @@ impl CtrlGitApp {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!(
-                            "It has no {}. They make git log, git status and the graph faster on \
-                             large repositories, as Scalar sets them up.",
-                            what.join(", no ")
+                            "It lacks {}. They make git log and the graph faster on large \
+                             repositories, as Scalar sets them up.",
+                            what.join(" and ")
                         ))
                         .font(font_small())
                         .color(text_muted()),

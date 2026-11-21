@@ -1,3 +1,5 @@
+mod common;
+
 use crossbeam_channel::bounded;
 use ctrlgit_core::config::{AppConfig, RepoGroup};
 use ctrlgit_core::git::discover::{discover_repos, find_repo_root, is_git_repo};
@@ -62,7 +64,7 @@ impl Drop for TestArea {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = common::git()
         .args(args)
         .current_dir(root)
         .output()
