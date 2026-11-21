@@ -85,6 +85,10 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
+- [ ] *Create Pull Request* aperta mentre si spengono le pull request (trovato il 21/11/2026 con
+  la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
+  dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
+  un'azione chiesta dall'utente.
 - [ ] Testi con decine di spazi in mezzo (trovato dalla fase 6 della revisione della vista di
   git, 21/11/2026): una continuazione `\` di fine riga persa in `git/status_choice.rs:211` (il
   `log::warn!` del disaccordo), `app/prompt_modal.rs:2843` (la conferma *Deinitialize

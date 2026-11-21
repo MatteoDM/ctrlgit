@@ -7,7 +7,7 @@ review del 2026-11-18; Matteo ha deciso il 21/11/2026 di partire subito. Una fas
 |------|-----------|-------|
 | 1 | Core: sicurezza e risorse (punti 1–4) | *fatta: 21/11/2026, i quattro punti riprodotti e corretti (il 2 da provare su Linux nella fase 4); `verify` su Windows: suite intera 1837 passati, 0 falliti, 20 ignorati (77 binari), clippy `-D warnings` pulito per Windows e macOS, `cargo fmt --check` pulito; branch `claude/correzioni-piccole-fase1-e63ae2`* |
 | 2 | Interfaccia (punti 5–9) | da fare |
-| 3 | Test instabili e test che dipendono dalla macchina (punti 10–16) | da fare |
+| 3 | Test instabili e test che dipendono dalla macchina (punti 10–18) | da fare |
 | 4 | Suite Linux su omarchy e chiusura | da fare |
 
 ## Perché
@@ -68,6 +68,7 @@ esempio un `cargo build --release` di un'altra cartella).
 | 15 | `adversarial_markdown_is_read_in_bounded_time`, caso "unterminated fence": 5,4 s con la suite intera su Windows (limite 5 s). Misurare il parser senza linguaggio, o un limite suo per quel caso | da fare |
 | 16 | `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back` fallisce quando il percorso della chiave passa i 100 byte: una cartella dal nome più corto e una guardia che la cancella anche se il test fallisce | da fare |
 | 17 | `e2e_markdown_preview_switches_and_follows_links_at_the_same_revision` (fallito nella suite della v0.23.0 rifatta il 2026-11-19, da solo passa 3 su 3): dopo il click su *the guide* controlla `Installation` subito dopo `settle()`, ma la guida si legge su un thread come il README di W8; deve aspettare il titolo con la stessa scadenza | da fare |
+| 18 | `status_choice::a_sparse_index_status_is_read_by_the_faster_reader_and_is_always_gits` (fallito nella suite di `pr-off-epoch`, 21/11/2026): il log globale dei comandi git contiene la voce di un altro test dello stesso binario (`…_stale_untracked_cache`), quindi è una corsa tra test sul log condiviso. Un log per test, o il filtro sulla cartella del repository del test | da fare |
 
 ### Fase 4: Linux e chiusura
 
