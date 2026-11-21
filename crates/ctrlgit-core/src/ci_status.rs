@@ -7,9 +7,10 @@
 //! [`read_ci_status_with`] makes the requests (curl, off the UI thread, stoppable), signed as the
 //! pull request list signs them ([`CiAccess::for_remote`]: [`ci_token`], or Bitbucket's
 //! [`crate::forge::bitbucket_api`]); [`CiCache`] keeps the answers by commit with when to read
-//! them again: a finished status never changes, a pending one is read again after a growing
-//! pause, and a rate limit or a private repository without an account stops every request until
-//! it is lifted or the user asks again.
+//! them again: a pending one after a growing pause, a failed one (a job may be run again on the
+//! same commit) after a longer one and only with a token, a passed one only when the user asks;
+//! a rate limit or a private repository without an account stops every request until it is
+//! lifted or the user asks again.
 
 use crate::forge::{
     ForgeProvider, ForgeRemoteInfo, curl_request_stoppable, find_cli_binary,
@@ -1056,28 +1057,68 @@ pub const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(15 * 60);
 pub const NEEDS_ACCOUNT_PAUSE: Duration = Duration::from_secs(30 * 60);
 
 /// The pause before reading a commit again after `tries` reads that left it `state`: `None`
-/// for a finished status, which never changes.
+/// for a finished status that passed or was skipped, which is read again only when the user
+/// asks ([`CiCache::resume`]). A finished status that failed is read again after a pause that
+/// grows from 5 minutes to an hour, for a failed job run again on the same commit, but only
+/// with a token ([`CiCache::set_signed_in`]): without one the hour's few requests go to the
+/// commits not known yet.
 pub fn read_again_after(state: Option<&Result<CiStatus, CiError>>, tries: u32) -> Option<Duration> {
+    match state {
+        Some(Ok(status)) => pause_after(Some(status), false, tries),
+        _ => pause_after(None, true, tries),
+    }
+}
+
+/// [`read_again_after`] for a commit known as `status` (`None`: not known) after a read that
+/// `failed` or not. A failed read of a finished status keeps that status's own pace: a passed
+/// commit read again on request is not read again by itself because the network failed.
+fn pause_after(status: Option<&CiStatus>, failed: bool, tries: u32) -> Option<Duration> {
     let grow = |first: u64, most: u64| {
         Duration::from_secs(first.saturating_mul(1u64 << tries.min(10)).min(most))
     };
-    match state {
-        Some(Ok(status)) if status.is_final() => None,
-        Some(Ok(status)) if status.state.is_some() => Some(grow(15, 5 * 60)),
+    match status {
+        Some(status) if status.is_final() => {
+            (status.state == Some(CiState::Failure)).then(|| grow(5 * 60, 60 * 60))
+        }
+        _ if failed => Some(grow(120, 30 * 60)),
+        Some(status) if status.state.is_some() => Some(grow(15, 5 * 60)),
         // No check yet: a CI may start on it shortly after a push.
-        Some(Ok(_)) => Some(grow(60, 30 * 60)),
-        _ => Some(grow(120, 30 * 60)),
+        _ => Some(grow(60, 30 * 60)),
     }
 }
 
 #[derive(Debug, Clone)]
 struct CiEntry {
     status: Option<Arc<CiStatus>>,
-    /// When to read it again; `None` never.
+    /// When to read it again; `None` never, unless the user asks.
     next: Option<Instant>,
     tries: u32,
     read_at: Instant,
     bytes: usize,
+    /// The user asked for it again ([`CiCache::resume`]): read at `next` even if finished.
+    asked: bool,
+}
+
+impl CiEntry {
+    /// Whether it is read again at `next` without the user asking: a finished failure only
+    /// with a token.
+    fn reads_alone(&self, signed_in: bool) -> bool {
+        self.asked
+            || signed_in
+            || !self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.is_final() && s.state == Some(CiState::Failure))
+    }
+}
+
+/// The statuses of a repository left, kept for the way back to its tab.
+#[derive(Debug)]
+struct Kept {
+    root: String,
+    entries: HashMap<String, CiEntry>,
+    bytes: usize,
+    signed_in: bool,
 }
 
 /// The CI statuses of one repository's commits, by commit id, with when to read each again.
@@ -1095,9 +1136,12 @@ pub struct CiCache {
     recent_reads: VecDeque<Instant>,
     /// Bumped on every change of what is known, for the views' copies.
     version: u64,
+    /// The last reads of this repository carried a token: its failed commits are read again
+    /// by themselves.
+    signed_in: bool,
     /// The statuses of the repositories left last (most recent first), back when their tab is:
     /// switching tabs does not read every commit in view again.
-    others: VecDeque<(String, HashMap<String, CiEntry>, usize)>,
+    others: VecDeque<Kept>,
 }
 
 /// How many repositories left keep their statuses ([`CiCache::set_root`]).
@@ -1117,20 +1161,22 @@ impl CiCache {
         }
         let mut others = std::mem::take(&mut self.others);
         if !self.root.is_empty() {
-            others.retain(|(kept, _, _)| *kept != self.root);
-            others.push_front((
-                std::mem::take(&mut self.root),
-                std::mem::take(&mut self.entries),
-                self.bytes,
-            ));
+            others.retain(|kept| kept.root != self.root);
+            others.push_front(Kept {
+                root: std::mem::take(&mut self.root),
+                entries: std::mem::take(&mut self.entries),
+                bytes: self.bytes,
+                signed_in: self.signed_in,
+            });
             others.truncate(OTHER_REPOSITORIES_KEPT);
         }
-        let (entries, bytes) = match others.iter().position(|(kept, _, _)| kept == root) {
-            Some(at) => others
-                .remove(at)
-                .map(|(_, entries, bytes)| (entries, bytes))
-                .unwrap_or_default(),
-            None => (HashMap::new(), 0),
+        let (entries, bytes, signed_in) = match others
+            .iter()
+            .position(|kept| kept.root == root)
+            .and_then(|at| others.remove(at))
+        {
+            Some(kept) => (kept.entries, kept.bytes, kept.signed_in),
+            None => (HashMap::new(), 0, false),
         };
         // A rate limit is the address's: it holds for the next repository too. Another pause
         // (no account for that server) is that service's, not the next one's.
@@ -1148,6 +1194,7 @@ impl CiCache {
             budget_per_hour: self.budget_per_hour,
             recent_reads: std::mem::take(&mut self.recent_reads),
             version: self.version.wrapping_add(1),
+            signed_in,
             others,
         };
         true
@@ -1208,9 +1255,29 @@ impl CiCache {
         self.budget_per_hour = per_hour;
     }
 
+    /// Whether the last reads carried a token: only then is a failed commit read again by
+    /// itself ([`read_again_after`]).
+    pub fn set_signed_in(&mut self, signed_in: bool) {
+        self.signed_in = signed_in;
+    }
+
+    /// When `sha`, if it is among the commits wanted, is to be read: now when it is not known,
+    /// `None` when not until the user asks.
+    fn read_at(&self, sha: &str, now: Instant) -> Option<Instant> {
+        match self.entries.get(sha) {
+            None => Some(now),
+            Some(entry) => entry.next.filter(|_| entry.reads_alone(self.signed_in)),
+        }
+    }
+
     /// Of `wanted`, in their order, the commits to read now: never read, or due again; at most
     /// `limit`, fewer when the hour's budget is nearly spent, none while requests are stopped.
-    pub fn due(&mut self, wanted: &[String], now: Instant, limit: usize) -> Vec<String> {
+    pub fn due<'a>(
+        &mut self,
+        wanted: impl IntoIterator<Item = &'a String>,
+        now: Instant,
+        limit: usize,
+    ) -> Vec<String> {
         if self.paused(now) {
             return Vec::new();
         }
@@ -1231,15 +1298,38 @@ impl CiCache {
             if out.len() >= limit {
                 break;
             }
-            let due = match self.entries.get(sha) {
-                None => true,
-                Some(entry) => entry.next.is_some_and(|next| now >= next),
-            };
+            let due = self.read_at(sha, now).is_some_and(|at| now >= at);
             if due && !out.contains(sha) {
                 out.push(sha.clone());
             }
         }
         out
+    }
+
+    /// The first moment [`CiCache::due`] gives one of `wanted`, after a pause and within the
+    /// hour's budget; `None` when none of them is read again until the user asks. The app
+    /// comes back then, without asking every few seconds.
+    pub fn next_read<'a>(
+        &self,
+        wanted: impl IntoIterator<Item = &'a String>,
+        now: Instant,
+    ) -> Option<Instant> {
+        let mut first = wanted
+            .into_iter()
+            .filter_map(|sha| self.read_at(sha, now))
+            .min()?;
+        if let Some(until) = self.paused_until.filter(|until| now < *until) {
+            first = first.max(until);
+        }
+        if let Some(budget) = self.budget_per_hour {
+            let reads = self.recent_reads.len();
+            if reads >= budget {
+                // Which read has to leave the hour for one more.
+                let freed = self.recent_reads.get(reads - budget)?;
+                first = first.max(*freed + Duration::from_secs(3600));
+            }
+        }
+        Some(first)
     }
 
     /// Keeps what reading `sha` gave. A rate limit or a repository that needs an account stops
@@ -1269,15 +1359,18 @@ impl CiCache {
         let same_state = previous.as_ref().is_some_and(|p| {
             p.status.as_ref().map(|s| s.state) == result.as_ref().ok().map(|s| s.state)
         });
+        // A read the user asked for starts the pace again: a failed commit asked for is read
+        // again by itself after the first pause, not a longer one.
         let tries = match &previous {
-            Some(p) if same_state || result.is_err() => p.tries.saturating_add(1),
+            Some(p) if !p.asked && (same_state || result.is_err()) => p.tries.saturating_add(1),
             _ => 0,
         };
-        let next = read_again_after(Some(&result), tries).map(|after| now + after);
+        let failed = result.is_err();
         let status = match result {
             Ok(status) => Some(Arc::new(status)),
             Err(_) => previous.and_then(|p| p.status),
         };
+        let next = pause_after(status.as_deref(), failed, tries).map(|after| now + after);
         let bytes = sha.len() + status.as_ref().map_or(64, |s| s.approx_bytes());
         self.bytes += bytes;
         self.entries.insert(
@@ -1288,6 +1381,7 @@ impl CiCache {
                 tries,
                 read_at: now,
                 bytes,
+                asked: false,
             },
         );
         if self.bytes > CI_CACHE_BYTES {
@@ -1313,17 +1407,36 @@ impl CiCache {
         }
     }
 
-    /// Asked again by the user (or an account was added): lifts a pause and reads again every
-    /// commit whose status can still change.
-    pub fn resume(&mut self, now: Instant) {
+    /// Asked again by the user (or an account was added or changed): lifts a pause, reads
+    /// again every commit whose status can still change and every commit of `in_view` (the
+    /// ones the views draw now), finished too: a failed job run again on the same commit, a
+    /// check added after the others ended. A finished commit out of view keeps its pace.
+    ///
+    /// The reads of the last hour still count, but the next batch runs whatever the budget, to
+    /// learn whether a token signs it now: the budget it brings back applies after it.
+    pub fn resume<'a>(&mut self, in_view: impl IntoIterator<Item = &'a String>, now: Instant) {
         self.paused_until = None;
         self.problem = None;
-        self.recent_reads.clear();
+        self.budget_per_hour = None;
         self.version = self.version.wrapping_add(1);
         for entry in self.entries.values_mut() {
-            if entry.next.is_some() {
+            let can_change = entry.status.as_ref().is_none_or(|s| !s.is_final());
+            if entry.next.is_some() && can_change {
                 entry.next = Some(now);
                 entry.tries = 0;
+            }
+        }
+        self.ask_again(in_view, now);
+    }
+
+    /// Reads again the commits of `in_view` now, finished ones too (asked by the user), and
+    /// starts their pace again from the first pause.
+    pub fn ask_again<'a>(&mut self, in_view: impl IntoIterator<Item = &'a String>, now: Instant) {
+        for sha in in_view {
+            if let Some(entry) = self.entries.get_mut(sha) {
+                entry.next = Some(now);
+                entry.tries = 0;
+                entry.asked = true;
             }
         }
     }

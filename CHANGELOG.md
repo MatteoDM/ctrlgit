@@ -12,6 +12,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **A failed job run again on the same commit shows its new CI status**: a finished status was
+  never read again, so a ✗ stayed until CtrlGit restarted after *Re-run jobs* on GitHub, *Retry*
+  on GitLab or *Rerun* on Azure DevOps and Bitbucket, or after a workflow added checks later.
+  *Git: Refresh CI Status* now reads again every commit on screen (branch tips and HEAD in the
+  graph, pushed branches and pull requests in the sidebar), passed and failed too, and not every
+  commit read before; so does adding or changing an account. With a token, a failed commit on
+  screen is also read again by itself after 5 minutes, then 10, 20, 40 and every hour while it
+  stays failed; without one it is not, so the 60 requests an hour GitHub and Bitbucket Cloud
+  allow without a token go to the commits not read yet. Passed and skipped commits are read
+  again only by *Refresh CI Status*. When nothing on screen is due, CtrlGit no longer wakes up
+  every 15 seconds to check.
+
 ## [0.24.0] - 2026-11-21
 
 ### Added

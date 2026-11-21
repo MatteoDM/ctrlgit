@@ -820,7 +820,7 @@ fn shas(names: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_finished_status_is_never_read_again_and_a_pending_one_after_a_growing_pause() {
+fn a_passed_status_is_not_read_again_by_itself_and_a_pending_one_after_a_growing_pause() {
     let mut cache = CiCache::default();
     cache.set_root("/repo");
     let t0 = Instant::now();
@@ -901,7 +901,7 @@ fn a_rate_limit_stops_every_request_until_it_passes_or_the_user_asks_again() {
             .due(&wanted, t0 + Duration::from_secs(60), 10)
             .is_empty()
     );
-    cache.resume(t0 + Duration::from_secs(60));
+    cache.resume(&wanted, t0 + Duration::from_secs(60));
     assert!(cache.problem().is_none());
     assert_eq!(
         cache.due(&wanted, t0 + Duration::from_secs(60), 10),
@@ -933,6 +933,194 @@ fn without_a_token_the_reads_keep_within_the_hours_budget() {
     );
     cache.set_budget(None);
     assert_eq!(cache.due(&wanted, t0, 10).len(), 7);
+}
+
+/// A failed job run again on the same commit (GitHub's Re-run jobs, GitLab's Retry) turns its ✗
+/// into ✓ without a new commit: with a token a failed commit is read again by itself, after 5
+/// minutes, then 10, 20, 40 and every hour; without one never (the hour's 60 requests go to
+/// the commits not known yet). A passed or skipped commit is never read again by itself.
+#[test]
+fn a_failed_status_is_read_again_by_itself_only_with_a_token_after_a_growing_pause() {
+    let mut cache = CiCache::default();
+    cache.set_root("/repo");
+    let t0 = Instant::now();
+    let s = |n: u64| t0 + Duration::from_secs(n);
+    let wanted = shas(&["failed", "passed", "skipped"]);
+    cache.record("failed", Ok(status(Some(CiState::Failure))), t0);
+    cache.record("passed", Ok(status(Some(CiState::Success))), t0);
+    cache.record("skipped", Ok(status(Some(CiState::Neutral))), t0);
+
+    // Without a token: never, and nothing to come back for.
+    assert!(cache.due(&wanted, s(100_000), 10).is_empty());
+    assert_eq!(cache.next_read(&wanted, t0), None);
+
+    cache.set_signed_in(true);
+    assert_eq!(cache.next_read(&wanted, t0), Some(s(300)));
+    assert!(cache.due(&wanted, s(299), 10).is_empty());
+    let mut at = 300;
+    for pause in [600, 1200, 2400, 3600, 3600] {
+        assert_eq!(
+            cache.due(&wanted, s(at), 10),
+            shas(&["failed"]),
+            "at {at} s"
+        );
+        cache.record("failed", Ok(status(Some(CiState::Failure))), s(at));
+        assert!(
+            cache.due(&wanted, s(at + pause - 1), 10).is_empty(),
+            "the pause after {at} s is {pause} s"
+        );
+        assert_eq!(cache.next_read(&wanted, s(at)), Some(s(at + pause)));
+        at += pause;
+    }
+
+    // A read that fails keeps a failed commit's pace; a passed one is never read again.
+    cache.record("failed", Err(CiError::Failed("offline".into())), s(at));
+    assert_eq!(
+        cache.status("failed").unwrap().state,
+        Some(CiState::Failure)
+    );
+    assert!(cache.due(&wanted, s(at + 3599), 10).is_empty());
+    at += 3600;
+    assert_eq!(cache.due(&wanted, s(at), 10), shas(&["failed"]));
+    // Run again: running, then passed.
+    cache.record("failed", Ok(status(Some(CiState::Pending))), s(at));
+    assert_eq!(
+        cache.due(&wanted, s(at + 15), 10),
+        shas(&["failed"]),
+        "running: read again after 15 s"
+    );
+    cache.record("failed", Ok(status(Some(CiState::Success))), s(at + 15));
+    assert!(cache.due(&wanted, s(at + 1_000_000), 10).is_empty());
+    assert_eq!(cache.next_read(&wanted, s(at)), None);
+
+    // A token taken away: a failed commit stops being read by itself.
+    cache.record("other", Ok(status(Some(CiState::Failure))), t0);
+    cache.set_signed_in(false);
+    assert!(cache.due(&shas(&["other"]), s(100_000), 10).is_empty());
+}
+
+/// Refresh CI Status reads again the finished commits the views draw, passed and failed, with or
+/// without a token, and no other finished commit; once read they keep their own pace again.
+#[test]
+fn asked_again_the_finished_commits_in_view_are_read_again_and_only_those() {
+    let mut cache = CiCache::default();
+    cache.set_root("/repo");
+    let t0 = Instant::now();
+    let s = |n: u64| t0 + Duration::from_secs(n);
+    for (sha, state) in [
+        ("passed", CiState::Success),
+        ("failed", CiState::Failure),
+        ("skipped", CiState::Neutral),
+        ("away", CiState::Success),
+        ("away-failed", CiState::Failure),
+    ] {
+        cache.record(sha, Ok(status(Some(state))), t0);
+    }
+    let in_view = shas(&["passed", "failed", "skipped"]);
+    let all = shas(&["passed", "failed", "skipped", "away", "away-failed"]);
+    assert!(cache.due(&all, s(60), 10).is_empty());
+
+    cache.resume(&in_view, s(60));
+    assert_eq!(cache.next_read(&all, s(60)), Some(s(60)));
+    assert_eq!(
+        cache.due(&all, s(60), 10),
+        in_view,
+        "without a token too; never the commits out of view"
+    );
+    cache.record("passed", Ok(status(Some(CiState::Success))), s(61));
+    cache.record("failed", Ok(status(Some(CiState::Success))), s(61));
+    cache.record("skipped", Ok(status(Some(CiState::Neutral))), s(61));
+    assert!(cache.due(&all, s(100_000), 10).is_empty(), "read once");
+    assert_eq!(
+        cache.status("failed").unwrap().state,
+        Some(CiState::Success)
+    );
+
+    // A failed commit asked for, still failed: with a token, read again after the first pause.
+    cache.set_signed_in(true);
+    cache.record("away-failed", Ok(status(Some(CiState::Failure))), s(70));
+    cache.ask_again(&shas(&["away-failed"]), s(80));
+    cache.record("away-failed", Ok(status(Some(CiState::Failure))), s(80));
+    assert_eq!(
+        cache.next_read(&shas(&["away-failed"]), s(80)),
+        Some(s(380)),
+        "5 minutes, not 10"
+    );
+    cache.set_signed_in(false);
+
+    // A read asked for that fails leaves a passed commit as it was, not read again by itself.
+    cache.resume(&in_view, s(100));
+    cache.record("passed", Err(CiError::Failed("offline".into())), s(100));
+    assert!(
+        !cache
+            .due(&all, s(100_000), 10)
+            .contains(&"passed".to_string())
+    );
+}
+
+/// Asked again, the reads of the last hour still count: the next batch runs (it says whether a
+/// token signs the reads now), and the hour's budget it brings back applies after it.
+#[test]
+fn asked_again_the_hours_reads_without_a_token_still_count() {
+    let mut cache = CiCache::default();
+    cache.set_budget(Some(3));
+    let t0 = Instant::now();
+    let s = |n: u64| t0 + Duration::from_secs(n);
+    let wanted: Vec<String> = (0..10).map(|i| format!("{i:07}")).collect();
+    for sha in cache.due(&wanted, t0, 10) {
+        cache.record(&sha, Ok(status(Some(CiState::Success))), t0);
+    }
+    assert_eq!(
+        cache.next_read(&wanted, t0),
+        Some(s(3600)),
+        "the first read leaves the hour"
+    );
+    cache.resume(&wanted[..3], s(60));
+    let batch = cache.due(&wanted, s(60), 8);
+    assert_eq!(batch.len(), 8, "the batch after a refresh runs");
+    for sha in &batch {
+        cache.record(sha, Ok(status(Some(CiState::Success))), s(60));
+    }
+    cache.set_budget(Some(3));
+    assert!(cache.due(&wanted, s(3599), 10).is_empty());
+    assert_eq!(cache.next_read(&wanted, s(60)), Some(s(3660)));
+}
+
+/// While a rate limit stops the reads, the next read is when it ends.
+#[test]
+fn the_next_read_waits_for_a_pause() {
+    let mut cache = CiCache::default();
+    let t0 = Instant::now();
+    let wanted = shas(&["a", "b"]);
+    assert_eq!(cache.next_read(&wanted, t0), Some(t0), "not known: now");
+    cache.record("a", Ok(status(Some(CiState::Pending))), t0);
+    cache.record("b", Ok(status(Some(CiState::Success))), t0);
+    assert_eq!(
+        cache.next_read(&wanted, t0),
+        Some(t0 + Duration::from_secs(15))
+    );
+    cache.record("a", Err(CiError::RateLimited("limit".into())), t0);
+    assert_eq!(cache.next_read(&wanted, t0), Some(t0 + RATE_LIMIT_PAUSE));
+}
+
+/// Whether a token signs the reads is the repository's, and comes back with its tab: a tab
+/// whose commits are all known still reads its failed ones by itself.
+#[test]
+fn signed_in_comes_back_with_the_repositorys_tab() {
+    let mut cache = CiCache::default();
+    let t0 = Instant::now();
+    cache.set_root("/signed");
+    cache.set_signed_in(true);
+    cache.record("f", Ok(status(Some(CiState::Failure))), t0);
+    cache.set_root("/public");
+    cache.record("g", Ok(status(Some(CiState::Failure))), t0);
+    let later = t0 + Duration::from_secs(3600);
+    assert!(
+        cache.due(&shas(&["g"]), later, 10).is_empty(),
+        "not the other tab's token"
+    );
+    cache.set_root("/signed");
+    assert_eq!(cache.due(&shas(&["f"]), later, 10), shas(&["f"]));
 }
 
 #[test]
