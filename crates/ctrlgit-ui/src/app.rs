@@ -1,5 +1,7 @@
 use crossbeam_channel::{Receiver, unbounded};
-use ctrlgit_core::config::{ConfigProblem, CtrlGitConfig, HiddenRefs, load_config_checked};
+use ctrlgit_core::config::{
+    ConfigProblem, CtrlGitConfig, HiddenRefs, load_config_checked_without_waiting,
+};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
 use ctrlgit_core::interactive_rebase::{
@@ -1070,7 +1072,9 @@ pub use ctrlgit_core::CommitSearchQuery;
 
 impl CtrlGitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
-        let (config, problem) = load_config_checked();
+        // The first frame does not wait for the keychain: its tokens come a moment later
+        // (`fill_pending_secrets`), and the reads that need them wait on their own threads.
+        let (config, problem) = load_config_checked_without_waiting();
         let mut app = Self::from_context(&cc.egui_ctx, initial_repo, config);
         if let Some(problem) = problem {
             app.set_status(config_problem_message(&problem));
@@ -1691,7 +1695,31 @@ impl CtrlGitApp {
             return;
         }
         self.keychain_given_up_said = true;
-        self.set_status(KEYCHAIN_GIVEN_UP);
+        if self.is_refreshing && self.status_after_refresh.is_none() {
+            // Said when the refresh lands, instead of "Repository refreshed", which would
+            // replace it in the same second.
+            self.status_after_refresh = Some(KEYCHAIN_GIVEN_UP.to_string());
+        } else {
+            self.set_status(KEYCHAIN_GIVEN_UP);
+        }
+    }
+
+    /// The tokens and the AI key of the settings loaded before the keychain answered, once it
+    /// has or was given up on: a lock per frame until then, nothing after.
+    fn fill_pending_secrets(&mut self) {
+        if !ctrlgit_core::config::fill_pending_secrets(&mut self.config) {
+            if self.config.secrets_pending {
+                // Nothing else may draw a frame while the keychain is read (at most 5 s).
+                self.repaint
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            return;
+        }
+        // A token typed in Settings meanwhile was kept from the keychain: it goes now.
+        ctrlgit_core::secrets::save(&self.config);
+        if self.repo_state.is_some() {
+            self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();
+        }
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -4365,6 +4393,7 @@ impl eframe::App for CtrlGitApp {
             self.set_pull_requests_enabled(pull_requests.0);
         }
         self.stop_ai_turned_off();
+        self.fill_pending_secrets();
         self.say_keychain_given_up();
         crate::external_editor::publish_tools(
             &ctx,

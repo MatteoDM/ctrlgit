@@ -1505,7 +1505,12 @@ fn e2e_a_keychain_that_does_not_answer_is_said_once_and_in_settings() {
             };
             assert!(!said(&d));
 
+            // Given up on while the repository is refreshed (at startup, the first refresh):
+            // said once the refresh lands, and not replaced by "Repository refreshed" then.
+            d.app.refresh_state();
+            assert!(d.app.is_refreshing);
             ctrlgit_core::credential_cache::give_up_system_keychain_for_tests();
+            d.run_until("the refresh", |app| !app.is_refreshing);
             d.settle();
             assert!(said(&d), "{:?}", d.app.status_message);
             // Once: not said again on the next frames.

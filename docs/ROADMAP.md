@@ -11,8 +11,7 @@ nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-18 (le verifi
 
 Piano chiuso il 21/11/2026: sedici voci piccole delle sezioni 1 e 4 (più i testi con spazi in mezzo) in
 [`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md). Restano qui
-il test instabile `inproc_setting` (punto 14, causa non trovata), un test del punto 13 non riprodotto e l'avvio
-con un portachiavi che non risponde, trovato provando il punto 2 su Linux.
+il test instabile `inproc_setting` (punto 14, causa non trovata) e un test del punto 13 non riprodotto.
 
 ## 1. Funzionalità
 
@@ -74,15 +73,6 @@ Pull request e CI (dallo stesso piano):
   senza porta né path, che dall'URL SSH non si sanno.
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
-- [ ] **Avvio con un portachiavi che non risponde** (trovato il 21/11/2026 provando il punto 2 del
-  piano `PIANO_CORREZIONI_PICCOLE_2026-11-18.md` su omarchy, con `dbus-run-session`): la finestra
-  resta nera per 5 s, perché `CtrlGitApp::new` → `load_config_checked` → `config::with_secrets` →
-  `secrets::fill` aspetta il portachiavi (`LOAD_TIMEOUT`, `secrets.rs`) sul thread della UI prima
-  del primo frame; con un portachiavi che fallisce subito la finestra c'è dopo 1,5 s. E la riga
-  di stato dice "The system keychain did not answer…" nello stesso secondo in cui la sostituisce
-  "Repository refreshed": resta solo nella scheda *Messages* della console e in *Settings*.
-  Da decidere: leggere i token dopo il primo frame (le richieste ai servizi aspettano già) e dire
-  il messaggio dopo il primo refresh.
 
 Sicurezza e flusso:
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con

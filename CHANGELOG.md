@@ -105,6 +105,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   instead of on every request.
 
 ### Fixed
+- **A keychain that does not answer no longer keeps the window black for 5 seconds at
+  startup** (on Linux with no Secret Service). The window opens at once and gets the tokens and
+  the AI key a moment later; a setting saved meanwhile leaves the ones saved in the keychain as
+  they are. The status bar's note that the keychain did not answer now comes after the
+  repository's refresh, instead of being replaced by "Repository refreshed" in the same second.
 - **Edit clicked as a diff appeared could leave the keyboard outside the editor.** The editor
   took the keyboard only when the diff gave it a line or a scroll position, which it has once it
   is drawn: on a busy machine what was typed next went nowhere. *Edit* (in the diff, in the file

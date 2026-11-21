@@ -8,7 +8,8 @@
 //! written back here when it is saved ([`save`]).
 //!
 //! The keychain is read once, when [`use_keychain`] is called at startup, on a thread of its
-//! own; loading a config waits for it. Writes happen on that thread too, a moment after the last
+//! own; loading a config waits for it, but for the window's first load, which goes on without
+//! the secrets and gets them a moment later ([`crate::config::fill_pending_secrets`]). Writes happen on that thread too, a moment after the last
 //! change (a host typed letter by letter is one write), and only for the values that changed. A
 //! keychain that can't be reached leaves the secrets in memory, for this session only, and
 //! [`status`] says so. Until [`use_keychain`] is called (tests, the credential helper) there is
@@ -233,6 +234,10 @@ impl SecretStore {
     /// Takes the secrets of `config` as they are now: a token per server, the key of the
     /// selected AI provider (those of the others stay). Returns whether anything changed.
     pub fn save(&self, config: &AppConfig) -> bool {
+        if config.secrets_pending {
+            // Loaded before the keychain answered: its empty fields are not "no token".
+            return false;
+        }
         let mut state = self.ready();
         let mut values: BTreeMap<String, String> = state
             .values
@@ -269,6 +274,10 @@ impl SecretStore {
     /// keychain holds them, `after_saved` runs (it removes them from the file). With no keychain
     /// it never runs: the file keeps them until it is saved again.
     pub fn migrate(&self, config: &AppConfig, after_saved: impl FnOnce() + Send + 'static) {
+        if config.secrets_pending {
+            // Nothing is written yet: the old file keeps its secrets until a later load.
+            return;
+        }
         self.save(config);
         let mut state = self.ready();
         if let Some(writer) = state.writer.clone() {
@@ -361,6 +370,11 @@ impl SecretStore {
             .get(&ai_account(provider))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Whether the keychain is still being read. Never waits.
+    pub fn is_loading(&self) -> bool {
+        self.lock().loading
     }
 
     pub fn status(&self) -> SecretsStatus {
@@ -478,6 +492,11 @@ pub fn use_keychain(keychain: Box<dyn Keychain + Send>) {
 /// See [`SecretStore::fill`].
 pub fn fill(config: &mut AppConfig) {
     STORE.fill(config);
+}
+
+/// See [`SecretStore::is_loading`].
+pub fn is_loading() -> bool {
+    STORE.is_loading()
 }
 
 /// See [`SecretStore::save`].

@@ -1028,6 +1028,12 @@ pub struct AppConfig {
     /// downgrading or sharing config files never strips future keys.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unknown_settings: BTreeMap<String, serde_json::Value>,
+
+    /// Loaded before the keychain answered ([`load_config_checked_without_waiting`]): the
+    /// tokens and the AI key are not in it yet, and saving it leaves the keychain alone (its
+    /// empty fields would delete them). [`fill_pending_secrets`] fills it. Never in the file.
+    #[serde(skip)]
+    pub secrets_pending: bool,
 }
 
 /// Summary returned when importing a configuration file or JSON payload.
@@ -1636,6 +1642,7 @@ impl Default for AppConfig {
             pull_requests_auto_load: default_true(),
             forge_autolinks: Vec::new(),
             unknown_settings: BTreeMap::new(),
+            secrets_pending: false,
         }
     }
 }
@@ -1815,10 +1822,43 @@ pub struct ConfigProblem {
 /// something): an AI provider whose key is saved is configured. Filled again after, for the
 /// provider sanitizing may have chosen.
 fn with_secrets(config: &mut AppConfig) -> bool {
+    if !WAIT_FOR_KEYCHAIN.get() && crate::secrets::is_loading() {
+        // The window's first load: the secrets come with `fill_pending_secrets`.
+        config.secrets_pending = true;
+        return config.sanitize();
+    }
     crate::secrets::fill(config);
     let repaired = config.sanitize();
     crate::secrets::fill(config);
     repaired
+}
+
+thread_local! {
+    /// Whether loading a config on this thread waits for the keychain (all but the window's
+    /// first load, [`load_config_checked_without_waiting`]).
+    static WAIT_FOR_KEYCHAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// [`load_config_checked`] without waiting for the keychain: the window's first frame is not
+/// held by a keychain that is slow or does not answer (5 s on Linux without Secret Service).
+/// When it is still being read, the config comes without its secrets and is marked
+/// [`AppConfig::secrets_pending`]; [`fill_pending_secrets`] fills it once the keychain answered.
+pub fn load_config_checked_without_waiting() -> (AppConfig, Option<ConfigProblem>) {
+    WAIT_FOR_KEYCHAIN.set(false);
+    let loaded = load_config_checked();
+    WAIT_FOR_KEYCHAIN.set(true);
+    loaded
+}
+
+/// Gives a config loaded before the keychain answered its secrets, once the keychain has been
+/// read or given up on; whether it did. Never waits: a lock, every frame until then.
+pub fn fill_pending_secrets(config: &mut AppConfig) -> bool {
+    if !config.secrets_pending || crate::secrets::is_loading() {
+        return false;
+    }
+    config.secrets_pending = false;
+    with_secrets(config);
+    true
 }
 
 /// Removes the secrets older versions wrote in a config file (the forge accounts' `token`, the
@@ -2114,6 +2154,8 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         graph_first_parent: current.graph_first_parent.clone(),
         ai_repository_instructions: current.ai_repository_instructions.clone(),
         integrations: current.integrations.clone(),
+        // Tokens still being read stay so: saving their empty fields would delete them.
+        secrets_pending: current.secrets_pending,
         ..AppConfig::default()
     }
 }
