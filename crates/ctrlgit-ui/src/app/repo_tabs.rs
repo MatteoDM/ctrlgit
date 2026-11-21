@@ -743,10 +743,7 @@ impl CtrlGitApp {
         self.sidebar_state.cached_tree = None;
         self.sidebar_state.repo_files.clear();
         self.sidebar_state.expanded_folders.clear();
-        self.sidebar_state.pull_requests.clear();
-        self.sidebar_state.pull_requests_loading = false;
-        self.sidebar_state.pull_requests_loaded = false;
-        self.sidebar_state.pull_requests_error = None;
+        self.forget_pull_requests();
         self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
         self.graph_state.invalidate_cache();
         self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);

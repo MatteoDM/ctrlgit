@@ -909,6 +909,10 @@ pub struct CtrlGitApp {
     /// The pull requests' switches of Settings as last acted on (on, read automatically): a
     /// change made on the Settings page is followed on the next frame.
     pull_requests_settings_seen: (bool, bool),
+    /// The generation of the pull request reads: turning them off (or leaving the repository)
+    /// bumps it, and an answer read under an older one is dropped instead of filling the list
+    /// again.
+    pull_requests_epoch: u64,
     pub diff_tool_rx: crossbeam_channel::Receiver<(String, Result<String, String>)>,
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
@@ -1000,12 +1004,16 @@ pub struct CtrlGitApp {
     /// The outcome of **Forget Saved Credentials**, from the thread that talks to the keychain.
     credentials_forgotten_tx: crossbeam_channel::Sender<Result<(), String>>,
     credentials_forgotten_rx: crossbeam_channel::Receiver<Result<(), String>>,
+    /// The answers of the pull request reads: the generation they started under
+    /// (`pull_requests_epoch`), the repository, the service and the list.
     pub pull_requests_tx: crossbeam_channel::Sender<(
+        u64,
         String,
         ctrlgit_core::ForgeProvider,
         Result<Vec<ctrlgit_core::PullRequestItem>, String>,
     )>,
     pub pull_requests_rx: crossbeam_channel::Receiver<(
+        u64,
         String,
         ctrlgit_core::ForgeProvider,
         Result<Vec<ctrlgit_core::PullRequestItem>, String>,
@@ -1437,6 +1445,7 @@ impl CtrlGitApp {
             diff_tool_tx,
             diff_tool_rx,
             pull_requests_settings_seen: pull_requests_settings,
+            pull_requests_epoch: 0,
             auto_fetch_running: false,
             next_auto_fetch: Instant::now() + FIRST_AUTO_FETCH_DELAY,
             auto_fetch_failing: false,
@@ -1936,13 +1945,14 @@ impl CtrlGitApp {
         self.sidebar_state.pull_requests_loading = true;
         self.sidebar_state.pull_requests_error = None;
         self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();
+        let epoch = self.pull_requests_epoch;
         let tx = self.pull_requests_tx.clone();
         let ctx = self.repaint.clone();
         std::thread::Builder::new()
             .name("ctrlgit-pull-requests".into())
             .spawn(move || {
                 let res = ctrlgit_core::list_pull_requests(&root, provider, "all");
-                let _ = tx.send((root, provider, res));
+                let _ = tx.send((epoch, root, provider, res));
                 ctx.request_repaint();
             })
             .ok();
@@ -1957,16 +1967,28 @@ impl CtrlGitApp {
     }
 
     /// Turns the pull requests on or off (Settings, the palette): off forgets the list read,
-    /// on reads it again when it loads by itself.
+    /// drops the answer of a read still running and closes the dialog that shows them; on reads
+    /// them again when they load by themselves.
     pub(crate) fn set_pull_requests_enabled(&mut self, on: bool) {
         self.config.pull_requests_enabled = on;
         if on {
             self.auto_load_pull_requests();
         } else {
-            self.sidebar_state.pull_requests.clear();
-            self.sidebar_state.pull_requests_loaded = false;
-            self.sidebar_state.pull_requests_error = None;
+            self.forget_pull_requests();
+            if matches!(self.prompt_modal, Some(PromptModal::PullRequests { .. })) {
+                self.prompt_modal = None;
+            }
         }
+    }
+
+    /// Empties the pull request list and drops the answer of a read still running: it would
+    /// fill the list again. The request already sent is not stopped; its answer is ignored.
+    pub(crate) fn forget_pull_requests(&mut self) {
+        self.pull_requests_epoch = self.pull_requests_epoch.wrapping_add(1);
+        self.sidebar_state.pull_requests.clear();
+        self.sidebar_state.pull_requests_loading = false;
+        self.sidebar_state.pull_requests_loaded = false;
+        self.sidebar_state.pull_requests_error = None;
     }
 
     /// What the pull requests of a repository on a Bitbucket server without an account in
