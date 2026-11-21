@@ -247,7 +247,14 @@ impl CredentialManager {
         }
         let helper = self.helper();
         let args: Vec<&str> = helper.version_args.iter().map(String::as_str).collect();
-        let answer = match run_git(&args, "", false, QUIET_TIMEOUT, &AtomicBool::new(false)) {
+        let answer = match run_git_as(
+            &args,
+            "",
+            false,
+            QUIET_TIMEOUT,
+            &AtomicBool::new(false),
+            Logged::Question,
+        ) {
             Ok(output) if output.status.success() => {
                 let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 Ok(version.split('+').next().unwrap_or(&version).to_string())
@@ -616,6 +623,28 @@ fn run_git(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<std::process::Output, GcmError> {
+    run_git_as(args, input, interactive, timeout, cancel, Logged::Command)
+}
+
+/// How the console shows what [`run_git_as`] ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logged {
+    /// A failure is an error, counted by the console's *Errors & Warnings*.
+    Command,
+    /// A question whose "no" is a failure exit (`git credential-manager --version` without GCM
+    /// installed): an exit is its answer, not an error. Not starting, or a timeout, still is.
+    Question,
+}
+
+/// [`run_git`], logged in the console as `logged` says.
+fn run_git_as(
+    args: &[impl AsRef<str>],
+    input: &str,
+    interactive: bool,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    logged: Logged,
+) -> Result<std::process::Output, GcmError> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let git = find_git().map_err(|error| GcmError::Failed(error.to_string()))?;
     let dir = std::env::temp_dir();
@@ -663,7 +692,7 @@ fn run_git(
     match result {
         Ok(output) => {
             log(
-                output.status.success(),
+                output.status.success() || logged == Logged::Question,
                 output.status.code(),
                 &String::from_utf8_lossy(&output.stderr),
             );

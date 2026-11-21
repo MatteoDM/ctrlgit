@@ -1,12 +1,12 @@
 # Piano: correzioni piccole e test instabili (2026-11-18)
 
-Stato: **in corso**, fase 1 fatta (scritto il 18 novembre 2026). Doveva partire dopo la release che chiude la
+Stato: **in corso**, fasi 1 e 2 fatte (scritto il 18 novembre 2026). Doveva partire dopo la release che chiude la
 review del 2026-11-18; Matteo ha deciso il 21/11/2026 di partire subito. Una fase = un commit su `main`.
 
 | Fase | Contenuto | Stato |
 |------|-----------|-------|
 | 1 | Core: sicurezza e risorse (punti 1–4) | *fatta: 21/11/2026, i quattro punti riprodotti e corretti (il 2 da provare su Linux nella fase 4); `verify` su Windows: suite intera 1837 passati, 0 falliti, 20 ignorati (77 binari), clippy `-D warnings` pulito per Windows e macOS, `cargo fmt --check` pulito; branch `claude/correzioni-piccole-fase1-e63ae2`* |
-| 2 | Interfaccia (punti 5–9) | da fare |
+| 2 | Interfaccia (punti 5–9, più i testi con spazi in mezzo) | *fatta: 21/11/2026, i cinque punti riprodotti e corretti, più la voce della roadmap «Testi con decine di spazi in mezzo» (sei testi); `verify` su Windows: suite intera 1849 passati, 1 fallito (`e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`, il punto 12; da solo passa), 20 ignorati (79 binari), clippy `-D warnings` pulito per Windows e macOS, `cargo fmt --check` pulito; branch `claude/correzioni-piccole-fase2-301d8d`* |
 | 3 | Test instabili e test che dipendono dalla macchina (punti 10–18) | da fare |
 | 4 | Suite Linux su omarchy e chiusura | da fare |
 
@@ -46,11 +46,12 @@ instabili, perché ogni `verify` rosso per caso costa tempo a tutte le fasi dopo
 
 | # | Punto | Dove | Stato |
 | :-: | :--- | :--- | :--- |
-| 5 | **Sonde che falliscono contate come errori**: aprire *Settings → Cloud & Forge Integrations* lancia `git credential-manager --version`, e il suo fallimento atteso accende "⚠ 1" sul pulsante *Git Console* (review 2026-11-18, fuori ambito) | `ctrlgit-core/src/hosting/gcm.rs`, il contatore degli errori della console | da fare |
-| 6 | **Conferma di *Reset (Defaults)*** che resta aperta uscendo da *Settings* con `Esc` e si ritrova al ritorno (review 2026-11-18, fase 12) | `ctrlgit-ui/src/settings/mod.rs` (`confirm_reset`, :337 e :819) | da fare |
-| 7 | **Conteggio di *Restore Folder*** con un rename: il menu dice 3 file, la conferma 4 (review 2026-11-16, B38) | `ctrlgit-ui/src/app/compare_view.rs:2379` | da fare |
-| 8 | ***Edit: Find* nella palette**: la ricerca nel file mostrato (diff, editor, blame), con il quando-si-può e la scorciatoia dalla fonte unica (review 2026-11-18, B6) | `ctrlgit-ui/src/modals/command_palette.rs` | da fare |
-| 9 | **Barra di ricerca nelle viste in sola lettura**: in diff, blame e merge tool un'occorrenza sulla prima riga, in una vista stretta, resta sotto la barra; lo spazio sopra la prima riga c'è solo nell'editor (M25) (review 2026-11-18, fase 10) | la barra di ricerca condivisa e il reveal di diff, blame e merge tool | da fare |
+| 5 | **Sonde che falliscono contate come errori**: aprire *Settings → Cloud & Forge Integrations* lancia `git credential-manager --version`, e il suo fallimento atteso accende "⚠ 1" sul pulsante *Git Console* (review 2026-11-18, fuori ambito) | `ctrlgit-core/src/hosting/gcm.rs`, il contatore degli errori della console | **fatto**: riprodotto (la voce `git credential-ctrlgit-test-missing --version` aveva `success: false`, exit 1, e contava). Era l'unica sonda che passa dal log della console (le altre versioni, `check_git_installation`, non ci passano). `run_git_as` con `Logged::Question` registra l'uscita della domanda come risposta, come già `is_negative_answer` per `config --get`: la voce resta nella console, non conta nel ⚠; non partire o un timeout restano errori. Test `e2e_the_check_for_git_credential_manager_is_no_error_in_the_console` |
+| 6 | **Conferma di *Reset (Defaults)*** che resta aperta uscendo da *Settings* con `Esc` e si ritrova al ritorno (review 2026-11-18, fase 12) | `ctrlgit-ui/src/settings/mod.rs` (`confirm_reset`, :337 e :819) | **fatto**: riprodotto (dopo `Esc` e `Ctrl+,` la domanda era ancora lì). La domanda si chiude in ogni frame in cui *Settings* non è la scheda attiva (`app.rs`, accanto a `receive_ssh_answers`): vale per `Esc`, `Ctrl+,`, il pulsante indietro del mouse, un'altra scheda. Test `e2e_leaving_settings_closes_the_question_of_reset_defaults` |
+| 7 | **Conteggio di *Restore Folder*** con un rename: il menu dice 3 file, la conferma 4 (review 2026-11-16, B38) | `ctrlgit-ui/src/app/compare_view.rs:2379` | **fatto**: riprodotto (menu "3 files", conferma "Bring 4 files back … dir/renamed.txt, dir/old.txt"). Come dice la review (B38) si contano i file: `restore_files_version` riceve i `FileChange` del confronto e `DestructiveAction::RestoreFiles` porta anche `names`, un nome per file e il rename come `old → new`; si ripristinano ancora i due percorsi. Un solo file rinominato: "Bring 'old → new' back as …". Test `e2e_restoring_a_folder_with_a_rename_counts_it_once` |
+| 8 | ***Edit: Find* nella palette**: la ricerca nel file mostrato (diff, editor, blame), con il quando-si-può e la scorciatoia dalla fonte unica (review 2026-11-18, B6) | `ctrlgit-ui/src/modals/command_palette.rs` | **fatto**: riprodotto (nessun comando: il test non compilava). *Edit: Find in the File Shown* (`PaletteCommand::FindInFile`) chiama `open_find_in_view`, lo stesso codice di `Ctrl+F` (estratto da `shortcuts.rs`, con `find_in_view_target`); `Shortcut::Find` dalla fonte unica; non disponibile senza file, diff, editor o merge tool sullo schermo (`PaletteContext::find_in_view`, dallo stato dell'app: il file dell'editor disegnato si legge una volta all'inizio del frame in `shown_editor`). Test `e2e_the_palette_finds_in_the_file_shown_or_says_there_is_none` |
+| 9 | **Barra di ricerca nelle viste in sola lettura**: in diff, blame e merge tool un'occorrenza sulla prima riga, in una vista stretta, resta sotto la barra; lo spazio sopra la prima riga c'è solo nell'editor (M25) (review 2026-11-18, fase 10) | la barra di ricerca condivisa e il reveal di diff, blame e merge tool | **fatto**: riprodotto in diff, vista del file e pannello A del merge tool (riga 1 sotto la barra: diff e vista del file a 800×500, il merge tool a 1440×900). Con la barra aperta il testo parte sotto una fascia alta quanto la barra (`find_bar_strip` e `below_find_bar` in `code_view.rs`), dipinta col fondo del codice; nel merge tool la fascia è sopra A e B insieme (le righe restano affiancate), quando la barra è su uno dei due. Nessun calcolo di scroll cambia; a ogni frame una lettura della memoria di egui e un rettangolo. L'Output del merge tool (modificabile) non è toccato. Test `e2e_a_match_on_the_first_line_of_a_diff_or_a_file_is_not_under_the_find_bar`, `e2e_a_match_on_the_first_line_of_a_merge_pane_is_not_under_the_find_bar` |
+| + | **Testi con decine di spazi in mezzo** (roadmap, sezione 1, aggiunto da Matteo il 21/11/2026): una continuazione `\` di fine riga persa | `git/status_choice.rs`, `app/prompt_modal.rs`, `modals/clone_repo.rs` | **fatto**: uno scanner delle stringhe Rust e la regex della roadmap trovano sei testi, i quattro noti più due tooltip del clone (`clone_repo.rs:867` e `:884`); il resto (output di git nei test, codice di esempio) è voluto. Spazi ridotti a uno, nessuno dopo `\n\n`. Test-guardia `crates/ctrlgit-core/tests/source_texts.rs` (`no_text_has_the_indentation_of_a_lost_line_continuation_in_it`) |
 
 ### Fase 3: test instabili e test che dipendono dalla macchina
 
@@ -62,7 +63,7 @@ esempio un `cargo build --release` di un'altra cartella).
 | :-: | :--- | :--- |
 | 10 | `Driver::open` usa la configurazione di default: l'editor `code` (con VS Code installato la barra ha *Editor* e va a capo a 800 px) e gli avatar (forse `curl` verso Gravatar con gli indirizzi `@example.invalid`). Una configurazione dei test con editor e avatar fissati; cercare gli altri test che ne dipendevano | da fare |
 | 11 | `e2e_repository_management_connects_a_server_and_lists_its_groups`: timeout di `wait_until` (30 s) sotto carico, da solo 10 s | da fare |
-| 12 | `e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`: dipende dai tempi dei frame sotto carico | da fare |
+| 12 | `e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`: dipende dai tempi dei frame sotto carico (fallito di nuovo nella suite della fase 2, 21/11/2026: "the change stepped to is in view with the whole file"; da solo passa) | da fare |
 | 13 | `e2e_every_background_answer_waits_for_the_dialog_on_screen` (una volta su cinque suite, dopo 30 s) e `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name` (sotto carico); `e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box` (fallito nella suite della release v0.23.0, da solo passa): aspetta solo `identity.sign_commits`, che dalla fase 10 della review (B15) diventa vero già con lo switch, prima che *Apply Signing* scriva formato e chiave; deve aspettare anche `signing_format == "ssh"` e la chiave | da fare |
 | 14 | `inproc_setting`: in un giro su tre, sotto carico, la lista dei ref passa a `git for-each-ref`; il test dice il motivo nel messaggio | da fare |
 | 15 | `adversarial_markdown_is_read_in_bounded_time`, caso "unterminated fence": 5,4 s con la suite intera su Windows (limite 5 s). Misurare il parser senza linguaggio, o un limite suo per quel caso | da fare |
@@ -115,6 +116,26 @@ Matteo, 21/11/2026 (si parte prima della release, per sua scelta), tutte le prop
   sono più, mai quella di un processo vivo.
 
 ## Decisioni prese per la fase 2
+
+Matteo, 21/11/2026:
+
+- **Voce aggiunta**: sì ai «Testi con decine di spazi in mezzo» della roadmap (sezione 1), come
+  proposto: piccola e della stessa natura.
+- **Punto 9**: con la barra aperta il testo delle viste in sola lettura parte sotto una fascia
+  alta quanto la barra (scelta raccomandata), invece dello spazio solo sopra la riga 1 come
+  l'editor e `find.addExtraSpaceOnTop` di VS Code: nessun calcolo di scroll cambia; nel merge
+  tool la fascia è sopra A e B insieme.
+
+Decise dal piano o dalla review, non chieste:
+
+- **Punto 5**: la sonda resta nella console (si vede cosa è stato chiesto), segnata come
+  risposta come le domande di `is_negative_answer`; non conta nel ⚠.
+- **Punto 6**: uscire da *Settings* in qualunque modo chiude la domanda; `Esc` non la chiude
+  restando in *Settings* (il piano chiede che si chiuda uscendo).
+- **Punto 7**: si contano i file del confronto (B38: «contare i file, non i path di un
+  rename»), il rename nominato `old → new`.
+- **Punto 8**: il titolo è *Edit: Find in the File Shown*, accanto a *View: Find in Graph*;
+  tutti e due mostrano `Ctrl+F`, che apre l'uno o l'altro secondo ciò che è sullo schermo.
 
 ## Decisioni prese per la fase 3
 

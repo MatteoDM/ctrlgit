@@ -2,6 +2,38 @@
 
 use super::*;
 
+/// The question of *Reset Defaults* is asked in place: leaving Settings with Esc closes it, and
+/// it is not waiting there when Settings opens again (review 2026-11-18, phase 12).
+#[test]
+fn e2e_leaving_settings_closes_the_question_of_reset_defaults() {
+    run_isolated!(
+        "e2e_leaving_settings_closes_the_question_of_reset_defaults",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            let theme = d.app.config.ui_theme.clone();
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("\u{E038} Reset Defaults");
+            d.settle();
+            assert!(d.has("Reset preferences"), "{:?}", d.visible_labels());
+
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            d.key(Key::Comma, Modifiers::CTRL);
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            assert!(!d.app.settings_state.confirm_reset);
+            assert!(!d.has("Reset preferences"), "{:?}", d.visible_labels());
+            assert!(d.has("\u{E038} Reset Defaults"));
+            assert_eq!(d.app.config.ui_theme, theme, "nothing was reset");
+
+            // Nor when Settings is left another way (Ctrl+, again).
+            d.click_label("\u{E038} Reset Defaults");
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.key(Key::Comma, Modifiers::CTRL);
+            assert!(!d.has("Reset preferences"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
 #[test]
 fn e2e_tabs_menu_and_settings_round_trip() {
     run_isolated!("e2e_tabs_menu_and_settings_round_trip", |area| {

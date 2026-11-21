@@ -67,6 +67,9 @@ pub enum DestructiveAction {
     RestoreFiles {
         rev: String,
         paths: Vec<String>,
+        /// The files as the comparison shows them, which the confirmation counts and names: a
+        /// rename once (`old → new`), though both its paths are restored.
+        names: Vec<String>,
     },
 }
 
@@ -832,15 +835,22 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             },
             "Restore file",
         ),
-        DestructiveAction::RestoreFiles { rev, paths } => {
+        DestructiveAction::RestoreFiles { rev, names, .. } => {
             let short = super::restore_file::short_rev(rev);
             (
-                format!(
-                    "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. {}",
-                    paths.len(),
-                    listed_names(paths),
-                    undo_note()
-                ),
+                match names.as_slice() {
+                    // A renamed file, by both its names.
+                    [name] => format!(
+                        "Bring '{name}' back as {short} has it? Its uncommitted changes, staged and unstaged, are replaced, and the name {short} does not have is removed. {}",
+                        undo_note()
+                    ),
+                    _ => format!(
+                        "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. {}",
+                        names.len(),
+                        listed_names(names),
+                        undo_note()
+                    ),
+                },
                 "Restore files",
             )
         }
@@ -1001,7 +1011,7 @@ pub(super) fn run_destructive(
                 Err(e) => format!("Restore of '{path}' failed: {e}"),
             }
         }
-        DestructiveAction::RestoreFiles { rev, paths } => {
+        DestructiveAction::RestoreFiles { rev, paths, names } => {
             let short = super::restore_file::short_rev(rev);
             match ctrlgit_core::ops::restore_files_from(repo_root, rev, paths, true) {
                 Ok(done) if done.removed.is_empty() => {
@@ -1012,7 +1022,7 @@ pub(super) fn run_destructive(
                     done.written.len(),
                     done.removed.len()
                 ),
-                Err(e) => format!("Restore of {} files failed: {e}", paths.len()),
+                Err(e) => format!("Restore of {} files failed: {e}", names.len()),
             }
         }
     })
@@ -2965,7 +2975,7 @@ Commits on your local branches will not be affected."
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!(
-                                    "Deinitialize submodule '{}'?\n\n                                     This unbinds the submodule from the working tree and removes its checked-out                                      files from disk. The repository's registration in .gitmodules and history                                      in .git/modules remain intact.",
+                                    "Deinitialize submodule '{}'?\n\nThis unbinds the submodule from the working tree and removes its checked-out files from disk. The repository's registration in .gitmodules and history in .git/modules remain intact.",
                                     path
                                 ))
                                 .color(text_secondary())

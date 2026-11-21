@@ -89,11 +89,6 @@ Sicurezza e flusso:
   la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
   dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
   un'azione chiesta dall'utente.
-- [ ] Testi con decine di spazi in mezzo (trovato dalla fase 6 della revisione della vista di
-  git, 21/11/2026): una continuazione `\` di fine riga persa in `git/status_choice.rs:211` (il
-  `log::warn!` del disaccordo), `app/prompt_modal.rs:2843` (la conferma *Deinitialize
-  submodule*) e `modals/clone_repo.rs:862` e `902` (due tooltip del clone). Cercarne altri con
-  una regex sulle stringhe (`[a-z] {10,}[a-z]`).
 - [ ] File scritti dentro un sottomodulo da un `submodule update` annullato (fase 6, caso 46): la
   lista del repository non li vede (`--ignore-submodules=dirty`), quindi il messaggio resta
   "cancelled"; li segnala solo l'icona del sottomodulo al refresh dopo.
@@ -102,30 +97,18 @@ Sicurezza e flusso:
   testo a destra è tagliato. Provato solo con lo zoom dell'app, non con la scala di Windows.
 - [ ] *Conflict Preview* sotto la dimensione minima (review 2026-11-16, W21): a 400×300
   (ottenibile solo con `MoveWindow`) esce in alto e in basso, pulsanti compresi.
-- [ ] Conteggio del menu *Restore* di una cartella con un rename (review 2026-11-16, B38): conta
-  3 file, la conferma 4, perché non conta i due nomi del rename.
 - [ ] Rami impilati detti prima del rebase (review 2026-11-16, B20): oggi la barra di stato
   nomina i rami spostati da `--update-refs` dopo il rebase. Dirlo prima chiede di leggere i rami
   sui commit da riapplicare (un processo git in più a ogni rebase), sul thread del rebase.
-- [ ] Sonde che falliscono contate come errori (review 2026-11-18, fuori ambito): aprire *Settings →
-  Cloud & Forge Integrations* lancia `git credential-manager --version`, e il suo fallimento atteso
-  accende l'avviso rosso "⚠ 1" sul pulsante *Git Console*.
-- [ ] *Edit: Find* nella palette (review 2026-11-18, B6): la fase 6 ha aggiunto i comandi `File:`
-  per *Edit in CtrlGit* e *Open in \<editor\>*, non quello della ricerca nel file mostrato.
 - [ ] Anteprima Markdown (review 2026-11-18, fase 9): la barra orizzontale di una tabella larga è
   sotto la sua ultima riga, e in una tabella più alta della vista si scorre di lato solo con
   `Shift` e la rotella o un trackpad; `Space` / `Shift+Space` e `←` / `→` per una tabella larga
   non ci sono (non chiesti).
-- [ ] Barra di ricerca nelle viste in sola lettura (review 2026-11-18, fase 10): in diff, blame e
-  merge tool un'occorrenza sulla prima riga, in una vista stretta, resta sotto la barra; lo spazio
-  sopra la prima riga c'è solo nell'editor (M25).
 - [ ] Prestazioni (review 2026-11-18, sezione 9): una riga di tabella larga dell'anteprima
   impagina tutte le sue celle al primo frame in cui entra in vista (salto a un titolo 2,1 ms di
   mediana su 60 tabelle da 24 colonne, contro 0,7): impaginare solo le colonne vicine alla vista.
   L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita; l'`interact` delle
   diff incorporate in Compare costa 0,03–0,05 ms a frame (da guardare solo se Compare cresce).
-- [ ] La conferma in linea di *Reset (Defaults)* resta aperta uscendo da *Settings* con `Esc` e
-  si ritrova al ritorno (review 2026-11-18, fase 12; nessun reset fatto).
 - [ ] Dopo un `MoveWindow` con un'altezza enorme (1,6 milioni di px, per errore in una prova) la
   finestra non disegna più, anche ridimensionata, e il processo risponde (review 2026-11-18, fase
   12). Nessun panic: il limite della superficie di A10 regge. Non riprodotto con dimensioni

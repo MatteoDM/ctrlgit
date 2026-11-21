@@ -22,6 +22,8 @@ pub(super) struct MergeFind {
     pub(super) zones: [Option<egui::Rect>; 3],
     /// The find bar's text field, once it was drawn.
     pub(super) query_id: Option<egui::Id>,
+    /// The find bar, once it was drawn.
+    pub(super) bar_id: Option<egui::Id>,
     /// What was searched in which zone, and what it found.
     searched: Option<(FindZone, MatchKey)>,
     pub(super) found: Option<Arc<MatchList>>,
@@ -38,6 +40,15 @@ impl PartialEq for MergeFind {
 }
 
 impl MergeFind {
+    /// The strip above the text of A and B while the bar is open over one of them: both start
+    /// below it, so their rows stay side by side ([`find_bar_strip`]).
+    pub(super) fn pane_strip(&self, ctx: &egui::Context) -> f32 {
+        match (self.zone, self.bar_id) {
+            (FindZone::Pane(_), Some(id)) => find_bar_strip(ctx, id, self.view.find.open),
+            _ => 0.0,
+        }
+    }
+
     /// The matches to mark in `zone`, with the index of the current one.
     pub(super) fn shown(&self, zone: FindZone) -> Option<(&MatchList, Option<usize>)> {
         let open = self.view.find.open && self.zone == zone;
@@ -229,6 +240,7 @@ pub(super) fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     };
     let id = ui.make_persistent_id("merge-find");
     state.find.query_id = Some(find_query_id(id));
+    state.find.bar_id = Some(id);
     let step = match find_bar(ui, id, area, &mut state.find.view, found.as_deref()) {
         Some(FindAction::Next) => Some(true),
         Some(FindAction::Previous) => Some(false),
@@ -262,8 +274,11 @@ pub(super) fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     if !std::mem::take(&mut find.view.reveal) {
         return;
     }
-    // The bar is over the zone searched: a match is shown below it.
-    let cover = crate::inspector::code_view::find_bar_cover(ui.ctx(), id, area, true);
+    // The bar is over the zone searched: a match is shown below it. Above A and B it has a
+    // strip of its own, which the zone includes.
+    let cover = (crate::inspector::code_view::find_bar_cover(ui.ctx(), id, area, true)
+        - find.pane_strip(ui.ctx()))
+    .max(0.0);
     let Some((line, range)) = find
         .view
         .find

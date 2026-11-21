@@ -1744,6 +1744,50 @@ fn e2e_cloud_accounts_sign_in_with_git_credential_manager() {
     );
 }
 
+/// The check for Git Credential Manager that *Cloud & Forge Integrations* runs fails when GCM is
+/// not installed: that is its answer, not an error, so the console's button is not flagged
+/// (review 2026-11-18, outside its scope).
+#[test]
+fn e2e_the_check_for_git_credential_manager_is_no_error_in_the_console() {
+    run_isolated!(
+        "e2e_the_check_for_git_credential_manager_is_no_error_in_the_console",
+        |area| {
+            use ctrlgit_core::hosting::gcm;
+            let repo = fixture_repo(area);
+            let api = api_answering(r#"{"login":"octocat","name":null,"id":1}"#);
+            gcm::shared().use_helper(fake_gcm(&area.join("gcm"), &api, false));
+            let mut d = Driver::open(&repo);
+            d.settle();
+            ctrlgit_core::clear_git_command_log();
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            d.run_until("the check for Git Credential Manager", |app| {
+                app.settings_state.gcm.installed.is_some()
+            });
+            d.settle();
+            assert!(d.has_text_starting_with("Git Credential Manager is not installed."));
+            let check = ctrlgit_core::get_git_command_log()
+                .into_iter()
+                .find(|entry| {
+                    entry
+                        .command
+                        .contains("credential-ctrlgit-test-missing --version")
+                })
+                .expect("the check is in the console");
+            assert!(!check.needs_attention(), "{check:?}");
+            let (_, attention) = ctrlgit_core::get_git_command_log_summary();
+            assert_eq!(attention, 0, "{:?}", ctrlgit_core::get_git_command_log());
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.starts_with("Git Console (") && !label.contains('\u{E4E0}')),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_a_renamed_remote_keeps_its_hidden_branches_hidden() {
     run_isolated!(

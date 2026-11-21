@@ -46,6 +46,53 @@ impl CtrlGitApp {
             || egui::Popup::is_any_open(ctx)
     }
 
+    /// The view on screen Ctrl+F and the palette's *Edit: Find* search: the merge tool, a file
+    /// being edited (its own view, the diff's pencil, Compare), the open diff, the open file.
+    /// From state the app holds, as the palette asks it every frame it is open.
+    pub(super) fn find_in_view_target(&self) -> Option<FindTarget> {
+        let graph = self.active_tab == AppTab::Graph;
+        if graph && self.inspector_state.conflict_editor.is_some() {
+            return Some(FindTarget::MergeTool);
+        }
+        if let Some(path) = self
+            .shown_editor
+            .as_ref()
+            .filter(|path| self.editors.contains_key(*path))
+        {
+            return Some(FindTarget::Editor(path.clone()));
+        }
+        if graph
+            && self.inspector_state.selected_file.is_some()
+            && self.inspector_state.diff_content.is_some()
+            && !self.diff_blame_active
+        {
+            return Some(FindTarget::Diff);
+        }
+        (graph && self.editor_file_path.is_some() && !self.editor_blame_active)
+            .then_some(FindTarget::FileView)
+    }
+
+    /// Opens the search of the view on screen ([`Self::find_in_view_target`]); `false` when
+    /// there is none.
+    pub(super) fn open_find_in_view(&mut self) -> bool {
+        match self.find_in_view_target() {
+            Some(FindTarget::MergeTool) => {
+                if let Some(editor) = &mut self.inspector_state.conflict_editor {
+                    editor.request_find();
+                }
+            }
+            Some(FindTarget::Editor(path)) => {
+                if let Some(editor) = self.editors.get_mut(&path) {
+                    editor.find.view.find.request_open();
+                }
+            }
+            Some(FindTarget::Diff) => self.inspector_state.diff_selection.view.find.request_open(),
+            Some(FindTarget::FileView) => self.editor_view.find.request_open(),
+            None => return false,
+        }
+        true
+    }
+
     /// The keyboard shortcuts and the mouse's back button, read before anything is drawn. A
     /// repository to open or a tab to close is left in `next_open_repo` / `next_close_tab`.
     pub(super) fn handle_shortcuts(
@@ -256,40 +303,13 @@ impl CtrlGitApp {
         {
             self.open_repository_dialog();
         }
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
-            // Ctrl+F searches what is on screen: the merge tool, the open diff, the open file,
-            // else the graph.
-            let merge_tool =
-                self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some();
-            let diff_open = self.active_tab == AppTab::Graph
-                && self.inspector_state.selected_file.is_some()
-                && self.inspector_state.diff_content.is_some()
-                && self.inspector_state.conflict_editor.is_none()
-                && !self.diff_blame_active;
-            // A file being edited (its own view, the diff's pencil, Compare) is what is on
-            // screen in place of a diff or a file's view.
-            let editing = crate::inspector::code_editor::shown_editor(&ctx)
-                .filter(|path| self.editors.contains_key(path));
-            if merge_tool {
-                if let Some(editor) = &mut self.inspector_state.conflict_editor {
-                    editor.request_find();
-                }
-            } else if let Some(path) = editing {
-                if let Some(editor) = self.editors.get_mut(&path) {
-                    editor.find.view.find.request_open();
-                }
-            } else if diff_open {
-                self.inspector_state.diff_selection.view.find.request_open();
-            } else if self.active_tab == AppTab::Graph
-                && self.editor_file_path.is_some()
-                && !self.editor_blame_active
-            {
-                self.editor_view.find.request_open();
-            } else {
-                self.graph_search_open = true;
-                self.graph_search_focus = true;
-                self.active_tab = AppTab::Graph;
-            }
+        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F))
+            && !self.open_find_in_view()
+        {
+            // Ctrl+F searches what is on screen; with no file on screen, the graph.
+            self.graph_search_open = true;
+            self.graph_search_focus = true;
+            self.active_tab = AppTab::Graph;
         }
         self.update_graph_search();
         // In a text field (commit message, conflict output, find bar) Ctrl+Z / Ctrl+Y undo and
@@ -530,4 +550,14 @@ impl CtrlGitApp {
             }
         }
     }
+}
+
+/// The view whose search Ctrl+F and *Edit: Find* open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FindTarget {
+    MergeTool,
+    /// The editor of this file.
+    Editor(String),
+    Diff,
+    FileView,
 }

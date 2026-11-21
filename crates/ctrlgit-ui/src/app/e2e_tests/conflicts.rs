@@ -198,6 +198,52 @@ fn e2e_merge_can_be_aborted_from_the_conflicts_panel() {
     );
 }
 
+/// Left open by M25 (review 2026-11-18, phase 10): a match on the first line of the merge tool's
+/// A (or B) is not under the find bar; while the bar is open over them, both start below it.
+#[test]
+fn e2e_a_match_on_the_first_line_of_a_merge_pane_is_not_under_the_find_bar() {
+    run_isolated!(
+        "e2e_a_match_on_the_first_line_of_a_merge_pane_is_not_under_the_find_bar",
+        |area| {
+            let first = format!("{} zebra\n", "a".repeat(40));
+            let repo = merge_conflict_repo_with(
+                area,
+                &format!("{first}base\nafter\n"),
+                &format!("{first}current\nafter\n"),
+                &format!("{first}incoming\nafter\n"),
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle_until_still();
+            // The pointer over A: Ctrl+F searches the zone under it.
+            let in_a = d
+                .texts
+                .iter()
+                // A's line alone: the output's text is one galley, with the conflict in it.
+                .filter(|t| t.text.contains("zebra") && !t.text.contains('\n'))
+                .map(|t| t.rect.center())
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("the first line in A");
+            hover(&mut d, in_a);
+            d.key(Key::F, Modifiers::CTRL);
+            d.type_text("zebra");
+            d.settle_until_still();
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.find_open())
+            );
+            if let Some(problem) = line_under_the_find_bar(&d, "zebra") {
+                panic!("{problem}");
+            }
+        }
+    );
+}
+
 /// Ctrl+F in the merge tool searches it, not the graph behind it, and Esc takes the search away
 /// before the merge tool: it used to close the file.
 #[test]

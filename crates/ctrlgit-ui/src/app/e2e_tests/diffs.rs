@@ -3167,6 +3167,76 @@ fn flowd_the_find_bar_fits_small_windows() {
     });
 }
 
+/// Left open by M25 (review 2026-11-18, phase 10): in the views that only show text, a diff and
+/// a file's view, a match on the first line of a narrow view is not under the find bar. While
+/// the bar is open the text starts below it.
+#[test]
+fn e2e_a_match_on_the_first_line_of_a_diff_or_a_file_is_not_under_the_find_bar() {
+    run_isolated!(
+        "e2e_a_match_on_the_first_line_of_a_diff_or_a_file_is_not_under_the_find_bar",
+        |area| {
+            let repo = fixture_repo(area);
+            let first = format!("{} zebra\n", "a".repeat(40));
+            fs::write(repo.join("first.txt"), format!("{first}one\n")).unwrap();
+            git(&repo, &["add", "first.txt"]);
+            git(&repo, &["commit", "-qm", "first"]);
+            fs::write(repo.join("first.txt"), format!("{first}two\n")).unwrap();
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(800.0, 500.0);
+            d.run_until("the change of first.txt", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "first.txt"))
+            });
+            let file = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .find(|f| f.path == "first.txt")
+                        .cloned()
+                })
+                .expect("first.txt changed");
+            let mut problems = Vec::new();
+
+            d.app.select_working_file(file, false);
+            d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+            d.settle_until_still();
+            d.key(Key::F, Modifiers::CTRL);
+            d.type_text("zebra");
+            d.settle_until_still();
+            assert!(d.app.inspector_state.diff_selection.view.find.open);
+            problems.extend(line_under_the_find_bar(&d, "zebra").map(|p| format!("diff: {p}")));
+            d.key(Key::Escape, Modifiers::NONE);
+
+            d.app.open_editor_file("first.txt".into());
+            d.settle_until_still();
+            d.key(Key::F, Modifiers::CTRL);
+            d.type_text("zebra");
+            d.settle_until_still();
+            assert!(d.app.editor_view.find.open);
+            problems
+                .extend(line_under_the_find_bar(&d, "zebra").map(|p| format!("file view: {p}")));
+            assert!(problems.is_empty(), "{problems:#?}");
+
+            // Closed, the text goes back to the top of the view.
+            let shown = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .find(|t| t.text.contains("zebra"))
+                    .map(|t| t.rect.top())
+            };
+            let open_top = shown(&d).expect("the line");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle_until_still();
+            assert!(shown(&d).expect("the line") < open_top);
+        }
+    );
+}
+
 #[test]
 fn e2e_ctrl_f_finds_in_the_file_being_edited() {
     run_isolated!("e2e_ctrl_f_finds_in_the_file_being_edited", |area| {

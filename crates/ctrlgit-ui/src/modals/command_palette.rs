@@ -116,6 +116,9 @@ pub struct PaletteContext {
     pub mermaid_diagrams: bool,
     /// A file is on screen (a diff, the file view, its history).
     pub file_shown: bool,
+    /// A view with a search is on screen (a diff, the file view, an editor, the merge tool):
+    /// what *Edit: Find* opens, as Ctrl+F does.
+    pub find_in_view: bool,
     /// A version of a file on screen can be restored or saved: a file of the commit shown,
     /// or the commit selected in a file's history.
     pub version_shown: bool,
@@ -229,6 +232,7 @@ pub enum PaletteCommand {
     ZoomOut,
     ActualSize,
     Undo,
+    FindInFile,
     Redo,
     OpenRepo,
     OpenRecent,
@@ -398,6 +402,7 @@ impl PaletteCommand {
         PaletteCommand::OpenFileShownInEditor,
         PaletteCommand::Undo,
         PaletteCommand::Redo,
+        PaletteCommand::FindInFile,
         PaletteCommand::Refresh,
         PaletteCommand::FindInGraph,
         PaletteCommand::ShowGraph,
@@ -567,6 +572,7 @@ impl PaletteCommand {
             PaletteCommand::ActualSize => "View: Actual Size",
             PaletteCommand::Undo => "Edit: Undo Git Action",
             PaletteCommand::Redo => "Edit: Redo Git Action",
+            PaletteCommand::FindInFile => "Edit: Find in the File Shown",
             PaletteCommand::OpenRepo => "File: Open Repository…",
             PaletteCommand::OpenRecent => "File: Open Recent Repository…",
             PaletteCommand::OpenRecentHere => "File: Open Recent Repository in This Tab…",
@@ -716,7 +722,7 @@ impl PaletteCommand {
     pub fn shortcut(&self) -> Option<Shortcut> {
         match self {
             PaletteCommand::Refresh => Some(Shortcut::Refresh),
-            PaletteCommand::FindInGraph => Some(Shortcut::Find),
+            PaletteCommand::FindInGraph | PaletteCommand::FindInFile => Some(Shortcut::Find),
             PaletteCommand::ToggleSidebar => Some(Shortcut::ToggleSidebar),
             PaletteCommand::ToggleInspector => Some(Shortcut::ToggleInspector),
             PaletteCommand::ToggleConsole => Some(Shortcut::ToggleConsole),
@@ -907,6 +913,9 @@ impl PaletteCommand {
             {
                 Some("No diff tool found: choose one in Settings → External Tools")
             }
+            FindInFile if !c.find_in_view => {
+                Some("No file is shown: open a diff, a file or a conflict first")
+            }
             EditFileShown | OpenFileShownInEditor if !c.working_file_shown => {
                 Some("Open a file of the working tree first")
             }
@@ -1029,7 +1038,7 @@ impl PaletteCommand {
                 Codicon::Search
             }
             Refresh => Codicon::Refresh,
-            FindInGraph => Codicon::Search,
+            FindInGraph | FindInFile => Codicon::Search,
             ShowGraph => Codicon::GitCommit,
             ShowWorkingChanges => Codicon::Edit,
             ToggleSidebar => Codicon::LayoutSidebarLeft,
@@ -1792,6 +1801,7 @@ mod tests {
         PaletteContext {
             has_repo: true,
             file_shown: true,
+            find_in_view: true,
             version_shown: true,
             other_refs: true,
             ci_status: true,

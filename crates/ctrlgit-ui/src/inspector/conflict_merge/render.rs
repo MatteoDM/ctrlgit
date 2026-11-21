@@ -23,6 +23,8 @@ struct PaneSpec<'a> {
     active: usize,
     apply_y: Option<f32>,
     apply_x: Option<f32>,
+    /// The strip above the text while the find bar is open over A or B.
+    strip: f32,
 }
 
 /// A filled button in the style of the merge tool's toolbar ("Combine", "Save and mark resolved").
@@ -510,6 +512,7 @@ fn render_panes(
         .or(state.needs_pane_sync_x.take());
     let active = state.active_conflict;
     let labels = (state.current_label.clone(), state.incoming_label.clone());
+    let strip = state.find.pane_strip(ui.ctx());
 
     let previous = state.pane_scroll_y;
     let previous_x = state.pane_scroll_x;
@@ -531,6 +534,7 @@ fn render_panes(
             active,
             apply_y,
             apply_x,
+            strip,
         };
         (offsets.0, range, views.0) = render_pane(ui, state, rows, &left, events);
         ui.add_space(CELL_GAP);
@@ -569,8 +573,10 @@ fn render_panes(
     state.pane_scroll_y = driver;
     state.output_sync.pane_range = range;
     state.output_sync.pane_view = views.0.size();
-    state.find.zones[0] = Some(views.0);
-    state.find.zones[1] = Some(views.1);
+    // With the strip the find bar has above them while it is open over one of them.
+    let with_strip = |view: egui::Rect| view.with_min_y(view.top() - strip);
+    state.find.zones[0] = Some(with_strip(views.0));
+    state.find.zones[1] = Some(with_strip(views.1));
     // Only a scroll by hand leads: panes that followed the output must not push it back.
     let moved = (driver - previous).abs();
     state.output_sync.panes_moved = if led || moved <= 0.5 { 0.0 } else { moved };
@@ -650,8 +656,14 @@ fn render_pane(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 render_pane_header(ui, state, spec, events);
                 ui.add_space(4.0);
-                let scroll_height =
-                    (spec.height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 8.0).max(60.0);
+                // Below the find bar while it is open over A or B.
+                ui.add_space(spec.strip);
+                let scroll_height = (spec.height
+                    - HEADER_HEIGHT
+                    - 2.0 * f32::from(FRAME_MARGIN)
+                    - 8.0
+                    - spec.strip)
+                    .max(60.0);
                 // Without rubber-banding a jump past the edge the scroll area remembers from the
                 // last file (every file shares these ids) is clamped. With it, egui springs back
                 // from there and coasts on, drifting away from the conflict.

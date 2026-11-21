@@ -2980,6 +2980,13 @@ fn render_scrolled_diff(
         })
     });
 
+    // While the bar is open the text starts below it.
+    let text_rect = below_find_bar(
+        ui,
+        ui.make_persistent_id(("diff_find", file_path)),
+        scroll_rect,
+        state.view.find.open,
+    );
     let offset_id = ui.make_persistent_id(("diff_ruler_offset", mode, file_path));
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("diff_v_scroll", mode, file_path))
@@ -3022,7 +3029,7 @@ fn render_scrolled_diff(
     }
     let mut requested_action = None;
     let output = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+        .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
             // An offset set past last frame's end (the line kept at the top of a taller
             // layout) must not spring back towards it.
             ui.spacing_mut().scroll.kinetic.rubber_band = false;
@@ -3119,7 +3126,7 @@ fn render_scrolled_diff(
         let cover = crate::inspector::code_view::find_bar_cover(
             ui.ctx(),
             ui.make_persistent_id(("diff_find", file_path)),
-            scroll_rect,
+            text_rect,
             state.view.find.open,
         );
         scroll_to = reveal_offset(top, bottom, offset, view_h, cover);

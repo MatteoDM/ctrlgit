@@ -690,6 +690,9 @@ pub struct CtrlGitApp {
     editor_file_stamp: Option<(std::time::SystemTime, u64)>,
     pub editor_blame_result: Option<FileBlameResult>,
     pub editor_blame_active: bool,
+    /// The file whose editor was drawn on the last frame ([`crate::inspector::code_editor::shown_editor`]),
+    /// read once at the start of each frame: what Ctrl+F and the palette's *Edit: Find* search.
+    shown_editor: Option<String>,
     pub editor_edit_mode: bool,
     /// The file view shows its Markdown preview instead of its text. Kept for the next
     /// Markdown file opened, as the last choice.
@@ -1324,6 +1327,7 @@ impl CtrlGitApp {
             editor_file_stamp: None,
             editor_blame_result: None,
             editor_blame_active: false,
+            shown_editor: None,
             editor_edit_mode: false,
             editor_preview: false,
             editor_revision: None,
@@ -4307,6 +4311,7 @@ impl eframe::App for CtrlGitApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.shown_editor = crate::inspector::code_editor::shown_editor(&ctx);
         // First, so its Enter and Escape reach no other dialog or shortcut.
         if let Some(dialog) = self.askpass_dialog.take() {
             let shown = dialog.show(&ctx);
@@ -4645,6 +4650,9 @@ impl eframe::App for CtrlGitApp {
         }
 
         if self.active_tab != AppTab::Settings {
+            // Asked in place, the question of *Reset Defaults* goes with the page however it is
+            // left (Esc, Ctrl+,, a tab): it is not waiting there when Settings opens again.
+            self.settings_state.confirm_reset = false;
             crate::settings::receive_ssh_answers(
                 ui.ctx(),
                 &mut self.config,

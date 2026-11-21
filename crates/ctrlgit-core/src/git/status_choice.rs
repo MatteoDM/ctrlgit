@@ -208,7 +208,7 @@ pub fn judge(root: &str, before: &str, git: &str, after: &str) -> Judgement {
         Judgement::Disagrees if !was_wrong => {
             let (ours, gits) = differences(after, git);
             log::warn!(
-                "`git status` in {root} disagrees with the files (git's untracked cache or file                  system monitor is out of date): CtrlGit shows the files as they are and stops                  using `git status` there. Only in CtrlGit's read: {ours:?}; only in git's:                  {gits:?}"
+                "`git status` in {root} disagrees with the files (git's untracked cache or file system monitor is out of date): CtrlGit shows the files as they are and stops using `git status` there. Only in CtrlGit's read: {ours:?}; only in git's: {gits:?}"
             );
         }
         Judgement::Agrees if was_wrong && !git_view_out_of_date(root) => {

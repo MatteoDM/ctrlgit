@@ -859,12 +859,12 @@ impl CloneRepoModal {
                 (
                     CloneFilter::BlobNone,
                     "Without file contents",
-                    "A partial clone (--filter=blob:none): the commits and folders now, a file's                      content the first time a checkout, a diff or a blame needs it",
+                    "A partial clone (--filter=blob:none): the commits and folders now, a file's content the first time a checkout, a diff or a blame needs it",
                 ),
                 (
                     CloneFilter::TreeZero,
                     "Commits only",
-                    "A partial clone (--filter=tree:0): folders are downloaded when needed too.                      The smallest download, but slow to browse old commits: best for builds",
+                    "A partial clone (--filter=tree:0): folders are downloaded when needed too. The smallest download, but slow to browse old commits: best for builds",
                 ),
             ] {
                 if ui
@@ -881,7 +881,7 @@ impl CloneRepoModal {
             "Sparse checkout: only the files at the top, then choose the folders (--sparse)",
         ))
         .on_hover_text(
-            "Cone mode: the folders to check out are chosen in the Sparse Checkout window, which              opens once the clone is done",
+            "Cone mode: the folders to check out are chosen in the Sparse Checkout window, which opens once the clone is done",
         );
         ui.horizontal_wrapped(|ui| {
             ui.add(crate::toggles::CheckBox::new(&mut self.shallow, "Shallow: only the last"))
@@ -899,7 +899,7 @@ impl CloneRepoModal {
                 crate::toggles::CheckBox::new(&mut self.single_branch, "One branch (--single-branch)"),
             )
             .on_hover_text(
-                "Only the branch checked out, as git clones with --depth; off, every branch                  with the same depth (--no-single-branch)",
+                "Only the branch checked out, as git clones with --depth; off, every branch with the same depth (--no-single-branch)",
             );
         });
     }
