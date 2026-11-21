@@ -345,6 +345,84 @@ fn e2e_compare_restores_a_file_and_a_folder_as_either_side_has_them() {
     );
 }
 
+/// A folder with a renamed file: the menu and the confirmation count the same files, a rename
+/// once (its two names are both restored), and the confirmation names it by both (review
+/// 2026-11-16, B38).
+#[test]
+fn e2e_restoring_a_folder_with_a_rename_counts_it_once() {
+    run_isolated!(
+        "e2e_restoring_a_folder_with_a_rename_counts_it_once",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(repo.join("dir")).expect("dir");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            for (key, value) in [
+                ("user.name", "T"),
+                ("user.email", "t@example.invalid"),
+                ("core.autocrlf", "false"),
+            ] {
+                git(&repo, &["config", key, value]);
+            }
+            let long = "a line long enough for git to see the rename\n".repeat(20);
+            fs::write(repo.join("dir/old.txt"), &long).unwrap();
+            fs::write(repo.join("dir/c.txt"), "c1\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "first"]);
+            git(&repo, &["mv", "dir/old.txt", "dir/renamed.txt"]);
+            fs::write(repo.join("dir/c.txt"), "c2\n").unwrap();
+            fs::write(repo.join("dir/new.txt"), "new\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "second"]);
+            fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            open_compare(&mut d);
+            assert!(
+                d.app
+                    .compare_files
+                    .iter()
+                    .any(|f| f.old_path.as_deref() == Some("dir/old.txt")),
+                "{:?}",
+                d.app.compare_files
+            );
+
+            // The renamed file alone: one file, by both its names.
+            d.context_click_label("renamed.txt");
+            d.click_label("Restore as in 'HEAD~1'");
+            assert!(
+                d.has_text_starting_with("Bring 'dir/old.txt → dir/renamed.txt' back as "),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel");
+            d.settle();
+
+            d.context_click_label("dir");
+            d.click_label("Restore Folder as in 'HEAD~1' (3 files)");
+            assert!(
+                d.has_text_starting_with("Bring 3 files back as "),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("dir/old.txt → dir/renamed.txt")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Restore files");
+            d.run_until("the restore", |app| app.local_jobs_pending == 0);
+            assert_eq!(fs::read_to_string(repo.join("dir/old.txt")).unwrap(), long);
+            assert!(!repo.join("dir/renamed.txt").exists());
+            assert!(!repo.join("dir/new.txt").exists());
+            assert_eq!(fs::read_to_string(repo.join("dir/c.txt")).unwrap(), "c1\n");
+        }
+    );
+}
+
 /// A file the status does not show, an ignored `.env` that a commit once had: restoring it asks
 /// first, since its content is in no commit (review 2026-11-16, A6).
 #[test]

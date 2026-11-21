@@ -1704,6 +1704,32 @@ pub(crate) fn find_toggle(ui: &mut Ui, label: egui::RichText, active: bool, tool
     .clicked()
 }
 
+/// The height of the strip a view that only shows text (a diff, a file's view, the merge tool's
+/// A and B) keeps above its text while its find bar with this `id` is `open`: the bar and the
+/// room around it, so that no line, the first one included, is ever under the bar (review
+/// 2026-11-18, left open by M25). The bar as last drawn, a usual height before; 0 when closed.
+pub fn find_bar_strip(ctx: &egui::Context, id: Id, open: bool) -> f32 {
+    if !open {
+        return 0.0;
+    }
+    ctx.memory(|m| m.area_rect(id))
+        .map_or(38.0, |bar| bar.height() + 8.0)
+}
+
+/// `area` less the strip above its text while its find bar is open ([`find_bar_strip`]), which
+/// is painted as the text's background: where the text of a view that only shows text goes.
+pub fn below_find_bar(ui: &Ui, id: Id, area: Rect, open: bool) -> Rect {
+    let strip = find_bar_strip(ui.ctx(), id, open)
+        .min(area.height() - 20.0)
+        .max(0.0);
+    if strip > 0.0 {
+        let above = Rect::from_min_max(area.min, pos2(area.right(), area.top() + strip));
+        ui.painter()
+            .rect_filled(above, 0.0, crate::theme::diff_code_bg());
+    }
+    Rect::from_min_max(pos2(area.left(), area.top() + strip), area.max)
+}
+
 /// How far down the view of `area` the find bar with this `id` reaches, when it is `open`: 0
 /// before its first frame and when closed.
 pub fn find_bar_cover(ctx: &egui::Context, id: Id, area: Rect, open: bool) -> f32 {

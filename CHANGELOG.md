@@ -54,6 +54,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   antivirus holds Git's own index while it is being written. Commands that run in the
   background never ask.
 
+- **Edit: Find in the File Shown** in the command palette: the search of the diff, file,
+  editor or merge tool on screen, as `Ctrl+F` opens it, with `Ctrl+F` beside it; said unavailable
+  when no file is shown.
+
 ### Changed
 - **A Settings gear in the title bar**, left of the panel toggles: it opens Settings and, lit
   while there, goes back out, as `Ctrl+,` does. It stays in its place in Settings, where the
@@ -93,6 +97,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   rather than on Windows and macOS only.
 
 ### Fixed
+- **Opening *Cloud & Forge Integrations* without Git Credential Manager flagged an error.** Its
+  check (`git credential-manager --version`) failing is its answer: the console still lists it,
+  but the ⚠ beside *Git Console* no longer counts it.
+- **The question of *Reset Defaults* was still waiting when Settings opened again.** Leaving
+  Settings, with `Esc` or any other way, now cancels it.
+- **Restoring a folder of a comparison with a renamed file counted it twice.** The menu said 3
+  files and the confirmation 4: the confirmation now counts the rename once and names it
+  `old → new`, as both its names are still restored.
+- **A match on the first line of a diff, a file's view or the merge tool's A and B stayed under
+  the find bar** in a narrow view. While the bar is open the text starts below it.
+- **Dozens of spaces in the middle of some texts**: the *Deinitialize submodule* confirmation,
+  three tooltips of the clone and the log line of a `git status` that disagrees with the files.
 - **Pull requests turned off while their list was being read came back.** The answer that
   arrived after the switch filled the PULL REQUESTS list (and the *Pull Requests* dialog) it had
   just emptied. An answer read before the switch, or in a repository since left, is now dropped;

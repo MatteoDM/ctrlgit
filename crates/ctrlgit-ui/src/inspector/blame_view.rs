@@ -554,6 +554,13 @@ pub fn render_clean_code(
         })
     });
 
+    // While the bar is open the text starts below it.
+    let text_rect = below_find_bar(
+        ui,
+        ui.make_persistent_id(("file_find", file_path)),
+        scroll_rect,
+        state.find.open,
+    );
     let offset_id = ui.make_persistent_id(("file_ruler_offset", file_path));
     let mut area = egui::ScrollArea::vertical()
         .id_salt(ui.scope_id().with("clean_code_scroll").with(file_path))
@@ -582,7 +589,7 @@ pub fn render_clean_code(
     }
     let text_x = |left: f32| left + gutter_w + pad - scroll_x;
     let output = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+        .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
             // An offset set past last frame's end must not spring back towards it.
             ui.spacing_mut().scroll.kinetic.rubber_band = false;
             area.show(ui, |ui| {
@@ -814,7 +821,7 @@ pub fn render_clean_code(
         let cover = crate::inspector::code_view::find_bar_cover(
             ui.ctx(),
             ui.make_persistent_id(("file_find", file_path)),
-            scroll_rect,
+            text_rect,
             state.find.open,
         );
         scroll_to = reveal_offset(top, bottom, offset, view_h, cover);

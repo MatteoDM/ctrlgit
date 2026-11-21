@@ -74,14 +74,30 @@ impl CtrlGitApp {
         );
     }
 
-    /// `paths` back as `rev` has them, the ones it lacks removed: one file as
-    /// [`Self::restore_file_version`] does it; several always asked first, whatever the
+    /// `files` of a comparison back as `rev` has them, the ones it lacks removed, a rename by
+    /// both its names so that either side comes back whole (one written, the other removed):
+    /// one path as [`Self::restore_file_version`] does it; more always asked first, whatever the
     /// setting, since a folder or a comparison can hold many files with work in them.
-    pub(crate) fn restore_files_version(&mut self, rev: String, paths: Vec<String>) {
+    pub(crate) fn restore_files_version(&mut self, rev: String, files: &[FileChange]) {
+        let paths: Vec<String> = files
+            .iter()
+            .flat_map(|file| std::iter::once(file.path.clone()).chain(file.old_path.clone()))
+            .collect();
         match paths.as_slice() {
             [] => {}
             [path] => self.restore_file_version(rev, path.clone(), true),
-            _ => self.request_destructive(DestructiveAction::RestoreFiles { rev, paths }),
+            _ => {
+                // The confirmation counts the files the comparison shows, as its menu does: a
+                // rename once, by both names (review 2026-11-16, B38).
+                let names = files
+                    .iter()
+                    .map(|file| match &file.old_path {
+                        Some(old) => format!("{old} → {}", file.path),
+                        None => file.path.clone(),
+                    })
+                    .collect();
+                self.request_destructive(DestructiveAction::RestoreFiles { rev, paths, names })
+            }
         }
     }
 

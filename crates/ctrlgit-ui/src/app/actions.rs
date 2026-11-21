@@ -873,6 +873,7 @@ impl CtrlGitApp {
             markdown_preview: self.markdown_preview_visible(),
             mermaid_diagrams: self.markdown.diagrams,
             file_shown: repo.is_some() && self.shown_file_path().is_some(),
+            find_in_view: self.find_in_view_target().is_some(),
             version_shown: repo.is_some() && self.shown_file_version().is_some(),
             other_refs: repo.is_some_and(|r| {
                 !r.tags.is_empty()
@@ -1424,6 +1425,9 @@ impl CtrlGitApp {
             PaletteCommand::UnstageAll => self.unstage_all_changes(),
             PaletteCommand::Refresh => {
                 self.refresh_state();
+            }
+            PaletteCommand::FindInFile => {
+                self.open_find_in_view();
             }
             PaletteCommand::FindInGraph => {
                 self.graph_search_open = true;

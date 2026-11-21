@@ -1233,6 +1233,38 @@ fn repo_with_three_labels_on_head(area: &Path) -> PathBuf {
     repo
 }
 
+/// Why the line holding `needle` is not shown clear of the find bar searching for it (the
+/// query field holds `needle` alone), or `None` when it is.
+fn line_under_the_find_bar(d: &Driver, needle: &str) -> Option<String> {
+    let close = d
+        .widgets
+        .iter()
+        .find(|w| w.label == "Close (Esc)")
+        .map(|w| w.rect);
+    let query = d.texts.iter().find(|t| t.text == needle).map(|t| t.rect);
+    let (Some(close), Some(query)) = (close, query) else {
+        return Some(format!("no find bar: {:?}", d.visible_labels()));
+    };
+    let bar = Rect::from_min_max(
+        pos2(query.left() - 6.0, close.top() - 4.0),
+        pos2(close.right() + 6.0, close.bottom() + 4.0),
+    );
+    // The merge tool shows the line in A, B and the output: the bar is over one of them.
+    let lines: Vec<Rect> = d
+        .texts
+        .iter()
+        .filter(|t| t.text != needle && t.text.contains(needle) && t.clip.contains(t.center))
+        .map(|t| t.rect)
+        .collect();
+    if lines.is_empty() {
+        return Some(format!("the line is not shown: {:?}", d.visible_labels()));
+    }
+    lines
+        .iter()
+        .find(|line| bar.intersects(**line))
+        .map(|line| format!("the line ({line:?}) is under the find bar ({bar:?})"))
+}
+
 /// Moves the pointer without clicking, as hovering does.
 fn hover(d: &mut Driver, pos: Pos2) {
     d.step(vec![Event::PointerMoved(pos)]);

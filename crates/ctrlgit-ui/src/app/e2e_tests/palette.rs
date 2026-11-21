@@ -669,6 +669,63 @@ fn e2e_the_newer_commands_run_from_the_palette_or_say_why_not() {
     );
 }
 
+/// *Edit: Find* opens the search of the file on screen, as Ctrl+F does, and says when there is
+/// none; the palette names Ctrl+F from the single source (review 2026-11-18, B6).
+#[test]
+fn e2e_the_palette_finds_in_the_file_shown_or_says_there_is_none() {
+    run_isolated!(
+        "e2e_the_palette_finds_in_the_file_shown_or_says_there_is_none",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("list.txt"), "apple\nbanana apple\ncherry\n").unwrap();
+            let mut d = Driver::open(&repo);
+            assert_eq!(
+                PaletteCommand::FindInFile.shortcut(),
+                Some(crate::keys::Shortcut::Find)
+            );
+            assert!(PaletteCommand::FindInFile.title().starts_with("Edit: "));
+            let reason = PaletteCommand::FindInFile
+                .unavailable(&d.app.palette_context())
+                .expect("nothing is shown to search");
+            assert!(reason.contains("file"), "{reason}");
+
+            // The file's view.
+            d.app.open_editor_file("list.txt".into());
+            d.settle();
+            assert_eq!(
+                PaletteCommand::FindInFile.unavailable(&d.app.palette_context()),
+                None
+            );
+            d.app.execute_palette_command(PaletteCommand::FindInFile);
+            d.settle();
+            assert!(d.app.editor_view.find.open);
+            assert!(!d.app.graph_search_open, "not the graph's search");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.editor_file_path.is_none());
+
+            // A diff of the working changes.
+            let file = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|state| state.working.unstaged.first().cloned())
+                .expect("a working-tree change");
+            d.app.select_working_file(file, false);
+            d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+            d.settle();
+            assert_eq!(
+                PaletteCommand::FindInFile.unavailable(&d.app.palette_context()),
+                None
+            );
+            d.app.execute_palette_command(PaletteCommand::FindInFile);
+            d.settle();
+            assert!(d.app.inspector_state.diff_selection.view.find.open);
+            assert!(!d.app.graph_search_open, "not the graph's search");
+        }
+    );
+}
+
 /// The ways of opening a repository of the Repositories view, and moving it to a category,
 /// are commands of the palette too (docs/reviews/PIANO_UI_2026-11-17.md, point 8).
 #[test]

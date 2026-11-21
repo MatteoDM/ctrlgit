@@ -2302,7 +2302,7 @@ impl CtrlGitApp {
 
         let active_path = self.compare_selected_file.as_ref().map(|f| f.path.clone());
         let sides = self.compare_restore_sides();
-        let mut restore: Option<(String, Vec<String>)> = None;
+        let mut restore: Option<(String, Vec<FileChange>)> = None;
         let mut file_to_select = None;
         let mut folder_to_toggle = None;
         let mut path_to_edit: Option<String> = None;
@@ -2385,13 +2385,13 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         let prefix = format!("{path}/");
-                                        let paths = self
+                                        let files = self
                                             .compare_files
                                             .iter()
                                             .filter(|f| f.path.starts_with(&prefix))
-                                            .flat_map(compare_restore_paths)
+                                            .cloned()
                                             .collect();
-                                        restore = Some((rev.clone(), paths));
+                                        restore = Some((rev.clone(), files));
                                         crate::popup::close(ui);
                                     }
                                 }
@@ -2433,8 +2433,8 @@ impl CtrlGitApp {
                                 Some(CompareFileMenuAction::FilterGraph(p)) => {
                                     path_to_filter = Some(p);
                                 }
-                                Some(CompareFileMenuAction::Restore(rev, paths)) => {
-                                    restore = Some((rev, paths));
+                                Some(CompareFileMenuAction::Restore(rev, file)) => {
+                                    restore = Some((rev, vec![file]));
                                 }
                                 None => {}
                             }
@@ -2480,8 +2480,8 @@ impl CtrlGitApp {
                         Some(CompareFileMenuAction::FilterGraph(p)) => {
                             path_to_filter = Some(p);
                         }
-                        Some(CompareFileMenuAction::Restore(rev, paths)) => {
-                            restore = Some((rev, paths));
+                        Some(CompareFileMenuAction::Restore(rev, file)) => {
+                            restore = Some((rev, vec![file]));
                         }
                         None => {}
                     }
@@ -2519,8 +2519,8 @@ impl CtrlGitApp {
             self.set_graph_path_filter(Some(path));
             self.active_tab = AppTab::Graph;
         }
-        if let Some((rev, paths)) = restore {
-            self.restore_files_version(rev, paths);
+        if let Some((rev, files)) = restore {
+            self.restore_files_version(rev, &files);
         }
     }
 
@@ -2538,14 +2538,6 @@ impl CtrlGitApp {
             .map(|(rev, name)| (rev.clone(), name.clone()))
             .collect()
     }
-}
-
-/// The paths a file of the comparison is restored by: its path, and the old one of a rename,
-/// so that either side comes back whole (one name written, the other removed).
-fn compare_restore_paths(file: &FileChange) -> Vec<String> {
-    std::iter::once(file.path.clone())
-        .chain(file.old_path.clone())
-        .collect()
 }
 
 impl CtrlGitApp {
@@ -3016,8 +3008,8 @@ enum CompareFileMenuAction {
     OpenInDiffTool(String),
     RevealInFolder(String),
     FilterGraph(String),
-    /// Bring these paths back as this revision has them.
-    Restore(String, Vec<String>),
+    /// Bring the file back as this revision has it.
+    Restore(String, FileChange),
 }
 
 /// A file row's right-click menu; `sides` are the commits it can be restored from.
@@ -3075,10 +3067,7 @@ fn file_row_menu(
                 ))
                 .clicked()
             {
-                action = Some(CompareFileMenuAction::Restore(
-                    rev.clone(),
-                    compare_restore_paths(file),
-                ));
+                action = Some(CompareFileMenuAction::Restore(rev.clone(), file.clone()));
                 crate::popup::close(ui);
             }
         }

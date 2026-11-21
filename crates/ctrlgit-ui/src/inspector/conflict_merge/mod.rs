@@ -4,8 +4,8 @@
 use super::code_editor::SyntaxColours;
 use super::code_view::{
     CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, RULER_W, RulerContent,
-    RulerMark, RulerView, find_all, find_bar, find_match_bg, find_query_id, overview_ruler,
-    reveal_offset,
+    RulerMark, RulerView, find_all, find_bar, find_bar_strip, find_match_bg, find_query_id,
+    overview_ruler, reveal_offset,
 };
 use super::word_completion::{Completion, set_caret, show_completion};
 use crate::theme::*;
