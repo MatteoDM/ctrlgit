@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-21
+
 ### Added
 - **Repository tabs that don't fit go to a menu**: with more repositories open than the window
   holds, the bar shows only whole tabs and an arrow left of the `+` lists the others (name, `*`
@@ -2844,7 +2846,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.20.0...v0.21.0
