@@ -86,22 +86,17 @@ Pull request e CI (dallo stesso piano):
   senza porta né path, che dall'URL SSH non si sanno.
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
-- [ ] **Un portachiavi che non risponde** (review 2026-11-18, fase 10): su Linux senza Secret
-  Service *Create Pull Request* resta su "Reading the commits and the account…" e la sezione PULL
-  REQUESTS non risponde mai (`ctrlgit-read-pu`, `ctrlgit-pull-re` e `ctrlgit-ci-stat` aspettano
-  `ctrlgit-secrets`). Un limite di tempo sulla lettura del token, poi "senza token".
+- [ ] **Un portachiavi che non risponde, provato su Linux** (review 2026-11-18, fase 10): corretto
+  nella fase 1 del piano `PIANO_CORREZIONI_PICCOLE_2026-11-18.md` (ogni chiamata al portachiavi
+  aspetta al più 5 s, poi CtrlGit va avanti senza fino alla chiusura e lo dice), provato solo con
+  un portachiavi finto. Resta da vederlo su omarchy con una sessione D-Bus senza Secret Service
+  (fase 4 del piano).
 
 Sicurezza e flusso:
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
-- [ ] **Diff tool di git che è un file batch** (review 2026-11-18, fase 12): un
-  `difftool.<nome>.path` o `.cmd` che punta a un `.bat`/`.cmd` parte ancora dalla shell di git,
-  che non mette le virgolette per `cmd.exe`: un nome di file con `&` diventa un comando, come da
-  riga di comando. Corretto (W1) solo per gli strumenti di *Settings*, che passano dal launcher
-  `ctrlgit --launch-diff-tool`. Il `vscode` di git usa lo script `code` (sh), non `code.cmd`:
-  dedotto sicuro, non provato.
 
 ### Bassa priorità
 
@@ -126,9 +121,6 @@ Sicurezza e flusso:
 - [ ] Sonde che falliscono contate come errori (review 2026-11-18, fuori ambito): aprire *Settings →
   Cloud & Forge Integrations* lancia `git credential-manager --version`, e il suo fallimento atteso
   accende l'avviso rosso "⚠ 1" sul pulsante *Git Console*.
-- [ ] Token usato come nome utente nell'URL (review 2026-11-18, fuori ambito):
-  `without_url_password` nasconde `user:pass@` ma non `https://ghp_…@github.com/…` nella traccia
-  della console.
 - [ ] *Edit: Find* nella palette (review 2026-11-18, B6): la fase 6 ha aggiunto i comandi `File:`
   per *Edit in CtrlGit* e *Open in \<editor\>*, non quello della ricerca nel file mostrato.
 - [ ] Anteprima Markdown (review 2026-11-18, fase 9): la barra orizzontale di una tabella larga è
@@ -143,9 +135,6 @@ Sicurezza e flusso:
   mediana su 60 tabelle da 24 colonne, contro 0,7): impaginare solo le colonne vicine alla vista.
   L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita; l'`interact` delle
   diff incorporate in Compare costa 0,03–0,05 ms a frame (da guardare solo se Compare cresce).
-- [ ] `ctrlgit-no-hooks-*` in `%TEMP%` (review 2026-11-18, fase 12): su Windows `no_hooks_dir()`
-  crea una cartella vuota per processo e non la toglie: una per sessione dell'app, due per suite.
-  Toglierla all'uscita, o pulire quelle dei processi che non ci sono più.
 - [ ] La conferma in linea di *Reset (Defaults)* resta aperta uscendo da *Settings* con `Esc` e
   si ritrova al ritorno (review 2026-11-18, fase 12; nessun reset fatto).
 - [ ] Dopo un `MoveWindow` con un'altezza enorme (1,6 milioni di px, per errore in una prova) la

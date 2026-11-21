@@ -1,11 +1,11 @@
 # Piano: correzioni piccole e test instabili (2026-11-18)
 
-Stato: **da iniziare** (scritto il 18 novembre 2026). Si parte **dopo la release** che chiude la review del
-2026-11-18. Una fase = un commit su `main`.
+Stato: **in corso**, fase 1 fatta (scritto il 18 novembre 2026). Doveva partire dopo la release che chiude la
+review del 2026-11-18; Matteo ha deciso il 21/11/2026 di partire subito. Una fase = un commit su `main`.
 
 | Fase | Contenuto | Stato |
 |------|-----------|-------|
-| 1 | Core: sicurezza e risorse (punti 1–4) | da fare |
+| 1 | Core: sicurezza e risorse (punti 1–4) | *fatta: 21/11/2026, i quattro punti riprodotti e corretti (il 2 da provare su Linux nella fase 4); `verify` su Windows: suite intera 1837 passati, 0 falliti, 20 ignorati (77 binari), clippy `-D warnings` pulito per Windows e macOS, `cargo fmt --check` pulito; branch `claude/correzioni-piccole-fase1-e63ae2`* |
 | 2 | Interfaccia (punti 5–9) | da fare |
 | 3 | Test instabili e test che dipendono dalla macchina (punti 10–16) | da fare |
 | 4 | Suite Linux su omarchy e chiusura | da fare |
@@ -37,10 +37,10 @@ instabili, perché ogni `verify` rosso per caso costa tempo a tutte le fasi dopo
 
 | # | Punto | Dove | Stato |
 | :-: | :--- | :--- | :--- |
-| 1 | **Token come nome utente nell'URL** nella traccia della console: `without_url_password` nasconde `user:pass@` ma non `https://ghp_…@github.com/…` (review 2026-11-18, fuori ambito) | `ctrlgit-core/src/git/exec.rs:110` | da fare |
-| 2 | **Portachiavi che non risponde**: su Linux senza Secret Service *Create Pull Request* resta su "Reading the commits and the account…" e PULL REQUESTS non risponde mai (`ctrlgit-read-pu`, `ctrlgit-pull-re`, `ctrlgit-ci-stat` aspettano `ctrlgit-secrets`). Un limite di tempo sulla lettura, poi "senza token", detto nella riga di stato (review 2026-11-18, fase 10) | `ctrlgit-core/src/secrets.rs` (thread a :122, `secret` a :302) | da fare |
-| 3 | **Diff tool di git che è un file batch**: un `difftool.<nome>.path` o `.cmd` che punta a un `.bat`/`.cmd` parte dalla shell di git senza virgolette per `cmd.exe`, quindi un nome di file con `&` diventa un comando. W1 ha corretto solo gli strumenti di *Settings* (launcher `ctrlgit --launch-diff-tool`) (review 2026-11-18, fase 12) | `ctrlgit-core/src/difftool.rs` (`DiffTool::Git` a :255 e :400) | da fare |
-| 4 | **`ctrlgit-no-hooks-*` in `%TEMP%`**: su Windows `no_hooks_dir()` crea una cartella vuota per processo e non la toglie (una per sessione dell'app, due per suite) (review 2026-11-18, fase 12) | `ctrlgit-core/src/git/exec.rs:1292` | da fare |
+| 1 | **Token come nome utente nell'URL** nella traccia della console: `without_url_password` nasconde `user:pass@` ma non `https://ghp_…@github.com/…` (review 2026-11-18, fuori ambito) | `ctrlgit-core/src/git/exec.rs:110` | **fatto**: riprodotto (il test falliva sul primo URL `ghp_…@`); `looks_like_token` nasconde la parte utente con un prefisso noto o di 32+ caratteri `[A-Za-z0-9_-]`, anche nella riga `[git] …` scritta su stdout. Test `a_token_given_as_the_user_of_a_url_is_not_shown_in_the_console` |
+| 2 | **Portachiavi che non risponde**: su Linux senza Secret Service *Create Pull Request* resta su "Reading the commits and the account…" e PULL REQUESTS non risponde mai (`ctrlgit-read-pu`, `ctrlgit-pull-re`, `ctrlgit-ci-stat` aspettano `ctrlgit-secrets`). Un limite di tempo sulla lettura, poi "senza token", detto nella riga di stato (review 2026-11-18, fase 10) | `ctrlgit-core/src/secrets.rs` (thread a :122, `secret` a :302) | **fatto** (da provare su Linux nella fase 4): `secrets.rs` aveva già il limite di 5 s; l'attesa senza fine era la lettura diretta della password salvata in `forge.rs` (`get_saved_forge_token` → `SystemKeychain`). Riprodotto con un portachiavi finto che non risponde (nessuna risposta in 10 s). Ora ogni chiamata a `SystemKeychain` passa da `BoundedKeychain` (`credential_cache.rs`): 5 s su un thread `ctrlgit-keychain`, poi il portachiavi è abbandonato fino alla chiusura (le chiamate dopo falliscono subito, nessun thread in più); riga di stato una volta (`say_keychain_given_up` in `app.rs`) e *Settings* tramite `secrets::status`. Test `a_keychain_that_does_not_answer_leaves_the_token_out_in_bounded_time` (forge), `a_keychain_that_does_not_answer_is_given_up_on_for_the_session` (credential_cache), `e2e_a_keychain_that_does_not_answer_is_said_once_and_in_settings` |
+| 3 | **Diff tool di git che è un file batch**: un `difftool.<nome>.path` o `.cmd` che punta a un `.bat`/`.cmd` parte dalla shell di git senza virgolette per `cmd.exe`, quindi un nome di file con `&` diventa un comando. W1 ha corretto solo gli strumenti di *Settings* (launcher `ctrlgit --launch-diff-tool`) (review 2026-11-18, fase 12) | `ctrlgit-core/src/difftool.rs` (`DiffTool::Git` a :255 e :400) | **fatto**: riprodotto su Windows (`difftool.<nome>.cmd` su un `.bat`, file `x&evil&.txt`: l'`evil.bat` del repository è partito). Nota: con `NoDefaultCurrentDirectoryInExePath=1` nell'ambiente (come nelle sessioni di Claude Code) `cmd.exe` non cerca nella cartella corrente e il comando iniettato non si trova; il test toglie la variabile. Ora la stessa `git config` legge anche `difftool`/`mergetool.<nome>.cmd`/`.path` (nell'ordine di git) e su Windows un programma `.bat`/`.cmd` si rifiuta con il motivo e *Settings → External Tools*. Test `crates/ctrlgit-core/tests/diff_tool_batch.rs` (`a_batch_file_git_is_set_to_compare_with_is_refused_and_runs_nothing`) |
+| 4 | **`ctrlgit-no-hooks-*` in `%TEMP%`**: su Windows `no_hooks_dir()` crea una cartella vuota per processo e non la toglie (una per sessione dell'app, due per suite) (review 2026-11-18, fase 12) | `ctrlgit-core/src/git/exec.rs:1292` | **fatto**: riprodotto (la cartella di un processo finito restava; su questo PC ce n'erano 125). La cartella si toglie all'uscita (`remove_no_hooks_dir` in `on_exit`); quelle vuote dei processi finiti si tolgono quando un processo crea la sua (non a ogni avvio: chi non salta mai gli hook non legge `%TEMP%`), mai quella di un processo vivo o non vuota (`remove_dir`). Una lettura di `%TEMP%` per processo: 6161 voci, ~8 ms, sul thread del git. Dopo: 3 cartelle, di processi vivi. Test `crates/ctrlgit-core/tests/no_hooks_dir.rs` (`the_no_hooks_folders_of_processes_gone_are_removed`) |
 
 ### Fase 2: interfaccia
 
@@ -97,6 +97,21 @@ Markdown (tabelle larghe, file grandi) e tutte le funzionalità.
   Mai quella di un processo vivo: è la difesa contro hook messi lì da altri.
 
 ## Decisioni prese per la fase 1
+
+Matteo, 21/11/2026 (si parte prima della release, per sua scelta), tutte le proposte del piano:
+
+- **Punto 1**: nella traccia si nasconde la parte utente senza password quando inizia con un prefisso noto
+  (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`) o è lunga (32 caratteri o più, solo lettere,
+  cifre, `_` e `-`): `https://***@github.com/…`. `git@` e i nomi normali restano.
+- **Punto 2**: 5 s, poi senza token per il resto della sessione; lo dice la riga di stato (una volta) e
+  *Settings* ("The system keychain can't be used (the keychain did not answer)…", come per gli altri casi).
+  Letto nel codice prima di chiedere: `secrets.rs` aveva già il limite di 5 s (`LOAD_TIMEOUT`); senza limite è
+  la lettura diretta del portachiavi in `forge.rs` (`get_saved_forge_token`, la password salvata dall'helper
+  delle credenziali), che parte dopo.
+- **Punto 3**: uno strumento di git (`difftool.<nome>.path`/`.cmd`) che è un file batch si rifiuta, con il
+  motivo e l'invito a scegliere lo stesso strumento in *Settings → External Tools* (che passa dal launcher).
+- **Punto 4**: la cartella si toglie all'uscita; all'avvio si tolgono quelle vuote dei processi che non ci
+  sono più, mai quella di un processo vivo.
 
 ## Decisioni prese per la fase 2
 

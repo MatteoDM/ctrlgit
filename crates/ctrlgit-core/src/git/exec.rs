@@ -105,8 +105,10 @@ fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bo
     }
 }
 
-/// `arg` with the password of a URL in it hidden: `https://me:token@host/repo` is shown as
-/// `https://me:***@host/repo`, as the console is often on screen. Anything else as it is.
+/// `arg` with the secrets of a URL in it hidden, as the console is often on screen: the password
+/// (`https://me:token@host/repo` is shown as `https://me:***@host/repo`) and a user that is a
+/// token (`https://ghp_…@github.com/…` as `https://***@github.com/…`, see [`looks_like_token`]).
+/// Anything else as it is: `git@` and a person's name tell who git spoke as.
 fn without_url_password(arg: &str) -> std::borrow::Cow<'_, str> {
     let Some(scheme_end) = arg.find("://") else {
         return arg.into();
@@ -119,16 +121,39 @@ fn without_url_password(arg: &str) -> std::borrow::Cow<'_, str> {
     let Some(at) = authority.rfind('@') else {
         return arg.into();
     };
-    let Some(colon) = authority[..at].find(':') else {
-        return arg.into();
+    let userinfo = &authority[..at];
+    let (user, password) = match userinfo.find(':') {
+        Some(colon) => (&userinfo[..colon], Some(&userinfo[colon + 1..])),
+        None => (userinfo, None),
     };
-    format!(
-        "{}{}***{}",
-        &arg[..start],
-        &authority[..=colon],
-        &arg[start + at..]
-    )
-    .into()
+    let hide_user = looks_like_token(user);
+    if !hide_user && password.is_none() {
+        return arg.into();
+    }
+    let user = if hide_user { "***" } else { user };
+    let password = if password.is_some() { ":***" } else { "" };
+    format!("{}{user}{password}{}", &arg[..start], &arg[start + at..]).into()
+}
+
+/// Whether the user of a URL is a token rather than a name (review 2026-11-18): it starts with
+/// the prefix of a GitHub or GitLab token, or it is 32 characters or more of letters, digits,
+/// `_` and `-` only (an old GitHub token is 40 hex digits, an Azure DevOps one 52 letters). A
+/// name with `.`, `%` or `@` (an e-mail address) or a short one (`x-access-token`) is not.
+fn looks_like_token(user: &str) -> bool {
+    const PREFIXES: [&str; 7] = [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+    ];
+    PREFIXES.iter().any(|prefix| user.starts_with(prefix))
+        || (user.len() >= 32
+            && user
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
 }
 
 pub fn log_git_command(
@@ -878,7 +903,11 @@ fn git_command(
         std::io::stdout(),
         "[git] {} $ git {}",
         repo_path.display(),
-        str_args.join(" ")
+        str_args
+            .iter()
+            .map(|arg| without_url_password(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
     );
 
     let mut cmd = Command::new(git_bin);
@@ -1354,25 +1383,100 @@ pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
 /// `/tmp/ctrlgit-no-hooks`) can be created first by another user of the machine, with hooks in
 /// it. On Unix it is `/dev/null`, which is not a folder; elsewhere a folder of this process,
 /// created new under a name that did not exist (the temporary directory is the user's own there).
+/// It is removed when the app closes ([`remove_no_hooks_dir`]); those of processes that ended
+/// without removing theirs (a crash, a test suite) are removed when a process makes its own
+/// ([`remove_no_hooks_dirs_of_processes_gone`]): each process left one behind (review
+/// 2026-11-18, phase 12).
 pub fn no_hooks_dir() -> Option<&'static Path> {
-    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        if cfg!(unix) {
-            return Some(PathBuf::from("/dev/null"));
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        (0..16).find_map(|attempt| {
-            let dir = std::env::temp_dir().join(format!(
-                "ctrlgit-no-hooks-{}-{nanos}-{attempt}",
-                std::process::id()
-            ));
-            // `create_dir`, not `create_dir_all`: a folder that already exists is not ours.
-            std::fs::create_dir(&dir).ok().map(|()| dir)
+    NO_HOOKS_DIR
+        .get_or_init(|| {
+            if cfg!(unix) {
+                return Some(PathBuf::from("/dev/null"));
+            }
+            let temp = std::env::temp_dir();
+            remove_no_hooks_dirs_of_processes_gone(&temp);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos());
+            (0..16).find_map(|attempt| {
+                let dir = temp.join(format!(
+                    "{NO_HOOKS_PREFIX}{}-{nanos}-{attempt}",
+                    std::process::id()
+                ));
+                // `create_dir`, not `create_dir_all`: a folder that already exists is not ours.
+                std::fs::create_dir(&dir).ok().map(|()| dir)
+            })
         })
-    })
-    .as_deref()
+        .as_deref()
+}
+
+static NO_HOOKS_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// The start of the name of [`no_hooks_dir`], before the process id.
+const NO_HOOKS_PREFIX: &str = "ctrlgit-no-hooks-";
+
+/// Removes the folder of [`no_hooks_dir`], if this process made one: when the app closes. Only
+/// when empty: what someone put in it stays there to be seen.
+pub fn remove_no_hooks_dir() {
+    if let Some(Some(dir)) = NO_HOOKS_DIR.get()
+        && dir.is_dir()
+    {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Removes, in `temp`, the empty folders of [`no_hooks_dir`] whose process has ended. Never one
+/// of a process alive, which may be about to give it to git (a folder with no hooks is the
+/// defence against hooks someone else put there), nor one with something in it. One listing of
+/// the folder, once per process, on the thread starting the git that needs it.
+fn remove_no_hooks_dirs_of_processes_gone(temp: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    let me = std::process::id();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(NO_HOOKS_PREFIX))
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != me && process_is_gone(pid) {
+            // `remove_dir`: an empty folder only.
+            let _ = std::fs::remove_dir(entry.path());
+        }
+    }
+}
+
+/// Whether no process `id` runs now. One that can't be looked at (another user's) runs.
+#[cfg(windows)]
+fn process_is_gone(id: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: plain integers in, a handle or null out.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+    if process.is_null() {
+        // SAFETY: reads this thread's last error, set by the call above.
+        return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
+    }
+    let mut code = 0u32;
+    // SAFETY: the handle was just opened with the right to query it.
+    let read = unsafe { GetExitCodeProcess(process, &mut code) } != 0;
+    // SAFETY: opened above, closed only here.
+    unsafe { CloseHandle(process) };
+    read && code != STILL_ACTIVE as u32
+}
+
+#[cfg(not(windows))]
+fn process_is_gone(_id: u32) -> bool {
+    false
 }
 
 fn is_read_only(cmd: &str) -> bool {
@@ -1908,6 +2012,94 @@ mod tests {
             .find(|entry| entry.command.contains(marker))
             .expect("logged");
         assert!(!entry.command.contains("tok3n"), "{}", entry.command);
+    }
+
+    /// Review 2026-11-18: `https://ghp_…@github.com/…`, a token given as the user of a URL, was
+    /// shown whole in the console.
+    #[test]
+    fn a_token_given_as_the_user_of_a_url_is_not_shown_in_the_console() {
+        let long = "a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6a1B2"; // 40 characters, an old GitHub token
+        for (arg, shown) in [
+            (
+                "https://ghp_16C7e42F292c6912E7710c838347Ae178B4a@github.com/acme/app.git",
+                "https://***@github.com/acme/app.git",
+            ),
+            (
+                "https://github_pat_11ABCDEFG0123456789_abcdef@github.com/acme/app",
+                "https://***@github.com/acme/app",
+            ),
+            (
+                "https://glpat-xxxxxxxxxxxxxxxxxxxx@gitlab.example/acme/app.git",
+                "https://***@gitlab.example/acme/app.git",
+            ),
+            (
+                "https://gho_abc@github.com/a/b",
+                "https://***@github.com/a/b",
+            ),
+            (
+                "https://ghu_abc@github.com/a/b",
+                "https://***@github.com/a/b",
+            ),
+            (
+                "https://ghs_abc@github.com/a/b",
+                "https://***@github.com/a/b",
+            ),
+            (
+                "https://ghr_abc@github.com/a/b",
+                "https://***@github.com/a/b",
+            ),
+            (
+                &format!("https://{long}@github.com/acme/app"),
+                "https://***@github.com/acme/app",
+            ),
+            // A token with a password after it: both hidden.
+            (
+                "https://ghp_abcdef:x-oauth-basic@github.com/a/b",
+                "https://***:***@github.com/a/b",
+            ),
+            // Names that tell who git spoke as stay.
+            (
+                "https://matteo@github.com/acme/app",
+                "https://matteo@github.com/acme/app",
+            ),
+            (
+                "https://x-access-token@github.com/acme/app",
+                "https://x-access-token@github.com/acme/app",
+            ),
+            (
+                "https://first.last%40company.example@dev.azure.com/org/p/_git/r",
+                "https://first.last%40company.example@dev.azure.com/org/p/_git/r",
+            ),
+            (
+                "ssh://git@host:2222/acme/app",
+                "ssh://git@host:2222/acme/app",
+            ),
+            ("git@github.com:acme/app.git", "git@github.com:acme/app.git"),
+            // 31 characters: a name, not taken for a token.
+            (
+                "https://abcdefghijabcdefghijabcdefghij0@h/r",
+                "https://abcdefghijabcdefghijabcdefghij0@h/r",
+            ),
+        ] {
+            assert_eq!(without_url_password(arg), shown, "{arg}");
+        }
+        let marker = "url-token-user-test";
+        log_git_command(
+            Path::new("/tmp"),
+            &["fetch", "https://ghp_t0kenvalue@h.example/r", marker],
+            1,
+            true,
+            Some(0),
+            "",
+            "",
+        );
+        let logs = get_git_command_log();
+        let entry = logs
+            .iter()
+            .rev()
+            .find(|entry| entry.command.contains(marker))
+            .expect("logged");
+        assert!(!entry.command.contains("t0kenvalue"), "{}", entry.command);
     }
 
     #[test]

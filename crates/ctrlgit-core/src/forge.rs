@@ -893,9 +893,12 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
     if from_env.is_some() {
         return from_env;
     }
+    saved_password(host, &crate::credential_cache::SystemKeychain)
+}
 
-    // The password CtrlGit's credential helper saved for this server's HTTPS remotes; git
-    // names the server with its port, when there is one.
+/// The password CtrlGit's credential helper saved in `keychain` for the HTTPS remotes of the
+/// server `host`; git names the server with its port, when there is one.
+fn saved_password(host: &str, keychain: &dyn crate::credential_cache::Keychain) -> Option<String> {
     let lower = host.trim().to_lowercase();
     let authority = lower
         .split_once("://")
@@ -904,11 +907,7 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let query = format!("protocol=https\nhost={host_port}\n\n");
     let mut cache = crate::credential_cache::CredentialCache::default();
-    if let Some(ans) = cache.handle(
-        "get",
-        &query,
-        Some(&crate::credential_cache::SystemKeychain),
-    ) {
+    if let Some(ans) = cache.handle("get", &query, Some(keychain)) {
         for line in ans.lines() {
             if let Some(pw) = line.strip_prefix("password=") {
                 let trimmed = pw.trim();
@@ -3062,6 +3061,39 @@ mod tests {
 mod pure_tests {
     use super::*;
     use crate::types::RemoteDetail;
+
+    /// Review 2026-11-18, phase 10: a keychain that never answers (on Linux, a new D-Bus
+    /// session without a Secret Service) left *Create Pull Request* on "Reading the commits and
+    /// the account…" and PULL REQUESTS without an answer, waiting for the saved password.
+    #[test]
+    fn a_keychain_that_does_not_answer_leaves_the_token_out_in_bounded_time() {
+        struct Silent;
+        impl crate::credential_cache::Keychain for Silent {
+            fn read(&self, _: &str) -> Result<Option<String>, String> {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                Ok(Some("late".into()))
+            }
+            fn write(&self, _: &str, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        // What `SystemKeychain` is, with a shorter limit than its 5 s.
+        let keychain = crate::credential_cache::BoundedKeychain::new(
+            &Silent,
+            std::time::Duration::from_millis(300),
+        );
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(saved_password("github.com", &keychain));
+        });
+        let answer = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the saved password is given up on when the keychain does not answer");
+        assert_eq!(answer, None);
+    }
 
     #[test]
     fn each_provider_has_its_names() {
