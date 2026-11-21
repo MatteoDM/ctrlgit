@@ -193,10 +193,9 @@ fn put_back_half_done_touches_only_the_files_git_wrote() {
         .filter(|path| path != "keep.md")
         .collect();
     assert!(written.len() >= 3, "{written:?}");
-    assert_eq!(
-        ops::put_back_half_done(root(&repo), &written).unwrap(),
-        written.len()
-    );
+    let done = ops::put_back_half_done(root(&repo), "other", &written).unwrap();
+    assert_eq!(done.put_back, written.len());
+    assert!(done.kept.is_empty(), "{:?}", done.kept);
     assert_eq!(git(&repo, &["status", "--porcelain"]), " M keep.md\n");
     assert_eq!(written_by_other(&repo), 0);
     assert_eq!(
@@ -215,6 +214,102 @@ fn put_back_half_done_touches_only_the_files_git_wrote() {
         std::fs::read_to_string(repo.join("keep.md")).unwrap(),
         "mine\n"
     );
+}
+
+/// Code review 2026-11-21, 1: the dialog's paths are those listed after the cancel that were not
+/// listed before, and "before" is the list on screen, which a refresh still running or a file
+/// saved a moment ago leaves out. A file the user created or changed then is among them, and
+/// putting it back deleted it (`git clean -f`) or threw the change away (`git restore`), not to
+/// the bin. Only the files that are what the checkout target has were written by git.
+#[test]
+fn put_back_half_done_keeps_a_change_the_list_did_not_show_before() {
+    let area = Area::new("put_back_unseen");
+    let repo = slow_repo(&area);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let running = {
+        let (cancel, root) = (cancel.clone(), root(&repo).to_string());
+        std::thread::spawn(move || cancellable(cancel, || ops::checkout(&root, "other")))
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while written_by_other(&repo) < 3 {
+        assert!(Instant::now() < deadline, "the checkout never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cancel.store(true, Ordering::Relaxed);
+    assert!(running.join().unwrap().is_err());
+
+    // Saved while the checkout ran, after the list on screen was read: not in "before".
+    std::fs::write(repo.join("keep.md"), "mine\n").unwrap();
+    std::fs::write(repo.join("notes.txt"), "my notes\n").unwrap();
+    let listed: Vec<String> = git(&repo, &["status", "--porcelain"])
+        .lines()
+        .map(|line| line[3..].to_string())
+        .collect();
+    assert!(listed.iter().any(|path| path == "notes.txt"), "{listed:?}");
+    assert!(listed.iter().any(|path| path == "keep.md"), "{listed:?}");
+
+    let done = ops::put_back_half_done(root(&repo), "other", &listed).unwrap();
+    assert_eq!(
+        done.kept,
+        vec!["keep.md".to_string(), "notes.txt".to_string()]
+    );
+    assert_eq!(done.put_back, listed.len() - 2);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+        "my notes\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("keep.md")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(written_by_other(&repo), 0);
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        " M keep.md\n?? notes.txt\n"
+    );
+}
+
+/// A folder git had created for the target (`?? new/`) goes when every file in it is the
+/// target's; one holding a file of the user's too stays whole.
+#[test]
+fn put_back_half_done_removes_a_new_folder_only_when_all_of_it_is_the_targets() {
+    let area = Area::new("put_back_folder");
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    git(&repo, &["checkout", "-q", "-b", "other"]);
+    for folder in ["new", "mixed"] {
+        std::fs::create_dir_all(repo.join(folder)).unwrap();
+        std::fs::write(repo.join(folder).join("x.txt"), "x\n").unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "other"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    // What a checkout stopped halfway leaves: the folders git had written, and in one of them a
+    // file the user saved meanwhile.
+    for folder in ["new", "mixed"] {
+        std::fs::create_dir_all(repo.join(folder)).unwrap();
+        std::fs::write(repo.join(folder).join("x.txt"), "x\n").unwrap();
+    }
+    std::fs::write(repo.join("mixed/mine.txt"), "mine\n").unwrap();
+    let listed: Vec<String> = git(&repo, &["status", "--porcelain"])
+        .lines()
+        .map(|line| line[3..].to_string())
+        .collect();
+    assert_eq!(listed, vec!["mixed/".to_string(), "new/".to_string()]);
+
+    let done = ops::put_back_half_done(root(&repo), "other", &listed).unwrap();
+    assert_eq!(done.put_back, 1);
+    assert_eq!(done.kept, vec!["mixed/".to_string()]);
+    assert!(!repo.join("new").exists());
+    assert!(repo.join("mixed/mine.txt").exists());
+    assert!(repo.join("mixed/x.txt").exists());
 }
 
 #[test]

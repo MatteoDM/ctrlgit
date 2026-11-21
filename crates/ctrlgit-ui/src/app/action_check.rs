@@ -228,13 +228,13 @@ impl HalfDone {
                 (
                     "1 file, which now shows as a change".to_string(),
                     "it",
-                    "it is not one of your own changes",
+                    "it was not among your changes listed before",
                 )
             } else {
                 (
                     format!("{written} files, which now show as changes"),
                     "them",
-                    "your own changes are not among them",
+                    "your changes listed before are not among them",
                 )
             };
             parts.push(format!(
@@ -507,8 +507,8 @@ mod tests {
             cancelled.left(&after).as_deref(),
             Some(
                 "Checkout cancelled: git had already changed 3 files, which now show as changes \
-                 on 'main'. Discard them to go back to where you were (your own changes are not \
-                 among them)."
+                 on 'main'. Discard them to go back to where you were (your changes listed \
+                 before are not among them)."
             )
         );
         // Nothing written yet: "cancelled" says it all.
@@ -537,8 +537,8 @@ mod tests {
             half_done(&before, stash.as_deref()).left(&after).as_deref(),
             Some(
                 "Checkout cancelled: git had already changed 1 file, which now shows as a change \
-                 on 'main'. Discard it to go back to where you were (it is not one of your own \
-                 changes). Your own changes are kept in the stash 'CtrlGit autostash before \
+                 on 'main'. Discard it to go back to where you were (it was not among your \
+                 changes listed before). Your own changes are kept in the stash 'CtrlGit autostash before \
                  checking out 'other''."
             )
         );

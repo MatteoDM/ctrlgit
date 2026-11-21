@@ -976,3 +976,71 @@ fn a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged() {
     remove_worktree_and_branch(root(&repo), root(&busy), true, Some("busy"), None).expect("forced");
     assert!(!busy.exists());
 }
+
+/// Code review 2026-11-21, 3: the remote branch is kept when its commits are on no other
+/// branch, and that is about the remote branch's commits, not the local one's. A colleague's
+/// commits pushed there, fetched or not yet, were deleted with it when the local branch was
+/// merged into main.
+#[test]
+fn a_remote_branch_with_commits_of_its_own_is_never_deleted_with_the_worktree() {
+    let area = TestArea::new("worktree_remote_ahead");
+    let remote = area.0.join("origin.git");
+    git(
+        &area.0,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "a");
+    git(&repo, &["remote", "add", "origin", root(&remote)]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    // A colleague's clone, which pushes to the branches after us.
+    git(&area.0, &["clone", "-q", root(&remote), "colleague"]);
+    let colleague = area.0.join("colleague");
+    configure(&colleague);
+
+    for (branch, fetched) in [("shared", true), ("stale", false)] {
+        // Our branch is main's commit (merged); pushed, then the colleague adds a commit to it.
+        let worktree = area.0.join(format!("wt-{branch}"));
+        worktree_add(root(&repo), root(&worktree), "main", Some(branch)).expect("add");
+        git(&repo, &["push", "-q", "-u", "origin", branch]);
+        git(&colleague, &["fetch", "-q", "origin"]);
+        git(
+            &colleague,
+            &["checkout", "-q", "-b", branch, &format!("origin/{branch}")],
+        );
+        commit_file(
+            &colleague,
+            &format!("{branch}.txt"),
+            "theirs\n",
+            "their work",
+        );
+        git(&colleague, &["push", "-q", "origin", branch]);
+        let theirs = head(&colleague);
+        if fetched {
+            git(&repo, &["fetch", "-q", "origin"]);
+        }
+
+        let err = remove_worktree_and_branch(
+            root(&repo),
+            root(&worktree),
+            false,
+            Some(branch),
+            Some(("origin", branch)),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("Could not delete 'origin/{branch}' on the remote")),
+            "{branch}: {err}"
+        );
+        if !fetched {
+            // Refused by the lease: the server has a commit never fetched here.
+            assert!(err.contains("pushed since it was last fetched"), "{err}");
+        }
+        assert!(!worktree.exists(), "{branch}");
+        assert!(
+            git(&repo, &["ls-remote", "origin", branch]).starts_with(&theirs),
+            "{branch}: the colleague's commit is still on the remote"
+        );
+    }
+}

@@ -215,17 +215,27 @@ impl SecretStore {
     /// Gives the forge accounts and the AI provider of `config` that have no secret in memory
     /// the one saved for their exact server, or provider.
     pub fn fill(&self, config: &mut AppConfig) {
+        self.fill_except(config, &BTreeSet::new());
+    }
+
+    /// [`Self::fill`], but for the entries of `cleared` (`forge:<host>`, `ai:<provider>`): secrets
+    /// the user cleared, which stay empty.
+    pub fn fill_except(&self, config: &mut AppConfig, cleared: &BTreeSet<String>) {
         let state = self.ready();
+        let saved = |entry: Option<String>| {
+            entry
+                .filter(|entry| !cleared.contains(entry))
+                .and_then(|entry| state.values.get(&entry))
+        };
         for (account, default_host) in accounts_mut(&mut config.integrations) {
             if account.token.trim().is_empty()
-                && let Some(saved) =
-                    server_account(account, default_host).and_then(|entry| state.values.get(&entry))
+                && let Some(saved) = saved(server_account(account, default_host))
             {
                 account.token = saved.clone();
             }
         }
         if config.ai.api_key.trim().is_empty()
-            && let Some(saved) = state.values.get(&ai_account(config.ai.provider))
+            && let Some(saved) = saved(Some(ai_account(config.ai.provider)))
         {
             config.ai.api_key = saved.clone();
         }
@@ -492,6 +502,25 @@ pub fn use_keychain(keychain: Box<dyn Keychain + Send>) {
 /// See [`SecretStore::fill`].
 pub fn fill(config: &mut AppConfig) {
     STORE.fill(config);
+}
+
+/// See [`SecretStore::fill_except`].
+pub fn fill_except(config: &mut AppConfig, cleared: &BTreeSet<String>) {
+    STORE.fill_except(config, cleared);
+}
+
+/// The keychain entries (`forge:<host>`, `ai:<provider>`) whose secret `config` holds, not
+/// empty: what a config loaded before the keychain answered had, to tell later which of them
+/// the user cleared meanwhile ([`crate::config::fill_pending_secrets`]). Names only.
+pub fn held(config: &AppConfig) -> BTreeSet<String> {
+    let mut held: BTreeSet<String> = accounts(&config.integrations)
+        .filter(|(account, _)| !account.token.trim().is_empty())
+        .filter_map(|(account, default_host)| server_account(account, default_host))
+        .collect();
+    if !config.ai.api_key.trim().is_empty() {
+        held.insert(ai_account(config.ai.provider));
+    }
+    held
 }
 
 /// See [`SecretStore::is_loading`].

@@ -1034,6 +1034,12 @@ pub struct AppConfig {
     /// empty fields would delete them). [`fill_pending_secrets`] fills it. Never in the file.
     #[serde(skip)]
     pub secrets_pending: bool,
+
+    /// The keychain entries whose secret the config held when it was loaded before the keychain
+    /// answered (one an older version wrote in the file): one empty by the time it answers was
+    /// cleared by the user, and is not filled again (code review 2026-11-21, 7). Never in the file.
+    #[serde(skip)]
+    pub secrets_held_when_loaded: std::collections::BTreeSet<String>,
 }
 
 /// Summary returned when importing a configuration file or JSON payload.
@@ -1643,6 +1649,7 @@ impl Default for AppConfig {
             forge_autolinks: Vec::new(),
             unknown_settings: BTreeMap::new(),
             secrets_pending: false,
+            secrets_held_when_loaded: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -1825,7 +1832,9 @@ fn with_secrets(config: &mut AppConfig) -> bool {
     if !WAIT_FOR_KEYCHAIN.get() && crate::secrets::is_loading() {
         // The window's first load: the secrets come with `fill_pending_secrets`.
         config.secrets_pending = true;
-        return config.sanitize();
+        let repaired = config.sanitize();
+        config.secrets_held_when_loaded = crate::secrets::held(config);
+        return repaired;
     }
     crate::secrets::fill(config);
     let repaired = config.sanitize();
@@ -1857,7 +1866,16 @@ pub fn fill_pending_secrets(config: &mut AppConfig) -> bool {
         return false;
     }
     config.secrets_pending = false;
-    with_secrets(config);
+    // A secret the config held when loaded and that is empty now was cleared by the user.
+    let now = crate::secrets::held(config);
+    let cleared: std::collections::BTreeSet<String> =
+        std::mem::take(&mut config.secrets_held_when_loaded)
+            .into_iter()
+            .filter(|entry| !now.contains(entry))
+            .collect();
+    crate::secrets::fill_except(config, &cleared);
+    config.sanitize();
+    crate::secrets::fill_except(config, &cleared);
     true
 }
 
@@ -2156,6 +2174,7 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         integrations: current.integrations.clone(),
         // Tokens still being read stay so: saving their empty fields would delete them.
         secrets_pending: current.secrets_pending,
+        secrets_held_when_loaded: current.secrets_held_when_loaded.clone(),
         ..AppConfig::default()
     }
 }
