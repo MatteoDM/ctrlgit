@@ -53,6 +53,46 @@ impl Server {
         Self { base, asked }
     }
 
+    /// A server that answers each request with `route(request)`, its request line and headers
+    /// (the path is [`path_of`]), on as many connections at once as the client opens, each kept
+    /// alive: the order requests arrive in doesn't matter, as when curl makes several at once.
+    pub(crate) fn routing(route: impl Fn(&[String]) -> String + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, asked) = mpsc::channel();
+        let route = std::sync::Arc::new(route);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let (tx, route) = (tx.clone(), route.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+                    loop {
+                        let mut lines = Vec::new();
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if line.trim().is_empty() {
+                                break;
+                            }
+                            lines.push(line.trim().to_string());
+                        }
+                        let answer = route(&lines);
+                        if stream.write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                        if tx.send((lines, String::new())).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self { base, asked }
+    }
+
     /// The request line and headers of each request answered since the last call.
     pub(crate) fn requests(&self) -> Vec<Vec<String>> {
         self.asked.try_iter().map(|(lines, _)| lines).collect()
@@ -65,17 +105,25 @@ impl Server {
 
     /// The path of each request answered since the last call.
     pub(crate) fn paths(&self) -> Vec<String> {
-        self.requests()
-            .iter()
-            .map(|lines| {
-                lines[0]
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect()
+        self.requests().iter().map(|lines| path_of(lines)).collect()
     }
+}
+
+/// The path, with its query, a request asked for.
+pub(crate) fn path_of(request: &[String]) -> String {
+    request
+        .first()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// An answer that keeps the connection open for the next request, as servers do.
+pub(crate) fn kept_answer(status: u16, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 pub(crate) fn answer(status: u16, body: &str) -> String {

@@ -95,6 +95,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   and *Turn it on anyway?*; they are offered when the Git CtrlGit runs has the builtin daemon
   (`git version --build-options`, asked when the page opens), so on Linux too with a recent Git,
   rather than on Windows and macOS only.
+- **Long lists of repositories, organizations and groups load faster** in the Clone, Init and
+  Repository Management windows (GitHub, GitLab, Azure DevOps projects): their pages are asked
+  several at a time, each group by one `curl` process with four requests at once, instead of one
+  `curl` per page in turn. A GitLab group of 5 000 projects starts 11 processes instead of 51,
+  and takes 4.2 s instead of 12.5 s from a server that answers a page in 200 ms (1.0 s instead
+  of 2.3 s from one that answers at once); on a corporate Windows, where the antivirus makes
+  every process start slow, the saving grows with it. The path of `curl` is looked up once
+  instead of on every request.
 
 ### Fixed
 - **Edit clicked as a diff appeared could leave the keyboard outside the editor.** The editor

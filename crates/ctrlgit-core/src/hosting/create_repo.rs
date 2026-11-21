@@ -14,8 +14,9 @@
 //! project decides who sees the repository: there is no private or public of its own.
 
 use super::{
-    HostingApi, HostingError, HostingKind, Listing, Namespace, NamespaceKind, RemoteRepository,
-    azure, bitbucket, gcm, github, gitlab, list_namespaces, listed, read_pages, server_message,
+    HostingApi, HostingError, HostingKind, Listing, Namespace, NamespaceKind, PAGE_SIZE,
+    RemoteRepository, azure, bitbucket, gcm, github, gitlab, list_namespaces, numbered_pages,
+    server_message,
 };
 use crate::config::ForgeAccountConfig;
 use crate::forge::url_encode_component;
@@ -40,13 +41,11 @@ pub fn creation_namespaces(api: &HostingApi) -> Result<Listing<Namespace>, Hosti
             let mut listing = list_namespaces(api)?;
             // 30: Developer, who may create projects where the group lets them (Maintainer
             // always can). Asked apart: the listing of Clone has every group, Guest included.
-            let allowed = read_pages(|page| {
-                let items = listed(&api.get_json(&format!(
-                    "groups?min_access_level=30&all_available=false&per_page=100&page={}",
+            let allowed = numbered_pages(api, |page| {
+                format!(
+                    "groups?min_access_level=30&all_available=false&per_page={PAGE_SIZE}&page={}",
                     page + 1
-                ))?);
-                let more = items.len() == 100;
-                Ok((items, more))
+                )
             })?;
             let ids: Vec<String> = allowed
                 .items
@@ -87,15 +86,13 @@ fn azure_projects(api: &HostingApi, place: &str) -> Result<Listing<Namespace>, H
     let mut api = api.clone();
     api.collection = place.to_string();
     let read = |api: &HostingApi| {
-        read_pages(|page| {
-            let items = listed(&api.get_json(&format!(
-                "{}/_apis/projects?api-version={}&$top=100&$skip={}",
+        numbered_pages(api, |page| {
+            format!(
+                "{}/_apis/projects?api-version={}&$top={PAGE_SIZE}&$skip={}",
                 azure::collection_base(api),
                 api.api_version,
-                page * 100
-            ))?);
-            let more = items.len() == 100;
-            Ok((items, more))
+                page * PAGE_SIZE
+            )
         })
     };
     let projects = match read(&api) {

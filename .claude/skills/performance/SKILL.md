@@ -300,6 +300,19 @@ python scripts/bench_repos.py sparse <scratch>/big-sparse
 CTRLGIT_BENCH_REPO=<scratch>/big-sparse cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture
 ```
 
+A long listing of a hosting service (a GitLab group of 5 000 projects from a server on 127.0.0.1
+taking `CTRLGIT_BENCH_LATENCY_MS` a page), the `curl` processes it starts, and eight pages by one
+curl each against one curl for all:
+
+```bash
+CTRLGIT_BENCH_LATENCY_MS=200 cargo test --release -p ctrlgit-core --test bench_hosting_pages -- --ignored --nocapture
+```
+
+Every request to a service's API is a `curl` process (~45 ms here, far more under a corporate
+antivirus): a listing reads its pages a few at a time, each group by one curl
+(`hosting::numbered_pages`, `forge::curl_get_many`), and the tests count the processes
+(`forge::curl_processes_started`, per thread).
+
 `bench_conflicts` restarts the merge each run (Save resolves files). Benchmarks run with
 AccessKit off, as the window does without a screen reader: with it on, a long `TextEdit` builds
 a node per row and the numbers are 2× too slow. Turn it on only for the untimed frame that
@@ -339,6 +352,7 @@ machine, after the work that introduced this skill:
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
 | trust check of a repository with 20 submodules (`bench_trust_check`, Windows) | 441 ms, on a thread at open (`start_trust_check`): the window never waits for it |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
+| a GitLab group of 5 000 projects (`bench_hosting_pages`, Windows): server at 200 ms a page / instant | 4.2 s / 1.0 s, 11 curl processes (was 12.5 s / 2.3 s, 51: one curl per page, in turn); three pages, instant: 185 ms (was 176 ms: the third page is asked with a fourth, the answers through files) |
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |

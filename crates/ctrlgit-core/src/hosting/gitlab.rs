@@ -7,8 +7,8 @@
 //! (`simple=true`), with the archived ones asked apart (`archived=true`).
 
 use super::{
-    HostingApi, HostingError, HostingUser, Listing, Namespace, NamespaceKind, RemoteRepository,
-    listed, read_pages, text_at,
+    HostingApi, HostingError, HostingUser, Listing, Namespace, NamespaceKind, PAGE_SIZE,
+    RemoteRepository, numbered_pages, text_at,
 };
 use crate::forge::url_encode_component;
 use std::collections::HashSet;
@@ -22,20 +22,17 @@ pub(super) fn whoami(api: &HostingApi) -> Result<HostingUser, HostingError> {
     })
 }
 
-fn page(
-    api: &HostingApi,
-    path: &str,
-    page: usize,
-) -> Result<(Vec<serde_json::Value>, bool), HostingError> {
+/// Every page of `path` (which may have its own query).
+fn pages(api: &HostingApi, path: &str) -> Result<Listing<serde_json::Value>, HostingError> {
     let sep = if path.contains('?') { '&' } else { '?' };
-    let items = listed(&api.get_json(&format!("{path}{sep}per_page=100&page={}", page + 1))?);
-    let more = items.len() == 100;
-    Ok((items, more))
+    numbered_pages(api, |page| {
+        format!("{path}{sep}per_page={PAGE_SIZE}&page={}", page + 1)
+    })
 }
 
 pub(super) fn namespaces(api: &HostingApi) -> Result<Listing<Namespace>, HostingError> {
     // 10: Guest, the lowest role; without it gitlab.com lists every public group.
-    let groups = read_pages(|n| page(api, "groups?min_access_level=10&all_available=false", n))?;
+    let groups = pages(api, "groups?min_access_level=10&all_available=false")?;
     // By the parts of the path, not by the path as text: `-` and `.` come before `/`, which put
     // `acme-labs` between `acme` and `acme/tools`, then drawn as a subgroup of `acme-labs`.
     let mut found: Vec<(Vec<String>, Namespace)> = groups
@@ -85,25 +82,25 @@ pub(super) fn repositories(
     };
     // `simple=true`: on gitlab.com 43 projects come in 0.7 s and 43 KB instead of 2.3 s and
     // 229 KB. It has the visibility (the lock) but not `archived`, asked apart below.
-    let simple = read_pages(|n| page(api, &format!("{path}&simple=true"), n))?;
+    let simple = pages(api, &format!("{path}&simple=true"))?;
     if simple
         .items
         .iter()
         .any(|project| project.get("visibility").is_none())
     {
         // An older server leaves the visibility out of the simple answer: the whole one.
-        let pages = read_pages(|n| page(api, &path, n))?;
+        let listing = pages(api, &path)?;
         return Ok(Listing {
-            items: pages.items.iter().map(repository).collect(),
-            truncated: pages.truncated,
+            items: listing.items.iter().map(repository).collect(),
+            truncated: listing.truncated,
         });
     }
     let archived = if simple.items.is_empty() {
         HashSet::new()
     } else {
         // Usually a few. Not being able to tell them is no reason to list nothing.
-        read_pages(|n| page(api, &format!("{path}&archived=true&simple=true"), n))
-            .map(|pages| pages.items.iter().filter_map(project_id).collect())
+        pages(api, &format!("{path}&archived=true&simple=true"))
+            .map(|listing| listing.items.iter().filter_map(project_id).collect())
             .unwrap_or_default()
     };
     Ok(Listing {
