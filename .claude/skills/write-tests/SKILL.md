@@ -92,7 +92,16 @@ fn e2e_<area>_<behaviour>() {
   no test fails the parent ("ran no test"). The child looks for `gh`, `glab` and the AI CLIs only
   in `cli_folder(area)` (`CTRLGIT_CLI_PATH`): a real CLI is never started, and a stand-in goes
   there. Nothing the test starts may outlive it: a process still writing in the area makes the
-  cleanup fail ("Directory not empty", with what was left), as the real `gh` did.
+  cleanup fail ("Directory not empty", with what was left), as the real `gh` did. Git's own
+  background work counts: since git 2.47 a commit, merge, rebase, `am` or fetch ends with
+  `git maintenance run --auto --detach`, which under load took `.git/objects/maintenance.lock`
+  during the cleanup. `run_isolated_in` turns it off in the area's `.gitconfig` (the child's
+  `HOME`); a test that needs automatic maintenance turns it back on in its repository.
+- A count compared before and after an action (`refresh_epoch`, git commands) is taken before
+  anything can change it: the graph asks for a page as soon as it draws the first rows, and on
+  a loaded machine that page comes back during the first `settle`. Compare with the read that
+  opened the repository (`Driver::open_with_config_and_its_read`), or put what the action
+  should reach past that first page.
 - `Driver` feeds `RawInput` through the same `logic` + `ui` path eframe uses on a 1440×900
   viewport, and finds widgets through AccessKit and painted text. Helpers: `click_label`,
   `click_label_below_toolbar` (when the label also exists in the toolbar), `context_click_label`

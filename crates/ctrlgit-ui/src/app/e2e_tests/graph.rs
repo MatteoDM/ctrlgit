@@ -1770,9 +1770,8 @@ fn e2e_a_history_full_of_commits_dated_before_their_parents_is_drawn_as_a_full_r
                 repository_refresh_interval_seconds: 3600,
                 ..CtrlGitConfig::default()
             };
-            let mut d = Driver::open_with_config(&repo, config);
+            let (mut d, refreshes) = Driver::open_with_config_and_its_read(&repo, config);
             d.settle();
-            let refreshes = d.app.refresh_epoch;
             load_every_commit(&mut d, |_| {});
             // Both happened on this history: pages that took a child in with its parent (more
             // rows than the commit limit asked for) and full reads for the children out of reach.
@@ -1868,9 +1867,11 @@ fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_rea
                 repository_refresh_interval_seconds: 3600,
                 ..CtrlGitConfig::default()
             };
-            let mut d = Driver::open_with_config(&repo, config);
+            // Compared with the read that opened it: the page the graph asks for as soon as it
+            // draws the first rows brings the skewed commit, and on a loaded machine it comes
+            // back, and reads the history again, before the first `settle` ends.
+            let (mut d, refreshes) = Driver::open_with_config_and_its_read(&repo, config);
             d.settle();
-            let refreshes = d.app.refresh_epoch;
             load_every_commit(&mut d, |_| {});
             assert!(
                 d.app.refresh_epoch > refreshes,
@@ -1921,7 +1922,10 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
             // The skewed commit is further from its parent than the lookahead: the page that
             // brings it cannot take it in and asks for the history again.
             ctrlgit_core::repo::set_history_lookahead(0);
-            let repo = repo_with_a_commit_dated_before_its_parent(area, 300, 50);
+            // Past the page the graph asks for as soon as it draws the first rows: only the
+            // scrolling below, while the commit's details are shown, reads the history again.
+            // Within that page, a loaded machine read it again before the details came.
+            let repo = repo_with_a_commit_dated_before_its_parent(area, 1200, 150);
             let config = CtrlGitConfig {
                 initial_load_commits: 50,
                 repository_refresh_interval_seconds: 3600,
@@ -1933,9 +1937,9 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
                 .app
                 .repo_state
                 .as_ref()
-                .and_then(|r| r.rows.iter().find(|row| row.subject == "main 297"))
+                .and_then(|r| r.rows.iter().find(|row| row.subject == "main 1197"))
                 .map(|row| row.hash.clone())
-                .expect("main 297 among the first rows");
+                .expect("main 1197 among the first rows");
             d.app.select_commit(shown.clone());
             d.run_until("the commit's details", |app| {
                 app.commit_detail.as_ref().is_some_and(|c| c.hash == shown)
@@ -1955,7 +1959,7 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
                 "kept over the pages, walked on the refresh's thread for the rows read again"
             );
             let state = d.app.repo_state.as_ref().unwrap();
-            assert_eq!(state.rows.len(), 303);
+            assert_eq!(state.rows.len(), 1203);
             let head = state.head.clone().expect("HEAD");
             let walked = crate::branch_menu::is_ancestor(state, &shown, &head);
             assert_eq!(walked, Some(true));

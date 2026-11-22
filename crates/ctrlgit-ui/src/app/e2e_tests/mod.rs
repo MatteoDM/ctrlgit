@@ -66,6 +66,13 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
     // writing in the area's `.local/state/gh` after the test had ended, and the cleanup below
     // failed with "Directory not empty" (review 2026-11-18, B20).
     fs::create_dir_all(cli_folder(&area)).expect("create the CLI folder");
+    // Git's automatic maintenance outlives the command that starts it: since git 2.47 a commit,
+    // a merge, a rebase, an `am`, a fetch end with `git maintenance run --auto --detach`. Under
+    // load it took `.git/objects/maintenance.lock` after the test had ended, while the cleanup
+    // below removed the area, which then failed with "Directory not empty". Off in the global
+    // configuration of the child's `HOME`, for the test's git commands and the app's alike.
+    fs::write(area.join(".gitconfig"), "[maintenance]\n\tauto = false\n")
+        .expect("write the test's global git configuration");
     let output = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", &test_path, "--nocapture"])
         .env("XDG_CONFIG_HOME", &area)
@@ -393,13 +400,27 @@ impl Driver {
 
     /// Opens the repository with `config`, as the app does at startup with the saved one. The
     /// default editor (`code`) is replaced by [`NO_EDITOR`], as in [`test_config`].
-    fn open_with_config(repo: &Path, mut config: CtrlGitConfig) -> Self {
+    fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
+        Self::open_with_config_and_its_read(repo, config).0
+    }
+
+    /// [`Self::open_with_config`], with the `refresh_epoch` of the read that opened the
+    /// repository: what a test compares with to tell whether the history was read again since.
+    /// Taken once the driver is back it can be too late: the graph asks for a page as soon as it
+    /// draws the first rows, and on a loaded machine that page, and the read again it may ask
+    /// for, come back while the driver waits for the rest.
+    fn open_with_config_and_its_read(repo: &Path, mut config: CtrlGitConfig) -> (Self, u64) {
         if config.editor_command == CtrlGitConfig::default().editor_command {
             config.editor_command = NO_EDITOR.into();
         }
-        Self::open_with(repo, |app| {
+        let mut opened = None;
+        let driver = Self::open_with(repo, |app| {
             *app = CtrlGitApp::started(&app.repaint, Some(repo.to_path_buf()), config);
-        })
+            // The read started, or, when the look at the repository's commands outlasted
+            // `started`'s wait, the next one: the open waits for the look, then reads.
+            opened = Some(app.refresh_epoch + u64::from(!app.is_refreshing));
+        });
+        (driver, opened.expect("the app started"))
     }
 
     /// Opens the repository after `setup` has changed the app's initial state, for panels that

@@ -131,7 +131,13 @@ fn e2e_ci_status_marks_the_branch_tips_the_pushed_branches_and_the_pull_requests
                 "finished statuses are never read again"
             );
 
-            // A pull request whose head is feature's tip, in the sidebar and in the dialog.
+            // A pull request whose head is feature's tip, in the sidebar and in the dialog. The
+            // repository's opening read its pull requests (they load by themselves): its answer,
+            // late under load, would replace the list set here with its own (an error, as no
+            // `gh` is installed for the test), so it is waited for first.
+            d.run_until("the pull requests read at the opening to answer", |app| {
+                app.sidebar_state.pull_requests_loaded && !app.sidebar_state.pull_requests_loading
+            });
             d.app.sidebar_state.pull_requests_loading = false;
             d.app.sidebar_state.pull_requests_error = None;
             d.app.sidebar_state.pull_requests_open = true;
