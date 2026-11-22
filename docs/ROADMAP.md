@@ -254,6 +254,15 @@ sistemi che mancavano. I passi dettagliati sono in
 
 Accettati durante le revisioni, con il motivo. Si riaprono se diventano un problema reale.
 
+- **Un SVG costruito apposta può ancora chiudere l'app** (contro-revisione del 22/11/2026):
+  usvg e resvg ricorrono senza limite sulle catene di riferimenti (`clip-path`, `mask`, pattern,
+  `fill` ereditato). Lo stack da 256 MiB (`SVG_STACK`, solo spazio di indirizzi) regge 100 000
+  `clipPath` in catena a 10 × 10 px, ma un file fatto per andare oltre lo sfonda; e ogni clip o
+  mask della catena tiene un layer grande quanto il disegno, quindi una catena corta su un SVG
+  4096 × 4096 esaurisce la memoria (c'era anche prima). Un controllo che replicasse la semantica
+  di usvg è stato provato e scartato: aggirabile in sei modi e con falsi rifiuti. La soluzione
+  vera è disegnare gli SVG del repository in un processo figlio, con limiti di memoria e di tempo
+  (crash isolato, ~1 avvio di processo per SVG).
 - **Nomi di file non UTF-8**: i path sono stringhe UTF-8 in tutto il core. Il file si vede con
   `�` e le azioni sul singolo file danno un messaggio; *Stage All* lo prende.
 - **Errori riconosciuti dal testo**: separare `set_error` da `set_status` toccherebbe circa 300
@@ -283,6 +292,9 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   da clippy per macOS (`mimalloc` vuole un compilatore C per macOS).
 - [ ] **Firma del codice**: installer Windows e app macOS non firmati (SmartScreen e Gatekeeper
   avvisano al primo avvio).
+- [ ] **`chrono` non più mantenuto** (RUSTSEC-2026-0543, 22/11/2026): nessuna versione corretta,
+  ignorato in `deny.toml` con il motivo. Passare a `jiff` (29 righe in 14 file: date dei
+  commit, reflog, blame, bisect, grafo, Bitbucket) e togliere l'eccezione.
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
   passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; non riprodotto nella
   fase 3 del piano delle correzioni piccole (60 giri del binario sotto carico, 21/11/2026) e

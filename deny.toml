@@ -18,7 +18,11 @@ all-features = false
 # are for those projects to replace.
 unmaintained = "workspace"
 yanked = "deny"
-ignore = []
+ignore = [
+    # chrono is unmaintained (RUSTSEC since 2026-09) and has no successor release; CtrlGit only
+    # formats and parses dates with it, with no known vulnerability. Moving to jiff is planned.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix; moving to jiff is planned" },
+]
 
 [licenses]
 # Every license here allows a binary distributed under MIT. They all ask for their notice to

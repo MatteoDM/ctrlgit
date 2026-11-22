@@ -14,10 +14,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ### Fixed
 - **A deeply nested SVG no longer closes CtrlGit**: selecting an SVG of a few thousand nested
-  groups (in the image diff, a comparison or a Markdown preview) overflowed the stack of the
-  thread drawing it and the whole app closed at once, without a crash log. It now shows *SVG
-  decode failed* in its place. SVG drawing moves to resvg 0.50, which also refuses SVGs whose
-  clip paths, masks, patterns or markers refer back to themselves, and draws more SVGs as
+  groups, of about a thousand `<svg>` nested in one another, of thousands of nested `<tspan>`,
+  or of thousands of clip paths or masks that use one another in a chain (in the image diff, a
+  comparison or a Markdown preview), overflowed the stack of the thread drawing it and the whole
+  app closed at once, without a crash log. An SVG whose elements are nested deeper than 1024
+  levels, text included, is now refused with the reason in its place (*SVG decode failed: …* in
+  the image diff and a comparison, *… could not be drawn: …* in a Markdown preview), an SVG
+  inside it nested that deep is left out, and the rest is drawn on a thread with room for chains
+  of references a hundred thousand long. SVG drawing moves to resvg 0.50, which also refuses
+  SVGs whose clip paths, masks, patterns or markers refer back to themselves, and draws more SVGs as
   browsers do: filters and shadows in `currentColor` (black before), displacement maps, the
   focal radius of radial gradients, patterns with fractional tiles (without seams) and `href`
   taking precedence over `xlink:href`. Text in SVGs and Mermaid diagrams is drawn as before.

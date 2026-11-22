@@ -56,11 +56,20 @@ pub const IMAGE_TEXTURE: TextureOptions = TextureOptions {
 ///
 /// Its text is drawn with the interface's fonts. usvg's default has no font at all and leaves
 /// every `<text>` out: a Graphviz graph in a README showed its nodes without a label.
+///
+/// An SVG inside it (`data:image/svg+xml,…`, or `text/plain` that is no raster image) is read by
+/// usvg as one of its own, on the same stack: one nested too deep ([`svg_too_deep`]) is left out.
 pub fn svg_options() -> resvg::usvg::Options<'static> {
     let fonts = svg_fonts();
+    let read_data = resvg::usvg::ImageHrefResolver::default_data_resolver();
     resvg::usvg::Options {
         image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_data: Box::new(move |mime, data, options| {
+                if matches!(mime, "image/svg+xml" | "text/plain") && svg_too_deep(&data) {
+                    return None;
+                }
+                read_data(mime, data, options)
+            }),
             resolve_string: Box::new(|_, _| None),
         },
         fontdb: fonts.db.clone(),
@@ -114,11 +123,51 @@ pub fn rasterize_svg(bytes: &[u8], max_side: u32) -> Result<ColorImage, String> 
 /// Draws an SVG at `scale` pixels to each of its own (the screen's pixels per point, to be
 /// sharp on a high-density screen), or smaller so that no side is longer than `max_side`; with
 /// the size it declares, in its own pixels.
+///
+/// usvg and resvg go down one level of the stack per element nested and per reference followed
+/// (a `clip-path`, `mask` or `fill="url(#…)"` to an element that has its own), and a stack
+/// overflow closes the whole app at once. usvg refuses an SVG nested deeper than
+/// [`SVG_MAX_DEPTH`] outside its text, and [`svg_nesting`] inside it too; what is left is drawn on
+/// a thread of its own with [`SVG_STACK`].
 pub fn rasterize_svg_at(
     bytes: &[u8],
     scale: f32,
     max_side: u32,
 ) -> Result<(ColorImage, [f32; 2]), String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ctrlgit-svg".into())
+            .stack_size(SVG_STACK)
+            .spawn_scoped(scope, || rasterize_svg_here(bytes, scale, max_side))
+            .map_err(|e| format!("Could not start drawing the SVG: {e}"))?
+            .join()
+            .map_err(|_| crate::worker::LOST.to_string())?
+    })
+}
+
+/// The deepest an SVG's elements may be nested: usvg's own limit (`DEFAULT_MAX_DEPTH`, 1024),
+/// which counts no element inside a `<text>`. 20 000 `<tspan>` nested in one another overflowed
+/// 16 MiB; 1024 take less than 4 MiB.
+const SVG_MAX_DEPTH: usize = resvg::usvg::DEFAULT_MAX_DEPTH as usize;
+
+/// The stack an SVG is drawn with. Only the pages used are committed: the rest is address space.
+/// Nesting is bounded ([`SVG_MAX_DEPTH`]: less than 4 MiB in a release build), chains of
+/// references are not: 800 `<svg>` nested in one another overflowed 2 MiB, 20 000 clip paths
+/// clipping one another 16 MiB, and 100 000 are drawn within this (10 × 10 px, in 1.3 s; each
+/// clip path of a chain keeps a layer of the picture's size while the next is drawn). An SVG
+/// made to go deeper still can overflow it; only drawing in another process would stop that.
+const SVG_STACK: usize = 256 << 20;
+
+fn rasterize_svg_here(
+    bytes: &[u8],
+    scale: f32,
+    max_side: u32,
+) -> Result<(ColorImage, [f32; 2]), String> {
+    if svg_too_deep(bytes) {
+        return Err(format!(
+            "elements nested deeper than {SVG_MAX_DEPTH} levels"
+        ));
+    }
     let tree = resvg::usvg::Tree::from_data(bytes, &svg_options()).map_err(|e| e.to_string())?;
     let size = tree.size();
     let (width, height) = (size.width().max(1.0), size.height().max(1.0));
@@ -138,6 +187,39 @@ pub fn rasterize_svg_at(
         ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixmap.data()),
         [width, height],
     ))
+}
+
+/// Whether `bytes` is an SVG whose elements are nested deeper than [`SVG_MAX_DEPTH`], those in
+/// its text too. It is read as usvg reads it and dropped before usvg reads it again: usvg frees
+/// its XML before building the picture, to keep the peak of memory low. What does not read (not
+/// UTF-8, not XML, a raster image) is left to usvg, which says why. A gzipped SVG is not read
+/// here: this build's usvg has no `svgz` and refuses it; with it, this would need the text.
+fn svg_too_deep(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let options = resvg::usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    resvg::usvg::roxmltree::Document::parse_with_options(text, options)
+        .is_ok_and(|xml| svg_nesting(&xml) > SVG_MAX_DEPTH)
+}
+
+/// How deep elements are nested in `xml`, the root element being 1, `<tspan>` in `<text>` too.
+/// One level stricter than usvg, which counts from 0, and counting elements usvg skips (RDF in
+/// `<metadata>`): no drawing comes near either.
+/// It walks the document without recursing.
+fn svg_nesting(xml: &resvg::usvg::roxmltree::Document) -> usize {
+    let mut level = vec![0usize; xml.descendants().count()];
+    let mut deepest = 0;
+    // Document order: a parent comes before its children.
+    for node in xml.descendants().filter(|node| node.is_element()) {
+        let own = node.parent().map_or(0, |p| level[p.id().get_usize()]) + 1;
+        level[node.id().get_usize()] = own;
+        deepest = deepest.max(own);
+    }
+    deepest
 }
 
 /// The longest side of an SVG the image diff draws, in pixels: within any GPU's textures.
@@ -1144,13 +1226,17 @@ mod tests {
             outside.display()
         );
         let red = |image: &ColorImage| image.pixels.iter().filter(|p| p.r() > 200).count();
-        let read_by_default =
-            egui_extras::image::load_svg_bytes(svg.as_bytes(), &Default::default()).unwrap();
+        let read_by_default = {
+            let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &Default::default()).unwrap();
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(10, 10).unwrap();
+            resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
+            pixmap.data().chunks(4).filter(|p| p[0] > 200).count()
+        };
         let shown = decode_image(svg.as_bytes(), true).unwrap();
         let in_markdown =
             crate::markdown::images::decode_for_tests("logo.svg", svg.as_bytes(), 1.0);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(red(&read_by_default) > 0, "usvg's default reads the file");
+        assert!(read_by_default > 0, "usvg's default reads the file");
         assert_eq!(red(&shown), 0, "the image diff drew the file outside");
         assert_eq!(
             red(&in_markdown.unwrap().0),
@@ -1264,6 +1350,120 @@ mod tests {
         let img = decode_image(svg, true).expect("should decode valid svg");
         assert_eq!(img.size[0], 20);
         assert_eq!(img.size[1], 20);
+    }
+
+    /// `<svg>` nested 1 000 times is within usvg's limit on nesting and took about 3 MiB of stack
+    /// to draw: on the 2 MiB of the thread that asked (this test's too), the stack overflowed and
+    /// the whole app closed without a crash log. Every place that draws an SVG of the repository
+    /// draws it; nested deeper, it is refused.
+    #[test]
+    fn an_svg_nested_a_thousand_times_is_drawn_and_deeper_is_refused() {
+        let nested = |depth: usize| {
+            let mut svg =
+                String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">"#);
+            svg.push_str(&"<svg>".repeat(depth));
+            svg.push_str(r##"<rect width="10" height="10" fill="#ff0000"/>"##);
+            svg.push_str(&"</svg>".repeat(depth + 1));
+            svg
+        };
+        let red = |image: &ColorImage| image.pixels.iter().filter(|p| p.r() > 200).count();
+
+        let svg = nested(1_000);
+        let shown = decode_image(svg.as_bytes(), true).expect("the image diff draws it");
+        assert!(red(&shown) > 0);
+        let preview = decode_preview(svg.as_bytes(), true).expect("Compare draws it");
+        assert!(red(&preview.image) > 0);
+        let (in_markdown, _) =
+            crate::markdown::images::decode_for_tests("deep.svg", svg.as_bytes(), 1.0)
+                .expect("the Markdown preview draws it");
+        assert!(red(&in_markdown) > 0);
+
+        let refused = decode_image(nested(3_000).as_bytes(), true).unwrap_err();
+        assert!(refused.starts_with("SVG decode failed"), "{refused}");
+    }
+
+    fn svg_of(body: &str) -> String {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{body}</svg>"#)
+    }
+
+    /// A chain of `count` clip paths, each clipped by the next.
+    fn clip_chain(count: usize) -> String {
+        let mut body = String::from("<defs>");
+        for i in 0..count {
+            body.push_str(&format!(
+                r#"<clipPath id="c{i}" clip-path="url(#c{})"><rect width="10" height="10"/></clipPath>"#,
+                i + 1
+            ));
+        }
+        body.push_str(&format!(
+            r#"<clipPath id="c{count}"><rect width="10" height="10"/></clipPath></defs>"#
+        ));
+        body.push_str(r##"<rect width="10" height="10" fill="#ff0000" clip-path="url(#c0)"/>"##);
+        svg_of(&body)
+    }
+
+    /// usvg's limit on nesting counts no element inside a `<text>`: 20 000 `<tspan>` nested in
+    /// one another overflowed even a 16 MiB stack and closed the app. They are refused before
+    /// usvg reads them, and 500 are drawn. A chain of references has no limit: 20 000 clip paths
+    /// clipping one another overflowed 16 MiB too, and are drawn.
+    #[test]
+    fn deep_text_is_refused_and_a_long_chain_of_references_is_drawn() {
+        let tspans = |depth: usize| {
+            svg_of(&format!(
+                r#"<text x="1" y="9">{}x{}</text>"#,
+                "<tspan>".repeat(depth),
+                "</tspan>".repeat(depth)
+            ))
+        };
+        let error = decode_image(tspans(20_000).as_bytes(), true).unwrap_err();
+        assert_eq!(
+            error,
+            "SVG decode failed: elements nested deeper than 1024 levels"
+        );
+        assert!(decode_image(tspans(500).as_bytes(), true).is_ok());
+
+        let red = |image: &ColorImage| image.pixels.iter().filter(|p| p.r() > 200).count();
+        let chained = decode_image(clip_chain(20_000).as_bytes(), true).expect("drawn");
+        assert!(red(&chained) > 0);
+    }
+
+    /// usvg reads an SVG in a `data:` URL as one of its own, on the same stack: nested too deep,
+    /// it is left out and the rest drawn; within the limit it is drawn.
+    #[test]
+    fn an_svg_in_a_data_url_nested_too_deep_is_left_out() {
+        let with_image = |depth: usize| {
+            let inner = format!(
+                "&lt;svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+                 &lt;rect width='10' height='10' fill='red'/>&lt;text>{}x{}&lt;/text>&lt;/svg>",
+                "&lt;tspan>".repeat(depth),
+                "&lt;/tspan>".repeat(depth)
+            );
+            svg_of(&format!(
+                r#"<image width="10" height="10" href="data:image/svg+xml,{inner}"/>"#
+            ))
+        };
+        let red = |image: &ColorImage| image.pixels.iter().filter(|p| p.r() > 200).count();
+        let drawn = decode_image(with_image(10).as_bytes(), true).expect("drawn");
+        assert!(red(&drawn) > 0, "the SVG inside is drawn");
+        let left_out = decode_image(with_image(2_000).as_bytes(), true).expect("drawn");
+        assert_eq!(
+            red(&left_out),
+            0,
+            "the SVG inside nested too deep is left out"
+        );
+    }
+
+    /// Every element counts, the root being 1, those in a `<text>` too.
+    #[test]
+    fn svg_nesting_counts_every_element() {
+        let nesting =
+            |svg: &str| svg_nesting(&resvg::usvg::roxmltree::Document::parse(svg).unwrap());
+        assert_eq!(nesting(&svg_of("<g><g><rect/></g><rect/></g>")), 4);
+        assert_eq!(
+            nesting(&svg_of("<text><tspan><tspan>x</tspan></tspan></text>")),
+            4
+        );
+        assert_eq!(nesting(&svg_of("")), 1);
     }
 
     /// A Graphviz graph (gimp's `devel-docs/README.md`) names `Times,serif`, a code listing
