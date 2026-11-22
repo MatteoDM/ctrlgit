@@ -55,7 +55,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # diagram kinds only, without its ELK layout (EPL-2.0); drawn with resvg, its text with the
 # interface's font, measured with ab_glyph (egui's own font reader)
 merman = { version = "0.10.0", default-features = false, features = ["svg", "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-gantt", "diagram-pie", "diagram-git-graph", "diagram-journey", "diagram-timeline"] }
-resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text"] }
 ab_glyph = "0.2"
 epaint_default_fonts = "0.37.0"
 tokio = { version = "1", features = ["full"] }
