@@ -13,6 +13,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Fixed
+- **A deeply nested SVG no longer closes CtrlGit**: selecting an SVG of a few thousand nested
+  groups (in the image diff, a comparison or a Markdown preview) overflowed the stack of the
+  thread drawing it and the whole app closed at once, without a crash log. It now shows *SVG
+  decode failed* in its place. SVG drawing moves to resvg 0.50, which also refuses SVGs whose
+  clip paths, masks, patterns or markers refer back to themselves, and draws more SVGs as
+  browsers do: filters and shadows in `currentColor` (black before), displacement maps, the
+  focal radius of radial gradients, patterns with fractional tiles (without seams) and `href`
+  taking precedence over `xlink:href`. Text in SVGs and Mermaid diagrams is drawn as before.
 - **A failed job run again on the same commit shows its new CI status**: a finished status was
   never read again, so a ✗ stayed until CtrlGit restarted after *Re-run jobs* on GitHub, *Retry*
   on GitLab or *Rerun* on Azure DevOps and Bitbucket, or after a workflow added checks later.
