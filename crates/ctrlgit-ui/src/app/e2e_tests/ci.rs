@@ -128,7 +128,7 @@ fn e2e_ci_status_marks_the_branch_tips_the_pushed_branches_and_the_pull_requests
             assert_eq!(
                 d.app.ci.asked.len(),
                 1,
-                "finished statuses are never read again"
+                "finished statuses are not read again right away"
             );
 
             // A pull request whose head is feature's tip, in the sidebar and in the dialog. The
@@ -287,8 +287,258 @@ fn e2e_ci_status_says_what_is_missing_and_follows_its_setting_and_the_palette() 
             d.run_until("the running status read again", |app| {
                 app.ci.asked.len() > batches
             });
-            assert_eq!(d.app.ci.asked.last().unwrap(), std::slice::from_ref(&head));
+            // The running one, and the finished one on screen (asked again by the user).
+            let mut asked = d.app.ci.asked.last().unwrap().clone();
+            asked.sort();
+            let mut tips = vec![second.clone(), head.clone()];
+            tips.sort();
+            assert_eq!(asked, tips);
             assert!(!d.has_text_starting_with("GitHub allows no more requests"));
+        }
+    );
+}
+
+/// Opens `pushed_repo` and answers its first batch: HEAD passed, feature's tip failed, read
+/// `with_token` or not. Returns the driver and the ids of feature's tip and HEAD.
+fn failed_and_passed(area: &Path, with_token: bool) -> (Driver, String, String) {
+    let (repo, [_, second, head]) = pushed_repo(area);
+    let mut d = Driver::open(&repo);
+    d.run_until("a batch of CI reads", |app| !app.ci.asked.is_empty());
+    d.app.ci.answer(&head, Ok(passed(&head)));
+    d.app.ci.answer(&second, Ok(failed()));
+    d.app.ci.finish(with_token);
+    d.settle();
+    let failed_mark = mark_of(&format!("commit {}", &second[..7]), "1 of 2 checks failed");
+    assert!(d.has(&failed_mark), "{:?}", d.visible_labels());
+    (d, second, head)
+}
+
+/// A failed job run again on the same commit (GitHub's Re-run jobs) turns its ✗ into ✓ with no
+/// new commit: Refresh CI Status reads again the finished commits on screen, passed and failed,
+/// also without a token, and then nothing more.
+#[test]
+fn e2e_refresh_ci_status_reads_again_the_finished_commits_on_screen() {
+    run_isolated!(
+        "e2e_refresh_ci_status_reads_again_the_finished_commits_on_screen",
+        |area| {
+            let (mut d, second, head) = failed_and_passed(area, false);
+            d.settle();
+            assert_eq!(
+                d.app.ci.asked.len(),
+                1,
+                "finished: not read again by itself"
+            );
+
+            d.app
+                .execute_palette_command(PaletteCommand::RefreshCiStatus);
+            d.run_until("the finished commits read again", |app| {
+                app.ci.asked.len() == 2
+            });
+            let mut asked = d.app.ci.asked[1].clone();
+            asked.sort();
+            let mut tips = vec![second.clone(), head.clone()];
+            tips.sort();
+            assert_eq!(asked, tips);
+
+            d.app.ci.answer(&head, Ok(passed(&head)));
+            d.app.ci.answer(&second, Ok(passed(&second)));
+            d.app.ci.finish(false);
+            d.settle();
+            let now_passed = mark_of(&format!("commit {}", &second[..7]), "1 check passed");
+            assert!(d.has(&now_passed), "{:?}", d.visible_labels());
+            assert!(
+                !d.has_text_starting_with(&format!("CI status of commit {}: 1 of 2", &second[..7]))
+            );
+            d.app.ci.clock_ahead = std::time::Duration::from_secs(24 * 3600);
+            d.settle();
+            d.settle();
+            assert_eq!(
+                d.app.ci.asked.len(),
+                2,
+                "read once, then never again by itself"
+            );
+        }
+    );
+}
+
+/// With a token a failed commit on screen is read again by itself after 5 minutes (a job run
+/// again turns it ✓); a passed one is not.
+#[test]
+fn e2e_a_failed_commit_is_read_again_by_itself_with_a_token() {
+    run_isolated!(
+        "e2e_a_failed_commit_is_read_again_by_itself_with_a_token",
+        |area| {
+            let (mut d, second, _) = failed_and_passed(area, true);
+            // The window comes back by itself for it, with no input: the frames of a test run
+            // whether asked for or not, so what the app asked for is checked here.
+            let wait = d
+                .app
+                .ci
+                .wakes_at
+                .expect("a repaint asked for the failed commit")
+                .saturating_duration_since(d.app.ci.now());
+            assert!(
+                wait > std::time::Duration::from_secs(4 * 60)
+                    && wait <= std::time::Duration::from_secs(5 * 60),
+                "{wait:?}"
+            );
+            d.app.ci.clock_ahead = std::time::Duration::from_secs(4 * 60);
+            d.settle();
+            d.settle();
+            assert_eq!(d.app.ci.asked.len(), 1, "not before 5 minutes");
+
+            d.app.ci.clock_ahead = std::time::Duration::from_secs(5 * 60);
+            d.run_until("the failed commit read again", |app| {
+                app.ci.asked.len() == 2
+            });
+            assert_eq!(
+                d.app.ci.asked[1],
+                std::slice::from_ref(&second),
+                "the failed one alone"
+            );
+            d.app.ci.answer(&second, Ok(passed(&second)));
+            d.app.ci.finish(true);
+            d.settle();
+            let now_passed = mark_of(&format!("commit {}", &second[..7]), "1 check passed");
+            assert!(d.has(&now_passed), "{:?}", d.visible_labels());
+            assert_eq!(d.app.ci.wakes_at, None, "nothing due: no repaint asked for");
+            d.app.ci.clock_ahead = std::time::Duration::from_secs(24 * 3600);
+            d.settle();
+            d.settle();
+            assert_eq!(d.app.ci.asked.len(), 2, "passed: never again by itself");
+        }
+    );
+}
+
+/// A tag pushed on a commit already passed starts its CI (a release workflow) there: once the
+/// push worked, the commit the tag points at (an annotated tag, peeled) is read again a minute
+/// later, without a token too, and a failed release shows. A push the server refuses reads
+/// nothing again.
+#[test]
+fn e2e_a_tag_pushed_reads_its_commit_again() {
+    run_isolated!("e2e_a_tag_pushed_reads_its_commit_again", |area| {
+        let (repo, [_, second, head]) = pushed_repo(area);
+        git(&repo, &["tag", "-a", "v1.0.0", "-m", "Release", &head]);
+        git(&repo, &["tag", "v0.9", &head]);
+        // Pushes go to a repository on disk; the remote's address stays the server's. It
+        // already has a v0.9 elsewhere: pushing ours is refused.
+        let server = area.join("server.git");
+        let server = server.to_string_lossy().into_owned();
+        git(area, &["init", "-q", "--bare", &server]);
+        git(
+            &repo,
+            &["push", "-q", &server, &format!("{second}:refs/tags/v0.9")],
+        );
+        git(&repo, &["config", "remote.origin.pushurl", &server]);
+        let mut d = Driver::open(&repo);
+        d.run_until("a batch of CI reads", |app| !app.ci.asked.is_empty());
+        d.app.ci.answer(&head, Ok(passed(&head)));
+        d.app.ci.answer(&second, Ok(passed(&second)));
+        d.app.ci.finish(false);
+        d.settle();
+        let ctx = d.ctx.clone();
+        let ahead = |secs: u64| std::time::Duration::from_secs(secs);
+
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::PushTags(vec!["v0.9".to_string()]));
+        d.run_until("the refused push", |app| app.local_jobs_pending == 0);
+        d.settle();
+        d.app.ci.clock_ahead = ahead(120);
+        d.settle();
+        d.settle();
+        assert_eq!(
+            d.app.ci.asked.len(),
+            1,
+            "a refused push reads nothing again"
+        );
+
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::PushTag("v1.0.0".to_string()));
+        d.run_until("the tag pushed", |app| app.local_jobs_pending == 0);
+        d.settle();
+        assert_eq!(
+            git_stdout(&repo, &["ls-remote", &server, "refs/tags/v1.0.0^{}"])
+                .split_whitespace()
+                .next(),
+            Some(head.as_str()),
+            "pushed"
+        );
+        d.app.ci.clock_ahead = ahead(120 + 50);
+        d.settle();
+        d.settle();
+        assert_eq!(d.app.ci.asked.len(), 1, "not before a minute");
+        d.app.ci.clock_ahead = ahead(120 + 61);
+        d.run_until("the tagged commit read again", |app| {
+            app.ci.asked.len() == 2
+        });
+        assert_eq!(
+            d.app.ci.asked[1],
+            std::slice::from_ref(&head),
+            "the commit, not the tag object"
+        );
+        d.app.ci.answer(&head, Ok(failed()));
+        d.app.ci.finish(false);
+        d.settle();
+        let release_failed = mark_of(&format!("commit {}", &head[..7]), "1 of 2 checks failed");
+        assert!(d.has(&release_failed), "{:?}", d.visible_labels());
+    });
+}
+
+/// A token added in Settings, where no mark is drawn: back on the graph, the commits drawn are
+/// read again (finished ones too), which also says the reads are signed now, and the failed
+/// one is then read again by itself.
+#[test]
+fn e2e_a_token_added_in_settings_reads_the_commits_on_screen_once_back() {
+    run_isolated!(
+        "e2e_a_token_added_in_settings_reads_the_commits_on_screen_once_back",
+        |area| {
+            let (mut d, second, head) = failed_and_passed(area, false);
+            d.app
+                .open_settings_page(crate::settings::SettingsCategory::Integrations);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            d.app.config.integrations.github.token = "a-token".to_string();
+            d.settle();
+            d.settle();
+            assert_eq!(d.app.ci.asked.len(), 1, "nothing drawn in Settings");
+
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            d.run_until("the commits on screen read again", |app| {
+                app.ci.asked.len() == 2
+            });
+            let mut asked = d.app.ci.asked[1].clone();
+            asked.sort();
+            let mut tips = vec![second.clone(), head.clone()];
+            tips.sort();
+            assert_eq!(asked, tips);
+            d.app.ci.answer(&head, Ok(passed(&head)));
+            d.app.ci.answer(&second, Ok(failed()));
+            d.app.ci.finish(true);
+            d.settle();
+            assert!(
+                d.app.ci.wakes_at.is_some(),
+                "signed now: the failed commit is read again by itself"
+            );
+        }
+    );
+}
+
+/// Without a token a failed commit is never read again by itself: GitHub allows 60 requests an
+/// hour without one, kept for the commits not known yet.
+#[test]
+fn e2e_a_failed_commit_is_not_read_again_by_itself_without_a_token() {
+    run_isolated!(
+        "e2e_a_failed_commit_is_not_read_again_by_itself_without_a_token",
+        |area| {
+            let (mut d, _, _) = failed_and_passed(area, false);
+            assert_eq!(d.app.ci.wakes_at, None, "no repaint asked for");
+            for minutes in [5, 60, 24 * 60] {
+                d.app.ci.clock_ahead = std::time::Duration::from_secs(minutes * 60);
+                d.settle();
+                d.settle();
+                assert_eq!(d.app.ci.asked.len(), 1, "after {minutes} minutes");
+            }
         }
     );
 }
@@ -401,7 +651,7 @@ fn e2e_ci_status_marks_bitbucket_commits_and_pull_requests() {
             assert_eq!(
                 d.app.ci.asked.len(),
                 1,
-                "finished statuses are never read again"
+                "finished statuses are not read again right away"
             );
             let problems = d.layout_problems();
             assert!(problems.is_empty(), "{problems:#?}");

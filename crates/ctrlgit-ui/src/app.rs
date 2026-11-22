@@ -168,6 +168,9 @@ pub enum JobFollowUp {
         kind: action_check::Expected,
         paths: Vec<String>,
     },
+    /// Tags pushed: their CI (a release workflow) runs on the commits they point at, whose
+    /// status is read again (`ci_tags_pushed`).
+    TagsPushed { commits: Vec<String> },
 }
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
@@ -3562,6 +3565,7 @@ impl CtrlGitApp {
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
             JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
+            JobFollowUp::TagsPushed { commits } => self.ci_tags_pushed(&commits),
             // Taken with the job's message where its result arrives.
             JobFollowUp::Expect { .. } => {}
             JobFollowUp::Commit {

@@ -225,13 +225,24 @@ impl CtrlGitApp {
                 self.request_destructive(DestructiveAction::DeleteTags { names });
             }
             SidebarAction::PushTags(names) => {
+                let follow_up = self.tags_pushed_follow_up(&names);
                 self.queue_local_job(
                     &format!("Pushing {} tags", names.len()),
-                    None,
+                    follow_up,
                     move |root| {
-                        Ok(run_each(&names, "Pushed tags:", |name| {
-                            push_tag(root, name).map(|_| ()).map_err(|e| e.to_string())
-                        }))
+                        let pushed = std::sync::atomic::AtomicBool::new(false);
+                        let message = run_each(&names, "Pushed tags:", |name| {
+                            push_tag(root, name)
+                                .map(|_| pushed.store(true, std::sync::atomic::Ordering::Relaxed))
+                                .map_err(|e| e.to_string())
+                        });
+                        // None pushed is a failure: nothing to follow up (the CI of their
+                        // commits is not read again).
+                        if pushed.into_inner() {
+                            Ok(message)
+                        } else {
+                            Err(message)
+                        }
                     },
                 );
             }
@@ -253,7 +264,8 @@ impl CtrlGitApp {
                 self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
             }
             SidebarAction::PushTag(name) => {
-                self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
+                let follow_up = self.tags_pushed_follow_up(std::slice::from_ref(&name));
+                self.queue_local_job(&format!("Pushing tag '{name}'"), follow_up, move |root| {
                     push_tag(root, &name)
                         .map(|remote| format!("Pushed tag '{name}' to {remote}"))
                         .map_err(|e| format!("Push tag failed: {e}"))

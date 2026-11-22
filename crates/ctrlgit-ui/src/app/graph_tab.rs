@@ -1441,7 +1441,8 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::PushTag(name) => {
-                            self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
+                            let follow_up = self.tags_pushed_follow_up(std::slice::from_ref(&name));
+                            self.queue_local_job(&format!("Pushing tag '{name}'"), follow_up, move |root| {
                                 push_tag(root, &name)
                                     .map(|remote| format!("Pushed tag '{name}' to {remote}"))
                                     .map_err(|e| format!("Failed to push tag '{name}': {e}"))

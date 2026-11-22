@@ -1,10 +1,11 @@
 //! The CI status of the commits on screen: the branch tips and HEAD of the graph, the pushed
 //! branches of the sidebar, the pull requests. The views list what they drew
-//! ([`crate::ci_marks::CiMarks::wanted`]); once a frame this takes those lists, asks the cache
+//! ([`crate::ci_marks::CiMarks::drawn`]); once a frame this looks at those lists, asks the cache
 //! which are due ([`CiCache::due`]) and reads at most [`BATCH`] of them on one thread at a time,
-//! with the token the pull request list uses. The answers come back over a channel tagged with
-//! a generation, so a batch of another repository, or one stopped because CI status was turned
-//! off, is dropped.
+//! with the token the pull request list uses, then comes back when the next one is due
+//! ([`CiCache::next_read`]). The answers come back over a channel tagged with a generation, so a
+//! batch of another repository, or one stopped because CI status was turned off, is dropped.
+//! *Git: Refresh CI Status* reads again every commit drawn then, finished ones too.
 
 use super::*;
 use ctrlgit_core::ci_status::{CiCache, CiError, CiStatus};
@@ -45,6 +46,18 @@ pub struct CiReader {
     shown_version: u64,
     /// The accounts of Settings the cache was read with: adding one reads again what stopped.
     seen_accounts: Option<ctrlgit_core::config::IntegrationsConfig>,
+    /// *Git: Refresh CI Status* was chosen, or an account changed: the next frame reads again
+    /// the commits drawn.
+    asked_again: bool,
+    /// Asked again while no view drew a commit (the Settings tab): the commits the views draw
+    /// first are read again then, which also says whether a token signs the reads.
+    ask_when_drawn: bool,
+    /// Added to the clock (tests): what the app does minutes or hours later.
+    #[cfg(test)]
+    pub(crate) clock_ahead: Duration,
+    /// When the last frame asked to come back for the next read (tests).
+    #[cfg(test)]
+    pub(crate) wakes_at: Option<Instant>,
     /// Tests read nothing from a server: the batches the app started, which a test answers with
     /// [`CiReader::answer`] and [`CiReader::finish`].
     #[cfg(test)]
@@ -64,6 +77,12 @@ impl Default for CiReader {
             last_batch_end: None,
             shown_version: u64::MAX,
             seen_accounts: None,
+            asked_again: false,
+            ask_when_drawn: false,
+            #[cfg(test)]
+            clock_ahead: Duration::ZERO,
+            #[cfg(test)]
+            wakes_at: None,
             #[cfg(test)]
             asked: Vec::new(),
         }
@@ -71,6 +90,14 @@ impl Default for CiReader {
 }
 
 impl CiReader {
+    /// The time the cache goes by (moved ahead in tests).
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        return Instant::now() + self.clock_ahead;
+        #[cfg_attr(test, allow(unreachable_code))]
+        Instant::now()
+    }
+
     /// Stops the batch running; its answers are dropped.
     fn stop(&mut self) {
         if let Some(cancel) = self.cancel.take() {
@@ -107,6 +134,19 @@ impl CiReader {
     }
 }
 
+/// Whether `a` and `b` hold the same accounts: the pull request list's own choices (its filter,
+/// how many it shows) do not read the CI again.
+fn same_accounts(
+    a: &ctrlgit_core::config::IntegrationsConfig,
+    b: &ctrlgit_core::config::IntegrationsConfig,
+) -> bool {
+    a.github == b.github
+        && a.gitlab == b.gitlab
+        && a.azure_devops == b.azure_devops
+        && a.bitbucket == b.bitbucket
+        && a.custom_hosts == b.custom_hosts
+}
+
 impl CtrlGitApp {
     /// Whether the CI status is shown: the setting is on and a remote is on a service that has it.
     pub(crate) fn ci_status_enabled(&self) -> bool {
@@ -118,7 +158,7 @@ impl CtrlGitApp {
     /// Once a frame: takes the answers, gives the views what is known and starts the next batch
     /// of what they drew. Nothing here asks the network or the disk.
     pub(super) fn ci_status_logic(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
+        let now = self.ci.now();
         let enabled = self.ci_status_enabled();
         while let Ok(message) = self.ci.rx.try_recv() {
             match message {
@@ -137,6 +177,8 @@ impl CtrlGitApp {
                     self.ci.in_flight = false;
                     self.ci.cancel = None;
                     self.ci.last_batch_end = Some(now);
+                    // A failed commit is read again by itself only with a token.
+                    self.ci.cache.set_signed_in(authenticated);
                     // GitHub and Bitbucket Cloud allow 60 requests an hour without a token.
                     self.ci.cache.set_budget(if authenticated {
                         None
@@ -164,18 +206,37 @@ impl CtrlGitApp {
             } else if self.ci.in_flight {
                 self.ci.stop();
             }
-            self.graph_state.ci.wanted = Vec::new();
-            self.sidebar_state.ci.wanted = Vec::new();
+            self.ci.asked_again = false;
+            self.ci.ask_when_drawn = false;
+            self.graph_state.ci.forget_drawn();
+            self.sidebar_state.ci.forget_drawn();
         } else {
             if self.ci.cache.set_root(&self.repo_root) {
                 self.ci.stop();
                 self.ci.last_batch_end = None;
+                self.ci.ask_when_drawn = false;
             }
-            if self.ci.seen_accounts.as_ref() != Some(&self.config.integrations) {
-                if self.ci.seen_accounts.is_some() {
-                    self.ci.cache.resume(now);
-                }
+            // Asked again, or an account added or changed: the commits drawn are read again,
+            // finished ones too, and the next batch says whether a token signs the reads. In
+            // Settings no view draws: the commits drawn first once back are.
+            let accounts_changed = self
+                .ci
+                .seen_accounts
+                .as_ref()
+                .is_none_or(|seen| !same_accounts(seen, &self.config.integrations));
+            if accounts_changed {
+                self.ci.asked_again |= self.ci.seen_accounts.is_some();
                 self.ci.seen_accounts = Some(self.config.integrations.clone());
+            }
+            let none_drawn = self.sidebar_state.ci.none_drawn() && self.graph_state.ci.none_drawn();
+            let drawn = self.sidebar_state.ci.drawn();
+            let drawn = drawn.chain(self.graph_state.ci.drawn());
+            if std::mem::take(&mut self.ci.asked_again) {
+                self.ci.cache.resume(drawn, now);
+                self.ci.ask_when_drawn = none_drawn;
+            } else if self.ci.ask_when_drawn && !none_drawn {
+                self.ci.cache.ask_again(drawn, now);
+                self.ci.ask_when_drawn = false;
             }
         }
 
@@ -198,25 +259,49 @@ impl CtrlGitApp {
             return;
         }
 
-        // What the pull requests, the sidebar and the graph drew, in that order.
-        let mut wanted = std::mem::take(&mut self.sidebar_state.ci.wanted);
-        wanted.append(&mut std::mem::take(&mut self.graph_state.ci.wanted));
-        if wanted.is_empty() {
-            return;
+        // What the pull requests, the sidebar and the graph drew, in that order; the views
+        // list them anew in this frame.
+        let due = self.ci_due(now);
+        self.sidebar_state.ci.forget_drawn();
+        self.graph_state.ci.forget_drawn();
+        #[cfg(test)]
+        {
+            self.ci.wakes_at = due.as_ref().err().copied().flatten();
         }
-        // A status still running is read again later: come back then, even with no input.
-        ctx.request_repaint_after(Duration::from_secs(15));
+        match due {
+            Ok(due) => self.start_ci_batch(due),
+            // Come back when a commit drawn is due (a running status, a failed one with a
+            // token), even with no input; never when none is read again by itself.
+            Err(Some(at)) => ctx.request_repaint_after(at.saturating_duration_since(now)),
+            Err(None) => {}
+        }
+    }
+
+    /// The commits drawn to read now, or when to look again (`None`: not unless something
+    /// changes). While a batch runs, its end brings the next frame.
+    fn ci_due(&mut self, now: Instant) -> Result<Vec<String>, Option<Instant>> {
+        if self.ci.in_flight {
+            return Err(None);
+        }
+        let drawn = self.sidebar_state.ci.drawn();
+        let drawn = drawn.chain(self.graph_state.ci.drawn());
+        let Some(next) = self.ci.cache.next_read(drawn.clone(), now) else {
+            return Err(None);
+        };
         let rested = self
             .ci
             .last_batch_end
-            .is_none_or(|end| now.duration_since(end) >= BETWEEN_BATCHES);
-        if self.ci.in_flight || !rested {
-            return;
+            .map_or(now, |end| end + BETWEEN_BATCHES);
+        let at = next.max(rested);
+        if now < at {
+            return Err(Some(at));
         }
-        let due = self.ci.cache.due(&wanted, now, BATCH);
-        if !due.is_empty() {
-            self.start_ci_batch(due);
+        let due = self.ci.cache.due(drawn, now, BATCH);
+        if due.is_empty() {
+            // Not expected (`next_read` said one is due): look again after a pause.
+            return Err(Some(now + BETWEEN_BATCHES));
         }
+        Ok(due)
     }
 
     /// Reads the CI status of `shas` on a thread, one after the other; a rate limit or a
@@ -279,14 +364,37 @@ impl CtrlGitApp {
         }
     }
 
-    /// `Git: Refresh CI Status`: reads again every status that can still change, after a rate
-    /// limit or once an account was added, with the GitHub CLI's token asked again.
+    /// `Git: Refresh CI Status`: reads again every status that can still change and every
+    /// commit drawn now, finished ones too (a failed job run again on the same commit, a check
+    /// added after the others ended), lifting a rate limit's pause, with the GitHub CLI's token
+    /// asked again. The commits are those the views drew in this frame, taken in the next one.
     pub(super) fn refresh_ci_status(&mut self) {
         ctrlgit_core::ci_status::forget_cli_tokens();
         self.ci.stop();
-        self.ci.cache.resume(Instant::now());
+        self.ci.asked_again = true;
         self.ci.last_batch_end = None;
         self.set_status("Reading the CI status again…");
+    }
+
+    /// What pushing the tags `names` asks for once it worked: the commits they point at
+    /// (annotated tags peeled), whose CI is read again.
+    pub(super) fn tags_pushed_follow_up(&self, names: &[String]) -> Option<JobFollowUp> {
+        let tags = &self.repo_state.as_ref()?.tags;
+        let mut commits: Vec<String> = tags
+            .iter()
+            .filter(|tag| names.contains(&tag.name))
+            .map(|tag| tag.hash.clone())
+            .collect();
+        commits.sort();
+        commits.dedup();
+        (!commits.is_empty()).then_some(JobFollowUp::TagsPushed { commits })
+    }
+
+    /// Tags were pushed on `commits`: their own CI (a release workflow) runs there, so a
+    /// finished status is read again a minute later and followed while it runs.
+    pub(super) fn ci_tags_pushed(&mut self, commits: &[String]) {
+        let now = self.ci.now();
+        self.ci.cache.pushed(commits, now);
     }
 
     /// `View: Toggle CI Status`: the setting of Settings → Cloud & Forge Integrations.

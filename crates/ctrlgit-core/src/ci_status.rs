@@ -7,9 +7,10 @@
 //! [`read_ci_status_with`] makes the requests (curl, off the UI thread, stoppable), signed as the
 //! pull request list signs them ([`CiAccess::for_remote`]: [`ci_token`], or Bitbucket's
 //! [`crate::forge::bitbucket_api`]); [`CiCache`] keeps the answers by commit with when to read
-//! them again: a finished status never changes, a pending one is read again after a growing
-//! pause, and a rate limit or a private repository without an account stops every request until
-//! it is lifted or the user asks again.
+//! them again: a pending one after a growing pause, a failed one (a job may be run again on the
+//! same commit) after a longer one and only with a token, a passed one only when the user asks;
+//! a rate limit or a private repository without an account stops every request until it is
+//! lifted or the user asks again.
 
 use crate::forge::{
     ForgeProvider, ForgeRemoteInfo, curl_request_stoppable, find_cli_binary,
@@ -552,16 +553,21 @@ fn gitlab_pipeline_state(status: &str) -> CiState {
     }
 }
 
-/// The checks of a GitLab `pipelines?sha=` answer: the latest pipeline of each ref (a retried
-/// or newer one replaces the older), newest first.
-fn parse_gitlab_pipelines(body: &[u8]) -> Result<Vec<Found>, CiError> {
+/// The pipelines of a GitLab `pipelines?sha=` answer that count: the latest of each ref (a
+/// retried or newer one replaces the older), newest first.
+fn latest_gitlab_pipelines(body: &[u8]) -> Result<Vec<GlPipeline>, CiError> {
     let mut pipelines: Vec<GlPipeline> = serde_json::from_slice(body)
         .map_err(|e| CiError::Failed(format!("Could not read GitLab's pipelines: {e}")))?;
     pipelines.sort_by_key(|p| std::cmp::Reverse(p.id));
     let mut seen = std::collections::HashSet::new();
-    Ok(pipelines
+    pipelines.retain(|p| seen.insert(p.ref_name.clone()));
+    Ok(pipelines)
+}
+
+/// The checks of `pipelines`, as [`latest_gitlab_pipelines`] gives them.
+fn gitlab_pipeline_checks(pipelines: Vec<GlPipeline>) -> Vec<Found> {
+    pipelines
         .into_iter()
-        .filter(|p| seen.insert(p.ref_name.clone()))
         .map(|p| {
             let state = gitlab_pipeline_state(&p.status);
             let detail = if p.source.is_empty() {
@@ -587,7 +593,78 @@ fn parse_gitlab_pipelines(body: &[u8]) -> Result<Vec<Found>, CiError> {
                 url: p.web_url,
             }
         })
-        .collect())
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct GlBridge {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    web_url: Option<String>,
+    #[serde(default)]
+    downstream_pipeline: Option<GlDownstream>,
+}
+
+#[derive(Deserialize)]
+struct GlDownstream {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    web_url: Option<String>,
+}
+
+/// How many of a commit's pipelines have their trigger jobs read: the newest, one request each.
+const GITLAB_PARENTS_READ: usize = 3;
+
+/// The checks of a GitLab `pipelines/{id}/bridges` answer: the pipeline each trigger job of
+/// pipeline `parent` started (a child or another project's), which runs on its own: the
+/// parent may have passed while it still runs or after it failed. A trigger job run again
+/// counts by its latest run only. One that has not started a pipeline counts as itself, and
+/// as skipped once the parent has `parent_finished` (stopped at a manual job before it).
+fn parse_gitlab_bridges(body: &[u8], parent: u64, parent_finished: bool) -> Option<Vec<Found>> {
+    let mut bridges: Vec<GlBridge> = serde_json::from_slice(body).ok()?;
+    bridges.sort_by_key(|b| std::cmp::Reverse(b.id));
+    let mut seen = std::collections::HashSet::new();
+    bridges.retain(|b| seen.insert(b.name.clone()));
+    // Oldest first, as listed when the ids say nothing.
+    bridges.sort_by_key(|b| b.id);
+    Some(
+        bridges
+            .into_iter()
+            .map(|bridge| {
+                let (status, url, name, state) = match bridge.downstream_pipeline {
+                    Some(down) => {
+                        let state = gitlab_pipeline_state(&down.status);
+                        let name = format!("Pipeline #{} ({})", down.id, bridge.name);
+                        (down.status, down.web_url.or(bridge.web_url), name, state)
+                    }
+                    None => {
+                        // Waiting behind a manual job of a finished parent: never started.
+                        let state = match gitlab_pipeline_state(&bridge.status) {
+                            CiState::Pending if parent_finished => CiState::Neutral,
+                            state => state,
+                        };
+                        (bridge.status, bridge.web_url, bridge.name, state)
+                    }
+                };
+                Found {
+                    check: CiCheck {
+                        name,
+                        state,
+                        detail: format!("{}, started by #{parent}", status.replace('_', " ")),
+                    },
+                    url,
+                }
+            })
+            .collect(),
+    )
 }
 
 fn read_gitlab(
@@ -603,22 +680,28 @@ fn read_gitlab(
         "{base_url}/api/v4/projects/{project}/pipelines?sha={sha}&per_page=20&order_by=id&sort=desc"
     );
     let plain = [("Accept", "application/json"), ("User-Agent", "CtrlGit")];
+    let bearer = token.map(|token| format!("Bearer {token}"));
+    // The headers that answered, kept for the trigger jobs' requests.
+    let mut signed: Vec<(&str, &str)> = plain.to_vec();
+    let mut follow = true;
     let mut answer = None;
-    if let Some(token) = token {
+    if let (Some(token), Some(bearer)) = (token, &bearer) {
         // As the pull request list does: Bearer, then PRIVATE-TOKEN for older servers (with no
         // redirect, which would carry it), then nothing for a public project.
-        let bearer = format!("Bearer {token}");
         let mut headers = plain.to_vec();
-        headers.push(("Authorization", &bearer));
+        headers.push(("Authorization", bearer));
         let first = get(&url, &headers, true, cancel)?;
         if first.1 != 401 {
             answer = Some(first);
+            signed = headers;
         } else {
             let mut headers = plain.to_vec();
             headers.push(("PRIVATE-TOKEN", token));
             let second = get(&url, &headers, false, cancel)?;
             if second.1 < 400 && !is_html_response(&second.0) {
                 answer = Some(second);
+                signed = headers;
+                follow = false;
             }
         }
     }
@@ -636,7 +719,38 @@ fn read_gitlab(
             token.is_some(),
         ));
     }
-    let found = parse_gitlab_pipelines(&body)?;
+    let pipelines = latest_gitlab_pipelines(&body)?;
+    let parents: Vec<(u64, bool)> = pipelines
+        .iter()
+        .filter(|p| p.id > 0)
+        .map(|p| (p.id, gitlab_pipeline_state(&p.status) != CiState::Pending))
+        .take(GITLAB_PARENTS_READ)
+        .collect();
+    let mut found = gitlab_pipeline_checks(pipelines);
+    // The pipelines their trigger jobs started: not listed by `pipelines?sha=`. A server that
+    // can't list them (older than 13.12, a token without the right: 4xx) leaves the others; a
+    // rate limit stops as for the pipelines, and a server or network failure fails the read,
+    // so that a passed parent is not kept as the commit's last word.
+    for (parent, parent_finished) in parents {
+        let url =
+            format!("{base_url}/api/v4/projects/{project}/pipelines/{parent}/bridges?per_page=100");
+        let (body, status, effective_url) = get(&url, &signed, follow, cancel)?;
+        if status < 300 && !is_html_response(&body) {
+            found.extend(parse_gitlab_bridges(&body, parent, parent_finished).unwrap_or_default());
+            continue;
+        }
+        let error = answer_error(
+            "GitLab",
+            &host_port,
+            status,
+            &effective_url,
+            &body,
+            token.is_some(),
+        );
+        if matches!(error, CiError::RateLimited(_)) || status >= 500 {
+            return Err(error);
+        }
+    }
     let fallback = format!("{base_url}/{project_path}/-/commit/{sha}/pipelines");
     Ok(status_of(found, &host_port, fallback, false))
 }
@@ -1049,6 +1163,16 @@ pub fn unauthenticated_reads_per_hour(provider: ForgeProvider) -> Option<usize> 
         _ => None,
     }
 }
+/// A commit seen running and then finished is read once more after this pause: a CI in stages
+/// may add its checks after the first ones ended (a GitHub workflow started by another one's
+/// end, an Azure pipeline started by another, a second CI that reports later).
+pub const SETTLE_PAUSE: Duration = Duration::from_secs(3 * 60);
+/// A commit a tag was just pushed on is read again after this pause: the tag's own CI (a
+/// release workflow) runs on the same commit.
+pub const PUSHED_PAUSE: Duration = Duration::from_secs(60);
+/// How many times a read asked for (Refresh, a tag pushed, a commit just finished) is tried
+/// again when the network fails it, after 4, 8 and 16 minutes, before it is given up.
+const ASKED_READ_TRIES: u32 = 3;
 /// How long a rate limit stops every request.
 pub const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// How long a repository that needs an account stops every request, unless an account is added
@@ -1056,28 +1180,70 @@ pub const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(15 * 60);
 pub const NEEDS_ACCOUNT_PAUSE: Duration = Duration::from_secs(30 * 60);
 
 /// The pause before reading a commit again after `tries` reads that left it `state`: `None`
-/// for a finished status, which never changes.
+/// for a finished status that passed or was skipped, which is read again only when the user
+/// asks ([`CiCache::resume`]). A finished status that failed is read again after a pause that
+/// grows from 5 minutes to an hour, for a failed job run again on the same commit, but only
+/// with a token ([`CiCache::set_signed_in`]): without one the hour's few requests go to the
+/// commits not known yet.
 pub fn read_again_after(state: Option<&Result<CiStatus, CiError>>, tries: u32) -> Option<Duration> {
+    match state {
+        Some(Ok(status)) => pause_after(Some(status), false, tries),
+        _ => pause_after(None, true, tries),
+    }
+}
+
+/// [`read_again_after`] for a commit known as `status` (`None`: not known) after a read that
+/// `failed` or not. A failed read of a finished status keeps that status's own pace: a passed
+/// commit read again on request is not read again by itself because the network failed.
+fn pause_after(status: Option<&CiStatus>, failed: bool, tries: u32) -> Option<Duration> {
     let grow = |first: u64, most: u64| {
         Duration::from_secs(first.saturating_mul(1u64 << tries.min(10)).min(most))
     };
-    match state {
-        Some(Ok(status)) if status.is_final() => None,
-        Some(Ok(status)) if status.state.is_some() => Some(grow(15, 5 * 60)),
+    match status {
+        Some(status) if status.is_final() => {
+            (status.state == Some(CiState::Failure)).then(|| grow(5 * 60, 60 * 60))
+        }
+        _ if failed => Some(grow(120, 30 * 60)),
+        Some(status) if status.state.is_some() => Some(grow(15, 5 * 60)),
         // No check yet: a CI may start on it shortly after a push.
-        Some(Ok(_)) => Some(grow(60, 30 * 60)),
-        _ => Some(grow(120, 30 * 60)),
+        _ => Some(grow(60, 30 * 60)),
     }
 }
 
 #[derive(Debug, Clone)]
 struct CiEntry {
     status: Option<Arc<CiStatus>>,
-    /// When to read it again; `None` never.
+    /// When to read it again; `None` never, unless the user asks.
     next: Option<Instant>,
     tries: u32,
     read_at: Instant,
     bytes: usize,
+    /// Read once more at `next` even if finished: the user asked ([`CiCache::resume`]), a tag
+    /// was pushed on it ([`CiCache::pushed`]), or it has just finished and more checks may
+    /// follow ([`SETTLE_PAUSE`]).
+    asked: bool,
+}
+
+impl CiEntry {
+    /// Whether it is read again at `next` without the user asking: a finished failure only
+    /// with a token.
+    fn reads_alone(&self, signed_in: bool) -> bool {
+        self.asked
+            || signed_in
+            || !self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.is_final() && s.state == Some(CiState::Failure))
+    }
+}
+
+/// The statuses of a repository left, kept for the way back to its tab.
+#[derive(Debug)]
+struct Kept {
+    root: String,
+    entries: HashMap<String, CiEntry>,
+    bytes: usize,
+    signed_in: bool,
 }
 
 /// The CI statuses of one repository's commits, by commit id, with when to read each again.
@@ -1095,9 +1261,12 @@ pub struct CiCache {
     recent_reads: VecDeque<Instant>,
     /// Bumped on every change of what is known, for the views' copies.
     version: u64,
+    /// The last reads of this repository carried a token: its failed commits are read again
+    /// by themselves.
+    signed_in: bool,
     /// The statuses of the repositories left last (most recent first), back when their tab is:
     /// switching tabs does not read every commit in view again.
-    others: VecDeque<(String, HashMap<String, CiEntry>, usize)>,
+    others: VecDeque<Kept>,
 }
 
 /// How many repositories left keep their statuses ([`CiCache::set_root`]).
@@ -1117,20 +1286,22 @@ impl CiCache {
         }
         let mut others = std::mem::take(&mut self.others);
         if !self.root.is_empty() {
-            others.retain(|(kept, _, _)| *kept != self.root);
-            others.push_front((
-                std::mem::take(&mut self.root),
-                std::mem::take(&mut self.entries),
-                self.bytes,
-            ));
+            others.retain(|kept| kept.root != self.root);
+            others.push_front(Kept {
+                root: std::mem::take(&mut self.root),
+                entries: std::mem::take(&mut self.entries),
+                bytes: self.bytes,
+                signed_in: self.signed_in,
+            });
             others.truncate(OTHER_REPOSITORIES_KEPT);
         }
-        let (entries, bytes) = match others.iter().position(|(kept, _, _)| kept == root) {
-            Some(at) => others
-                .remove(at)
-                .map(|(_, entries, bytes)| (entries, bytes))
-                .unwrap_or_default(),
-            None => (HashMap::new(), 0),
+        let (entries, bytes, signed_in) = match others
+            .iter()
+            .position(|kept| kept.root == root)
+            .and_then(|at| others.remove(at))
+        {
+            Some(kept) => (kept.entries, kept.bytes, kept.signed_in),
+            None => (HashMap::new(), 0, false),
         };
         // A rate limit is the address's: it holds for the next repository too. Another pause
         // (no account for that server) is that service's, not the next one's.
@@ -1148,6 +1319,7 @@ impl CiCache {
             budget_per_hour: self.budget_per_hour,
             recent_reads: std::mem::take(&mut self.recent_reads),
             version: self.version.wrapping_add(1),
+            signed_in,
             others,
         };
         true
@@ -1208,9 +1380,29 @@ impl CiCache {
         self.budget_per_hour = per_hour;
     }
 
+    /// Whether the last reads carried a token: only then is a failed commit read again by
+    /// itself ([`read_again_after`]).
+    pub fn set_signed_in(&mut self, signed_in: bool) {
+        self.signed_in = signed_in;
+    }
+
+    /// When `sha`, if it is among the commits wanted, is to be read: now when it is not known,
+    /// `None` when not until the user asks.
+    fn read_at(&self, sha: &str, now: Instant) -> Option<Instant> {
+        match self.entries.get(sha) {
+            None => Some(now),
+            Some(entry) => entry.next.filter(|_| entry.reads_alone(self.signed_in)),
+        }
+    }
+
     /// Of `wanted`, in their order, the commits to read now: never read, or due again; at most
     /// `limit`, fewer when the hour's budget is nearly spent, none while requests are stopped.
-    pub fn due(&mut self, wanted: &[String], now: Instant, limit: usize) -> Vec<String> {
+    pub fn due<'a>(
+        &mut self,
+        wanted: impl IntoIterator<Item = &'a String>,
+        now: Instant,
+        limit: usize,
+    ) -> Vec<String> {
         if self.paused(now) {
             return Vec::new();
         }
@@ -1231,15 +1423,38 @@ impl CiCache {
             if out.len() >= limit {
                 break;
             }
-            let due = match self.entries.get(sha) {
-                None => true,
-                Some(entry) => entry.next.is_some_and(|next| now >= next),
-            };
+            let due = self.read_at(sha, now).is_some_and(|at| now >= at);
             if due && !out.contains(sha) {
                 out.push(sha.clone());
             }
         }
         out
+    }
+
+    /// The first moment [`CiCache::due`] gives one of `wanted`, after a pause and within the
+    /// hour's budget; `None` when none of them is read again until the user asks. The app
+    /// comes back then, without asking every few seconds.
+    pub fn next_read<'a>(
+        &self,
+        wanted: impl IntoIterator<Item = &'a String>,
+        now: Instant,
+    ) -> Option<Instant> {
+        let mut first = wanted
+            .into_iter()
+            .filter_map(|sha| self.read_at(sha, now))
+            .min()?;
+        if let Some(until) = self.paused_until.filter(|until| now < *until) {
+            first = first.max(until);
+        }
+        if let Some(budget) = self.budget_per_hour {
+            let reads = self.recent_reads.len();
+            if reads >= budget {
+                // Which read has to leave the hour for one more.
+                let freed = self.recent_reads.get(reads - budget)?;
+                first = first.max(*freed + Duration::from_secs(3600));
+            }
+        }
+        Some(first)
     }
 
     /// Keeps what reading `sha` gave. A rate limit or a repository that needs an account stops
@@ -1269,14 +1484,48 @@ impl CiCache {
         let same_state = previous.as_ref().is_some_and(|p| {
             p.status.as_ref().map(|s| s.state) == result.as_ref().ok().map(|s| s.state)
         });
+        // A read the user asked for starts the pace again: a failed commit asked for is read
+        // again by itself after the first pause, not a longer one.
+        // A read asked for that fails counts its tries, so its pause grows as any failed read's.
         let tries = match &previous {
-            Some(p) if same_state || result.is_err() => p.tries.saturating_add(1),
+            Some(p) if p.asked && result.is_err() => p.tries.saturating_add(1),
+            Some(p) if !p.asked && (same_state || result.is_err()) => p.tries.saturating_add(1),
             _ => 0,
         };
-        let next = read_again_after(Some(&result), tries).map(|after| now + after);
+        let failed = result.is_err();
+        // Seen running (or without checks yet) and now finished: once more after a pause.
+        let just_finished = result.as_ref().is_ok_and(CiStatus::is_final)
+            && previous
+                .as_ref()
+                .and_then(|p| p.status.as_ref())
+                .is_some_and(|s| !s.is_final());
+        let was_asked = previous.as_ref().is_some_and(|p| p.asked);
+        // Asked for while this read ran (a tag pushed a moment ago): still to come.
+        let asked_later = previous
+            .as_ref()
+            .filter(|p| p.asked)
+            .and_then(|p| p.next)
+            .filter(|at| *at > now);
         let status = match result {
             Ok(status) => Some(Arc::new(status)),
             Err(_) => previous.and_then(|p| p.status),
+        };
+        let (next, asked) = if just_finished {
+            (Some(now + SETTLE_PAUSE), true)
+        } else if was_asked && failed && tries <= ASKED_READ_TRIES {
+            // A read asked for that the network failed is tried again, as a failed read is,
+            // a few times: then the commit keeps its own pace (none for a passed one).
+            (
+                pause_after(None, true, tries).map(|after| now + after),
+                true,
+            )
+        } else {
+            let after = pause_after(status.as_deref(), failed, tries);
+            (after.map(|after| now + after), false)
+        };
+        let (next, asked) = match asked_later {
+            Some(at) => (Some(next.map_or(at, |next| next.min(at))), true),
+            None => (next, asked),
         };
         let bytes = sha.len() + status.as_ref().map_or(64, |s| s.approx_bytes());
         self.bytes += bytes;
@@ -1288,6 +1537,7 @@ impl CiCache {
                 tries,
                 read_at: now,
                 bytes,
+                asked,
             },
         );
         if self.bytes > CI_CACHE_BYTES {
@@ -1313,17 +1563,57 @@ impl CiCache {
         }
     }
 
-    /// Asked again by the user (or an account was added): lifts a pause and reads again every
-    /// commit whose status can still change.
-    pub fn resume(&mut self, now: Instant) {
+    /// Asked again by the user (or an account was added or changed): lifts a pause, reads
+    /// again every commit whose status can still change and every commit of `in_view` (the
+    /// ones the views draw now), finished too: a failed job run again on the same commit, a
+    /// check added after the others ended. A finished commit out of view keeps its pace.
+    ///
+    /// The reads of the last hour still count, but the next batch runs whatever the budget, to
+    /// learn whether a token signs it now: the budget it brings back applies after it.
+    pub fn resume<'a>(&mut self, in_view: impl IntoIterator<Item = &'a String>, now: Instant) {
         self.paused_until = None;
         self.problem = None;
-        self.recent_reads.clear();
+        self.budget_per_hour = None;
         self.version = self.version.wrapping_add(1);
         for entry in self.entries.values_mut() {
-            if entry.next.is_some() {
+            let can_change = entry.status.as_ref().is_none_or(|s| !s.is_final());
+            if entry.next.is_some() && can_change {
                 entry.next = Some(now);
                 entry.tries = 0;
+            }
+        }
+        self.ask_again(in_view, now);
+    }
+
+    /// A tag was pushed on each of `shas`: its CI (a release workflow) runs on that commit, so a
+    /// finished one is read again after [`PUSHED_PAUSE`], then followed while it runs, when on
+    /// screen. A commit not read yet is read when drawn, as always.
+    pub fn pushed<'a>(&mut self, shas: impl IntoIterator<Item = &'a String>, now: Instant) {
+        for sha in shas {
+            if let Some(entry) = self.entries.get_mut(sha) {
+                // Not now: the tag's CI may not have started yet. Sooner only when the commit
+                // is already due by itself in less than that (a running one).
+                let at = now + PUSHED_PAUSE;
+                let sooner = entry
+                    .next
+                    .filter(|next| *next > now && *next < at)
+                    .filter(|_| entry.reads_alone(self.signed_in));
+                entry.next = Some(sooner.unwrap_or(at));
+                entry.tries = 0;
+                entry.asked = true;
+                self.version = self.version.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Reads again the commits of `in_view` now, finished ones too (asked by the user), and
+    /// starts their pace again from the first pause.
+    pub fn ask_again<'a>(&mut self, in_view: impl IntoIterator<Item = &'a String>, now: Instant) {
+        for sha in in_view {
+            if let Some(entry) = self.entries.get_mut(sha) {
+                entry.next = Some(now);
+                entry.tries = 0;
+                entry.asked = true;
             }
         }
     }
