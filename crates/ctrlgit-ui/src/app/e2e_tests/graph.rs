@@ -360,10 +360,35 @@ fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_histo
                 repository_refresh_interval_seconds: 3600,
                 ..CtrlGitConfig::default()
             };
-            let mut d = Driver::open_with_config(&repo, config);
+            // Compared with the read that opened it: taken after the first `settle`, a history
+            // read again whole during that settle would go unseen.
+            let (mut d, refreshes, opened_rows) =
+                Driver::open_with_config_and_its_rows(&repo, config);
             d.settle();
-            assert_eq!(d.app.repo_state.as_ref().unwrap().rows.len(), 50);
-            let refreshes = d.app.refresh_epoch;
+            // The opening read brings the 50 commits asked for. The graph may already have asked
+            // for the next page and appended it here (the suite once found 550 rows on a loaded
+            // machine, from a trigger not found): appended, as the scrolling below appends, never
+            // read again whole nor read with a larger limit.
+            let rows = d.app.repo_state.as_ref().unwrap().rows.len();
+            let appended = u64::from(rows != 50);
+            let scroll = (
+                d.app.graph_state.current_scroll_y,
+                d.app.graph_state.pending_top.clone(),
+                d.app.graph_state.scroll_to_hash.clone(),
+            );
+            assert!(
+                rows == 50 || rows == 50 + crate::app::MORE_COMMITS_PAGE,
+                "{rows} rows: the 50 read, or a page appended to them; scroll {scroll:?}"
+            );
+            assert_eq!(
+                d.app.refresh_epoch, refreshes,
+                "the opening read only, the history not read again; scroll {scroll:?}"
+            );
+            assert_eq!(
+                (d.app.graph_rows_epoch, d.app.commit_limit),
+                (opened_rows + appended, rows),
+                "the 50 read, then {appended} page appended; scroll {scroll:?}"
+            );
 
             d.step(vec![Event::PointerMoved(pos2(
                 VIEWPORT.x / 2.0,

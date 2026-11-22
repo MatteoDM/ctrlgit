@@ -409,7 +409,14 @@ impl Driver {
     /// Taken once the driver is back it can be too late: the graph asks for a page as soon as it
     /// draws the first rows, and on a loaded machine that page, and the read again it may ask
     /// for, come back while the driver waits for the rest.
-    fn open_with_config_and_its_read(repo: &Path, mut config: CtrlGitConfig) -> (Self, u64) {
+    fn open_with_config_and_its_read(repo: &Path, config: CtrlGitConfig) -> (Self, u64) {
+        let (driver, refresh_epoch, _) = Self::open_with_config_and_its_rows(repo, config);
+        (driver, refresh_epoch)
+    }
+
+    /// [`Self::open_with_config_and_its_read`], with the `graph_rows_epoch` the rows of that read
+    /// are shown with: one more for each page appended to them since, as for any read again.
+    fn open_with_config_and_its_rows(repo: &Path, mut config: CtrlGitConfig) -> (Self, u64, u64) {
         if config.editor_command == CtrlGitConfig::default().editor_command {
             config.editor_command = NO_EDITOR.into();
         }
@@ -417,10 +424,14 @@ impl Driver {
         let driver = Self::open_with(repo, |app| {
             *app = CtrlGitApp::started(&app.repaint, Some(repo.to_path_buf()), config);
             // The read started, or, when the look at the repository's commands outlasted
-            // `started`'s wait, the next one: the open waits for the look, then reads.
-            opened = Some(app.refresh_epoch + u64::from(!app.is_refreshing));
+            // `started`'s wait, the next one: the open waits for the look, then reads. The rows
+            // are shown one epoch past the open's (applying the read), which comes with the
+            // read when it is still to come.
+            let later = u64::from(!app.is_refreshing);
+            opened = Some((app.refresh_epoch + later, app.graph_rows_epoch + 1 + later));
         });
-        (driver, opened.expect("the app started"))
+        let (refresh_epoch, graph_rows_epoch) = opened.expect("the app started");
+        (driver, refresh_epoch, graph_rows_epoch)
     }
 
     /// Opens the repository after `setup` has changed the app's initial state, for panels that
