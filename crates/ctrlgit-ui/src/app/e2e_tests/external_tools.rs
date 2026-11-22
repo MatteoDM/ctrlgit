@@ -191,6 +191,11 @@ fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
                 .collect();
             d.context_click_label("C conflict.txt");
             d.settle();
+            // The menu asks for the tool's name when it opens (`tool_probe`); until the lookup
+            // answers, its entry reads "Open in External Merge Tool", and on a loaded machine
+            // the answer came after the frames above.
+            crate::tool_probe::settle();
+            d.settle();
             assert!(d.has("Open in Merge Editor"), "{:?}", d.visible_labels());
             let entry = d
                 .widgets

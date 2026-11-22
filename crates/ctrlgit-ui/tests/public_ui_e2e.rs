@@ -39,7 +39,21 @@ use egui::{Context, RawInput, Rect, Stroke, pos2, vec2};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A new folder name under the temporary directory, `<prefix>_<pid>_<n>_<time>`. The counter
+/// tells apart the tests of this binary started in the same clock tick: on macOS the clock
+/// counts microseconds, and two tests made the same repository at once ("File exists").
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!("{prefix}_{}_{seq}_{nonce}", std::process::id()))
+}
 
 fn frame(ctx: &Context, draw: impl FnMut(&mut egui::Ui)) {
     let input = RawInput {
@@ -51,15 +65,7 @@ fn frame(ctx: &Context, draw: impl FnMut(&mut egui::Ui)) {
 }
 
 fn test_directory() -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock is after Unix epoch")
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "ctrlgit_ui_public_e2e_{}_{}",
-        std::process::id(),
-        nonce
-    ));
+    let path = unique_temp_dir("ctrlgit_ui_public_e2e");
     fs::create_dir_all(&path).expect("create UI test directory");
     path
 }

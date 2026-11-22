@@ -43,6 +43,9 @@ fn pushed_repo_at(area: &Path, remote: &str) -> (PathBuf, [String; 3]) {
 ",
     )
     .unwrap();
+    // The path the app opens it under (`repo_root`), as `fixture_repo` returns: on macOS the
+    // temporary directory is under `/var`, a link to `/private/var`.
+    let repo = canonical_path(&repo).expect("canonicalize repository");
     (repo, ids)
 }
 

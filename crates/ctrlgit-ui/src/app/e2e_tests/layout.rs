@@ -11,20 +11,23 @@ fn e2e_the_view_menu_does_what_its_keys_do() {
         let mut d = Driver::open(&repo);
 
         d.click_label("View");
+        // The keys as this platform names them: `Ctrl+Shift+P`, or `⇧⌘P` on macOS.
+        use crate::keys::Shortcut;
         for (entry, keys) in [
-            ("Command Palette…", "Ctrl+Shift+P"),
-            ("Go to File…", "Ctrl+P"),
-            ("Find in Graph", "Ctrl+F"),
-            ("Left Sidebar", "Ctrl+Shift+B"),
-            ("Inspector Panel", "Ctrl+B"),
-            ("Git Console", "Ctrl+J"),
-            ("Word Wrap", "Alt+Z"),
-            ("Zoom In", "Ctrl++"),
-            ("Actual Size", "Ctrl+0"),
+            ("Command Palette…", Shortcut::CommandPalette),
+            ("Go to File…", Shortcut::GoToFile),
+            ("Find in Graph", Shortcut::Find),
+            ("Left Sidebar", Shortcut::ToggleSidebar),
+            ("Inspector Panel", Shortcut::ToggleInspector),
+            ("Git Console", Shortcut::ToggleConsole),
+            ("Word Wrap", Shortcut::WordWrap),
+            ("Zoom In", Shortcut::ZoomIn),
+            ("Actual Size", Shortcut::ActualSize),
         ] {
+            let keys = keys.label();
             assert!(d.has(entry), "{entry}: {:?}", d.visible_labels());
             assert!(
-                d.has(keys),
+                d.has(&keys),
                 "{entry} shows {keys}: {:?}",
                 d.visible_labels()
             );
@@ -49,8 +52,16 @@ fn e2e_the_view_menu_does_what_its_keys_do() {
         d.key(Key::Escape, Modifiers::NONE);
 
         d.click_label("Repository");
-        assert!(d.has("Undo") && d.has("Ctrl+Z"), "{:?}", d.visible_labels());
-        assert!(d.has("Redo") && d.has("Ctrl+Y"), "{:?}", d.visible_labels());
+        assert!(
+            d.has("Undo") && d.has(&Shortcut::Undo.label()),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(
+            d.has("Redo") && d.has(&Shortcut::Redo.label()),
+            "{:?}",
+            d.visible_labels()
+        );
         d.key(Key::Escape, Modifiers::NONE);
         d.settle();
 

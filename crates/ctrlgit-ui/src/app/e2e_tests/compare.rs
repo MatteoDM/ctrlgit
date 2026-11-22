@@ -865,8 +865,9 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
                 ed.text = "edited from file view\n".to_string();
             }
             d.settle();
-            assert!(d.has("Save (Ctrl+S)"), "{:?}", d.visible_labels());
-            d.click_label("Save (Ctrl+S)");
+            let save = crate::keys::Shortcut::Save.hint("Save");
+            assert!(d.has(&save), "{:?}", d.visible_labels());
+            d.click_label(&save);
             d.settle();
             assert_eq!(
                 fs::read_to_string(repo.join("a.txt")).unwrap(),
@@ -1070,7 +1071,7 @@ fn e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream() {
             editor.text.push_str("three\n");
             d.settle();
             assert!(d.has("Editing ●"));
-            d.click_label("Save (Ctrl+S)");
+            d.click_label(&crate::keys::Shortcut::Save.hint("Save"));
             d.run_until("the file to be saved", |app| {
                 !app.editors.get("a.txt").is_some_and(|e| e.is_dirty())
             });
@@ -1137,7 +1138,7 @@ fn e2e_compare_with_the_working_tree() {
             .expect("open for editing")
             .text = "bee saved\n".into();
         d.settle();
-        d.click_label("Save (Ctrl+S)");
+        d.click_label(&crate::keys::Shortcut::Save.hint("Save"));
         d.key(Key::Escape, Modifiers::NONE);
         d.key(Key::Escape, Modifiers::NONE);
         d.run_until("the saved file's diff", |app| {

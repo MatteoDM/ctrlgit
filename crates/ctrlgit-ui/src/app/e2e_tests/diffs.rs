@@ -2649,7 +2649,7 @@ fn e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown() {
                 "from the bar\n".to_string();
             d.settle();
             assert!(d.has("Editing ●"), "{:?}", d.visible_labels());
-            d.click_label("Save (Ctrl+S)");
+            d.click_label(&crate::keys::Shortcut::Save.hint("Save"));
             d.settle();
             assert_eq!(
                 fs::read_to_string(repo.join("dir/b.txt")).unwrap(),

@@ -8,22 +8,28 @@ use ctrlgit_ui::inspector::conflict_merge::{
 use egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, vec2};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A new folder name under the temporary directory, `<prefix>_<pid>_<n>_<time>`. The counter
+/// tells apart the tests of this binary started in the same clock tick: on macOS the clock
+/// counts microseconds, and two tests made the same repository at once ("File exists").
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!("{prefix}_{}_{seq}_{nonce}", std::process::id()))
+}
 
 const VIEWPORT: Vec2 = vec2(1440.0, 900.0);
 
 /// `main` and `incoming` each add a function at the end of a file: the merge stops with git's
 /// conflict around the first lines only, the closing brace outside it.
 fn two_functions_merge() -> TestRepo {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock is after Unix epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ctrlgit_conflict_e2e_fn_{}_{}",
-        std::process::id(),
-        nonce
-    ));
+    let root = unique_temp_dir("ctrlgit_conflict_e2e_fn");
     std::fs::create_dir_all(&root).expect("create temporary repository");
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["config", "user.name", "CtrlGit E2E"]);
@@ -61,15 +67,7 @@ struct TestRepo(PathBuf);
 
 impl TestRepo {
     fn conflicting_merge() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ctrlgit_conflict_e2e_{}_{}",
-            std::process::id(),
-            nonce
-        ));
+        let root = unique_temp_dir("ctrlgit_conflict_e2e");
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
@@ -100,15 +98,7 @@ impl TestRepo {
     }
 
     fn conflicting_binary_merge() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ctrlgit_binary_conflict_e2e_{}_{}",
-            std::process::id(),
-            nonce
-        ));
+        let root = unique_temp_dir("ctrlgit_binary_conflict_e2e");
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
@@ -146,15 +136,7 @@ impl TestRepo {
     }
 
     fn conflicting_mixed_merge() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ctrlgit_mixed_conflict_e2e_{}_{}",
-            std::process::id(),
-            nonce
-        ));
+        let root = unique_temp_dir("ctrlgit_mixed_conflict_e2e");
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
@@ -193,15 +175,7 @@ impl TestRepo {
     }
 
     fn conflicting_four_sections_merge() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ctrlgit_four_conflicts_e2e_{}_{}",
-            std::process::id(),
-            nonce
-        ));
+        let root = unique_temp_dir("ctrlgit_four_conflicts_e2e");
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);

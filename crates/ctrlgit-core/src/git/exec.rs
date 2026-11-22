@@ -427,7 +427,8 @@ struct Job(windows_sys::Win32::Foundation::HANDLE);
 /// commands after: the fsmonitor daemon (`core.fsmonitor=true`, set by Scalar) and the
 /// credential cache. Git for Windows starts them in the job of the command that started them,
 /// so stopping a command spares them by name. On Unix the fsmonitor daemon leaves the process
-/// group by itself (`setsid`); the credential cache does not, and stops with the group.
+/// group by itself (`setsid`) since git 2.55; an older git's daemon (Apple's git 2.50 on macOS)
+/// and the credential cache do not, and stop with the group: the next command starts them again.
 const GIT_DAEMONS: [&str; 2] = ["fsmonitor--daemon", "credential-cache--daemon"];
 
 /// Whether `command_line`, as Windows keeps it, runs one of the [`GIT_DAEMONS`]: as an argument
@@ -1805,16 +1806,28 @@ mod tests {
 
     /// Git leaves its fsmonitor daemon running on purpose (`core.fsmonitor=true`), for the
     /// commands after: a Cancel stops the command and what it started for itself, not the
-    /// daemon. On Unix the daemon leaves the process group with `setsid`; on Windows it is in
-    /// the job of the command that started it. The `git status` in the alias turns the monitor
-    /// back on: CtrlGit's own git never starts the daemon (`ignore_fsmonitor`), git in a
-    /// terminal or a tool CtrlGit starts may.
+    /// daemon. On Unix the daemon leaves the process group with `setsid`, since git 2.55; on
+    /// Windows it is in the job of the command that started it. The `git status` in the alias
+    /// turns the monitor back on: CtrlGit's own git never starts the daemon (`ignore_fsmonitor`),
+    /// git in a terminal or a tool CtrlGit starts may.
     #[test]
     fn a_cancelled_command_leaves_the_fsmonitor_daemon_running() {
         if !cfg!(any(windows, target_os = "macos")) {
             return; // Git has no built-in fsmonitor daemon on Linux.
         }
         let repo = scratch_repo("cancel_fsmonitor");
+        if cfg!(unix) {
+            let version = git_exec(&repo.0, &["--version"]).unwrap();
+            if crate::ops::parse_git_version(&version).is_none_or(|v| v < (2, 55, 0)) {
+                // Before 2.55 the daemon stays in the group of the command that started it
+                // (git's 9266aaff "detach in daemon"), and a Cancel stops it with the rest.
+                eprintln!(
+                    "skipped: {} has no `setsid` in its fsmonitor daemon",
+                    version.trim()
+                );
+                return;
+            }
+        }
         git_exec(&repo.0, &["config", "core.fsmonitor", "true"]).unwrap();
         /// Stops the daemon before the repository is removed: it holds the folder open.
         struct StopDaemon(PathBuf);

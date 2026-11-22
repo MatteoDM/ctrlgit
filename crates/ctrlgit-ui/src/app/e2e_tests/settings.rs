@@ -69,18 +69,19 @@ fn e2e_tabs_menu_and_settings_round_trip() {
 
         // The gear in the title bar goes in and out again, and stays where it was clicked:
         // Settings hides the panel toggles beside it, not their room.
-        let gear = d.target("Settings (Ctrl+,)").expect("Settings gear");
-        d.click_label("Settings (Ctrl+,)");
+        use crate::keys::Shortcut;
+        let settings = Shortcut::Settings.hint("Settings");
+        let exit_settings = Shortcut::Settings.hint("Exit Settings");
+        let gear = d.target(&settings).expect("Settings gear");
+        d.click_label(&settings);
         assert_eq!(d.app.active_tab, AppTab::Settings);
-        assert!(!d.has("Hide Left Sidebar (Ctrl+Shift+B)"));
-        let exit_gear = d
-            .target("Exit Settings (Ctrl+,)")
-            .expect("gear inside Settings");
+        assert!(!d.has(&Shortcut::ToggleSidebar.hint("Hide Left Sidebar")));
+        let exit_gear = d.target(&exit_settings).expect("gear inside Settings");
         assert!(
             (exit_gear - gear).length() < 0.5,
             "the gear moved from {gear:?} to {exit_gear:?}"
         );
-        d.click_label("Exit Settings (Ctrl+,)");
+        d.click_label(&exit_settings);
         assert_eq!(d.app.active_tab, AppTab::Graph);
     });
 }
@@ -785,9 +786,12 @@ fn e2e_status_bar_zoom_controls_adjust_and_persist_zoom() {
             let mut d = Driver::open(&repo);
             d.settle();
 
-            let zoom_out = d.target("Zoom Out (Ctrl+-)").expect("Zoom Out button");
+            use crate::keys::Shortcut;
+            let zoom_in_label = Shortcut::ZoomIn.hint("Zoom In");
+            let zoom_out_label = Shortcut::ZoomOut.hint("Zoom Out");
+            let zoom_out = d.target(&zoom_out_label).expect("Zoom Out button");
             let zoom_pct = d.target("100%").expect("100% zoom indicator");
-            let zoom_in = d.target("Zoom In (Ctrl++)").expect("Zoom In button");
+            let zoom_in = d.target(&zoom_in_label).expect("Zoom In button");
             // The status bar's Terminal, not the action bar's above the graph.
             let terminal = d
                 .widget_matches("Terminal")
@@ -795,12 +799,14 @@ fn e2e_status_bar_zoom_controls_adjust_and_persist_zoom() {
                 .map(|w| w.center)
                 .max_by(|a, b| a.y.total_cmp(&b.y))
                 .expect("Terminal button");
-            let gear = d.target("Settings (Ctrl+,)").expect("Settings gear");
+            let gear = d
+                .target(&Shortcut::Settings.hint("Settings"))
+                .expect("Settings gear");
             let sidebar_btn = d
-                .target("Hide Left Sidebar (Ctrl+Shift+B)")
+                .target(&Shortcut::ToggleSidebar.hint("Hide Left Sidebar"))
                 .expect("Left sidebar toggle");
             let inspector_btn = d
-                .target("Hide Inspector Panel (Ctrl+B)")
+                .target(&Shortcut::ToggleInspector.hint("Hide Inspector Panel"))
                 .expect("Inspector toggle");
 
             assert!(
@@ -823,7 +829,7 @@ fn e2e_status_bar_zoom_controls_adjust_and_persist_zoom() {
             // 100% is the window scaled by the base, 110%.
             assert!((d.ctx.zoom_factor() - ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
 
-            d.click_label("Zoom In (Ctrl++)");
+            d.click_label(&zoom_in_label);
             d.settle();
             assert!((d.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
             assert!((d.ctx.zoom_factor() - 1.1 * ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
@@ -844,9 +850,9 @@ fn e2e_status_bar_zoom_controls_adjust_and_persist_zoom() {
             );
             assert!(restarted.has("110%"));
 
-            restarted.click_label("Zoom Out (Ctrl+-)");
+            restarted.click_label(&zoom_out_label);
             restarted.settle();
-            restarted.click_label("Zoom Out (Ctrl+-)");
+            restarted.click_label(&zoom_out_label);
             restarted.settle();
             assert!((restarted.app.config.ui_zoom_factor - 0.9).abs() < 0.005);
             assert!(restarted.has("90%"));

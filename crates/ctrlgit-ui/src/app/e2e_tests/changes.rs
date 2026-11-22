@@ -645,21 +645,23 @@ fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
                     .count();
                 assert_eq!(in_bar, 1, "one `{label}` at the top, in the action bar");
             }
+            use crate::keys::Shortcut;
             for gone in [
-                "Open System Terminal in repository root",
-                "Find in Graph (Ctrl+F)",
-                "Reload the repository (F5)",
+                "Open System Terminal in repository root".to_string(),
+                Shortcut::Find.hint("Find in Graph"),
+                Shortcut::Refresh.hint("Reload the repository"),
             ] {
                 assert!(
-                    d.widget_matches(gone).is_empty(),
+                    d.widget_matches(&gone).is_empty(),
                     "`{gone}` is no longer a top-bar icon"
                 );
             }
             // Settings is a gear in the title bar, beside the panel toggles, not a tool of the
             // action bar.
-            let gears = d.widget_matches("Settings (Ctrl+,)");
+            let settings = Shortcut::Settings.hint("Settings");
+            let gears = d.widget_matches(&settings);
             let sidebar = d
-                .target("Hide Left Sidebar (Ctrl+Shift+B)")
+                .target(&Shortcut::ToggleSidebar.hint("Hide Left Sidebar"))
                 .expect("Left sidebar toggle");
             assert!(
                 matches!(gears.as_slice(), [gear] if (gear.center.y - sidebar.y).abs() < 2.0),
@@ -1861,6 +1863,9 @@ fn e2e_a_folder_stages_unstages_and_discards_everything_under_it() {
                 fs::write(repo.join(file), "new\n").expect("edit file");
             }
             fs::write(repo.join("alpha/beta/new.txt"), "untracked\n").expect("write new");
+            // The path the app opens and logs its commands under: on macOS the temporary
+            // directory is under `/var`, a link to `/private/var`.
+            let repo = canonical_path(&repo).expect("canonicalize repository");
 
             let mut d = Driver::open(&repo);
             d.click_label("Changes");
@@ -2739,7 +2744,9 @@ fn e2e_save_asks_before_writing_over_a_change_made_outside() {
                 d.app.editors.contains_key("dir/b.txt"),
                 "the editor is open"
             );
-            d.key(Key::End, command);
+            // To the end of the text on every platform: ⌘↓ on macOS, Ctrl+Down elsewhere. Not
+            // Ctrl+End: on macOS egui reads Control as the Emacs keys, and End did nothing.
+            d.key(Key::ArrowDown, Modifiers::COMMAND);
             d.type_text("mine\n");
             fs::write(repo.join("dir/b.txt"), "written by another program\n").unwrap();
             d.app.refresh_state();
