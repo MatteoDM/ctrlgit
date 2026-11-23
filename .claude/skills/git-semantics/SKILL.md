@@ -79,6 +79,25 @@ and its neighbours in `tests/submodule_management.rs`,
 `e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back`,
 `e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`.
 
+**A submodule with work inside.** `git status` lists a submodule whose checked-out commit is the
+recorded one but which has changed or untracked files inside (its own or a nested submodule's,
+at any depth) as ` M <path>`, "modified content" / "untracked content"; CtrlGit's status is read
+with `--ignore-submodules=dirty` for speed, so the work read in process for the sidebar is added
+to the unstaged list (`repo::list_work_inside_submodules`, `WorkingState::work_inside_submodules`).
+`git add` stages nothing for it: Stage leaves it out and says to commit inside the submodule,
+Discard on its row opens *Discard Submodule Changes*, a discard of files says it stays
+(`work_inside_note`), and `action_check` never takes it for an action git skipped. It follows
+`submodule.<name>.ignore`, then `diff.ignoreSubmodules`, and no untracked files with
+`status.showUntrackedFiles=no`, as git; a nested submodule counts only when its path is inside
+and a gitlink of the index (`parse::declared_submodules`). `ignore = all` also takes a submodule at
+another commit out of the unstaged list (`repo::hide_ignored_submodules`: the status flag
+`--ignore-submodules=dirty` overrides the configuration), not its staged commit, and Stage leaves it
+out with `:(exclude,literal)` pathspecs (`ops::stage_all_keeping`): `git add -A` would stage the
+commit nothing showed. `all` is compared exactly, as git does. Tests:
+`a_submodule_with_work_inside_is_listed_among_the_unstaged_changes_as_git_status_does`,
+`work_inside_a_nested_submodule_lists_the_submodule_holding_it`,
+`e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do`.
+
 **Exit 0 is not "done".** git exits 0 and changes nothing more often than it seems: `git clean
 -fd` skips a nested repository, `git restore` leaves a submodule at its commit, a cache of git
 can hide a change. Stage, Unstage and Discard (of files, a list, everything) leave what they

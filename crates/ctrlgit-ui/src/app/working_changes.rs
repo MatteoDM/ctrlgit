@@ -7,15 +7,33 @@ use super::action_check::{BeforeWrites, Expectation, Expected, HalfDone};
 use super::*;
 
 impl CtrlGitApp {
-    /// Stages these paths, behind any staging still running.
+    /// Stages these paths, behind any staging still running. A submodule listed only for the
+    /// work inside it is left out and said why: `git add` would stage nothing (its commit is
+    /// already the one recorded), as git and the GUIs that list it leave it.
     pub(super) fn stage_paths(&mut self, paths: Vec<String>) {
+        let (inside, paths): (Vec<String>, Vec<String>) = paths
+            .into_iter()
+            .partition(|path| self.is_work_inside_submodule(path));
+        let note = (!inside.is_empty()).then(|| work_inside_note(&inside));
+        if paths.is_empty() {
+            if let Some(note) = note {
+                self.set_status(format!("Nothing staged: {note}"));
+            }
+            return;
+        }
         let follow_up = Some(JobFollowUp::Expect {
             kind: Expected::Staged,
             paths: paths.clone(),
         });
+        // A folder covering a submodule `ignore = all` hides: its new commit stays unstaged,
+        // as the list never showed it.
+        let kept = self.hidden_submodules();
         self.queue_local_job("Staging", follow_up, move |root| {
-            stage_files(root, &paths)
-                .map(|_| format!("Staged {} file(s)", paths.len()))
+            ctrlgit_core::ops::stage_files_keeping(root, &paths, &kept)
+                .map(|_| match &note {
+                    Some(note) => format!("Staged {} file(s). {note}", paths.len()),
+                    None => format!("Staged {} file(s)", paths.len()),
+                })
                 .map_err(|e| format!("Stage failed: {}", e))
         });
     }
@@ -42,8 +60,9 @@ impl CtrlGitApp {
             kind: Expected::Staged,
             paths,
         });
-        self.queue_local_job("Staging all changes", follow_up, |root| {
-            stage_all(root)
+        let kept = self.hidden_submodules();
+        self.queue_local_job("Staging all changes", follow_up, move |root| {
+            ctrlgit_core::ops::stage_all_keeping(root, &kept)
                 .map(|_| "Staged all changes".to_string())
                 .map_err(|e| format!("Stage all failed: {}", e))
         });
@@ -63,7 +82,8 @@ impl CtrlGitApp {
         });
     }
 
-    /// The paths of the staged or the unstaged list, on a click.
+    /// The paths of the staged or the unstaged list, on a click; a submodule listed only for
+    /// the work inside it is left out (nothing of it to stage here).
     pub(super) fn listed_paths(&self, staged: bool) -> Vec<String> {
         self.repo_state.as_ref().map_or_else(Vec::new, |repo| {
             let list = if staged {
@@ -71,8 +91,28 @@ impl CtrlGitApp {
             } else {
                 &repo.working.unstaged
             };
-            list.iter().map(|file| file.path.clone()).collect()
+            list.iter()
+                .filter(|file| !repo.working.is_work_inside_submodule(&file.path))
+                .map(|file| file.path.clone())
+                .collect()
         })
+    }
+
+    /// The submodules `ignore = all` hides from the list
+    /// ([`ctrlgit_core::types::WorkingState::hidden_submodules`]), which Stage leaves out.
+    fn hidden_submodules(&self) -> Vec<String> {
+        self.repo_state
+            .as_ref()
+            .map(|repo| repo.working.hidden_submodules.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether `path` is a submodule listed among the unstaged changes only for the uncommitted
+    /// work inside it ([`ctrlgit_core::types::WorkingState::work_inside_submodules`]).
+    pub(crate) fn is_work_inside_submodule(&self, path: &str) -> bool {
+        self.repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.working.is_work_inside_submodule(path))
     }
 
     /// A local job ended well: one with an `Expect` follow-up waits for the next state read.
@@ -293,6 +333,12 @@ impl CtrlGitApp {
     /// Stages (`staged` false) or unstages these files of the working changes, and selects the
     /// file after them in the list they leave.
     pub(super) fn move_working_files(&mut self, paths: Vec<String>, staged: bool) {
+        // Submodules listed for the work inside them stay listed: Stage says why, and the
+        // selection stays where it is.
+        if !staged && paths.iter().all(|path| self.is_work_inside_submodule(path)) {
+            self.stage_paths(paths);
+            return;
+        }
         let next = self.working_file_after(&paths, staged);
         if staged {
             self.unstage_paths(paths);
@@ -348,5 +394,25 @@ impl CtrlGitApp {
             .find(stays)
             .or_else(|| files[..last].iter().rev().find(stays))
             .cloned()
+    }
+}
+
+/// What Stage says of the submodules it leaves out, listed only for the work inside them:
+/// `git add` stages nothing there, the work is committed in the submodule and its new commit
+/// then staged here.
+pub(super) fn work_inside_note(inside: &[String]) -> String {
+    match inside {
+        [one] => format!(
+            "'{one}' has its changes inside the submodule: commit them there (Open Submodule), \
+             then stage its new commit here"
+        ),
+        more => format!(
+            "{} have their changes inside the submodules: commit them there (Open Submodule), \
+             then stage their new commits here",
+            more.iter()
+                .map(|path| format!("'{path}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }

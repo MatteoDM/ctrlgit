@@ -25,6 +25,9 @@ pub struct RefreshCursor {
     submodule_look_inside: bool,
     /// When those working trees were last read.
     submodules_read_at: ReadAt,
+    /// The submodules whose `ignore` is `all` ([`hidden_submodules`]): their change in the
+    /// working tree is left out of the list, as `git status` leaves it out.
+    hidden_submodules: Vec<String>,
 }
 
 /// When the submodules' working trees were last read (`None`: on the next refresh). Not part of
@@ -85,6 +88,13 @@ pub enum RefreshOutcome {
 }
 
 impl RepoState {
+    /// How many changes are this repository's own, leaving out the submodules listed only for
+    /// the work inside them (which `git stash`, a patch or a discard here don't reach).
+    pub fn own_changes(&self) -> usize {
+        self.changes
+            .saturating_sub(self.working.work_inside_submodules.len())
+    }
+
     /// Applies a working-tree refresh, keeping history, refs and the commit rows.
     pub fn apply_working(&mut self, snapshot: WorkingSnapshot) {
         self.working = snapshot.working;
@@ -132,10 +142,12 @@ fn refresh(
             assemble_repo_state_with_status(root, limit, filter, scope, config, history)?;
         let submodule_paths: Vec<String> =
             state.submodules.iter().map(|s| s.path.clone()).collect();
+        let hidden = hidden_submodules(&state.submodules);
         let next = RefreshCursor {
             history,
-            status: working_digest(root_path, &status, &state.working),
-            submodules: submodule_digest(root_path, &submodule_paths, &state.working),
+            status: working_digest(root_path, &status, &state.working, &hidden),
+            submodules: submodule_digest(root_path, &submodule_paths, &state.working, &hidden),
+            hidden_submodules: hidden,
             operation: state.operation.clone(),
             submodule_paths,
             submodule_looks: submodule_looks(&state.submodules, config),
@@ -187,10 +199,12 @@ fn refresh(
             .collect(),
         None => previous.submodule_dirt.clone(),
     };
+    let hidden = &previous.hidden_submodules;
     let mut next = RefreshCursor {
         history,
-        status: working_digest(root_path, &status_out, &working),
-        submodules: submodule_digest(root_path, &previous.submodule_paths, &working),
+        status: working_digest(root_path, &status_out, &working, hidden),
+        submodules: submodule_digest(root_path, &previous.submodule_paths, &working, hidden),
+        hidden_submodules: hidden.clone(),
         operation: operation.clone(),
         submodule_paths: previous.submodule_paths.clone(),
         submodule_looks: previous.submodule_looks.clone(),
@@ -217,7 +231,19 @@ fn refresh(
                 statuses.as_ref(),
             );
             next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
-            next.submodules = submodule_digest(root_path, &next.submodule_paths, &working);
+            let hidden = hidden_submodules(&submodules);
+            if hidden != next.hidden_submodules {
+                // What `ignore = all` hides changed (`.gitmodules` edited): the files hashed
+                // as a full refresh would, or the next tick takes the change for another one.
+                next.status = working_digest(root_path, &status_out, &working, &hidden);
+            }
+            next.hidden_submodules = hidden;
+            next.submodules = submodule_digest(
+                root_path,
+                &next.submodule_paths,
+                &working,
+                &next.hidden_submodules,
+            );
             next.submodule_looks = submodule_looks(&submodules, config);
             next.submodule_dirt = dirt_of(&submodules);
             if config.submodules_show_status_badges {
@@ -225,6 +251,15 @@ fn refresh(
             }
             submodules
         });
+    hide_ignored_submodules(&mut working, &next.hidden_submodules);
+    list_work_inside_submodules(
+        &mut working,
+        next.submodule_dirt.iter().map(|(path, dirt)| {
+            let dirty =
+                dirt.is_some_and(|(changed, untracked)| changed > 0 || untracked.unwrap_or(0) > 0);
+            (path.as_str(), dirty)
+        }),
+    );
     let operation_detail = operation
         .as_deref()
         .and_then(|kind| crate::ops::operation_detail(root, kind));
@@ -242,7 +277,7 @@ fn refresh(
 /// Fingerprints `git status` output plus the size and mtime of every changed file and of the
 /// index, so editing an already-modified file or re-staging it still counts as a change, and
 /// whether git's view was found out of date.
-fn working_digest(root: &Path, status_out: &str, working: &WorkingState) -> u64 {
+fn working_digest(root: &Path, status_out: &str, working: &WorkingState, hidden: &[String]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     status_out.hash(&mut hasher);
@@ -252,14 +287,86 @@ fn working_digest(root: &Path, status_out: &str, working: &WorkingState) -> u64 
         .and_then(|index| std::fs::metadata(index).ok())
         .map(|meta| (meta.len(), meta.modified().ok()))
         .hash(&mut hasher);
-    let changed = working.unstaged.iter().chain(&working.conflicts);
+    let changed = working
+        .unstaged
+        .iter()
+        .chain(&working.conflicts)
+        .filter(|file| {
+            !working.is_work_inside_submodule(&file.path) && !hidden.contains(&file.path)
+        });
     crate::git::gitdir::file_stamps(root, changed.map(|file| file.path.as_str())).hash(&mut hasher);
     hasher.finish()
 }
 
+/// The submodules whose `ignore` is `all` (`submodule.<name>.ignore`, else
+/// `diff.ignoreSubmodules`, compared exactly as git does: `All` is no value for it): git never
+/// takes them for modified in the working tree. Only gitlinks: a path `.gitmodules` still
+/// declares but that is a file now is listed as any file.
+fn hidden_submodules(submodules: &[Submodule]) -> Vec<String> {
+    submodules
+        .iter()
+        .filter(|s| s.ignore.as_deref() == Some("all"))
+        .filter(|s| s.recorded.is_some() || s.staged.is_some() || s.conflicted)
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+/// Takes out of the unstaged changes the submodules `ignore = all` hides (`hidden`), as `git
+/// status` does: the status is read with `--ignore-submodules=dirty`, which overrides it, so
+/// one at another commit would show. A new commit staged for one still shows, as in git.
+fn hide_ignored_submodules(working: &mut WorkingState, hidden: &[String]) {
+    if !hidden.is_empty() {
+        working.unstaged.retain(|file| !hidden.contains(&file.path));
+    }
+    working.hidden_submodules = hidden.to_vec();
+}
+
+/// Lists among the unstaged changes each submodule with uncommitted work inside it
+/// (`dirt`: by path, whether [`read_submodules`] found changed or untracked files there, as
+/// `submodule.<name>.ignore` and *Show submodule status* let it look), as `git status` does
+/// (` M <path>`, "modified content" / "untracked content"): the status is read with
+/// `--ignore-submodules=dirty`, which leaves out a submodule at its recorded commit. One already
+/// listed (at another commit) or in conflict stays as it is. Their paths go to
+/// [`WorkingState::work_inside_submodules`]. In memory: no git, no file read.
+fn list_work_inside_submodules<'a>(
+    working: &mut WorkingState,
+    dirt: impl Iterator<Item = (&'a str, bool)>,
+) {
+    for (path, dirty) in dirt {
+        // Listed already (at another commit, in conflict), or no longer a submodule here
+        // (`git rm --cached`: a staged deletion and an untracked folder, as git lists it).
+        let listed =
+            |file: &FileChange| file.path == path || file.path.strip_suffix('/') == Some(path);
+        if !dirty
+            || working
+                .unstaged
+                .iter()
+                .chain(&working.conflicts)
+                .any(listed)
+            || working
+                .staged
+                .iter()
+                .any(|file| file.path == path && file.status == "D")
+        {
+            continue;
+        }
+        working.unstaged.push(FileChange {
+            status: "M".to_string(),
+            path: path.to_string(),
+            old_path: None,
+        });
+        working.work_inside_submodules.push(path.to_string());
+    }
+}
+
 /// Fingerprints `.gitmodules`, each submodule's own history and its status entries in the
 /// parent, so a commit or checkout inside a submodule is noticed without running git there.
-fn submodule_digest(root: &Path, paths: &[String], working: &WorkingState) -> u64 {
+fn submodule_digest(
+    root: &Path,
+    paths: &[String],
+    working: &WorkingState,
+    hidden: &[String],
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::fs::metadata(root.join(".gitmodules"))
@@ -271,10 +378,15 @@ fn submodule_digest(root: &Path, paths: &[String], working: &WorkingState) -> u6
         crate::git::gitdir::history_fingerprint(&root.join(path)).hash(&mut hasher);
         // A cherry-pick stopping on a conflict leaves HEAD where it was: only its marker shows.
         crate::git::gitdir::detect_operation(&root.join(path)).hash(&mut hasher);
+        // The unstaged row added for the work inside it is not git's: left out, as a tick
+        // hashes the status before adding it.
+        // Nor the change `ignore = all` hides, gone from the list a full refresh hashes.
+        let added = working.is_work_inside_submodule(path) || hidden.contains(path);
+        let unstaged = working.unstaged.iter().filter(|_| !added);
         for file in working
             .staged
             .iter()
-            .chain(&working.unstaged)
+            .chain(unstaged)
             .chain(&working.conflicts)
             .filter(|file| &file.path == path)
         {
@@ -297,10 +409,14 @@ fn submodule_looks(
         .iter()
         .filter(|s| s.initialized)
         .map(|s| {
-            (
-                s.path.clone(),
-                SubmoduleLook::from_ignore(s.ignore.as_deref()),
-            )
+            let look = SubmoduleLook::from_ignore(s.ignore.as_deref());
+            // Read without its untracked files (the parent hides them): looked at so again.
+            let look = if s.changes.is_some() && s.untracked.is_none() {
+                look.min(SubmoduleLook::Tracked)
+            } else {
+                look
+            };
+            (s.path.clone(), look)
         })
         .filter(|(_, look)| *look != SubmoduleLook::Nothing)
         .collect()
@@ -686,6 +802,12 @@ fn assemble_repo_state_with_status(
 
     let conflict_files = conflict_files_from(&working);
     let submodules = read_submodules(root, &working, config.submodules_show_status_badges, None);
+    let mut working = working;
+    hide_ignored_submodules(&mut working, &hidden_submodules(&submodules));
+    list_work_inside_submodules(
+        &mut working,
+        submodules.iter().map(|s| (s.path.as_str(), s.is_dirty())),
+    );
 
     let changes_count = change_count(&working);
 

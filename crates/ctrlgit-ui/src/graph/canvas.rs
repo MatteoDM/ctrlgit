@@ -2699,7 +2699,9 @@ pub fn render_graph_canvas(
                     // WIP Row Context Menu
                     crate::popup::context_menu(&resp, "graph-uncommitted-changes", |ui| {
                         ui.set_min_width(230.0);
-                        if repo.changes > 0 {
+                        // A submodule listed for the work inside it is not stashed, exported
+                        // or discarded here.
+                        if repo.own_changes() > 0 {
                             if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
                                 requested_action = Some(GraphAction::StashChanges);
                                 crate::popup::close(ui);
@@ -2765,7 +2767,7 @@ pub fn render_graph_canvas(
                                 requested_action = Some(GraphAction::UnstageAll);
                                 crate::popup::close(ui);
                             }
-                        if repo.changes > 0 {
+                        if repo.own_changes() > 0 {
                             ui.separator();
                             if ui.button(egui::RichText::new("\u{E4A6} Discard all changes...").color(danger())).clicked() {
                                 requested_action = Some(GraphAction::DiscardAll);
@@ -2773,7 +2775,7 @@ pub fn render_graph_canvas(
                             }
                         }
                         ui.separator();
-                        if repo.changes > 0
+                        if repo.own_changes() > 0
                             && ui.button("\u{EE52} Export Working Changes as Patch...").clicked() {
                                 requested_action = Some(GraphAction::ExportWorkingPatch(false));
                                 crate::popup::close(ui);
@@ -3439,9 +3441,9 @@ pub fn render_graph_canvas(
                     ui.separator();
 
                     // Stashes section for working directory changes or popping existing stashes
-                    if (repo.changes > 0 || !repo.stashes.is_empty()) && stash_opt.is_none() {
+                    if (repo.own_changes() > 0 || !repo.stashes.is_empty()) && stash_opt.is_none() {
                         ui.menu_button("\u{E00C} Stashes...", |ui| {
-                            if repo.changes > 0 {
+                            if repo.own_changes() > 0 {
                                 if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
                                     requested_action = Some(GraphAction::StashChanges);
                                     crate::popup::close(ui);

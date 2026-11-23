@@ -1044,3 +1044,624 @@ fn a_remote_branch_with_commits_of_its_own_is_never_deleted_with_the_worktree() 
         );
     }
 }
+
+/// The paths `git status` (its defaults: dirty submodules listed) prints as changed, and the
+/// unstaged ones of a state.
+fn git_status_paths(repo: &Path) -> Vec<String> {
+    let mut paths: Vec<String> = git(repo, &["status", "--porcelain=v1", "-z"])
+        .split('\0')
+        .filter(|entry| entry.len() > 3)
+        .map(|entry| entry[3..].trim_end_matches('/').to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn unstaged_paths(state: &WorkingState) -> Vec<String> {
+    let mut paths: Vec<String> = state
+        .unstaged
+        .iter()
+        .map(|file| file.path.trim_end_matches('/').to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn a_submodule_with_work_inside_is_listed_among_the_unstaged_changes_as_git_status_does() {
+    let f = Fixture::new("work_inside_listed");
+    let (state, _) = full_state(&f.parent);
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+    assert!(state.working.work_inside_submodules.is_empty());
+
+    // A changed file inside: ` M deps/lib`, "modified content".
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(unstaged_paths(&state.working), vec!["deps/lib"]);
+    assert_eq!(unstaged_paths(&state.working), git_status_paths(&f.parent));
+    assert_eq!(state.working.unstaged[0].status, "M");
+    assert_eq!(state.working.work_inside_submodules, vec!["deps/lib"]);
+    assert_eq!(state.changes, 1, "counted with the changes");
+    assert_eq!(
+        state.submodules[0].work_inside_words(),
+        Some("modified content")
+    );
+    assert!(state.working.staged.is_empty());
+
+    // Untracked files only: listed too, "untracked content".
+    git(&f.sub(), &["checkout", "--", "lib.txt"]);
+    std::fs::write(f.sub().join("new.txt"), "new\n").unwrap();
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(unstaged_paths(&state.working), git_status_paths(&f.parent));
+    assert_eq!(state.working.work_inside_submodules, vec!["deps/lib"]);
+    assert_eq!(
+        state.submodules[0].work_inside_words(),
+        Some("untracked content")
+    );
+
+    // `submodule.<name>.ignore = untracked`: git leaves it out, and so does the list.
+    git(
+        &f.parent,
+        &["config", "submodule.deps/lib.ignore", "untracked"],
+    );
+    let (state, _) = full_state(&f.parent);
+    assert!(git_status_paths(&f.parent).is_empty());
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+    git(
+        &f.parent,
+        &["config", "--unset", "submodule.deps/lib.ignore"],
+    );
+
+    // At another commit and changed inside: listed once, as the commit git can stage.
+    std::fs::remove_file(f.sub().join("new.txt")).unwrap();
+    git(&f.sub(), &["checkout", "-q", &f.second]);
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(unstaged_paths(&state.working), vec!["deps/lib"]);
+    assert!(state.working.work_inside_submodules.is_empty());
+    assert!(state.submodules[0].is_moved() && state.submodules[0].is_dirty());
+
+    // Staged at its new commit, still changed inside: in both lists, as git's `MM`.
+    git(&f.parent, &["add", "deps/lib"]);
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(state.working.staged.len(), 1);
+    assert_eq!(unstaged_paths(&state.working), vec!["deps/lib"]);
+    assert_eq!(state.working.work_inside_submodules, vec!["deps/lib"]);
+}
+
+#[test]
+fn a_refresh_lists_a_submodule_with_work_inside_and_takes_it_away_without_git_processes() {
+    let f = Fixture::new("work_inside_refresh");
+    let (_, cursor) = full_state(&f.parent);
+    let due = |cursor: &RefreshCursor| {
+        let mut cursor = cursor.clone();
+        cursor.read_submodules_next_time();
+        cursor
+    };
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (outcome, cursor) = refresh(&f.parent, Some(&due(&cursor)));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("an edit inside a submodule is a working-tree change, got {outcome:?}");
+    };
+    assert_eq!(unstaged_paths(&snapshot.working), vec!["deps/lib"]);
+    assert_eq!(snapshot.working.work_inside_submodules, vec!["deps/lib"]);
+    assert_eq!(snapshot.changes, 1);
+
+    // Nothing else moved: the next ticks find it unchanged, and start no git.
+    let before = last_command_id();
+    let (outcome, cursor) = refresh(&f.parent, Some(&due(&cursor)));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    let (outcome, _) = refresh(&f.parent, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    if ctrlgit_core::git::inproc::enabled() {
+        let commands = commands_under(&f.area.0, before);
+        assert!(commands.is_empty(), "idle refresh ran {commands:?}");
+    }
+
+    // A full refresh after it (a git action) agrees, and the tick after that too.
+    let (state, cursor) = full_state(&f.parent);
+    assert_eq!(state.working.work_inside_submodules, vec!["deps/lib"]);
+    let (outcome, cursor) = refresh(&f.parent, Some(&cursor));
+    assert!(
+        matches!(outcome, RefreshOutcome::Unchanged),
+        "the list added to doesn't look like a change: {outcome:?}"
+    );
+
+    git(&f.sub(), &["checkout", "--", "lib.txt"]);
+    let (outcome, _) = refresh(&f.parent, Some(&due(&cursor)));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("the edit undone is noticed, got {outcome:?}");
+    };
+    assert!(
+        snapshot.working.unstaged.is_empty(),
+        "{:?}",
+        snapshot.working
+    );
+    assert!(snapshot.working.work_inside_submodules.is_empty());
+}
+
+/// `outer` recording `middle` at `mid`, which records `inner` at `inner`, all checked out.
+struct Nested {
+    area: TestArea,
+    outer: PathBuf,
+}
+
+impl Nested {
+    fn new(name: &str) -> Self {
+        let area = TestArea::new(name);
+        let inner = area.repo("inner");
+        commit_file(&inner, "f.txt", "inner\n", "inner");
+        let middle = area.repo("middle");
+        commit_file(&middle, "m.txt", "middle\n", "middle");
+        git(&middle, &["submodule", "add", "-q", root(&inner), "inner"]);
+        git(&middle, &["commit", "-qm", "add inner"]);
+        let outer = area.repo("outer");
+        commit_file(&outer, "o.txt", "outer\n", "outer");
+        git(&outer, &["submodule", "add", "-q", root(&middle), "mid"]);
+        git(
+            &outer,
+            &["submodule", "update", "--init", "--recursive", "-q"],
+        );
+        git(&outer, &["commit", "-qm", "add mid"]);
+        configure(&outer.join("mid"));
+        configure(&outer.join("mid/inner"));
+        Self { area, outer }
+    }
+
+    fn inner(&self) -> PathBuf {
+        self.outer.join("mid/inner")
+    }
+}
+
+#[test]
+fn work_inside_a_nested_submodule_lists_the_submodule_holding_it() {
+    let n = Nested::new("nested_listed");
+    let (state, cursor) = full_state(&n.outer);
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+
+    // A changed file two levels down: git says `mid (modified content)`.
+    std::fs::write(n.inner().join("f.txt"), "edited\n").unwrap();
+    let (state, _) = full_state(&n.outer);
+    assert_eq!(unstaged_paths(&state.working), git_status_paths(&n.outer));
+    assert_eq!(state.working.work_inside_submodules, vec!["mid"]);
+    let mid = only(state.submodules.clone());
+    assert_eq!((mid.changes, mid.untracked), (Some(1), Some(0)));
+    assert_eq!(mid.work_inside_words(), Some("modified content"));
+
+    // The refresh tick sees it too, read in process.
+    let mut due = cursor.clone();
+    due.read_submodules_next_time();
+    let (outcome, _) = refresh(&n.outer, Some(&due));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("an edit in a nested submodule is a working-tree change, got {outcome:?}");
+    };
+    assert_eq!(snapshot.working.work_inside_submodules, vec!["mid"]);
+
+    // Untracked files only, down there: `mid (untracked content)`.
+    git(&n.inner(), &["checkout", "--", "f.txt"]);
+    std::fs::write(n.inner().join("new.txt"), "new\n").unwrap();
+    let (state, _) = full_state(&n.outer);
+    assert_eq!(unstaged_paths(&state.working), git_status_paths(&n.outer));
+    assert_eq!(
+        only(state.submodules).work_inside_words(),
+        Some("untracked content")
+    );
+
+    // `ignore = untracked` on the outer submodule reaches down: nothing listed, as git.
+    git(&n.outer, &["config", "submodule.mid.ignore", "untracked"]);
+    let (state, _) = full_state(&n.outer);
+    assert!(git_status_paths(&n.outer).is_empty());
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+    drop(n.area);
+}
+
+#[test]
+fn discard_submodule_changes_shows_and_discards_the_work_of_nested_submodules() {
+    let n = Nested::new("nested_discard");
+    std::fs::write(n.inner().join("f.txt"), "edited\n").unwrap();
+    std::fs::write(n.inner().join("new.txt"), "new\n").unwrap();
+    std::fs::write(n.outer.join("mid/m.txt"), "edited\n").unwrap();
+
+    let preview = submodule_discard_preview(root(&n.outer), "mid").unwrap();
+    assert!(preview.refusal.is_none(), "{preview:?}");
+    let mut changed = preview.changed.clone();
+    changed.sort();
+    assert_eq!(changed, vec!["inner/f.txt", "m.txt"]);
+    assert_eq!(preview.untracked, vec!["inner/new.txt"]);
+    assert_eq!(preview.nested, vec!["inner"]);
+    assert!(!preview.is_empty());
+
+    // Untracked files kept unless asked: the changed ones go, at every level.
+    discard_submodule_changes(root(&n.outer), "mid", false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(n.inner().join("f.txt")).unwrap(),
+        "inner\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(n.outer.join("mid/m.txt")).unwrap(),
+        "middle\n"
+    );
+    assert!(n.inner().join("new.txt").exists());
+
+    discard_submodule_changes(root(&n.outer), "mid", true).unwrap();
+    assert!(!n.inner().join("new.txt").exists());
+    assert!(git_status_paths(&n.outer).is_empty());
+    let (state, _) = full_state(&n.outer);
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+}
+
+#[test]
+fn a_submodule_staged_at_a_new_commit_with_work_inside_keeps_the_refresh_quiet() {
+    let f = Fixture::new("work_inside_staged_quiet");
+    git(&f.sub(), &["checkout", "-q", &f.second]);
+    git(&f.parent, &["add", "deps/lib"]);
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (state, cursor) = full_state(&f.parent);
+    assert_eq!(state.working.staged.len(), 1);
+    assert_eq!(state.working.work_inside_submodules, vec!["deps/lib"]);
+    // The tick after a full refresh finds nothing new: no submodule read again.
+    let before = last_command_id();
+    let (outcome, _) = refresh(&f.parent, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    let commands = commands_under(&f.area.0, before);
+    assert!(commands.is_empty(), "the tick ran {commands:?}");
+}
+
+#[test]
+fn work_inside_is_listed_only_where_git_status_looks() {
+    let f = Fixture::new("work_inside_where_git_looks");
+    std::fs::write(f.sub().join("new.txt"), "new\n").unwrap();
+    let listed = |f: &Fixture| full_state(&f.parent).0.working.work_inside_submodules;
+    assert_eq!(listed(&f), vec!["deps/lib"]);
+
+    // `ignore` in `.gitmodules`: `dirty` and `all` hide it.
+    for ignore in ["dirty", "all"] {
+        git(
+            &f.parent,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                "submodule.deps/lib.ignore",
+                ignore,
+            ],
+        );
+        assert!(git_status_paths(&f.parent).iter().all(|p| p != "deps/lib"));
+        assert!(listed(&f).is_empty(), "ignore = {ignore}");
+    }
+    git(
+        &f.parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "--unset",
+            "submodule.deps/lib.ignore",
+        ],
+    );
+    git(&f.parent, &["checkout", "--", ".gitmodules"]);
+
+    // `diff.ignoreSubmodules`, the default of a submodule without its own `ignore`.
+    git(&f.parent, &["config", "diff.ignoreSubmodules", "untracked"]);
+    assert!(git_status_paths(&f.parent).is_empty());
+    assert!(listed(&f).is_empty());
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    assert_eq!(git_status_paths(&f.parent), vec!["deps/lib"]);
+    assert_eq!(listed(&f), vec!["deps/lib"]);
+    git(&f.parent, &["config", "--unset", "diff.ignoreSubmodules"]);
+    git(&f.sub(), &["checkout", "--", "lib.txt"]);
+
+    // The parent hiding untracked files: git doesn't count them inside submodules either.
+    git(&f.parent, &["config", "status.showUntrackedFiles", "no"]);
+    assert!(git_status_paths(&f.parent).is_empty());
+    assert!(listed(&f).is_empty());
+    git(
+        &f.parent,
+        &["config", "--unset", "status.showUntrackedFiles"],
+    );
+    assert_eq!(listed(&f), vec!["deps/lib"]);
+
+    // Taken out of the index (`git rm --cached`): a deletion and an untracked folder, as git.
+    git(&f.parent, &["rm", "-q", "--cached", "deps/lib"]);
+    let (state, _) = full_state(&f.parent);
+    assert!(state.working.work_inside_submodules.is_empty());
+    assert!(
+        !state
+            .working
+            .unstaged
+            .iter()
+            .any(|file| file.path == "deps/lib"),
+        "{:?}",
+        state.working
+    );
+}
+
+#[test]
+fn with_the_setting_off_a_submodule_with_work_inside_leaves_the_list() {
+    let f = Fixture::new("work_inside_setting_off");
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (state, cursor) = full_state(&f.parent);
+    assert_eq!(state.working.work_inside_submodules, vec!["deps/lib"]);
+    let off = AppConfig {
+        submodules_show_status_badges: false,
+        ..AppConfig::default()
+    };
+    let (outcome, _) =
+        refresh_repo_state(root(&f.parent), 200, None, None, &off, Some(&cursor)).unwrap();
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("turning the setting off is a change, got {outcome:?}");
+    };
+    assert!(snapshot.working.work_inside_submodules.is_empty());
+    assert!(
+        snapshot.working.unstaged.is_empty(),
+        "{:?}",
+        snapshot.working
+    );
+}
+
+#[test]
+fn nested_submodules_count_as_git_says_and_their_commits_are_left_to_them() {
+    let n = Nested::new("nested_words_and_moved");
+    // Changed and untracked down there: both, as `git status` says.
+    std::fs::write(n.inner().join("f.txt"), "edited\n").unwrap();
+    std::fs::write(n.inner().join("new.txt"), "new\n").unwrap();
+    let (state, _) = full_state(&n.outer);
+    assert_eq!(
+        only(state.submodules).work_inside_words(),
+        Some("modified content, untracked content")
+    );
+    git(&n.inner(), &["checkout", "--", "f.txt"]);
+    std::fs::remove_file(n.inner().join("new.txt")).unwrap();
+
+    // The nested one at another commit: a change of `mid` the discard of `mid` can't undo
+    // (only a discard inside `mid` puts it back), said before and after.
+    configure(&n.inner());
+    commit_file(&n.inner(), "f.txt", "ahead\n", "ahead");
+    let (state, _) = full_state(&n.outer);
+    assert_eq!(state.working.work_inside_submodules, vec!["mid"]);
+    let preview = submodule_discard_preview(root(&n.outer), "mid").unwrap();
+    assert_eq!(preview.nested_moved, vec!["inner"]);
+    assert!(
+        preview.changed.is_empty() && preview.is_empty(),
+        "{preview:?}"
+    );
+    std::fs::write(n.outer.join("mid/m.txt"), "edited\n").unwrap();
+    let error = discard_submodule_changes(root(&n.outer), "mid", false).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Nested submodule 'inner' is at another commit"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(n.outer.join("mid/m.txt")).unwrap(),
+        "middle\n",
+        "the rest is discarded"
+    );
+}
+
+#[test]
+fn a_nested_submodule_path_leaving_the_submodule_is_never_followed() {
+    let n = Nested::new("nested_outside_path");
+    let mid = n.outer.join("mid");
+    // A third party's `.gitmodules` naming the repository holding it, and a folder that is a
+    // repository but not a gitlink of the index (untracked content for git, never a submodule).
+    let gitmodules = std::fs::read_to_string(mid.join(".gitmodules")).unwrap();
+    std::fs::write(
+        mid.join(".gitmodules"),
+        format!(
+            "{gitmodules}[submodule \"up\"]\n\tpath = ../..\n\turl = ../up\n\
+             [submodule \"stray\"]\n\tpath = stray\n\turl = ../stray\n"
+        ),
+    )
+    .unwrap();
+    git(&mid, &["init", "-q", "stray"]);
+    std::fs::write(mid.join("stray/s.txt"), "s\n").unwrap();
+    git(&mid, &["add", ".gitmodules"]);
+    git(&mid, &["commit", "-qm", "odd gitmodules"]);
+    git(&n.outer, &["add", "mid"]);
+    git(&n.outer, &["commit", "-qm", "record mid"]);
+    // The outer repository has work of its own: nothing of it counts as the submodule's.
+    std::fs::write(n.outer.join("o.txt"), "edited\n").unwrap();
+
+    let (state, _) = full_state(&n.outer);
+    let s = only(state.submodules);
+    assert_eq!((s.changes, s.untracked), (Some(0), Some(1)), "{s:?}");
+    assert_eq!(s.work_inside_words(), Some("untracked content"));
+    assert_eq!(git_status_paths(&n.outer), vec!["mid", "o.txt"]);
+    let preview = submodule_discard_preview(root(&n.outer), "mid").unwrap();
+    assert!(preview.nested.is_empty(), "{preview:?}");
+    assert_eq!(preview.untracked, vec!["stray/"]);
+    assert!(
+        preview
+            .changed
+            .iter()
+            .chain(&preview.untracked)
+            .all(|p| !p.starts_with("..")),
+        "{preview:?}"
+    );
+    discard_submodule_changes(root(&n.outer), "mid", true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(n.outer.join("o.txt")).unwrap(),
+        "edited\n",
+        "the outer repository is untouched"
+    );
+}
+
+#[test]
+fn a_submodule_at_another_commit_that_ignore_all_hides_is_left_out_as_git_status_does() {
+    let f = Fixture::new("ignore_all_hidden");
+    git(&f.sub(), &["checkout", "-q", &f.second]);
+    let unstaged = |f: &Fixture| unstaged_paths(&full_state(&f.parent).0.working);
+    assert_eq!(unstaged(&f), vec!["deps/lib"]);
+
+    // Its own `ignore = all`, in `.git/config` or `.gitmodules`: git lists nothing.
+    git(&f.parent, &["config", "submodule.deps/lib.ignore", "all"]);
+    assert!(git_status_paths(&f.parent).is_empty());
+    let (state, cursor) = full_state(&f.parent);
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+    assert_eq!(state.changes, 0);
+    let (outcome, _) = refresh(&f.parent, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+
+    // Its new commit staged still shows, as in git.
+    git(&f.parent, &["add", "deps/lib"]);
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(state.working.staged.len(), 1);
+    assert!(state.working.unstaged.is_empty(), "{:?}", state.working);
+    git(&f.parent, &["reset", "-q"]);
+    git(
+        &f.parent,
+        &["config", "--unset", "submodule.deps/lib.ignore"],
+    );
+
+    git(
+        &f.parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.ignore",
+            "all",
+        ],
+    );
+    assert_eq!(git_status_paths(&f.parent), vec![".gitmodules"]);
+    assert_eq!(unstaged(&f), vec![".gitmodules"]);
+    git(&f.parent, &["checkout", "--", ".gitmodules"]);
+
+    // `diff.ignoreSubmodules = all`, unless the submodule says otherwise.
+    git(&f.parent, &["config", "diff.ignoreSubmodules", "all"]);
+    assert!(git_status_paths(&f.parent).is_empty());
+    assert!(unstaged(&f).is_empty());
+    // A discard of everything leaves it where it is, as git's diff does not list it.
+    discard_all(root(&f.parent)).expect("discard all");
+    assert_eq!(head(&f.sub()), f.second);
+    git(&f.parent, &["config", "submodule.deps/lib.ignore", "none"]);
+    assert_eq!(git_status_paths(&f.parent), vec!["deps/lib"]);
+    assert_eq!(unstaged(&f), vec!["deps/lib"]);
+}
+
+#[test]
+fn stage_leaves_out_a_submodule_ignore_all_hides() {
+    let f = Fixture::new("ignore_all_stage");
+    git(&f.sub(), &["checkout", "-q", &f.second]);
+    git(&f.parent, &["config", "submodule.deps/lib.ignore", "all"]);
+    std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
+    std::fs::write(f.parent.join("deps/other.txt"), "other\n").unwrap();
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(state.working.hidden_submodules, vec!["deps/lib"]);
+    let staged = |f: &Fixture| {
+        let mut paths: Vec<String> = git(&f.parent, &["diff", "--cached", "--name-only"])
+            .lines()
+            .map(str::to_string)
+            .collect();
+        paths.sort();
+        paths
+    };
+
+    // A folder covering it: its other files go, its new commit stays unstaged.
+    ctrlgit_core::ops::stage_files_keeping(
+        root(&f.parent),
+        &["deps".to_string()],
+        &state.working.hidden_submodules,
+    )
+    .unwrap();
+    assert_eq!(staged(&f), vec!["deps/other.txt"]);
+    // Stage All likewise (`git add -A` alone would stage `deps/lib`).
+    ctrlgit_core::ops::stage_all_keeping(root(&f.parent), &state.working.hidden_submodules)
+        .unwrap();
+    assert_eq!(staged(&f), vec!["deps/other.txt", "root.txt"]);
+}
+
+#[test]
+fn ignore_all_is_read_as_git_reads_it() {
+    let f = Fixture::new("ignore_all_as_git");
+    git(&f.sub(), &["checkout", "-q", &f.second]);
+    let (_, cursor) = full_state(&f.parent);
+
+    // `.gitmodules` gaining `ignore = all`: a tick takes the row away, the next one is quiet.
+    git(
+        &f.parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.ignore",
+            "all",
+        ],
+    );
+    let (outcome, cursor) = refresh(&f.parent, Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!(".gitmodules changed, got {outcome:?}");
+    };
+    assert_eq!(unstaged_paths(&snapshot.working), vec![".gitmodules"]);
+    let (outcome, _) = refresh(&f.parent, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+
+    // `All` is no value for git (it warns and lists the submodule): listed.
+    git(
+        &f.parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.ignore",
+            "All",
+        ],
+    );
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(
+        unstaged_paths(&state.working),
+        vec![".gitmodules", "deps/lib"]
+    );
+    git(&f.parent, &["checkout", "--", ".gitmodules"]);
+}
+
+#[test]
+fn a_path_gitmodules_still_declares_but_that_is_a_file_now_is_listed() {
+    let f = Fixture::new("ignore_all_stale_entry");
+    git(&f.parent, &["rm", "-q", "--cached", "deps/lib"]);
+    std::fs::remove_dir_all(f.sub()).unwrap();
+    std::fs::write(f.sub(), "a file\n").unwrap();
+    // `.gitmodules` still declaring it (git rm may have taken its section out), `ignore = all`.
+    for (key, value) in [
+        ("path", "deps/lib"),
+        ("url", "../source"),
+        ("ignore", "all"),
+    ] {
+        let key = format!("submodule.deps/lib.{key}");
+        git(&f.parent, &["config", "-f", ".gitmodules", &key, value]);
+    }
+    git(&f.parent, &["add", ".gitmodules", "deps/lib"]);
+    git(&f.parent, &["commit", "-qm", "a file in its place"]);
+    std::fs::write(f.sub(), "edited\n").unwrap();
+    assert_eq!(git_status_paths(&f.parent), vec!["deps/lib"]);
+    let (state, _) = full_state(&f.parent);
+    assert_eq!(unstaged_paths(&state.working), vec!["deps/lib"]);
+    assert!(state.working.hidden_submodules.is_empty());
+}
+
+#[test]
+fn a_nested_submodule_follows_its_own_repository_ignore_settings() {
+    let n = Nested::new("nested_ignore_all");
+    let mid = n.outer.join("mid");
+    configure(&n.inner());
+    commit_file(&n.inner(), "f.txt", "ahead\n", "ahead");
+    let listed = |n: &Nested| full_state(&n.outer).0.working.work_inside_submodules;
+    assert_eq!(listed(&n), vec!["mid"]);
+
+    // `diff.ignoreSubmodules = all` in the middle repository: git sees nothing, up to the top.
+    git(&mid, &["config", "diff.ignoreSubmodules", "all"]);
+    assert!(git_status_paths(&n.outer).is_empty());
+    assert!(listed(&n).is_empty());
+    git(&mid, &["config", "--unset", "diff.ignoreSubmodules"]);
+
+    // Its own `ignore = all` with a commit staged there: the staged commit still counts.
+    git(&mid, &["config", "submodule.inner.ignore", "all"]);
+    assert!(git_status_paths(&n.outer).is_empty());
+    assert!(listed(&n).is_empty());
+    git(&mid, &["add", "inner"]);
+    commit_file(&n.inner(), "f.txt", "further\n", "further");
+    assert_eq!(git_status_paths(&n.outer), vec!["mid"]);
+    assert_eq!(listed(&n), vec!["mid"]);
+}

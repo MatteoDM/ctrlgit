@@ -12,6 +12,33 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **A submodule with uncommitted work inside is in the list of changes**, as `git status` lists
+  it (` M deps/lib`), not only when it is at another commit: one with changed or untracked files
+  inside it, or inside a submodule nested in it at any depth, shows among the unstaged changes
+  with the submodule's icon and git's words after its name, *modified content* or *untracked
+  content*, and counts in the changes. Its panel says what is there and where it is committed,
+  with **Open Submodule** and **Discard Submodule Changes…**: Stage stages nothing for it and
+  says why (git's `add` would do nothing, its commit is the one recorded), Discard on its row
+  opens *Discard Submodule Changes…*, and a discard of other files says it leaves the work inside
+  the submodule. The sidebar's orange arrows now also show for a submodule whose nested
+  submodule has uncommitted work, and *Discard Submodule Changes…* and *Delete Submodule…* name
+  and handle the files of the nested submodules too (a nested submodule at another commit is
+  named and left, for a discard inside its submodule). Its row's menu offers what applies to it
+  (*Open Submodule*, *Discard Submodule Changes…*, the folder), and Stash, *Discard all* and
+  *Export Working Changes as Patch* don't count it. It follows `submodule.<name>.ignore`, then
+  `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`,
+  as git does, and *Show submodule status*; the reading stays in process, at the same
+  intervals. A nested submodule is looked into only when it is a submodule of the index inside
+  its parent: a `.gitmodules` naming a path outside (`../..`) is never followed.
+- **A submodule whose `ignore` is `all` is no longer listed for being at another commit**, as
+  `git status` leaves it out (`submodule.<name>.ignore = all` in `.gitmodules` or the
+  repository's configuration, else `diff.ignoreSubmodules = all`, in a nested submodule's own
+  repository too); a new commit staged for it still shows, as in git, *Stage all* and staging a
+  folder holding it leave its new commit unstaged (`git add -A` would stage it unseen), and
+  *Discard all changes* leaves it where it is. Its sidebar tooltip names the setting it comes
+  from.
+
 ## [0.24.1] - 2026-11-22
 
 ### Fixed

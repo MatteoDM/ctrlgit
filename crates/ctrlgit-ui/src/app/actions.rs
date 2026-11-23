@@ -833,8 +833,15 @@ impl CtrlGitApp {
             forge_remote,
             local_branches: repo.map_or(0, |r| r.branches.len()),
             has_staged: repo.is_some_and(|r| !r.working.staged.is_empty()),
-            has_unstaged: repo
-                .is_some_and(|r| !r.working.unstaged.is_empty() || !r.working.conflicts.is_empty()),
+            // A submodule listed for the work inside it has nothing to stage, stash or discard
+            // here (its own Discard Submodule Changes is `changed_submodules`).
+            has_unstaged: repo.is_some_and(|r| {
+                r.working
+                    .unstaged
+                    .iter()
+                    .any(|f| !r.working.is_work_inside_submodule(&f.path))
+                    || !r.working.conflicts.is_empty()
+            }),
             has_stashes: repo.is_some_and(|r| !r.stashes.is_empty()),
             has_submodules: repo.is_some_and(|r| !r.submodules.is_empty()),
             changed_submodules: repo.is_some_and(|r| {

@@ -63,11 +63,51 @@ pub(super) fn literal_pathspecs(paths: &[String]) -> Vec<String> {
 }
 
 pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    git_exec_paths(root, &["add"], &literal_pathspecs(paths))
+    stage_files_keeping(root, paths, &[])
 }
 
 pub fn stage_all(root: &str) -> AppResult<()> {
-    git_exec(root, &["add", "-A"])?;
+    stage_all_keeping(root, &[])
+}
+
+/// `:(exclude,literal)` pathspecs for the paths of `kept` that one of `paths` covers (itself or
+/// a folder of it, `.` for everything).
+fn excluded_pathspecs(paths: &[&str], kept: &[String]) -> Vec<String> {
+    let covers = |given: &str, path: &str| {
+        let given = given.trim_end_matches('/');
+        given == "."
+            || path
+                .strip_prefix(given)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    kept.iter()
+        .filter(|path| paths.iter().any(|given| covers(given, path)))
+        .map(|path| format!(":(exclude,literal){path}"))
+        .collect()
+}
+
+/// [`stage_files`], leaving `kept` out where a folder given covers one of them: the submodules
+/// `ignore = all` hides from the list (`WorkingState::hidden_submodules`), whose new commit
+/// `git add` would stage although nothing showed it.
+pub fn stage_files_keeping(root: &str, paths: &[String], kept: &[String]) -> AppResult<()> {
+    let given: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let excluded = excluded_pathspecs(&given, kept);
+    // In front of `--`, so every batch of paths carries them (an exclusion alone would mean
+    // everything else).
+    let mut command = vec!["add"];
+    command.extend(excluded.iter().map(String::as_str));
+    git_exec_paths(root, &command, &literal_pathspecs(paths))
+}
+
+/// [`stage_all`] (`git add -A`), leaving `kept` out, as [`stage_files_keeping`].
+pub fn stage_all_keeping(root: &str, kept: &[String]) -> AppResult<()> {
+    let excluded = excluded_pathspecs(&["."], kept);
+    let mut args = vec!["add", "-A"];
+    if !excluded.is_empty() {
+        args.extend(["--", "."]);
+        args.extend(excluded.iter().map(String::as_str));
+    }
+    git_exec(root, &args)?;
     Ok(())
 }
 

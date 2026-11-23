@@ -372,6 +372,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 &[],
                 &mut FolderFold::default(),
                 &mut scroll,
+                Default::default(),
             );
         }
         let _ = render_conflict_merge(ui, &mut conflict);

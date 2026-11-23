@@ -182,6 +182,14 @@ pub struct SubmoduleDiscardPreview {
     pub unreachable_commits: usize,
     /// Why the discard can't run now, said before asking.
     pub refusal: Option<String>,
+    /// The submodules nested in it (paths from its root, the deepest first) with uncommitted
+    /// work of their own, which `changed` and `untracked` list under their paths: the discard
+    /// throws it away too, as `git status` counts it as the submodule's ("modified content").
+    pub nested: Vec<String>,
+    /// The submodules nested in it that are at another commit than the one it records (paths
+    /// from its root): the discard leaves them, as a discard of files leaves a submodule with
+    /// work inside; opening the submodule and discarding there puts them back.
+    pub nested_moved: Vec<String>,
 }
 
 impl SubmoduleDiscardPreview {
@@ -243,22 +251,7 @@ pub fn submodule_discard_preview(root: &str, path: &str) -> AppResult<SubmoduleD
     // Read as the list of changes is, from the files (in process when it can): what the
     // confirmation lists is what the discard throws away, whatever git's caches hold (review
     // 2026-11-20, section 4).
-    let working = parse_status(&crate::repo::working_status(&sub_root)?);
-    for file in working
-        .staged
-        .iter()
-        .chain(&working.unstaged)
-        .chain(&working.conflicts)
-    {
-        let list = if file.status == "?" {
-            &mut preview.untracked
-        } else {
-            &mut preview.changed
-        };
-        if !list.contains(&file.path) {
-            list.push(file.path.clone());
-        }
-    }
+    collect_uncommitted(&sub, "", &mut preview, &mut Default::default(), 0)?;
     if preview.moves_head()
         && preview.branch.is_none()
         && let Some(head) = &preview.head
@@ -285,6 +278,71 @@ pub fn submodule_discard_preview(root: &str, path: &str) -> AppResult<SubmoduleD
     Ok(preview)
 }
 
+/// Adds the uncommitted work of the repository at `repo` (a submodule, or one nested in it at
+/// `prefix`, `depth` levels down) to `preview`: its changed and untracked files, read from the
+/// files, then those of each checked-out submodule nested in it, whatever
+/// `submodule.<name>.ignore` says (what the discard throws away is all of it). A nested one with
+/// work is added to `preview.nested`, one at another commit to `preview.nested_moved`, and one
+/// with an operation in progress refuses the discard. `seen` keeps each path once.
+fn collect_uncommitted(
+    repo: &Path,
+    prefix: &str,
+    preview: &mut SubmoduleDiscardPreview,
+    seen: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> AppResult<()> {
+    let repo_str = repo.to_string_lossy();
+    // Only gitlinks of its index, inside it: a `.gitmodules` of a third party naming `../..`
+    // never leads the discard into another repository.
+    let nested =
+        if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH && repo.join(".gitmodules").exists() {
+            crate::git::parse::declared_submodules(&repo_str, false).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+    let working = parse_status(&crate::repo::working_status(&repo_str)?);
+    for file in working
+        .staged
+        .iter()
+        .chain(&working.unstaged)
+        .chain(&working.conflicts)
+    {
+        let path = format!("{prefix}{}", file.path);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if file.status == "?" {
+            preview.untracked.push(path);
+        } else if nested.iter().any(|(nested, _)| *nested == file.path) {
+            preview.nested_moved.push(path);
+        } else {
+            preview.changed.push(path);
+        }
+    }
+    for (path, _) in nested {
+        let nested_repo = repo.join(&path);
+        if !nested_repo.join(".git").exists() {
+            continue;
+        }
+        let nested_prefix = format!("{prefix}{path}/");
+        let before = preview.changed.len() + preview.untracked.len();
+        collect_uncommitted(&nested_repo, &nested_prefix, preview, seen, depth + 1)?;
+        if preview.changed.len() + preview.untracked.len() == before {
+            continue;
+        }
+        let nested_path = format!("{prefix}{path}");
+        if preview.refusal.is_none()
+            && let Some(operation) = crate::git::gitdir::detect_operation(&nested_repo)
+        {
+            preview.refusal = Some(format!(
+                "A {operation} is in progress in nested submodule '{nested_path}': open it to continue or abort it first"
+            ));
+        }
+        preview.nested.push(nested_path);
+    }
+    Ok(())
+}
+
 /// What deleting the submodule at `path` ([`delete_submodule`], `git submodule deinit -f`)
 /// loses with its folder: its changed tracked files and its untracked files, counted from the
 /// files as the list of changes reads them, whatever `submodule.<name>.ignore` says (the refresh
@@ -296,22 +354,10 @@ pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<(usize, usize)
     if !sub.join(".git").exists() {
         return Ok((0, 0));
     }
-    let working = parse_status(&crate::repo::working_status(&sub.to_string_lossy())?);
-    let mut changed = std::collections::HashSet::new();
-    let mut untracked = 0;
-    for file in working
-        .staged
-        .iter()
-        .chain(&working.unstaged)
-        .chain(&working.conflicts)
-    {
-        if file.status == "?" {
-            untracked += 1;
-        } else {
-            changed.insert(file.path.as_str());
-        }
-    }
-    Ok((changed.len(), untracked))
+    // The files of the submodules nested in it too: the deletion takes their folders with it.
+    let mut found = SubmoduleDiscardPreview::default();
+    collect_uncommitted(&sub, "", &mut found, &mut Default::default(), 0)?;
+    Ok((found.changed.len(), found.untracked.len()))
 }
 
 /// Puts the submodule at `path` back as the parent records it: its uncommitted changes
@@ -327,6 +373,16 @@ pub fn discard_submodule_changes(root: &str, path: &str, remove_untracked: bool)
     }
     let sub_root = Path::new(root).join(path).to_string_lossy().to_string();
     if !preview.changed.is_empty() || (remove_untracked && !preview.untracked.is_empty()) {
+        // `git checkout -- .` and `git clean -fd` leave what is inside a nested submodule: each
+        // is discarded on its own, the deepest first and before the submodule, so the bin
+        // refusing its files stops the discard before git ran anywhere.
+        for nested in &preview.nested {
+            let nested_root = Path::new(&sub_root)
+                .join(nested)
+                .to_string_lossy()
+                .to_string();
+            super::index::discard_all_changes(&nested_root, remove_untracked)?;
+        }
         super::index::discard_all_changes(&sub_root, remove_untracked)?;
     }
     if preview.moves_head() {
@@ -336,7 +392,30 @@ pub fn discard_submodule_changes(root: &str, path: &str, remove_untracked: bool)
             None,
         )?;
     }
+    if !preview.nested_moved.is_empty() {
+        return Err(AppError::PartlyDone(nested_moved_note(
+            path,
+            &preview.nested_moved,
+        )));
+    }
     Ok(())
+}
+
+/// What a discard of the submodule at `path` leaves: its nested submodules at another commit
+/// (`moved`, paths from its root), which only a discard inside it puts back.
+pub fn nested_moved_note(path: &str, moved: &[String]) -> String {
+    let names: Vec<String> = moved.iter().map(|m| format!("'{m}'")).collect();
+    let (them, is, commit) = if moved.len() == 1 {
+        ("it", "is", "commit")
+    } else {
+        ("them", "are", "commits")
+    };
+    format!(
+        "Nested submodule {} {is} at another {commit} than '{path}' records, which a discard here \
+         leaves: open '{path}' and use Discard Submodule Changes on {them} there to put {them} \
+         back.",
+        and_list(&names)
+    )
 }
 
 /// After a discard of `under` (paths as the list shows them, `.` for the whole tree): puts each
@@ -522,12 +601,20 @@ fn changed_submodules(root: &str, under: &[String]) -> AppResult<Vec<String>> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = vec![
+    // Only the submodules at another commit are acted on: `dirty` as the default spares git a
+    // status inside each one changed inside only, and a submodule's own `ignore` (`all`) still
+    // wins, which `--ignore-submodules` would override. The user's default `all` stays theirs:
+    // any other gives the same answer for a submodule at another commit.
+    let mut args = Vec::new();
+    if crate::git::parse::default_submodule_ignore(root).as_deref() != Some("all") {
+        args.extend(["-c".to_string(), "diff.ignoreSubmodules=dirty".to_string()]);
+    }
+    args.extend([
         "diff".to_string(),
         "--name-only".to_string(),
         "-z".to_string(),
         "--".to_string(),
-    ];
+    ]);
     args.extend(candidates.iter().map(|path| format!(":(literal){path}")));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = git_exec(root, &args)?;

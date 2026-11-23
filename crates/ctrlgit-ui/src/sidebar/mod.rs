@@ -4245,11 +4245,17 @@ pub(crate) fn submodule_tooltip(sub: &ctrlgit_core::types::Submodule, show_statu
     if show_status {
         match (sub.changes, sub.untracked) {
             (None, _) => lines.push(match sub.ignore.as_deref() {
-                Some(ignore) => format!(
-                    "Uncommitted changes not checked (submodule.{}.ignore = {ignore})",
-                    sub.name
-                ),
-                None => "Uncommitted changes could not be read".into(),
+                // A default of `none` or `untracked` looks inside: then it could not be read.
+                Some(ignore) if sub.ignore_is_default && matches!(ignore, "dirty" | "all") => {
+                    format!("Uncommitted changes not checked (diff.ignoreSubmodules = {ignore})")
+                }
+                Some(ignore) if !sub.ignore_is_default && matches!(ignore, "dirty" | "all") => {
+                    format!(
+                        "Uncommitted changes not checked (submodule.{}.ignore = {ignore})",
+                        sub.name
+                    )
+                }
+                _ => "Uncommitted changes could not be read".into(),
             }),
             (Some(0), None | Some(0)) => lines.push("No uncommitted changes".into()),
             (Some(changes), untracked) => {

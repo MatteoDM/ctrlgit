@@ -440,6 +440,86 @@ fn state_line(ui: &mut egui::Ui, sub: &Submodule) {
     });
 }
 
+/// What the diff panel shows for a submodule of the unstaged changes with uncommitted work
+/// inside it, as GitHub Desktop and Fork do: its state, where that work is committed, and the
+/// ways on (*Open Submodule*, *Discard Submodule Changes…*). `inside_only`: the submodule is at
+/// the commit recorded here, so this is all there is (git's diff of it is empty); otherwise it
+/// stands above the diff of its commit. Returns the action clicked.
+pub(crate) fn render_work_inside_submodule(
+    ui: &mut egui::Ui,
+    sub: &Submodule,
+    inside_only: bool,
+    repo_root: &str,
+) -> Option<crate::sidebar::SidebarAction> {
+    let mut action = None;
+    ui.add_space(if inside_only { 24.0 } else { 8.0 });
+    ui.vertical(|ui| {
+        ui.label(
+            egui::RichText::new(format!("Submodule '{}'", sub.path))
+                .font(font_heading())
+                .color(text_bright()),
+        );
+        ui.add_space(4.0);
+        state_line(ui, sub);
+        ui.add_space(6.0);
+        let what = sub.work_inside_words().unwrap_or("uncommitted changes");
+        let text = if inside_only {
+            format!(
+                "Uncommitted changes inside the submodule ({what}). It is checked out at the \
+                 commit this repository records, so there is nothing of it to stage here: \
+                 commit the changes inside the submodule, then stage its new commit here."
+            )
+        } else {
+            format!(
+                "It also has uncommitted changes inside ({what}). Staging it here records its \
+                 new commit only: those changes stay in the submodule until committed there."
+            )
+        };
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .font(font_small())
+                    .color(text_secondary()),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button(format!("{} Open Submodule", Codicon::Folder.glyph()))
+                .on_hover_text("Open the submodule in CtrlGit, to commit there")
+                .clicked()
+            {
+                let full = std::path::Path::new(repo_root)
+                    .join(&sub.path)
+                    .to_string_lossy()
+                    .to_string();
+                action = Some(crate::sidebar::SidebarAction::OpenSubmodule(full));
+            }
+            if ui
+                .add(tinted_button(
+                    format!(
+                        "{} Discard Submodule Changes\u{2026}",
+                        Codicon::Discard.glyph()
+                    ),
+                    danger(),
+                ))
+                .on_hover_text("Show the changes inside the submodule, then throw them away")
+                .clicked()
+            {
+                action = Some(crate::sidebar::SidebarAction::DiscardSubmodulePrompt(
+                    sub.path.clone(),
+                ));
+            }
+        });
+        if !inside_only {
+            ui.add_space(8.0);
+            ui.separator();
+        }
+    });
+    action
+}
+
 fn short_hash(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
@@ -689,12 +769,16 @@ pub(super) fn render_discard_submodule(
         }
         return;
     }
+    let nested_moved = (!preview.nested_moved.is_empty())
+        .then(|| ctrlgit_core::ops::nested_moved_note(&path, &preview.nested_moved));
     if preview.is_empty() {
         sentence(
             ui,
-            format!(
-                "'{path}' is at the recorded commit with no uncommitted changes: nothing to discard."
-            ),
+            nested_moved.unwrap_or_else(|| {
+                format!(
+                    "'{path}' is at the recorded commit with no uncommitted changes: nothing to discard."
+                )
+            }),
             text_secondary(),
         );
         ui.add_space(8.0);
@@ -760,6 +844,9 @@ pub(super) fn render_discard_submodule(
                 warning(),
             );
         }
+    }
+    if let Some(note) = nested_moved {
+        sentence(ui, note, warning());
     }
     if !preview.changed.is_empty() || (form.remove_untracked && !preview.untracked.is_empty()) {
         sentence(ui, discard_note(), text_muted());

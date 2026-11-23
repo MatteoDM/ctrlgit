@@ -1059,6 +1059,8 @@ pub fn render_working_tree_node(
     skip_worktree: &[String],
     fold: &mut FolderFold,
     scroll_to_selected: &mut bool,
+    // What the unstaged list's submodule rows say (empty for the staged list).
+    submodules: crate::inspector::SubmoduleRows,
 ) -> (Option<FileChange>, Option<InspectorAction>) {
     let mut selected_file = None;
     let mut action = None;
@@ -1226,6 +1228,7 @@ pub fn render_working_tree_node(
                             skip_worktree,
                             fold,
                             scroll_to_selected,
+                            submodules,
                         );
                         if child_file.is_some() {
                             selected_file = child_file;
@@ -1320,6 +1323,13 @@ pub fn render_working_tree_node(
             // Context menu: kept by the file, which a refresh may move to another row.
             let f_path = file.path.clone();
             crate::popup::context_menu(&resp, ("working-file", is_staged, &file.path), |ui| {
+                if submodules.inside_only(&f_path) {
+                    if let Some(picked) = crate::inspector::work_inside_submodule_menu(ui, &f_path)
+                    {
+                        action = Some(picked);
+                    }
+                    return;
+                }
                 // Made only while the menu shows: every row drawn made it, a pass over all the
                 // files per row.
                 let relevant_selected: Vec<String> = all_files
@@ -1482,31 +1492,56 @@ pub fn render_working_tree_node(
             );
             paint_file_status(ui.painter(), s_rect, &file.status);
 
-            // File icon
+            // File icon; a submodule with work inside has the sidebar's submodule icon.
+            let hint = submodules.hint(&file.path);
             let icon_center = row_rect.left() + 24.0 + crate::theme::icon_px() / 2.0;
             let f_rect = Rect::from_center_size(
                 pos2(icon_center, row_rect.center().y),
                 crate::theme::icon_size(),
             );
-            paint_file_icon(ui.painter(), f_rect, name);
+            if hint.is_some() {
+                paint_codicon(ui.painter(), f_rect, Codicon::Stack, accent());
+            } else {
+                paint_file_icon(ui.painter(), f_rect, name);
+            }
 
-            // File name text
+            // File name text; a submodule with work inside says it, as git does.
             let text_right_margin = if is_staged { 24.0 } else { 44.0 };
-            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                pos2(after_icon(icon_center), row_rect.top()),
-                pos2(row_rect.right() - text_right_margin, row_rect.bottom()),
-            ));
-            crate::fit::paint_elided_clipped(
-                &text_clip,
-                pos2(after_icon(icon_center), row_rect.center().y),
-                name,
-                font_small(),
-                if is_selected {
-                    text_bright()
-                } else {
-                    text_primary()
-                },
-            );
+            let name_color = if is_selected {
+                text_bright()
+            } else {
+                text_primary()
+            };
+            if let Some(hint) = hint {
+                crate::fit::paint_name_and_suffix(
+                    ui.painter(),
+                    after_icon(icon_center),
+                    row_rect.center().y,
+                    row_rect.right() - text_right_margin,
+                    name,
+                    font_small(),
+                    name_color,
+                    hint,
+                    font_small(),
+                    text_muted(),
+                );
+                if resp.hovered() {
+                    resp.clone()
+                        .on_hover_text(format!("{}: submodule ({hint})", file.path));
+                }
+            } else {
+                let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                    pos2(after_icon(icon_center), row_rect.top()),
+                    pos2(row_rect.right() - text_right_margin, row_rect.bottom()),
+                ));
+                crate::fit::paint_elided_clipped(
+                    &text_clip,
+                    pos2(after_icon(icon_center), row_rect.center().y),
+                    name,
+                    font_small(),
+                    name_color,
+                );
+            }
 
             // A double click on the row is its button on the right, for a hand already on it.
             if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {

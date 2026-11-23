@@ -63,6 +63,13 @@ impl Expectation {
             (Vec::new(), Vec::new(), Vec::new());
         let mut seen = HashSet::new();
         for file in lists.into_iter().flatten() {
+            // The unstaged row of a submodule listed for the work inside it, which no Stage or
+            // Discard here touches (the list and the confirmation say so): still there is what
+            // was expected. Its staged entry (a new commit staged) is checked as any other.
+            let in_unstaged = || working.unstaged.iter().any(|f| std::ptr::eq(f, file));
+            if working.is_work_inside_submodule(&file.path) && in_unstaged() {
+                continue;
+            }
             let path = file.path.trim_end_matches('/');
             // The path itself, or a folder of it that the job was given.
             let Some(index) =
@@ -112,9 +119,9 @@ impl Expectation {
         }
         if !kept_submodules.is_empty() {
             let (names, one) = listed(&kept_submodules);
-            // The list shows a submodule only at another commit (`--ignore-submodules=dirty`),
-            // and Discard puts one back or fails saying why (case 42): one still listed after a
-            // discard git and CtrlGit reported done was moved again meanwhile.
+            // Listed for the work inside it was skipped above: what is left is a submodule at
+            // another commit, which Discard puts back or fails saying why (case 42), so one still
+            // listed after a discard git and CtrlGit reported done was moved again meanwhile.
             let (what, it, its, commit) = if one {
                 ("is a submodule", "it", "its sidebar menu", "commit")
             } else {
@@ -263,7 +270,10 @@ impl HalfDone {
             return Vec::new();
         }
         let mut seen = HashSet::new();
+        // A submodule listed for the work inside it is the user's work, not a file git wrote
+        // (read again by the refresh after the cancel, it can show for the first time).
         changed_paths(&repo.working)
+            .filter(|path| !repo.working.is_work_inside_submodule(path))
             .filter(|path| !self.before.changed.contains(*path) && seen.insert(*path))
             .collect()
     }

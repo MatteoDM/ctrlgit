@@ -501,10 +501,14 @@ pub(super) fn destructive_note(
     action: &DestructiveAction,
     repo: Option<&ctrlgit_core::types::RepoState>,
 ) -> Option<String> {
-    let notes: Vec<String> = [repositories_note(action), submodules_note(action, repo)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let notes: Vec<String> = [
+        repositories_note(action),
+        submodules_note(action, repo),
+        work_inside_note(action, repo),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!notes.is_empty()).then(|| notes.join("\n\n"))
 }
 
@@ -604,6 +608,53 @@ fn submodules_note(
         });
     }
     Some(sentences.join(" "))
+}
+
+/// The submodules a discard of files covers that are listed only for the uncommitted work inside
+/// them: a discard here leaves that work (`git restore` and `git checkout` don't go into a
+/// submodule), *Discard Submodule Changes* throws it away. From the list, no git.
+fn work_inside_note(
+    action: &DestructiveAction,
+    repo: Option<&ctrlgit_core::types::RepoState>,
+) -> Option<String> {
+    let repo = repo?;
+    let inside = &repo.working.work_inside_submodules;
+    if inside.is_empty() {
+        return None;
+    }
+    let covers = |given: &str, path: &str| {
+        let given = given.trim_end_matches('/');
+        given == "."
+            || path
+                .strip_prefix(given)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let kept: Vec<String> = inside
+        .iter()
+        .filter(|path| match action {
+            DestructiveAction::DiscardFiles(paths) => paths.iter().any(|given| covers(given, path)),
+            DestructiveAction::DiscardUnstaged(files) => {
+                files.iter().any(|file| covers(&file.path, path))
+            }
+            DestructiveAction::DiscardAll { .. } => true,
+            _ => false,
+        })
+        .map(|path| format!("'{path}'"))
+        .collect();
+    Some(match kept.as_slice() {
+        [] => return None,
+        [one] => format!(
+            "Submodule {one} keeps the uncommitted changes inside it: a discard here does not go \
+             into a submodule. Discard Submodule Changes (its row, or its sidebar menu) throws \
+             them away."
+        ),
+        more => format!(
+            "Submodules {} keep the uncommitted changes inside them: a discard here does not go \
+             into a submodule. Discard Submodule Changes (their rows, or their sidebar menus) \
+             throws them away.",
+            listed_names(more)
+        ),
+    })
 }
 
 /// What a discard of files will not do, from the list as it was on the click (no git): a folder

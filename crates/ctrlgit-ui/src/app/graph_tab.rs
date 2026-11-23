@@ -162,6 +162,13 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::StageFiles(paths) => self.stage_paths(paths),
                                 InspectorAction::UnstageFiles(paths) => self.unstage_paths(paths),
+                                InspectorAction::OpenSubmodule(path) => {
+                                    let full = std::path::Path::new(&self.repo_root)
+                                        .join(&path)
+                                        .to_string_lossy()
+                                        .to_string();
+                                    self.handle_sidebar_action(ui.ctx(), crate::sidebar::SidebarAction::OpenSubmodule(full));
+                                }
                                 InspectorAction::DiscardFiles(paths) => {
                                     // From the unstaged list: what is staged stays staged,
                                     // so a staged rename's old name is left alone too.
@@ -583,10 +590,21 @@ impl CtrlGitApp {
                 let mut large_diff_wanted = false;
                 let mut save_file = false;
                 let mut open_preview = false;
+                let mut submodule_action = None;
+                let ctx = ui.ctx().clone();
                 ui.vertical(|ui| {
                     // Center-Stage Diff Top Bar (tabbed editor)
                     let is_working_tree = self.inspector_state.is_working_tree;
                     let is_staged = self.inspector_state.is_staged;
+                    // An unstaged submodule with uncommitted work inside: said in a panel of its
+                    // own, alone when that work is all there is (`inside_only`).
+                    let work_inside = (is_working_tree && !is_staged)
+                        .then_some(self.repo_state.as_ref())
+                        .flatten()
+                        .and_then(|repo| repo.submodules.iter().find(|s| s.path == file.path))
+                        .filter(|sub| sub.is_dirty())
+                        .cloned();
+                    let inside_only = work_inside.is_some() && self.is_work_inside_submodule(&file.path);
                     // What the actions would change: the selected added and removed lines.
                     let is_hex = self.is_hex_diff_active(diff, &file.path);
                     let sel_count = self.inspector_state.diff_selection.selected_changes;
@@ -793,6 +811,19 @@ impl CtrlGitApp {
                                         self.stage_paths(vec![file.path.clone()]);
                                     }
                                 }
+                            } else if inside_only {
+                                ui.separator();
+                                let discard_btn = tinted_button(
+                                    format!("{} Discard Submodule Changes…", Codicon::Discard.glyph()),
+                                    danger(),
+                                );
+                                if ui
+                                    .add(discard_btn)
+                                    .on_hover_text("Show the changes inside the submodule, then throw them away")
+                                    .clicked()
+                                {
+                                    submodule_action = Some(crate::sidebar::SidebarAction::DiscardSubmodulePrompt(file.path.clone()));
+                                }
                             } else if is_working_tree
                                 && !editing
                                 && whole_file_buttons
@@ -922,6 +953,8 @@ impl CtrlGitApp {
                         self.render_image_diff(ui, file);
                     } else if self.is_hex_diff_active(diff, &file.path) {
                         self.render_hex_diff(ui, file);
+                    } else if let Some(sub) = work_inside.as_ref().filter(|_| inside_only) {
+                        submodule_action = super::submodules::render_work_inside_submodule(ui, sub, true, &self.repo_root);
                     } else if self.diff_loading {
                         ui.centered_and_justified(|ui| {
                             ui.spinner();
@@ -953,6 +986,10 @@ impl CtrlGitApp {
                         // With whitespace changes hidden, the lines are mapped back to the real diff.
                         let selectable = self.inspector_state.is_working_tree
                             && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
+                        if let Some(sub) = &work_inside {
+                            // At another commit too: the work inside above the commit's diff.
+                            submodule_action = super::submodules::render_work_inside_submodule(ui, sub, false, &self.repo_root);
+                        }
                         if let Some(act) = render_diff_viewer(
                             ui,
                             diff,
@@ -976,6 +1013,10 @@ impl CtrlGitApp {
 
                 if large_diff_wanted {
                     self.show_large_diff();
+                }
+                if let Some(action) = submodule_action {
+                    self.handle_sidebar_action(&ctx, action);
+                    return;
                 }
                 if let Some(choice) = encoding_choice {
                     self.set_file_encoding(&file.path, choice);

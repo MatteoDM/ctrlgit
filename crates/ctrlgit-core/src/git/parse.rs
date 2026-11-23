@@ -221,6 +221,8 @@ pub fn parse_status(output: &str) -> WorkingState {
         assume_unchanged: Vec::new(),
         skip_worktree: Vec::new(),
         git_view_out_of_date: false,
+        work_inside_submodules: Vec::new(),
+        hidden_submodules: Vec::new(),
     }
 }
 
@@ -831,7 +833,9 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
 /// What of a submodule's own working tree is looked at, after `submodule.<name>.ignore`
 /// (`all` and `dirty`: nothing, `untracked`: the tracked files, else everything, as
 /// `git status` does).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Ordered from looking at less to looking at more: a nested submodule is looked at no more
+/// than the one holding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SubmoduleLook {
     Nothing,
     Tracked,
@@ -865,6 +869,7 @@ pub fn submodule_worktree_status(root: &str, path: &str, look: SubmoduleLook) ->
     crate::repo::working_status(&sub_root.to_string_lossy())
         .inspect_err(|e| log::debug!("status of submodule {path} failed: {e}"))
         .ok()
+        .and_then(|status| with_nested_work(&sub_root, status, look, false, 1))
 }
 
 /// The statuses of several checked-out submodules, side by side, read in process only (the
@@ -878,13 +883,17 @@ pub fn submodule_worktree_statuses(
         let handles: Vec<_> = looks
             .iter()
             .filter(|(_, look)| *look != SubmoduleLook::Nothing)
-            .map(|(path, _)| {
+            .map(|(path, look)| {
                 s.spawn(move || {
                     let sub_root = std::path::Path::new(root).join(path);
                     let status = crate::git::inproc::status_porcelain(&sub_root.to_string_lossy())
                         .inspect_err(|e| log::debug!("in-process status of submodule {path}: {e}"))
                         .ok();
-                    status.map(|status| (path.clone(), status))
+                    // A nested submodule that can't be read in process leaves the whole one out:
+                    // the refresh keeps what it found before.
+                    status
+                        .and_then(|status| with_nested_work(&sub_root, status, *look, true, 1))
+                        .map(|status| (path.clone(), status))
                 })
             })
             .collect();
@@ -893,6 +902,340 @@ pub fn submodule_worktree_statuses(
             .filter_map(|handle| handle.join().ok().flatten())
             .collect()
     })
+}
+
+/// How deep submodules nested in submodules are looked into for uncommitted work (here, by a
+/// discard and by a deletion alike).
+pub(crate) const NESTED_SUBMODULE_DEPTH: usize = 8;
+
+/// A submodule's status, `status` (read with `--ignore-submodules=dirty`), with the work inside
+/// the submodules nested in it added as `git status` reports it there: ` M <path>` for one with
+/// changed files and `?? <path>/` for one with untracked files ("modified content" and
+/// "untracked content" one level up), and a nested one at another commit left out when its
+/// `ignore` is `all`. Each nested submodule is looked at as its own `submodule.<name>.ignore`
+/// says, and never more than the one holding it (`look`). Lines only counted
+/// ([`submodule_dirt`]), never acted on. `in_process_only` reads nothing with a git process (the
+/// refresh tick's) and gives `None` when a nested submodule can't be read so, for the caller to
+/// keep what it found before; otherwise what can't be read is left out. Costs one probe of
+/// `.gitmodules` for a submodule without nested ones.
+fn with_nested_work(
+    sub_root: &std::path::Path,
+    status: String,
+    look: SubmoduleLook,
+    in_process_only: bool,
+    depth: usize,
+) -> Option<String> {
+    if depth > NESTED_SUBMODULE_DEPTH || !sub_root.join(".gitmodules").exists() {
+        return Some(status);
+    }
+    let root = sub_root.to_string_lossy();
+    let nested = match declared_submodules(&root, in_process_only) {
+        Some(nested) => nested,
+        None if in_process_only => return None,
+        None => return Some(status),
+    };
+    let listed: HashSet<String> = {
+        let working = parse_status(&status);
+        working
+            .staged
+            .into_iter()
+            .chain(working.unstaged)
+            .chain(working.conflicts)
+            .map(|file| file.path)
+            .collect()
+    };
+    let mut status = status;
+    for (path, ignore) in nested {
+        if listed.contains(&path) {
+            // At another commit: `ignore = all` (exactly, as git compares it) hides that too,
+            // not a commit staged for it or a conflict.
+            if ignore.as_deref() == Some("all") {
+                status = without_worktree_change(&status, &path);
+            }
+            continue;
+        }
+        let look = look.min(SubmoduleLook::from_ignore(ignore.as_deref()));
+        let nested_root = sub_root.join(&path);
+        if look == SubmoduleLook::Nothing || !nested_root.join(".git").exists() {
+            continue;
+        }
+        let nested_root_str = nested_root.to_string_lossy();
+        let read = if in_process_only {
+            crate::git::inproc::status_porcelain(&nested_root_str).ok()
+        } else {
+            crate::repo::working_status(&nested_root_str).ok()
+        };
+        let Some(nested_status) = read else {
+            log::debug!("status of nested submodule {path} could not be read");
+            if in_process_only {
+                return None;
+            }
+            continue;
+        };
+        let nested_status = with_nested_work(
+            &nested_root,
+            nested_status,
+            look,
+            in_process_only,
+            depth + 1,
+        )?;
+        let (changed, untracked) = count_submodule_changes(&nested_status, look);
+        if changed > 0 {
+            status.push_str(&format!(" M {path}\0"));
+        }
+        if untracked.unwrap_or(0) > 0 {
+            status.push_str(&format!("?? {path}/\0"));
+        }
+    }
+    Some(status)
+}
+
+/// `status` (`git status --porcelain=v1 -z`) without the working-tree column of `path`'s
+/// entry: `XY` becomes `X ` (gone when nothing is staged); a conflict stays as it is.
+fn without_worktree_change(status: &str, path: &str) -> String {
+    const CONFLICTS: [&str; 7] = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"];
+    let mut out = String::with_capacity(status.len());
+    let mut tokens = status.split('\0').peekable();
+    while let Some(entry) = tokens.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        let code = entry.get(..2).unwrap_or("");
+        let renamed = code.contains(['R', 'C']);
+        let old = if renamed { tokens.next() } else { None };
+        let mut entry = entry.to_string();
+        if entry.get(3..) == Some(path) && !CONFLICTS.contains(&code) {
+            if code.starts_with(' ') {
+                continue;
+            }
+            entry.replace_range(1..2, " ");
+        }
+        out.push_str(&entry);
+        out.push('\0');
+        if let Some(old) = old {
+            out.push_str(old);
+            out.push('\0');
+        }
+    }
+    out
+}
+
+/// Whether `path`, from a `.gitmodules`, names a folder inside its repository: relative, without
+/// `.` or `..` parts or a drive. One that leaves it (`../..`, an absolute path, from a
+/// third-party submodule's `.gitmodules`) would have CtrlGit read, and discard in, another
+/// repository; git itself only acts on the gitlinks of the index.
+pub(crate) fn is_path_inside(path: &str) -> bool {
+    !path.is_empty()
+        && !std::path::Path::new(path).is_absolute()
+        && !path.contains(':')
+        && path
+            .split(['/', '\\'])
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The submodules of the repository at `root` (a submodule, for the ones nested in it), `(path,
+/// ignore)`: declared in its `.gitmodules`, inside it ([`is_path_inside`]) and gitlinks of its
+/// index, as git takes them, with `submodule.<name>.ignore` from its own configuration winning.
+/// `None` when they can't be read (without a git process, for `in_process_only`).
+pub(crate) fn declared_submodules(
+    root: &str,
+    in_process_only: bool,
+) -> Option<Vec<(String, Option<String>)>> {
+    let in_process = crate::git::inproc::enabled();
+    let output = match in_process
+        .then(|| crate::git::inproc_state::gitmodules_output(root).ok())
+        .flatten()
+    {
+        Some(output) => output,
+        None if in_process_only => return None,
+        None => crate::git::exec::git_exec(
+            root,
+            &[
+                "config",
+                "--file",
+                ".gitmodules",
+                "--get-regexp",
+                "^submodule\\.",
+            ],
+        )
+        .ok()?,
+    };
+    let mut declared = parse_gitmodules_output(&output);
+    declared.retain(|_, d| is_path_inside(&d.path));
+    if declared.is_empty() {
+        return Some(Vec::new());
+    }
+    let paths: Vec<&str> = declared.values().map(|d| d.path.as_str()).collect();
+    let gitlinks = match in_process
+        .then(|| crate::git::inproc_state::index_gitlinks(root, &paths).ok())
+        .flatten()
+    {
+        Some(gitlinks) => gitlinks,
+        None if in_process_only => return None,
+        None => {
+            let mut args = vec!["ls-files".to_string(), "-s".to_string(), "-z".to_string()];
+            args.push("--".to_string());
+            args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            crate::git::exec::git_exec(root, &args)
+                .ok()?
+                .split('\0')
+                .filter_map(|entry| {
+                    let (meta, path) = entry.split_once('\t')?;
+                    meta.starts_with("160000 ").then(|| path.to_string())
+                })
+                .collect()
+        }
+    };
+    declared.retain(|_, d| gitlinks.contains(&d.path));
+    let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+    // Its own configuration: its `diff.ignoreSubmodules` too, as git reads it there.
+    let config = submodule_config(root, &names, in_process_only)?;
+    apply_submodule_config(&mut declared, config.overrides, config.default_ignore);
+    let mut paths: Vec<(String, Option<String>)> =
+        declared.into_values().map(|d| (d.path, d.ignore)).collect();
+    paths.sort();
+    Some(paths)
+}
+
+/// A submodule as `.gitmodules` declares it.
+#[derive(Default)]
+struct Declared {
+    path: String,
+    url: String,
+    branch: Option<String>,
+    ignore: Option<String>,
+    /// `ignore` is the repository's `diff.ignoreSubmodules`.
+    ignore_is_default: bool,
+}
+
+/// `submodule.<name>.ignore` of the configuration over `.gitmodules`, then `default` for the
+/// submodules with neither, as git takes them.
+fn apply_submodule_config(
+    declared: &mut HashMap<String, Declared>,
+    overrides: HashMap<String, String>,
+    default: Option<String>,
+) {
+    for (name, value) in overrides {
+        if let Some(entry) = declared.get_mut(&name) {
+            entry.ignore = Some(value);
+        }
+    }
+    if let Some(default) = default {
+        for entry in declared.values_mut().filter(|entry| entry.ignore.is_none()) {
+            entry.ignore = Some(default.clone());
+            entry.ignore_is_default = true;
+        }
+    }
+}
+
+/// `git config --file .gitmodules --get-regexp ^submodule\.` output, by submodule name; the
+/// ones without a path are left out.
+fn parse_gitmodules_output(output: &str) -> HashMap<String, Declared> {
+    let mut declared: HashMap<String, Declared> = HashMap::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(space_idx) = line.find(' ') {
+            let key = &line[..space_idx];
+            let val = line[space_idx + 1..].trim();
+            let key_parts: Vec<&str> = key.split('.').collect();
+            if key_parts.len() >= 3 && key_parts[0] == "submodule" {
+                let prop = key_parts[key_parts.len() - 1];
+                let name = key_parts[1..key_parts.len() - 1].join(".");
+                let entry = declared.entry(name).or_default();
+                match prop {
+                    "path" => entry.path = val.to_string(),
+                    "url" => entry.url = val.to_string(),
+                    "branch" => entry.branch = Some(val.to_string()),
+                    "ignore" => entry.ignore = Some(val.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    declared.retain(|_, d| is_path_inside(&d.path));
+    declared
+}
+
+/// What a repository's configuration says of its submodules' status, as `git status` reads it:
+/// `submodule.<name>.ignore` set there (by name: it wins over `.gitmodules`),
+/// `diff.ignoreSubmodules` (the `ignore` of a submodule without one of its own) and whether
+/// `status.showUntrackedFiles` hides the untracked files, which git then doesn't count inside
+/// submodules either. In process when it can, else one `git config` (`None` then for
+/// `in_process_only`).
+pub(crate) struct SubmoduleConfig {
+    pub overrides: HashMap<String, String>,
+    pub default_ignore: Option<String>,
+    pub hides_untracked: bool,
+}
+
+pub(crate) fn submodule_config(
+    root: &str,
+    names: &[&str],
+    in_process_only: bool,
+) -> Option<SubmoduleConfig> {
+    let in_process = crate::git::inproc::enabled()
+        .then(|| {
+            let read = |key: &str| crate::git::inproc::config_string(root, key).ok();
+            let overrides = names
+                .iter()
+                .map(|name| {
+                    read(&format!("submodule.{name}.ignore"))
+                        .map(|value| value.map(|value| (name.to_string(), value)))
+                })
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect();
+            Some(SubmoduleConfig {
+                overrides,
+                default_ignore: read("diff.ignoreSubmodules")?,
+                hides_untracked: hides_untracked_files(
+                    read("status.showUntrackedFiles")?.as_deref(),
+                ),
+            })
+        })
+        .flatten();
+    if in_process.is_some() || in_process_only {
+        return in_process;
+    }
+    let out = crate::git::exec::git_exec(
+        root,
+        &[
+            "config",
+            "--get-regexp",
+            "^(submodule\\..*\\.ignore|diff\\.ignoresubmodules|status\\.showuntrackedfiles)$",
+        ],
+    )
+    .unwrap_or_default();
+    let mut config = SubmoduleConfig {
+        overrides: HashMap::new(),
+        default_ignore: None,
+        hides_untracked: false,
+    };
+    let mut untracked = None;
+    // The last value of a key wins, as git reads it.
+    for line in out.lines() {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        let value = value.to_string();
+        if key.eq_ignore_ascii_case("diff.ignoresubmodules") {
+            config.default_ignore = Some(value);
+        } else if key.eq_ignore_ascii_case("status.showuntrackedfiles") {
+            untracked = Some(value);
+        } else if let Some(name) = key
+            .strip_prefix("submodule.")
+            .and_then(|rest| rest.strip_suffix(".ignore"))
+        {
+            config.overrides.insert(name.to_string(), value);
+        }
+    }
+    config.hides_untracked = hides_untracked_files(untracked.as_deref());
+    Some(config)
+}
+
+/// The parent's `diff.ignoreSubmodules` ([`submodule_config`]).
+pub(crate) fn default_submodule_ignore(root: &str) -> Option<String> {
+    submodule_config(root, &[], false).and_then(|config| config.default_ignore)
 }
 
 /// The changed tracked files (each counted once, staged or not) and the untracked files of a
@@ -921,37 +1264,6 @@ fn count_submodule_changes(status: &str, look: SubmoduleLook) -> (i32, Option<i3
 /// [`Submodule::changes`] and [`Submodule::untracked`] hold.
 pub fn submodule_dirt(status: Option<&str>, look: SubmoduleLook) -> Option<(i32, Option<i32>)> {
     status.map(|status| count_submodule_changes(status, look))
-}
-
-/// `submodule.<name>.ignore` set in the parent's own configuration, which wins over
-/// `.gitmodules` as it does for git.
-fn submodule_ignore_overrides(root: &str, names: &[&str]) -> HashMap<String, String> {
-    if crate::git::inproc::enabled() {
-        let read: Option<HashMap<String, String>> = names
-            .iter()
-            .map(|name| {
-                crate::git::inproc::config_string(root, &format!("submodule.{name}.ignore"))
-                    .map(|value| value.map(|value| (name.to_string(), value)))
-                    .ok()
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(|values| values.into_iter().flatten().collect());
-        if let Some(read) = read {
-            return read;
-        }
-    }
-    crate::git::exec::git_exec(
-        root,
-        &["config", "--get-regexp", "^submodule\\..*\\.ignore$"],
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter_map(|line| {
-        let (key, value) = line.split_once(' ')?;
-        let name = key.strip_prefix("submodule.")?.strip_suffix(".ignore")?;
-        Some((name.to_string(), value.trim().to_string()))
-    })
-    .collect()
 }
 
 /// The submodules of `.gitmodules` with their state.
@@ -997,45 +1309,20 @@ pub fn read_submodules(
             .unwrap_or_default()
         });
 
-    #[derive(Default)]
-    struct Declared {
-        path: String,
-        url: String,
-        branch: Option<String>,
-        ignore: Option<String>,
-    }
-    let mut declared: HashMap<String, Declared> = HashMap::new();
-    for line in config_out.lines() {
-        let line = line.trim();
-        if let Some(space_idx) = line.find(' ') {
-            let key = &line[..space_idx];
-            let val = line[space_idx + 1..].trim();
-            let key_parts: Vec<&str> = key.split('.').collect();
-            if key_parts.len() >= 3 && key_parts[0] == "submodule" {
-                let prop = key_parts[key_parts.len() - 1];
-                let name = key_parts[1..key_parts.len() - 1].join(".");
-                let entry = declared.entry(name).or_default();
-                match prop {
-                    "path" => entry.path = val.to_string(),
-                    "url" => entry.url = val.to_string(),
-                    "branch" => entry.branch = Some(val.to_string()),
-                    "ignore" => entry.ignore = Some(val.to_string()),
-                    _ => {}
-                }
-            }
-        }
-    }
-    declared.retain(|_, d| !d.path.is_empty());
+    let mut declared = parse_gitmodules_output(&config_out);
     if declared.is_empty() {
         return Vec::new();
     }
-    if look_inside {
-        let names: Vec<&str> = declared.keys().map(String::as_str).collect();
-        let overrides = submodule_ignore_overrides(root, &names);
-        for (name, value) in overrides {
-            if let Some(entry) = declared.get_mut(&name) {
-                entry.ignore = Some(value);
-            }
+    // What `git status` looks at: `submodule.<name>.ignore`, else `diff.ignoreSubmodules`, and
+    // no untracked files when the parent hides them.
+    // Read whether or not the working trees are looked at: `ignore = all` also hides a
+    // submodule at another commit from the list, as git does.
+    let mut most = SubmoduleLook::All;
+    let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+    if let Some(config) = submodule_config(root, &names, false) {
+        apply_submodule_config(&mut declared, config.overrides, config.default_ignore);
+        if config.hides_untracked {
+            most = SubmoduleLook::Tracked;
         }
     }
 
@@ -1107,6 +1394,7 @@ pub fn read_submodules(
                 url,
                 branch,
                 ignore,
+                ignore_is_default,
             } = d;
             let recorded_opt = recorded_by_path.get(&path).cloned();
             let staged_opt = staged_links
@@ -1116,7 +1404,7 @@ pub fn read_submodules(
             let conflicted = conflicted_paths.contains(path.as_str());
             let changed = changed_paths.contains(path.as_str());
             let look = if look_inside {
-                SubmoduleLook::from_ignore(ignore.as_deref())
+                SubmoduleLook::from_ignore(ignore.as_deref()).min(most)
             } else {
                 SubmoduleLook::Nothing
             };
@@ -1210,6 +1498,7 @@ pub fn read_submodules(
                     initialized,
                     recorded_missing,
                     ignore,
+                    ignore_is_default,
                     conflicted,
                     operation: initialized
                         .then(|| crate::git::gitdir::detect_operation(&sub_root))

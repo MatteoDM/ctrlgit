@@ -241,9 +241,13 @@ pub struct Submodule {
     /// brings it): ahead and behind can't be counted.
     #[serde(default, rename = "recordedMissing")]
     pub recorded_missing: bool,
-    /// `submodule.<name>.ignore`, from the parent's `.git/config` or else `.gitmodules`.
+    /// `submodule.<name>.ignore`, from the parent's `.git/config` or else `.gitmodules`, or else
+    /// the parent's `diff.ignoreSubmodules` ([`Submodule::ignore_is_default`]).
     #[serde(default)]
     pub ignore: Option<String>,
+    /// `ignore` comes from `diff.ignoreSubmodules`, not from the submodule's own setting.
+    #[serde(default, rename = "ignoreIsDefault")]
+    pub ignore_is_default: bool,
     #[serde(default)]
     pub conflicted: bool,
     /// A merge, rebase, cherry-pick or revert in progress inside the submodule.
@@ -255,6 +259,36 @@ impl Submodule {
     /// Uncommitted work inside the submodule: changed or untracked files.
     pub fn is_dirty(&self) -> bool {
         self.changes.unwrap_or(0) > 0 || self.untracked.unwrap_or(0) > 0
+    }
+
+    /// What `git status` says of the work inside the submodule: "modified content",
+    /// "untracked content" or both (a nested submodule with work of its own counts as it does
+    /// there, as modified or untracked content). `None` without any, or when not looked at.
+    pub fn work_inside_words(&self) -> Option<&'static str> {
+        match (
+            self.changes.unwrap_or(0) > 0,
+            self.untracked.unwrap_or(0) > 0,
+        ) {
+            (true, true) => Some("modified content, untracked content"),
+            (true, false) => Some("modified content"),
+            (false, true) => Some("untracked content"),
+            (false, false) => None,
+        }
+    }
+
+    /// What `git status` says after the submodule's path when it lists it: "new commits" (at
+    /// another commit than the index records), "modified content", "untracked content", joined
+    /// by commas as git joins them. `None` when it says nothing.
+    pub fn git_status_words(&self) -> Option<&'static str> {
+        let moved = self.is_moved();
+        Some(match (moved, self.work_inside_words()) {
+            (false, None) => return None,
+            (true, None) => "new commits",
+            (false, Some(words)) => words,
+            (true, Some("modified content")) => "new commits, modified content",
+            (true, Some("untracked content")) => "new commits, untracked content",
+            (true, Some(_)) => "new commits, modified content, untracked content",
+        })
     }
 
     /// The commit `git submodule update` checks out: the one staged in the parent's index,
@@ -377,6 +411,25 @@ pub struct WorkingState {
     /// of date.
     #[serde(rename = "gitViewOutOfDate", default)]
     pub git_view_out_of_date: bool,
+    /// Submodules listed among the unstaged changes only for the uncommitted work inside them
+    /// (changed or untracked files, theirs or a nested submodule's), as `git status` lists them
+    /// (` M <path>`, "modified content" / "untracked content"): their commit is the one
+    /// recorded here, so there is nothing of theirs to stage or discard in this repository.
+    #[serde(rename = "workInsideSubmodules", default)]
+    pub work_inside_submodules: Vec<String>,
+    /// Submodules whose `ignore` is `all`: their change in the working tree (another commit) is
+    /// not listed, as `git status` doesn't list it, and Stage leaves them out (`git add -A`
+    /// would stage their new commit unseen).
+    #[serde(rename = "hiddenSubmodules", default)]
+    pub hidden_submodules: Vec<String>,
+}
+
+impl WorkingState {
+    /// Whether `path` is listed only for the uncommitted work inside its submodule
+    /// ([`WorkingState::work_inside_submodules`]).
+    pub fn is_work_inside_submodule(&self, path: &str) -> bool {
+        self.work_inside_submodules.iter().any(|p| p == path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

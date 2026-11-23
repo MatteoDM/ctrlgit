@@ -736,7 +736,7 @@ pub(super) fn render_submodules_worktrees_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Show submodule status",
-                    "In the sidebar, a submodule with uncommitted changes, and its commits ahead of or behind the recorded one. Its working tree is read in process, following submodule.<name>.ignore; turn it off for very large submodules",
+                    "In the sidebar, a submodule with uncommitted changes and its commits ahead of or behind the recorded one; in the list of changes, a submodule with uncommitted changes inside (nested submodules included). Its working tree is read in process, following submodule.<name>.ignore; turn it off for very large submodules",
                     &mut config.submodules_show_status_badges,
                 );
                 if config.submodules_show_status_badges {

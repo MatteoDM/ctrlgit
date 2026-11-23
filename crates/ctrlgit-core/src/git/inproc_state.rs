@@ -767,6 +767,23 @@ pub fn gitmodules_output(root: &str) -> InprocResult<String> {
 
 /// The commits recorded for `paths` in `HEAD` where they are gitlinks (submodules), as
 /// `git ls-tree -z HEAD -- <paths>` lists them; empty on an unborn branch.
+/// The paths among `paths` that are gitlinks (submodules) in the index of the repository at
+/// `root`, at any stage: the folders git treats as submodules there.
+pub fn index_gitlinks(root: &str, paths: &[&str]) -> InprocResult<HashSet<String>> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    let wanted: HashSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+    Ok(index
+        .entries()
+        .iter()
+        .filter(|entry| entry.mode == gix::index::entry::Mode::COMMIT)
+        .map(|entry| entry.path(&index))
+        .filter(|path| wanted.contains(path.as_bytes()))
+        .map(|path| path.to_str_lossy().into_owned())
+        .collect())
+}
+
 pub fn gitlinks(
     root: &str,
     paths: &[&str],

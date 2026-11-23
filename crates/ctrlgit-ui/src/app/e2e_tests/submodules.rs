@@ -845,3 +845,106 @@ fn e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded() {
         }
     );
 }
+
+/// A submodule at its recorded commit with uncommitted work inside is in the unstaged changes,
+/// as `git status` lists it (` M deps/lib`, "modified content"), and its row and panel say
+/// where that work goes: Stage stages nothing and says why (git's `add` would do nothing),
+/// Discard opens *Discard Submodule Changes*, and the panel offers both ways on.
+#[test]
+fn e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do() {
+    run_isolated!(
+        "e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do",
+        |area| {
+            let f = fixture(area);
+            fs::write(f.parent.join("deps/lib/lib.txt"), "edited\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Changes");
+            d.run_until("the submodule among the changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_work_inside_submodule("deps/lib"))
+            });
+            d.settle();
+            assert!(d.has("Stage deps/lib"), "{:?}", d.visible_labels());
+
+            // Stage: no git, the status says why and what to do.
+            d.click_label("Stage deps/lib");
+            d.settle();
+            let status = status_text(&d.app);
+            assert!(
+                status
+                    .starts_with("Nothing staged: 'deps/lib' has its changes inside the submodule"),
+                "{status}"
+            );
+            assert!(
+                git_stdout(&f.parent, &["diff", "--cached", "--name-only"])
+                    .trim()
+                    .is_empty()
+            );
+
+            // Stage all stages the parent's own file, and says nothing of the submodule left.
+            d.click_label("Stage all");
+            d.run_until("working.txt staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "working.txt"))
+            });
+            d.run_until("the jobs and their check", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(!status.starts_with("Not staged"), "{status}");
+            assert!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .unwrap()
+                    .working
+                    .is_work_inside_submodule("deps/lib")
+            );
+
+            // Discard all of a list holding only the submodule: nothing of this repository's to
+            // discard, said without asking or running git.
+            d.click_label("Discard");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Nothing discarded: the changes listed are inside submodules"),
+                "{status}"
+            );
+
+            // Its panel: the work inside, and the ways on. The row, in the tree of the
+            // changes, is its name under `deps` (the sidebar's `deps/lib` opens it).
+            d.click_label("lib");
+            d.settle();
+            assert!(
+                d.has_text_starting_with(
+                    "Uncommitted changes inside the submodule (modified content)"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has(&format!("{} Open Submodule", Codicon::Folder.glyph())));
+
+            // Discard from the row: the submodule's own dialog, which shows what goes.
+            d.click_label("Discard changes… deps/lib");
+            d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_))),
+                "{:?}",
+                d.app.prompt_modal.is_some()
+            );
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
+            d.click_label("Discard Submodule Changes");
+            d.run_until("the submodule clean and gone from the list", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.unstaged.iter().any(|f| f.path == "deps/lib"))
+            });
+            assert_eq!(
+                fs::read_to_string(f.parent.join("deps/lib/lib.txt")).unwrap(),
+                "v1\n"
+            );
+        }
+    );
+}

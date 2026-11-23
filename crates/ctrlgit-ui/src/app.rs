@@ -2287,6 +2287,46 @@ impl CtrlGitApp {
 
     /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
     fn request_destructive(&mut self, action: DestructiveAction) {
+        // A submodule listed only for the work inside it: discarding it is discarding that
+        // work, which *Discard Submodule Changes* shows before it goes.
+        if let DestructiveAction::DiscardFiles(paths) = &action
+            && !paths.is_empty()
+            && paths.iter().all(|path| self.is_work_inside_submodule(path))
+        {
+            match paths.as_slice() {
+                [path] => self.open_discard_submodule(&path.clone()),
+                _ => self.set_status(
+                    "Nothing discarded: the changes of these submodules are inside them. Discard \
+                     Submodule Changes (a submodule's row, or its menu in the sidebar) shows and \
+                     discards them one submodule at a time",
+                ),
+            }
+            return;
+        }
+        // A Discard all whose list holds only such submodules: nothing of this repository's
+        // to discard (git would run and change nothing).
+        let only_inside = match &action {
+            DestructiveAction::DiscardUnstaged(files) => {
+                !files.is_empty()
+                    && files
+                        .iter()
+                        .all(|file| self.is_work_inside_submodule(&file.path))
+            }
+            DestructiveAction::DiscardAll {
+                operation: None, ..
+            } => self
+                .repo_state
+                .as_ref()
+                .is_some_and(|repo| repo.changes > 0 && repo.own_changes() == 0),
+            _ => false,
+        };
+        if only_inside {
+            self.set_status(
+                "Nothing discarded: the changes listed are inside submodules. Discard Submodule \
+                 Changes (a submodule's row, or its menu in the sidebar) shows and discards them",
+            );
+            return;
+        }
         let confirm = match &action {
             // Ending a merge, a cherry-pick or a revert is asked whatever the setting: turning
             // off the question of a discard doesn't say yes to that.
@@ -2553,10 +2593,11 @@ impl CtrlGitApp {
                 }
 
                 if self.config.scm_stash_buttons {
+                    // A submodule listed for the work inside it is not stashed here.
                     let changes_exist = self
                         .repo_state
                         .as_ref()
-                        .is_some_and(|repo| repo.changes > 0);
+                        .is_some_and(|repo| repo.own_changes() > 0);
                     let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", changes_exist, compact)
                         .on_hover_text(if changes_exist {
                             "Stash working tree changes (right-click for options)"

@@ -62,6 +62,8 @@ pub enum InspectorAction {
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
     DiscardFiles(Vec<String>),
+    /// Open the submodule at this path (from the repository's root) in CtrlGit.
+    OpenSubmodule(String),
     /// *Discard all* of the unstaged list: what it shows, what is staged kept.
     DiscardAllUnstaged(Vec<FileChange>),
     /// Add a pattern to the repository's `.gitignore`.
@@ -839,7 +841,16 @@ pub fn render_inspector(
                                 );
                                 paint_file_status(ui.painter(), s_rect, &file.status);
 
-                                paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
+                                paint_row_path(
+                                    ui,
+                                    &resp,
+                                    row_rect,
+                                    24.0,
+                                    0.0,
+                                    file,
+                                    is_selected,
+                                    None,
+                                );
 
                                 let f_path = file.path.clone();
                                 crate::popup::context_menu(
@@ -1435,7 +1446,7 @@ pub fn render_inspector(
                                 vec2(18.0, 16.0),
                             );
                             paint_file_status(ui.painter(), badge_rect, "C");
-                            paint_row_path(ui, &response, row_rect, 26.0, 0.0, file, is_selected);
+                            paint_row_path(ui, &response, row_rect, 26.0, 0.0, file, is_selected, None);
                         });
                         ui.add_space(4.0);
                         ui.separator();
@@ -1625,6 +1636,7 @@ pub fn render_inspector(
                                     &repo.working.skip_worktree,
                                     &mut state.unstaged_folders,
                                     &mut state.scroll_to_selected,
+                                    SubmoduleRows::of(repo),
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1722,6 +1734,12 @@ pub fn render_inspector(
 
                             let f_path = file.path.clone();
                             crate::popup::context_menu(&resp, ("working-file", false, &file.path), |ui| {
+                                if repo.working.is_work_inside_submodule(&f_path) {
+                                    if let Some(action) = work_inside_submodule_menu(ui, &f_path) {
+                                        requested_action = Some(action);
+                                    }
+                                    return;
+                                }
                                 // Made only while the menu shows: every row drawn made it, a pass
                                 // over the whole list per row.
                                 let unstaged_selected: Vec<String> = repo
@@ -1869,8 +1887,9 @@ pub fn render_inspector(
                             );
                             paint_file_status(ui.painter(), s_rect, &file.status);
 
-                            // File path text
-                            paint_row_path(ui, &resp, row_rect, 22.0, 44.0, file, is_selected);
+                            // File path text; a submodule with work inside says it, as git does.
+                            let hint = SubmoduleRows::of(repo).hint(&file.path);
+                            paint_row_path(ui, &resp, row_rect, 22.0, 44.0, file, is_selected, hint);
 
                             // Discard (✕) and Stage (+) buttons
                             let disc_rect = Rect::from_min_size(
@@ -2054,6 +2073,7 @@ pub fn render_inspector(
                                     &repo.working.skip_worktree,
                                     &mut state.staged_folders,
                                     &mut state.scroll_to_selected,
+                                    SubmoduleRows::default(),
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -2272,7 +2292,7 @@ pub fn render_inspector(
                             paint_file_status(ui.painter(), s_rect, &file.status);
 
                             // File path text
-                            paint_row_path(ui, &resp, row_rect, 22.0, 24.0, file, is_selected);
+                            paint_row_path(ui, &resp, row_rect, 22.0, 24.0, file, is_selected, None);
 
                             // Unstage button (-)
                             let btn_rect = Rect::from_min_size(
@@ -3116,8 +3136,81 @@ impl From<FileRowAction> for InspectorAction {
     }
 }
 
+/// What the unstaged rows of the submodules say: the submodules, and the paths listed only for
+/// the work inside them. Empty for the staged list.
+#[derive(Clone, Copy, Default)]
+pub struct SubmoduleRows<'a> {
+    pub submodules: &'a [ctrlgit_core::types::Submodule],
+    pub work_inside: &'a [String],
+}
+
+impl<'a> SubmoduleRows<'a> {
+    /// The unstaged list's, from the state shown.
+    pub fn of(repo: &'a RepoState) -> Self {
+        Self {
+            submodules: &repo.submodules,
+            work_inside: &repo.working.work_inside_submodules,
+        }
+    }
+
+    /// What the row of `path` says after its name, in `git status`'s words ("modified
+    /// content", "new commits"), when it is a submodule. A walk of the submodules (a handful) for
+    /// a row drawn, nothing allocated.
+    pub fn hint(&self, path: &str) -> Option<&'static str> {
+        self.submodules
+            .iter()
+            .find(|sub| sub.path == path)
+            .and_then(|sub| sub.git_status_words())
+    }
+
+    /// Whether `path` is listed only for the work inside its submodule.
+    pub fn inside_only(&self, path: &str) -> bool {
+        self.work_inside.iter().any(|p| p == path)
+    }
+}
+
+/// The right-click menu of a row listed only for the work inside its submodule: that work is
+/// committed or discarded in the submodule, so the file actions (stage, stash, ignore, edit)
+/// don't apply; the folder's do.
+pub(crate) fn work_inside_submodule_menu(ui: &mut Ui, path: &str) -> Option<InspectorAction> {
+    let mut action = None;
+    if ui
+        .button(format!("{} Open Submodule", Codicon::Folder.glyph()))
+        .on_hover_text("Open the submodule in CtrlGit, to commit its changes there")
+        .clicked()
+    {
+        action = Some(InspectorAction::OpenSubmodule(path.to_string()));
+        crate::popup::close(ui);
+    }
+    if ui
+        .button(
+            egui::RichText::new(format!(
+                "{} Discard Submodule Changes\u{2026}",
+                Codicon::Discard.glyph()
+            ))
+            .color(danger()),
+        )
+        .clicked()
+    {
+        action = Some(InspectorAction::DiscardFiles(vec![path.to_string()]));
+        crate::popup::close(ui);
+    }
+    ui.separator();
+    if ui.button("Open in Folder").clicked() {
+        action = Some(InspectorAction::RevealInFolder(path.to_string()));
+        crate::popup::close(ui);
+    }
+    if ui.button("Copy Relative Path").clicked() {
+        ui.ctx().copy_text(path.to_string());
+        crate::popup::close(ui);
+    }
+    action
+}
+
 /// The path of a flat list's row, between `left` and `right` from the row's edges: the folders
-/// quieter than the file's name, which stays whole when the path has to be shortened.
+/// quieter than the file's name, which stays whole when the path has to be shortened. `suffix`:
+/// what a submodule's row says after it, with the submodule icon.
+#[allow(clippy::too_many_arguments)]
 fn paint_row_path(
     ui: &Ui,
     resp: &egui::Response,
@@ -3126,19 +3219,45 @@ fn paint_row_path(
     right: f32,
     file: &FileChange,
     is_selected: bool,
+    suffix: Option<&str>,
 ) {
-    // The file's icon, then its path.
+    // The file's icon (a submodule's, for one with work inside), then its path.
     let icon = crate::theme::icon_px();
-    file_tree::paint_file_icon(
-        ui.painter(),
-        Rect::from_center_size(
-            pos2(row_rect.left() + left + icon / 2.0, row_rect.center().y),
-            crate::theme::icon_size(),
-        ),
-        &file.path,
+    let icon_rect = Rect::from_center_size(
+        pos2(row_rect.left() + left + icon / 2.0, row_rect.center().y),
+        crate::theme::icon_size(),
     );
+    if suffix.is_some() {
+        crate::icons::paint_codicon(ui.painter(), icon_rect, Codicon::Stack, accent());
+    } else {
+        file_tree::paint_file_icon(ui.painter(), icon_rect, &file.path);
+    }
     let left = left + icon + 6.0;
     let path = file.display_path();
+    if let Some(suffix) = suffix {
+        crate::fit::paint_name_and_suffix(
+            ui.painter(),
+            row_rect.left() + left,
+            row_rect.center().y,
+            row_rect.right() - right,
+            &path,
+            font_small(),
+            if is_selected {
+                text_bright()
+            } else {
+                text_primary()
+            },
+            suffix,
+            font_small(),
+            text_muted(),
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &*path));
+        if resp.hovered() {
+            resp.clone()
+                .on_hover_text(format!("{path}: submodule ({suffix})"));
+        }
+        return;
+    }
     let shortened = crate::fit::paint_path(
         ui.painter(),
         row_rect.left() + left,
@@ -3198,7 +3317,7 @@ fn commit_file_row(
     );
     paint_file_status(ui.painter(), s_rect, &file.status);
 
-    paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
+    paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected, None);
     let mut action = resp.clicked().then(|| FileRowAction::Open(file.clone()));
     crate::popup::context_menu(&resp, ("commit-file", &file.path), |ui| {
         file_tree::commit_file_menu(ui, file, of, &mut action)
