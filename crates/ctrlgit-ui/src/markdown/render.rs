@@ -14,14 +14,47 @@ use egui::{
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-/// The widest the text gets: longer lines are hard to read.
-const MAX_TEXT_WIDTH: f32 = 920.0;
-/// The room a list level takes on the left.
-const LIST_INDENT: f32 = 24.0;
-/// The room a quote level takes on the left.
-const QUOTE_INDENT: f32 = 16.0;
-const CODE_PAD: f32 = 10.0;
-const CELL_PAD: f32 = 8.0;
+// The type is set as GitHub's Markdown stylesheet (github-markdown-css) and VS Code's preview
+// (markdown.css) set it; lengths in `em` are multiples of the body text's size, so they follow
+// the interface's text size and zoom.
+
+/// Running text's line height, a multiple of its size: GitHub's is 1.5 (at 16 px), VS Code's
+/// preview 22 px at 14 px (1.57), WCAG 1.4.8 asks for at least 1.5. Before, the font's own
+/// (about 1.25) crowded the lines.
+const LINE_HEIGHT: f32 = 1.6;
+/// Headings' line height: GitHub's and VS Code's.
+const HEADING_LINE_HEIGHT: f32 = 1.25;
+/// Code blocks' line height: GitHub's.
+const CODE_LINE_HEIGHT: f32 = 1.45;
+/// The widest running text gets, in characters of body text: typography's comfortable measure
+/// is 45 to 75 (Bringhurst), WCAG 1.4.8 asks for no more than 80. It was the whole column, about
+/// 115. Code blocks, tables, images and diagrams keep the whole column ([`MAX_COLUMN_WIDTH`]).
+const MEASURE_CHARS: f32 = 80.0;
+/// The widest the column gets, for code, tables, images and diagrams (GitHub's is about
+/// 900 px), at the design's text size.
+const MAX_COLUMN_WIDTH: f32 = 920.0;
+/// Between blocks (paragraphs, lists, code, quotes, tables): GitHub's 16 px at 16 px.
+const BLOCK_GAP: f32 = 1.0;
+/// Above a heading, 24 px at 16 px; below it, the next block's [`BLOCK_GAP`] (GitHub's 16 px).
+const HEADING_GAP: f32 = 1.5;
+/// Between the items of a list: GitHub's `li + li`.
+const ITEM_GAP: f32 = 0.25;
+/// Above and below a rule: GitHub's 24 px.
+const RULE_GAP: f32 = 1.5;
+/// A rule's thickness: GitHub's.
+const RULE_HEIGHT: f32 = 0.25;
+/// Under a level 1 or 2 heading, before its line, in its own size: GitHub's.
+const HEADING_RULE_PAD: f32 = 0.3;
+/// The room a list level takes on the left: GitHub's `padding-left: 2em`.
+const LIST_INDENT: f32 = 2.0;
+/// A quote's bar and the room after it: GitHub's `.25em` border and `1em` padding.
+const QUOTE_BAR: f32 = 0.25;
+const QUOTE_INDENT: f32 = 1.25;
+/// Around the code of a code block: GitHub's and VS Code's 16 px.
+const CODE_PAD: f32 = 16.0;
+/// Around a table cell's text: GitHub's 6 px by 13 px.
+const CELL_PAD_X: f32 = 13.0;
+const CELL_PAD_Y: f32 = 6.0;
 /// Laid-out blocks kept beyond those on screen, to scroll back without laying them out again.
 const KEPT_LAYOUTS: usize = 400;
 
@@ -29,20 +62,46 @@ fn body_size() -> f32 {
     14.0 * ui_font_scale()
 }
 
+/// `n` em: `n` times the body text's size.
+fn em(n: f32) -> f32 {
+    n * body_size()
+}
+
 fn code_size() -> f32 {
     12.5 * ui_font_scale()
 }
 
+// Lengths are whole points: a row or a scroll area that starts between two pixels blurs.
+
+fn code_pad() -> f32 {
+    (CODE_PAD * ui_font_scale()).round()
+}
+
+fn cell_pad() -> egui::Vec2 {
+    (vec2(CELL_PAD_X, CELL_PAD_Y) * ui_font_scale()).round()
+}
+
+/// GitHub's sizes, but for levels 4 to 6: without a bold face in the interface's font, a
+/// heading the size of the text would not read as one.
 fn heading_size(level: u8) -> f32 {
     body_size()
         * match level {
-            1 => 1.9,
+            1 => 2.0,
             2 => 1.5,
             3 => 1.25,
             4 => 1.1,
             5 => 1.0,
             _ => 0.95,
         }
+}
+
+/// The room under a level 1 or 2 heading for its line.
+fn heading_rule_room(level: u8) -> f32 {
+    if level <= 2 {
+        (HEADING_RULE_PAD * heading_size(level)).round() + 1.0
+    } else {
+        0.0
+    }
 }
 
 /// The colour of a link's text.
@@ -76,6 +135,7 @@ enum Laid {
         /// Where the text starts, from the block's left and top.
         at: egui::Vec2,
         marker: Option<Arc<Galley>>,
+        backgrounds: Vec<TextBackground>,
     },
     Code {
         galley: Arc<Galley>,
@@ -88,13 +148,102 @@ enum Laid {
         size: egui::Vec2,
     },
     Row {
-        cells: Vec<(Arc<Galley>, f32, f32)>,
+        cells: Vec<Cell>,
         height: f32,
     },
     Rule,
     Image {
         size: egui::Vec2,
     },
+}
+
+/// A run of a text with a background (inline code, an image's alt text), painted by the
+/// preview: epaint paints a background as tall as the row, which touched the rows above and
+/// below once the rows were spaced out.
+#[derive(Clone, Debug, PartialEq)]
+struct TextBackground {
+    /// Its characters in the text.
+    chars: std::ops::Range<usize>,
+    color: Color32,
+    /// Its letters' height, centered in the row.
+    height: f32,
+}
+
+/// A table cell laid out: its text, its left from the row's and its width.
+struct Cell {
+    galley: Arc<Galley>,
+    x: f32,
+    w: f32,
+    backgrounds: Vec<TextBackground>,
+}
+
+/// Lays `job` out without the backgrounds of its runs, and says where they go.
+fn layout_text(painter: &egui::Painter, mut job: LayoutJob) -> (Arc<Galley>, Vec<TextBackground>) {
+    let mut backgrounds = Vec::new();
+    if job
+        .sections
+        .iter()
+        .any(|s| s.format.background != Color32::TRANSPARENT)
+    {
+        let mut heights: Vec<(FontId, f32)> = Vec::new();
+        for section in &mut job.sections {
+            let color = std::mem::replace(&mut section.format.background, Color32::TRANSPARENT);
+            if color == Color32::TRANSPARENT {
+                continue;
+            }
+            let font = section.format.font_id.clone();
+            let height = match heights.iter().find(|(f, _)| *f == font) {
+                Some((_, h)) => *h,
+                None => {
+                    let h = painter
+                        .layout_no_wrap("x".to_string(), font.clone(), Color32::WHITE)
+                        .size()
+                        .y;
+                    heights.push((font, h));
+                    h
+                }
+            };
+            let (from, to) = (section.byte_range.start.0, section.byte_range.end.0);
+            let start = job.text[..from].chars().count();
+            let len = job.text[from..to].chars().count();
+            backgrounds.push(TextBackground {
+                chars: start..start + len,
+                color,
+                height,
+            });
+        }
+    }
+    (painter.layout_job(job), backgrounds)
+}
+
+/// Paints the backgrounds of a text drawn at `pos`, under it, row by row.
+fn paint_backgrounds(ui: &Ui, galley: &Galley, pos: Pos2, backgrounds: &[TextBackground]) {
+    if backgrounds.is_empty() {
+        return;
+    }
+    let painter = ui.painter();
+    let mut row_start = 0;
+    for placed in &galley.rows {
+        let row_end = row_start + placed.row.char_count_excluding_newline().0;
+        let center = pos.y + placed.pos.y + placed.row.height() / 2.0;
+        for bg in backgrounds {
+            let (start, end) = (bg.chars.start.max(row_start), bg.chars.end.min(row_end));
+            if start >= end {
+                continue;
+            }
+            let x0 = placed
+                .row
+                .x_offset(egui::text::CharIndex(start - row_start));
+            let x1 = placed.row.x_offset(egui::text::CharIndex(end - row_start));
+            let rect = Rect::from_min_max(
+                pos2(pos.x + placed.pos.x + x0, center - bg.height / 2.0),
+                pos2(pos.x + placed.pos.x + x1, center + bg.height / 2.0),
+            )
+            .expand(1.0);
+            painter.rect_filled(rect, CornerRadius::same(3), bg.color);
+        }
+        row_start += placed.char_count_including_newline().0;
+    }
 }
 
 /// What a block was laid out for: with anything else it is laid out again.
@@ -226,55 +375,52 @@ impl Metrics {
             FontId::proportional(body_size()),
             Color32::WHITE,
         );
-        let code = painter.layout_no_wrap(
-            "x".to_string(),
-            FontId::monospace(code_size()),
-            Color32::WHITE,
-        );
         Metrics {
-            row_h: body.size().y,
+            row_h: (body_size() * LINE_HEIGHT).round(),
             char_w: body.size().x / 43.0,
-            code_row_h: code.size().y,
+            code_row_h: (code_size() * CODE_LINE_HEIGHT).round(),
         }
     }
 }
 
-/// The space above a block.
+/// The widest the text column gets: [`MEASURE_CHARS`] characters of body text.
+fn measure(m: &Metrics) -> f32 {
+    (MEASURE_CHARS * m.char_w).round().max(80.0)
+}
+
+/// The space above a block, as CSS's margins between GitHub's blocks collapse: the larger of
+/// the one below the block above and the one above this one.
 fn margin_above(block: &Block, previous: Option<&Block>) -> f32 {
-    let s = ui_font_scale();
-    let base = match &block.kind {
-        Kind::Heading { level, .. } => {
-            if *level <= 2 {
-                24.0
-            } else {
-                18.0
-            }
-        }
-        Kind::Item { .. } => {
-            if matches!(previous.map(|p| &p.kind), Some(Kind::Item { .. })) || block.tight {
-                4.0
-            } else {
-                10.0
-            }
-        }
-        Kind::TableRow { table, .. } => match previous.map(|p| &p.kind) {
-            Some(Kind::TableRow { table: other, .. }) if other == table => 0.0,
-            _ => 12.0,
-        },
-        _ if block.indent > 0 && block.tight => 4.0,
-        _ => 12.0,
+    let Some(previous) = previous else {
+        // VS Code's preview starts 1em down.
+        return em(BLOCK_GAP).round();
     };
-    if previous.is_none() {
-        4.0 * s
+    let after_item = matches!(previous.kind, Kind::Item { .. });
+    let gap = match &block.kind {
+        Kind::Heading { .. } => HEADING_GAP,
+        Kind::Item { .. } if after_item || block.tight => ITEM_GAP,
+        Kind::TableRow { table, .. } => match &previous.kind {
+            Kind::TableRow { table: other, .. } if other == table => 0.0,
+            _ => BLOCK_GAP,
+        },
+        _ if block.indent > 0 && block.tight => ITEM_GAP,
+        // The code or the next paragraph of a list item, under its text: half a gap, as a
+        // tight item's blocks are in GitHub's.
+        _ if block.indent > 0 && after_item => BLOCK_GAP / 2.0,
+        Kind::Rule => RULE_GAP,
+        _ => BLOCK_GAP,
+    };
+    let gap = if matches!(previous.kind, Kind::Rule) {
+        gap.max(RULE_GAP)
     } else {
-        base * s
-    }
+        gap
+    };
+    em(gap).round()
 }
 
 /// Where a block's content starts, from the text column's left.
 fn block_left(block: &Block) -> f32 {
-    let s = ui_font_scale();
-    block.indent as f32 * LIST_INDENT * s + block.quote as f32 * QUOTE_INDENT * s
+    (block.indent as f32 * em(LIST_INDENT) + block.quote as f32 * em(QUOTE_INDENT)).round()
 }
 
 fn lines_for(chars: usize, hard_lines: usize, width: f32, char_w: f32) -> f32 {
@@ -291,14 +437,18 @@ fn inline_estimate(text: &Inline, width: f32, m: &Metrics, size_factor: f32) -> 
 /// A block's height before it is laid out: close enough that the slide bar doesn't jump much.
 fn estimate(block: &Block, previous: Option<&Block>, width: f32, m: &Metrics) -> f32 {
     let avail = (width - block_left(block)).max(40.0);
+    let text_avail = (width.min(measure(m)) - block_left(block)).max(40.0);
     let content = match &block.kind {
         Kind::Heading { level, text, .. } => {
             let factor = heading_size(*level) / body_size();
-            inline_estimate(text, avail, m, factor) + if *level <= 2 { 9.0 } else { 0.0 }
+            let lines = inline_estimate(text, text_avail, m, factor) / (m.row_h * factor).max(1.0);
+            lines * heading_size(*level) * HEADING_LINE_HEIGHT + heading_rule_room(*level)
         }
-        Kind::Paragraph(text) | Kind::Item { text, .. } => inline_estimate(text, avail, m, 1.0),
+        Kind::Paragraph(text) | Kind::Item { text, .. } => {
+            inline_estimate(text, text_avail, m, 1.0)
+        }
         Kind::Code { text, .. } => {
-            text.lines().count().max(1) as f32 * m.code_row_h + 2.0 * CODE_PAD
+            text.lines().count().max(1) as f32 * m.code_row_h + 2.0 * code_pad()
         }
         Kind::Html(text) => text.lines().count().max(1) as f32 * m.code_row_h,
         Kind::TableRow { cells, .. } => {
@@ -306,21 +456,39 @@ fn estimate(block: &Block, previous: Option<&Block>, width: f32, m: &Metrics) ->
                 (avail / cells.len().max(1) as f32).max(column_width(READABLE_COLUMN_CHARS, m));
             cells
                 .iter()
-                .map(|cell| inline_estimate(cell, (cell_w - 2.0 * CELL_PAD).max(20.0), m, 1.0))
+                .map(|cell| inline_estimate(cell, (cell_w - 2.0 * cell_pad().x).max(20.0), m, 1.0))
                 .fold(m.row_h, f32::max)
-                + 2.0 * CELL_PAD
+                + 2.0 * cell_pad().y
         }
-        Kind::Rule => 1.0,
+        Kind::Rule => rule_height(),
         Kind::Image { width, height, .. } => image_size(None, *width, *height, avail, m.row_h).y,
     };
     margin_above(block, previous) + content
 }
 
-/// The text format of a run.
-fn format(style: Style, size: f32, base: Color32) -> TextFormat {
-    let mut fmt = TextFormat::simple(FontId::proportional(size), base);
+/// A rule's thickness.
+fn rule_height() -> f32 {
+    em(RULE_HEIGHT).round().max(2.0)
+}
+
+/// A text's rows `line_height` times its `size` apart, the extra split above and below its
+/// letters as CSS does: every run of a text gets the same, so a run in code or in small
+/// letters doesn't move its row.
+fn spaced(mut fmt: TextFormat, size: f32, line_height: f32) -> TextFormat {
+    fmt.line_height = Some((size * line_height).round());
+    fmt
+}
+
+/// The text format of a run in a text `size` big, its rows `line_height` times that apart.
+fn format(style: Style, size: f32, line_height: f32, base: Color32) -> TextFormat {
+    let mut fmt = spaced(
+        TextFormat::simple(FontId::proportional(size), base),
+        size,
+        line_height,
+    );
     if style.has(Style::CODE) || style.has(Style::HTML) {
-        fmt.font_id = FontId::monospace(size * 0.88);
+        // GitHub's inline code: 85 % of the text.
+        fmt.font_id = FontId::monospace(size * 0.85);
         fmt.background = bg_tertiary();
     }
     if style.has(Style::BOLD) {
@@ -345,6 +513,8 @@ fn format(style: Style, size: f32, base: Color32) -> TextFormat {
     if style.has(Style::SMALL) {
         fmt.font_id.size *= 0.75;
         fmt.valign = Align::TOP;
+        // Its own height, at the top of the row: raised, as `<sup>` is.
+        fmt.line_height = None;
     }
     if style.has(Style::STRIKE) {
         fmt.strikethrough = Stroke::new(1.0, fmt.color);
@@ -354,7 +524,7 @@ fn format(style: Style, size: f32, base: Color32) -> TextFormat {
 
 /// The most text one block shows, in bytes: egui lays a block out whole on the frame that shows
 /// it, and a paragraph of 2 MB took 0.8 s and 340 MB there (review 2026-11-18, M20). The rest
-/// is said, and shown by the Source view.
+/// is said, and shown by the file's source.
 const MAX_BLOCK_BYTES: usize = 64 << 10;
 
 /// `text` up to [`MAX_BLOCK_BYTES`] in all with `used` already laid out, cut at a character.
@@ -371,55 +541,67 @@ fn within_block(text: &str, used: usize) -> &str {
 }
 
 /// What ends a block cut at [`MAX_BLOCK_BYTES`]: how much is left out, and where it is.
-fn cut_note(left_out: usize, size: f32) -> (String, TextFormat) {
+fn cut_note(left_out: usize, size: f32, line_height: f32) -> (String, TextFormat) {
     (
         format!(
-            " … ({} KB more: the Source view shows it all)",
+            " … ({} KB more: the source, with the preview off, shows it all)",
             left_out.div_ceil(1024)
         ),
-        TextFormat::simple(FontId::proportional(size), warning()),
+        spaced(
+            TextFormat::simple(FontId::proportional(size), warning()),
+            size,
+            line_height,
+        ),
     )
 }
 
-fn inline_job(text: &Inline, size: f32, base: Color32, wrap: f32) -> LayoutJob {
+fn inline_job(text: &Inline, size: f32, line_height: f32, base: Color32, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     for (range, style) in text.styled() {
         let part = &text.text[range.clone()];
         let shown = within_block(part, job.text.len());
-        job.append(shown, 0.0, format(style, size, base));
+        job.append(shown, 0.0, format(style, size, line_height, base));
         if shown.len() < part.len() {
-            let (note, format) = cut_note(text.text.len() - (range.start + shown.len()), size);
+            let (note, format) = cut_note(
+                text.text.len() - (range.start + shown.len()),
+                size,
+                line_height,
+            );
             job.append(&note, 0.0, format);
             break;
         }
     }
     if job.text.is_empty() {
-        job.append(
-            " ",
-            0.0,
-            TextFormat::simple(FontId::proportional(size), base),
-        );
+        job.append(" ", 0.0, format(Style::default(), size, line_height, base));
     }
     job
 }
 
 fn code_job(text: &str, tokens: &[crate::syntax::LineTokens]) -> LayoutJob {
     let font = FontId::monospace(code_size());
+    let plain = spaced(
+        TextFormat::simple(font.clone(), text_primary()),
+        code_size(),
+        CODE_LINE_HEIGHT,
+    );
     let mut job = LayoutJob::default();
     let text = text.strip_suffix('\n').unwrap_or(text);
     let mut offset = 0;
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
-            job.append("\n", 0.0, TextFormat::simple(font.clone(), text_primary()));
+            job.append("\n", 0.0, plain.clone());
         }
         let start = offset;
         offset += line.len() + 1;
         if job.text.len() + line.len() > MAX_BLOCK_BYTES {
             let shown = within_block(line, job.text.len());
-            job.append(shown, 0.0, TextFormat::simple(font.clone(), text_primary()));
-            let (note, format) =
-                cut_note(text.len().saturating_sub(start + shown.len()), code_size());
+            job.append(shown, 0.0, plain.clone());
+            let (note, format) = cut_note(
+                text.len().saturating_sub(start + shown.len()),
+                code_size(),
+                CODE_LINE_HEIGHT,
+            );
             job.append(&note, 0.0, format);
             break;
         }
@@ -432,11 +614,11 @@ fn code_job(text: &str, tokens: &[crate::syntax::LineTokens]) -> LayoutJob {
                     job.append(
                         &part.text[section.byte_range.start.0..section.byte_range.end.0],
                         0.0,
-                        section.format.clone(),
+                        spaced(section.format.clone(), code_size(), CODE_LINE_HEIGHT),
                     );
                 }
             }
-            _ => job.append(line, 0.0, TextFormat::simple(font.clone(), text_primary())),
+            _ => job.append(line, 0.0, plain.clone()),
         }
     }
     job.wrap.max_width = f32::INFINITY;
@@ -459,7 +641,9 @@ fn marker_text(marker: &Marker) -> String {
 
 /// A column as wide as `chars` characters of text.
 fn column_width(chars: f32, m: &Metrics) -> f32 {
-    (chars * m.char_w * 1.3 + 2.0 * CELL_PAD + 6.0).max(36.0)
+    (chars * m.char_w * 1.3 + 2.0 * cell_pad().x + 6.0)
+        .max(36.0)
+        .round()
 }
 
 /// The narrowest a column is squeezed to, in characters: a dozen keeps a word a word. Before,
@@ -479,11 +663,47 @@ fn column_widths(table: &Table, width: f32, m: &Metrics) -> Vec<f32> {
     if total <= width || total <= 0.0 {
         return natural;
     }
-    let readable = column_width(READABLE_COLUMN_CHARS, m);
-    natural
+    // A column that would shrink below its floor keeps the floor, and the others share what is
+    // left: shrinking all in proportion and then raising the narrow ones made the table wider
+    // than the column, and it scrolled for a few points.
+    let floors: Vec<f32> = natural
         .iter()
-        .map(|w| (w * width / total).max(w.min(readable)))
-        .collect()
+        .map(|w| w.min(column_width(READABLE_COLUMN_CHARS, m)))
+        .collect();
+    let mut floored = vec![false; natural.len()];
+    loop {
+        let fixed: f32 = floors
+            .iter()
+            .zip(&floored)
+            .filter(|(_, f)| **f)
+            .map(|(w, _)| w)
+            .sum();
+        let free: f32 = natural
+            .iter()
+            .zip(&floored)
+            .filter(|(_, f)| !**f)
+            .map(|(w, _)| w)
+            .sum();
+        let ratio = if free > 0.0 {
+            ((width - fixed) / free).max(0.0)
+        } else {
+            0.0
+        };
+        let mut changed = false;
+        for (i, w) in natural.iter().enumerate() {
+            if !floored[i] && w * ratio < floors[i] {
+                floored[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return natural
+                .iter()
+                .zip(floors.iter().zip(&floored))
+                .map(|(w, (floor, f))| if *f { *floor } else { (w * ratio).floor() })
+                .collect();
+        }
+    }
 }
 
 fn lay_out(
@@ -504,8 +724,13 @@ fn lay_out(
     let margin = margin_above(block, previous);
     let left = block_left(block);
     let avail = (width - left).max(40.0);
+    // Running text wraps at the measure; code, tables, images and diagrams take the column.
+    let text_avail = (width.min(measure(m)) - left).max(40.0);
     let painter = ui.painter();
     let text_color = text_primary();
+    // A quote's text a step quieter than the text around it, as GitHub's; an alert's as the
+    // text, as GitHub's.
+    let quiet = block.quote > 0 && block.alert.is_none();
     let (laid, content_h) = match &block.kind {
         Kind::Heading { level, text, .. } => {
             let color = if *level == 6 {
@@ -513,13 +738,23 @@ fn lay_out(
             } else {
                 text_bright()
             };
-            let galley = painter.layout_job(inline_job(text, heading_size(*level), color, avail));
-            let h = galley.size().y + if *level <= 2 { 9.0 } else { 0.0 };
+            let (galley, backgrounds) = layout_text(
+                painter,
+                inline_job(
+                    text,
+                    heading_size(*level),
+                    HEADING_LINE_HEIGHT,
+                    color,
+                    text_avail,
+                ),
+            );
+            let h = galley.size().y + heading_rule_room(*level);
             (
                 Laid::Text {
                     at: vec2(centered(block, left, avail, galley.size().x), 0.0),
                     galley,
                     marker: None,
+                    backgrounds,
                 },
                 h,
             )
@@ -527,45 +762,61 @@ fn lay_out(
         Kind::Paragraph(text) => {
             let color = if block.alert.is_some() && block.quote > 0 && is_alert_title(doc, index) {
                 alert_color(block.alert)
+            } else if quiet {
+                text_secondary()
             } else {
                 text_color
             };
-            let galley = painter.layout_job(inline_job(text, body_size(), color, avail));
+            let (galley, backgrounds) = layout_text(
+                painter,
+                inline_job(text, body_size(), LINE_HEIGHT, color, text_avail),
+            );
             let h = galley.size().y;
             (
                 Laid::Text {
                     at: vec2(centered(block, left, avail, galley.size().x), 0.0),
                     galley,
                     marker: None,
+                    backgrounds,
                 },
                 h,
             )
         }
         Kind::Item { marker, text } => {
-            let galley = painter.layout_job(inline_job(text, body_size(), text_color, avail));
+            // The marker on the first row of its text, spaced as it is.
             let marker = (!matches!(marker, Marker::Task(_))).then(|| {
-                painter.layout_no_wrap(
-                    marker_text(marker),
-                    FontId::proportional(body_size()),
-                    text_muted(),
-                )
+                let mut job = LayoutJob::default();
+                job.append(
+                    &marker_text(marker),
+                    0.0,
+                    format(Style::default(), body_size(), LINE_HEIGHT, text_muted()),
+                );
+                job.wrap.max_width = f32::INFINITY;
+                painter.layout_job(job)
             });
             let task_room = if matches!(block_marker(block), Some(Marker::Task(_))) {
-                body_size() + 6.0
+                (body_size() + 6.0).round()
             } else {
                 0.0
             };
-            let galley = if task_room > 0.0 {
-                painter.layout_job(inline_job(text, body_size(), text_color, avail - task_room))
-            } else {
-                galley
-            };
+            let color = if quiet { text_secondary() } else { text_color };
+            let (galley, backgrounds) = layout_text(
+                painter,
+                inline_job(
+                    text,
+                    body_size(),
+                    LINE_HEIGHT,
+                    color,
+                    text_avail - task_room,
+                ),
+            );
             let h = galley.size().y;
             (
                 Laid::Text {
                     galley,
                     at: vec2(left + task_room, 0.0),
                     marker,
+                    backgrounds,
                 },
                 h,
             )
@@ -599,7 +850,7 @@ fn lay_out(
             } else {
                 painter.layout_job(code_job(text, tokens))
             };
-            let box_h = galley.size().y + 2.0 * CODE_PAD;
+            let box_h = galley.size().y + 2.0 * code_pad();
             let note_h = note.as_ref().map_or(0.0, |n| n.size().y + 4.0);
             (
                 Laid::Code {
@@ -611,14 +862,20 @@ fn lay_out(
             )
         }
         Kind::Html(text) => {
-            let mut job = LayoutJob::simple(
-                within_block(text, 0).to_string(),
-                FontId::monospace(code_size()),
-                text_muted(),
-                avail,
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = text_avail;
+            job.append(
+                within_block(text, 0),
+                0.0,
+                spaced(
+                    TextFormat::simple(FontId::monospace(code_size()), text_muted()),
+                    code_size(),
+                    CODE_LINE_HEIGHT,
+                ),
             );
             if job.text.len() < text.len() {
-                let (note, format) = cut_note(text.len() - job.text.len(), code_size());
+                let (note, format) =
+                    cut_note(text.len() - job.text.len(), code_size(), CODE_LINE_HEIGHT);
                 job.append(&note, 0.0, format);
             }
             job.wrap.break_anywhere = true;
@@ -629,6 +886,7 @@ fn lay_out(
                     galley,
                     at: vec2(left, 0.0),
                     marker: None,
+                    backgrounds: Vec::new(),
                 },
                 h,
             )
@@ -637,6 +895,7 @@ fn lay_out(
             table,
             header,
             cells,
+            ..
         } => {
             // One width per table: resizing the window added an entry per pixel.
             columns.retain(|(t, w), _| *t != *table || *w == avail as u32);
@@ -655,13 +914,24 @@ fn lay_out(
             for (column, cell) in cells.iter().enumerate() {
                 let w = widths.get(column).copied().unwrap_or(80.0);
                 let color = if *header { text_bright() } else { text_color };
-                let job = inline_job(cell, body_size(), color, (w - 2.0 * CELL_PAD).max(10.0));
-                let galley = painter.layout_job(job);
+                let job = inline_job(
+                    cell,
+                    body_size(),
+                    LINE_HEIGHT,
+                    color,
+                    (w - 2.0 * cell_pad().x).max(10.0),
+                );
+                let (galley, backgrounds) = layout_text(painter, job);
                 height = height.max(galley.size().y);
-                laid_cells.push((galley, x, w));
+                laid_cells.push(Cell {
+                    galley,
+                    x,
+                    w,
+                    backgrounds,
+                });
                 x += w;
             }
-            let height = height + 2.0 * CELL_PAD;
+            let height = height + 2.0 * cell_pad().y;
             (
                 Laid::Row {
                     cells: laid_cells,
@@ -670,7 +940,7 @@ fn lay_out(
                 height,
             )
         }
-        Kind::Rule => (Laid::Rule, 9.0),
+        Kind::Rule => (Laid::Rule, rule_height()),
         Kind::Image {
             url, width, height, ..
         } => {
@@ -692,11 +962,12 @@ fn lay_out(
 /// A table row laid out, to paint at a place: in the text column, or in its scroll area when
 /// the table is wider.
 struct Row<'a> {
-    /// Each cell's text, its left from the row's and its width.
-    cells: &'a [(Arc<Galley>, f32, f32)],
+    cells: &'a [Cell],
     texts: &'a [Inline],
     height: f32,
     header: bool,
+    /// Shaded, every second body row.
+    stripe: bool,
     align: Option<&'a [pulldown_cmark::Alignment]>,
 }
 
@@ -705,16 +976,22 @@ impl Row<'_> {
     /// view cost nothing. Returns what a click on a link asked.
     fn paint(&self, ui: &mut Ui, at: Pos2, source: &Source) -> Option<PreviewAction> {
         let mut action = None;
-        let first_x = self.cells.first().map_or(0.0, |(_, x, _)| *x);
-        if self.header {
-            let row_w: f32 = self.cells.iter().map(|(_, _, w)| w).sum();
+        let first_x = self.cells.first().map_or(0.0, |cell| cell.x);
+        if self.header || self.stripe {
+            let row_w: f32 = self.cells.iter().map(|cell| cell.w).sum();
             let row_rect = Rect::from_min_size(at, vec2(row_w, self.height));
-            ui.painter()
-                .rect_filled(row_rect, CornerRadius::ZERO, bg_tertiary());
+            let fill = if self.header {
+                bg_tertiary()
+            } else {
+                // GitHub's shaded rows: a hint of the header's colour.
+                bg_tertiary().gamma_multiply(0.6)
+            };
+            ui.painter().rect_filled(row_rect, CornerRadius::ZERO, fill);
         }
-        for (column, (galley, x, w)) in self.cells.iter().enumerate() {
+        for (column, cell) in self.cells.iter().enumerate() {
+            let (galley, w) = (&cell.galley, cell.w);
             let cell_rect =
-                Rect::from_min_size(pos2(at.x + x - first_x, at.y), vec2(*w, self.height));
+                Rect::from_min_size(pos2(at.x + cell.x - first_x, at.y), vec2(w, self.height));
             // Cells out of view cost nothing: 3 000 columns made each frame 0.5 s
             // (review 2026-11-18, B10).
             if !ui.clip_rect().intersects(cell_rect) {
@@ -726,16 +1003,18 @@ impl Row<'_> {
                 Stroke::new(1.0, border()),
                 egui::StrokeKind::Inside,
             );
-            let inner_w = w - 2.0 * CELL_PAD;
+            let pad = cell_pad();
+            let inner_w = w - 2.0 * pad.x;
             let room = (inner_w - galley.size().x).max(0.0);
             let x_in = cell_rect.left()
-                + CELL_PAD
+                + pad.x
                 + match self.align.and_then(|align| align.get(column)) {
                     Some(pulldown_cmark::Alignment::Center) => room / 2.0,
                     Some(pulldown_cmark::Alignment::Right) => room,
                     _ => 0.0,
                 };
-            let pos = pos2(x_in, at.y + CELL_PAD);
+            let pos = pos2(x_in, at.y + pad.y);
+            paint_backgrounds(ui, galley, pos, &cell.backgrounds);
             if let Some(found) = text_label(ui, galley, pos, self.texts.get(column), source) {
                 action = Some(found);
             }
@@ -793,8 +1072,9 @@ pub fn show(
     let rect = ui.available_rect_before_wrap();
     let m = Metrics::new(ui);
     let side_pad = 24.0 * ui_font_scale();
-    let width =
-        (rect.width() - 2.0 * side_pad - 12.0).clamp(80.0, MAX_TEXT_WIDTH * ui_font_scale());
+    let width = (rect.width() - 2.0 * side_pad - 12.0)
+        .clamp(80.0, MAX_COLUMN_WIDTH * ui_font_scale())
+        .round();
     let scale_key = (ui_font_scale() * 100.0) as u32;
     let pixels_per_point = ui.ctx().pixels_per_point().to_bits();
     let theme = theme_generation();
@@ -960,7 +1240,8 @@ pub fn show(
         let content_left = origin.x
             + ((rect.width() - width) / 2.0)
                 .max(side_pad)
-                .min(rect.width());
+                .min(rect.width())
+                .round();
         ui.set_min_size(vec2(rect.width() - 12.0, total));
         let range = blocks_in(&state.tops, viewport.top(), viewport.bottom());
         shown = range.clone();
@@ -989,10 +1270,10 @@ pub fn show(
             };
             // Quote bars, beside everything inside the quote.
             if block.quote > 0 {
-                let indent_left =
-                    content_left + block.indent as f32 * LIST_INDENT * ui_font_scale();
+                let indent_left = content_left + (block.indent as f32 * em(LIST_INDENT)).round();
+                let bar_w = em(QUOTE_BAR).round().max(3.0);
                 for level in 0..block.quote {
-                    let x = indent_left + level as f32 * QUOTE_INDENT * ui_font_scale() + 2.0;
+                    let x = indent_left + (level as f32 * em(QUOTE_INDENT)).round();
                     let next_same = doc.blocks.get(index + 1).is_some_and(|n| n.quote > level);
                     let bar_top = if previous.is_some_and(|p| p.quote > level) {
                         top
@@ -1006,7 +1287,7 @@ pub fn show(
                         border()
                     };
                     ui.painter().rect_filled(
-                        Rect::from_min_max(pos2(x, bar_top), pos2(x + 3.0, bar_bottom)),
+                        Rect::from_min_max(pos2(x, bar_top), pos2(x + bar_w, bar_bottom)),
                         CornerRadius::ZERO,
                         color,
                     );
@@ -1014,7 +1295,12 @@ pub fn show(
             }
             let left = content_left + block_left(block);
             match &layout.laid {
-                Laid::Text { galley, at, marker } => {
+                Laid::Text {
+                    galley,
+                    at,
+                    marker,
+                    backgrounds,
+                } => {
                     let pos = pos2(content_left + at.x, block_top + at.y);
                     if let Some(marker) = marker {
                         let marker_pos = pos2(left - marker.size().x - 6.0, block_top);
@@ -1027,13 +1313,14 @@ pub fn show(
                     if let Kind::Heading { level, .. } = &block.kind
                         && *level <= 2
                     {
-                        let y = block_top + galley.size().y + 5.0;
+                        let y = block_top + galley.size().y + heading_rule_room(*level) - 0.5;
                         ui.painter().hline(
                             content_left..=content_left + width,
                             y,
                             Stroke::new(1.0, border()),
                         );
                     }
+                    paint_backgrounds(ui, galley, pos, backgrounds);
                     if let Some(found) = text_label(ui, galley, pos, inline_of(block), source) {
                         action = Some(found);
                     }
@@ -1077,18 +1364,20 @@ pub fn show(
                     let Kind::TableRow {
                         table,
                         header,
+                        stripe,
                         cells: texts,
                     } = &block.kind
                     else {
                         continue;
                     };
-                    let row_w: f32 = cells.iter().map(|(_, _, w)| w).sum();
+                    let row_w: f32 = cells.iter().map(|cell| cell.w).sum();
                     let avail = width - block_left(block);
                     let row = Row {
                         cells,
                         texts,
                         height: *row_h,
                         header: *header,
+                        stripe: *stripe,
                         align: doc.tables.get(*table as usize).map(|t| &t.align[..]),
                     };
                     if row_w <= avail + 0.5 {
@@ -1137,10 +1426,13 @@ pub fn show(
                     state.row_x.insert(index, x);
                 }
                 Laid::Rule => {
-                    ui.painter().hline(
-                        left..=content_left + width,
-                        block_top + 4.0,
-                        Stroke::new(2.0, border()),
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            pos2(left, block_top),
+                            pos2(content_left + width, block_top + rule_height()),
+                        ),
+                        CornerRadius::ZERO,
+                        border(),
                     );
                 }
                 Laid::Image { size } => {
@@ -1273,7 +1565,7 @@ fn scroll_keys(ui: &Ui, offset: f32, view_h: f32, line: f32) -> Option<f32> {
 }
 
 fn paint_task_box(ui: &Ui, at: Pos2, done: bool, m: &Metrics) {
-    let side = (m.row_h * 0.7).round();
+    let side = (body_size() * 0.9).round();
     let rect = Rect::from_min_size(pos2(at.x, at.y + (m.row_h - side) / 2.0), vec2(side, side));
     let painter = ui.painter();
     if done {
@@ -1426,7 +1718,7 @@ fn code_box(
 ) -> Option<PreviewAction> {
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS), diff_code_bg());
-    let inner = rect.shrink(CODE_PAD);
+    let inner = rect.shrink(code_pad());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     egui::ScrollArea::horizontal()
         .id_salt(("markdown_code", index))
@@ -1596,6 +1888,231 @@ fn image_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lays `markdown` out in a column `width` points wide and hands each block's layout over.
+    fn laid(markdown: &str, width: f32, check: impl FnOnce(&Doc, Vec<Layout>)) {
+        let doc = super::super::parse::parse(markdown);
+        let ctx = egui::Context::default();
+        let mut check = Some(check);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let m = Metrics::new(ui);
+            let mut columns = HashMap::new();
+            let images = ImageCache::default();
+            let mut mermaid = super::super::mermaid::MermaidCache::default();
+            let source = Source {
+                root: "",
+                rev: None,
+                path: "README.md",
+            };
+            let key = LayoutKey {
+                width: width as u32,
+                scale: 100,
+                ready: 0,
+                theme: 0,
+                pixels_per_point: 0,
+            };
+            let layouts = (0..doc.blocks.len())
+                .map(|i| {
+                    lay_out(
+                        ui,
+                        &doc,
+                        i,
+                        width,
+                        &m,
+                        &mut columns,
+                        &images,
+                        &mut mermaid,
+                        false,
+                        &source,
+                        key,
+                    )
+                })
+                .collect();
+            if let Some(check) = check.take() {
+                check(&doc, layouts);
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    fn text_galley(layout: &Layout) -> &Arc<Galley> {
+        match &layout.laid {
+            Laid::Text { galley, .. } => galley,
+            _ => panic!("not a text"),
+        }
+    }
+
+    /// Matteo, 2026-11-23: the lines of a paragraph were crowded, the font's own row height
+    /// (about 1.25 its size). They are 1.6 apart, as GitHub (1.5) and VS Code (22 px at 14 px).
+    #[test]
+    fn a_paragraphs_lines_are_spaced_as_githubs_and_vs_codes() {
+        let words = "Words that wrap over several rows of the narrow column. ".repeat(8);
+        let markdown = format!("{words}\n\n- {words}\n\n> {words}\n");
+        laid(&markdown, 300.0, |_, layouts| {
+            let row = (body_size() * LINE_HEIGHT).round();
+            for layout in &layouts {
+                let galley = text_galley(layout);
+                assert!(galley.rows.len() > 3, "the text wraps");
+                assert_eq!(
+                    galley.size().y,
+                    galley.rows.len() as f32 * row,
+                    "{} rows {row} points apart",
+                    galley.rows.len()
+                );
+            }
+        });
+    }
+
+    /// Inline code keeps the rows' spacing, alone on a row too (an item `--force`, a long code
+    /// span wrapped over several rows), and its background is the preview's, its letters'
+    /// height: epaint's is as tall as the row and touched the rows above and below.
+    #[test]
+    fn inline_code_keeps_the_rows_height_and_its_background_its_own() {
+        let long = "`cargo test --workspace --locked --no-fail-fast --all-targets --release`";
+        let markdown = format!("- `--force`\n- some `code` here\n- {long}\n");
+        laid(&markdown, 160.0, |_, layouts| {
+            let row = (body_size() * LINE_HEIGHT).round();
+            for (index, layout) in layouts.iter().enumerate() {
+                let galley = text_galley(layout);
+                assert_eq!(
+                    galley.size().y,
+                    galley.rows.len() as f32 * row,
+                    "item {index}: every row {row} points"
+                );
+                assert!(
+                    galley
+                        .job
+                        .sections
+                        .iter()
+                        .all(|s| s.format.background == Color32::TRANSPARENT),
+                    "epaint paints no background"
+                );
+                let Laid::Text { backgrounds, .. } = &layout.laid else {
+                    panic!("a text");
+                };
+                assert_eq!(backgrounds.len(), 1, "item {index}: the code's background");
+                assert!(backgrounds[0].height > 0.0 && backgrounds[0].height < row * 0.8);
+            }
+            assert!(
+                text_galley(&layouts[2]).rows.len() > 2,
+                "the long span wraps"
+            );
+        });
+    }
+
+    /// More room above a heading than between paragraphs, more between paragraphs than between
+    /// a list's items, as in GitHub's stylesheet; rules have room on both sides.
+    #[test]
+    fn the_space_between_blocks_follows_githubs_margins() {
+        let doc = super::super::parse::parse(
+            "First.\n\nSecond.\n\n## Heading\n\nUnder it.\n\n- one\n- two\n\n---\n\nAfter.\n",
+        );
+        let gap = |i: usize| margin_above(&doc.blocks[i], Some(&doc.blocks[i - 1]));
+        let kinds: Vec<_> = doc.blocks.iter().map(|b| &b.kind).collect();
+        assert!(matches!(kinds[2], Kind::Heading { .. }), "{kinds:?}");
+        assert_eq!(gap(1), em(BLOCK_GAP).round(), "between paragraphs");
+        assert_eq!(gap(2), em(HEADING_GAP).round(), "above a heading");
+        assert_eq!(gap(3), em(BLOCK_GAP).round(), "below a heading");
+        assert_eq!(gap(5), em(ITEM_GAP).round(), "between items");
+        assert_eq!(gap(6), em(RULE_GAP).round(), "above a rule");
+        assert_eq!(gap(7), em(RULE_GAP).round(), "below a rule");
+        assert!(gap(2) > gap(1) && gap(1) > gap(5));
+    }
+
+    /// The text column stops at about 80 characters, however wide the window: it was 920
+    /// points, about 115.
+    #[test]
+    fn the_text_column_is_about_eighty_characters_at_most() {
+        let doc = Arc::new(super::super::parse::parse(
+            &"A long paragraph that would run across the whole window. ".repeat(20),
+        ));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(2400.0, 800.0))),
+            ..Default::default()
+        };
+        let mut state = PreviewState::default();
+        let mut images = ImageCache::default();
+        let mut mermaid = super::super::mermaid::MermaidCache::default();
+        let source = Source {
+            root: "",
+            rev: None,
+            path: "README.md",
+        };
+        let mut measure_w = 0.0;
+        let mut wraps = Vec::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                measure_w = measure(&Metrics::new(ui));
+                let _ = show(
+                    ui,
+                    &doc,
+                    &mut state,
+                    &mut images,
+                    &mut mermaid,
+                    false,
+                    &source,
+                );
+            });
+            output.textures_delta.clear();
+            wraps = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text.starts_with("A long") => {
+                        Some(text.galley.job.wrap.max_width)
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(wraps.len(), 1, "the paragraph drawn");
+        let measure_em = measure_w / body_size();
+        assert!(wraps[0] <= measure_w + 0.5, "{} > {measure_w}", wraps[0]);
+        assert!(
+            (25.0..50.0).contains(&measure_em),
+            "80 characters are {measure_w} points, {measure_em} em of {} points",
+            body_size()
+        );
+    }
+
+    /// A table's columns share the column out without spilling over when their floors fit:
+    /// shrinking all and then raising the narrow ones to their floor left it wider than the
+    /// column, and it scrolled for a few points.
+    #[test]
+    fn a_tables_columns_fit_the_column_when_they_can() {
+        let m = Metrics {
+            row_h: 22.0,
+            char_w: 8.0,
+            code_row_h: 18.0,
+        };
+        let table = Table {
+            align: vec![pulldown_cmark::Alignment::None; 3],
+            chars: vec![16, 7, 61],
+            rows: 3,
+        };
+        for width in [697.0, 560.0, 460.0] {
+            let widths = column_widths(&table, width, &m);
+            let floor = column_width(READABLE_COLUMN_CHARS, &m);
+            assert!(widths.iter().sum::<f32>() <= width, "{widths:?} in {width}");
+            assert!(
+                widths
+                    .iter()
+                    .all(|w| *w >= floor.min(column_width(7.0, &m))),
+                "{widths:?}"
+            );
+        }
+        // Wide enough: each its natural width.
+        let natural: Vec<f32> = table
+            .chars
+            .iter()
+            .map(|c| column_width(*c as f32, &m))
+            .collect();
+        assert_eq!(column_widths(&table, 2000.0, &m), natural);
+        // Too narrow for the floors: the floors, and the table scrolls.
+        let narrow = column_widths(&table, 100.0, &m);
+        assert!(narrow.iter().sum::<f32>() > 100.0);
+    }
 
     #[test]
     fn an_image_is_sized_as_a_browser_sizes_an_img() {

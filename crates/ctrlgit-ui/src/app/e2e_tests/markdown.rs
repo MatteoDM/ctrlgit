@@ -98,12 +98,15 @@ fn e2e_markdown_preview_switches_and_follows_links_at_the_same_revision() {
             assert!(d.app.editor_preview);
             assert!(d.has("Demo Readme"), "the heading without its #");
             assert!(!d.has_text_starting_with("# Demo Readme"));
-            // The switch says which is on, and its Source button goes back.
-            let source = crate::keys::Shortcut::MarkdownPreview.hint("Source");
-            let preview = crate::keys::Shortcut::MarkdownPreview.hint("Preview");
+            // The eye is lit while the preview is on; a click turns it off to the source, and
+            // on again. No other button for the source.
+            let preview = preview_label();
             assert_eq!(d.toggled(&preview), Some(true));
-            d.click_label(&source);
+            assert!(!d.has(&crate::keys::Shortcut::MarkdownPreview.hint("Source")));
+            d.click_label(&preview);
             assert!(!d.app.editor_preview);
+            assert_eq!(d.toggled(&preview), Some(false));
+            assert!(d.has_text_starting_with("# Demo Readme"), "the source");
             d.click_label(&preview);
             assert!(d.app.editor_preview);
 
@@ -317,6 +320,287 @@ fn e2e_markdown_preview_from_the_palette_and_a_commits_file_menu() {
     );
 }
 
+/// Matteo, 2026-11-23: the eye that opens the preview from a diff turns it off again, in the
+/// same place, back to that diff. The file view had an eye and a *Source* button of its own,
+/// and the eye moved there from the diff's bar.
+#[test]
+fn e2e_the_eye_turns_the_preview_on_and_off_in_the_same_place() {
+    run_isolated!(
+        "e2e_the_eye_turns_the_preview_on_and_off_in_the_same_place",
+        |area| {
+            let (repo, _first) = docs_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            // A README changed in the working tree too.
+            fs::write(
+                repo.join("README.md"),
+                "# Demo Readme\n\n[the guide](docs/GUIDE.md)\n",
+            )
+            .unwrap();
+            let mut d = Driver::open(&repo);
+            let eye = preview_label();
+
+            // The guide's diff in the last commit: the eye is off, beside the close button.
+            d.app.select_commit_in_graph(head.clone());
+            d.run_until("the last commit's files", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+            });
+            d.settle();
+            d.click_label("GUIDE.md");
+            d.run_until("the guide's diff", |app| {
+                app.inspector_state.diff_content.is_some() && !app.diff_loading
+            });
+            d.settle_until_still();
+            assert_eq!(d.toggled(&eye), Some(false), "{:?}", d.visible_labels());
+            let off_at = d.target(&eye).expect("the eye in the diff's bar");
+
+            // On: the preview of the guide at that commit, the eye lit where it was.
+            d.click_label(&eye);
+            d.run_until("the guide's preview", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+                    && app.editor_revision.as_deref() == Some(head.as_str())
+            });
+            markdown_shown(&mut d, "the guide read");
+            assert!(d.app.markdown_preview_visible());
+            assert_eq!(d.toggled(&eye), Some(true));
+            let on_at = d.target(&eye).expect("the eye in the file view's bar");
+            assert!(
+                (on_at - off_at).length() < 1.0,
+                "the eye stays under the pointer: {off_at:?} in the diff, {on_at:?} in the preview"
+            );
+            assert!(
+                !d.has(&crate::keys::Shortcut::MarkdownPreview.hint("Source")),
+                "no second button for the source"
+            );
+
+            // Off: back to the same diff, the eye off again.
+            d.click_label(&eye);
+            d.run_until("the guide's diff again", |app| {
+                app.inspector_state.diff_content.is_some() && !app.diff_loading
+            });
+            d.settle_until_still();
+            assert_eq!(d.app.editor_file_path, None);
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.as_str()),
+                Some("docs/GUIDE.md")
+            );
+            assert!(
+                matches!(&d.app.active_diff_source, Some(DiffSource::Commit { hash, .. }) if *hash == head),
+                "{:?}",
+                d.app.active_diff_source
+            );
+            assert_eq!(d.toggled(&eye), Some(false));
+            assert!(
+                !d.app.editor_preview,
+                "the next Markdown file opens as its source"
+            );
+
+            // Ctrl+Shift+V does the same, both ways.
+            d.key(Key::V, Modifiers::CTRL | Modifiers::SHIFT);
+            d.run_until("the preview by the shortcut", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+            });
+            markdown_shown(&mut d, "the guide read again");
+            assert!(d.app.markdown_preview_visible());
+            d.key(Key::V, Modifiers::CTRL | Modifiers::SHIFT);
+            d.settle_until_still();
+            assert_eq!(d.app.editor_file_path, None, "the shortcut closes it too");
+            assert!(d.app.inspector_state.selected_file.is_some());
+
+            // The working tree's README from its row's menu entry: off goes to its diff of the
+            // unstaged changes, as a click on the row shows.
+            let readme = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.unstaged.iter().find(|f| f.path == "README.md"))
+                .cloned()
+                .expect("README.md among the unstaged changes");
+            d.app.inspector_state.selected_file = None;
+            d.app.preview_file_change(&readme, true, Some(false));
+            markdown_shown(&mut d, "the README read");
+            assert!(d.app.markdown_preview_visible());
+            d.click_label(&eye);
+            d.run_until("the README's diff", |app| {
+                app.inspector_state.diff_content.is_some() && !app.diff_loading
+            });
+            assert!(matches!(
+                d.app.active_diff_source,
+                Some(DiffSource::Unstaged)
+            ));
+            assert!(d.app.inspector_state.is_working_tree && !d.app.inspector_state.is_staged);
+
+            // A link followed from that preview leads away from the diff: the eye then shows
+            // the source of the file the link opened.
+            d.click_label(&eye);
+            markdown_shown(&mut d, "the README read again");
+            d.click_label("the guide");
+            d.run_until("the guide", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+            });
+            markdown_shown(&mut d, "the working tree's guide read");
+            d.click_label(&eye);
+            d.settle_until_still();
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("docs/GUIDE.md"));
+            assert!(!d.app.editor_preview);
+            assert!(d.app.inspector_state.selected_file.is_none());
+            assert!(
+                d.has_text_starting_with("# New Guide"),
+                "the guide's source"
+            );
+        }
+    );
+}
+
+/// The review of the eye (2026-11-24): the way back follows what changed while the preview was
+/// on. After Previous / Next File the lit eye turned the preview on again instead of off; a
+/// preview opened from the Staged list went back to the unstaged diff; a commit selected since,
+/// or a file staged since, led back to a diff the inspector no longer shows.
+#[test]
+fn e2e_the_eyes_way_back_follows_what_changed_meanwhile() {
+    run_isolated!(
+        "e2e_the_eyes_way_back_follows_what_changed_meanwhile",
+        |area| {
+            let (repo, first) = docs_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            // README partly staged: in both lists.
+            fs::write(repo.join("README.md"), "# Staged Readme\n").unwrap();
+            git(&repo, &["add", "README.md"]);
+            fs::write(repo.join("README.md"), "# Unstaged Readme\n").unwrap();
+            let mut d = Driver::open(&repo);
+            let eye = preview_label();
+            let diff_shown =
+                |app: &CtrlGitApp| app.inspector_state.diff_content.is_some() && !app.diff_loading;
+
+            // The first commit's README, its preview from the diff, then Previous File: the
+            // preview of the file before it, the eye lit; a click shows its source.
+            d.app.select_commit_in_graph(first.clone());
+            d.run_until("the first commit's files", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == first)
+            });
+            d.settle();
+            d.click_label("README.md");
+            d.run_until("the README's diff", diff_shown);
+            d.settle_until_still();
+            d.click_label(&eye);
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            markdown_shown(&mut d, "the README read");
+            // The file view opens the files it steps to from the working tree.
+            d.app.step_inspector_file(false);
+            d.settle();
+            if d.app.editor_file_path.as_deref() != Some("docs/GUIDE.md") {
+                d.app.step_inspector_file(false);
+            }
+            d.run_until("the guide in the file view", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+                    && app.editor_file_content.is_some()
+            });
+            markdown_shown(&mut d, "the guide read");
+            assert!(d.app.markdown_preview_visible(), "the preview stays on");
+            assert_eq!(d.toggled(&eye), Some(true));
+            d.click_label(&eye);
+            d.settle_until_still();
+            assert!(
+                !d.app.editor_preview && !d.app.markdown_preview_visible(),
+                "the lit eye turns the preview off after Previous File"
+            );
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("docs/GUIDE.md"));
+            assert!(
+                d.has_text_starting_with("# New Guide"),
+                "the guide's source: {:?}",
+                d.visible_labels()
+            );
+
+            // A commit's preview, then another commit selected: the eye shows the source, not
+            // the first commit's diff under the other commit's files.
+            d.app.editor_file_path = None;
+            d.app.select_commit_in_graph(head.clone());
+            d.run_until("the last commit's files", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+            });
+            d.settle();
+            d.click_label("GUIDE.md");
+            d.run_until("the guide's diff", diff_shown);
+            d.settle_until_still();
+            d.click_label(&eye);
+            d.run_until("the guide's preview", |app| {
+                app.editor_revision.as_deref() == Some(head.as_str())
+            });
+            markdown_shown(&mut d, "the new guide read");
+            d.app.select_commit_in_graph(first.clone());
+            d.run_until("the first commit selected", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == first)
+            });
+            d.settle_until_still();
+            if d.app.editor_file_path.is_some() {
+                d.app.toggle_markdown_preview();
+                d.settle_until_still();
+                assert!(
+                    d.app.inspector_state.selected_file.is_none()
+                        || !matches!(&d.app.active_diff_source, Some(DiffSource::Commit { hash, .. }) if *hash == head),
+                    "no diff of the other commit: {:?}",
+                    d.app.active_diff_source
+                );
+            }
+
+            // The working tree: from the Staged list's menu, back to the staged diff.
+            let staged = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.staged.iter().find(|f| f.path == "README.md"))
+                .cloned()
+                .expect("README.md staged");
+            d.app.editor_file_path = None;
+            d.app.commit_detail = None;
+            d.app.multi_commit_detail = None;
+            d.app.inspector_state.selected_file = None;
+            d.app.preview_file_change(&staged, true, Some(true));
+            markdown_shown(&mut d, "the working tree's README read");
+            d.app.toggle_markdown_preview();
+            d.run_until("the staged diff", diff_shown);
+            assert!(
+                matches!(d.app.active_diff_source, Some(DiffSource::Staged)),
+                "{:?}",
+                d.app.active_diff_source
+            );
+            assert!(d.app.inspector_state.is_staged);
+
+            // From the Unstaged list, then all of it staged meanwhile: back to the staged diff,
+            // the one its row now shows.
+            let unstaged = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.unstaged.iter().find(|f| f.path == "README.md"))
+                .cloned()
+                .expect("README.md unstaged");
+            d.app.inspector_state.selected_file = None;
+            d.app.preview_file_change(&unstaged, true, Some(false));
+            markdown_shown(&mut d, "the working tree's README read again");
+            git(&repo, &["add", "README.md"]);
+            d.app.refresh_state();
+            d.run_until("README.md only staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.unstaged.iter().any(|f| f.path == "README.md"))
+            });
+            d.app.toggle_markdown_preview();
+            d.run_until("the staged diff again", diff_shown);
+            assert!(
+                matches!(d.app.active_diff_source, Some(DiffSource::Staged)),
+                "{:?}",
+                d.app.active_diff_source
+            );
+        }
+    );
+}
+
 /// Review 2026-11-18, M14: a word selected in the preview stays selected when the view scrolls a
 /// paragraph or two, and Ctrl+C copies it. Each label took the frame's next id, so the selection
 /// moved to the paragraph now at that number.
@@ -432,7 +716,7 @@ fn open_preview(d: &mut Driver, path: &str) {
 }
 
 fn preview_label() -> String {
-    crate::keys::Shortcut::MarkdownPreview.hint("Preview")
+    crate::toolbar::markdown_toggle_label()
 }
 
 /// The preview on screen as drawn: the heading without its `#`, the switch saying so.
@@ -708,7 +992,22 @@ fn e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view() {
                     "{size:?}: the last row too"
                 );
                 assert!(fully_shown(&d, "Column23"), "{size:?}: the header too");
+                // The text below did not move sideways. In the smallest window it is under the
+                // view, with the type's room between blocks: End brings it up, Home back.
+                let below_shown = fully_shown(&d, "Below the table.");
+                if !below_shown {
+                    d.key(Key::End, Modifiers::NONE);
+                    d.settle_until_still();
+                }
                 assert!(fully_shown(&d, "Below the table."), "{size:?}");
+                assert!(
+                    fully_shown(&d, "r2cell23value"),
+                    "{size:?}: the table still scrolled to its end"
+                );
+                if !below_shown {
+                    d.key(Key::Home, Modifiers::NONE);
+                    d.settle_until_still();
+                }
                 // And back to the first column.
                 for _ in 0..80 {
                     if fully_shown(&d, "r0cell00value") {

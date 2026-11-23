@@ -195,30 +195,25 @@ pub fn find_button(ui: &mut Ui, enabled: bool) -> bool {
     .clicked()
 }
 
-/// The Markdown preview's switch: *Preview* and *Source*, side by side. Returns the one
-/// clicked, `true` for the preview.
-pub fn markdown_toggle(ui: &mut Ui, preview: bool) -> Option<bool> {
-    let mut clicked = None;
-    let choices = [
-        (
-            true,
-            Codicon::Eye,
-            Shortcut::MarkdownPreview.hint("Preview"),
-        ),
-        (
-            false,
-            Codicon::Code,
-            Shortcut::MarkdownPreview.hint("Source"),
-        ),
-    ];
-    for (choice, icon, tip) in choices {
-        if codicon_icon_toggle_button_enabled(ui, icon, ICON, true, preview == choice, &tip)
-            .clicked()
-        {
-            clicked = Some(choice);
-        }
-    }
-    clicked
+/// The Markdown preview's switch, one eye in the diff's bar and in the file view's, in the same
+/// place: lit while the preview is on, a click turns it on or off. Returns whether it was
+/// clicked. Before, the file view had an eye and a *Source* button of its own, and the eye
+/// moved there from the diff's bar.
+pub fn markdown_toggle(ui: &mut Ui, preview: bool) -> bool {
+    codicon_icon_toggle_button_enabled(
+        ui,
+        Codicon::Eye,
+        ICON,
+        true,
+        preview,
+        &markdown_toggle_label(),
+    )
+    .clicked()
+}
+
+/// The preview's switch's name, the same lit or not, as the other switches of the bars.
+pub fn markdown_toggle_label() -> String {
+    Shortcut::MarkdownPreview.hint("Markdown Preview")
 }
 
 /// The preview's switch of its Mermaid diagrams, for the session.

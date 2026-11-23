@@ -276,8 +276,12 @@ impl CtrlGitApp {
                                 InspectorAction::OpenInEditor(path) => {
                                     self.open_file_in_editor(path);
                                 }
-                                InspectorAction::PreviewMarkdown { file, working_tree } => {
-                                    self.preview_file_change(&file, working_tree);
+                                InspectorAction::PreviewMarkdown {
+                                    file,
+                                    working_tree,
+                                    staged,
+                                } => {
+                                    self.preview_file_change(&file, working_tree, Some(staged));
                                 }
                                 InspectorAction::OpenInExternalEditor(path) => {
                                     self.open_file_in_external_editor(&path);
@@ -648,6 +652,12 @@ impl CtrlGitApp {
                             if toolbar::close_button(ui, "Close diff (Esc)") {
                                 close_diff = true;
                             }
+                            // The preview's eye where the file view has it, beside the close
+                            // button: it stays under the pointer when the preview opens.
+                            if crate::markdown::is_markdown_path(&file.path) {
+                                ui.separator();
+                                open_preview |= toolbar::markdown_toggle(ui, false);
+                            }
                             // The panel of a submodule's work inside, or of a repository of its
                             // own, has no text: no diff tools.
                             if !is_image && !inside_only && !nested {
@@ -727,17 +737,6 @@ impl CtrlGitApp {
                                         self.inspector_state.diff_selection.show_file_spot(spot);
                                     }
                                 }
-                            }
-                            if crate::markdown::is_markdown_path(&file.path)
-                                && codicon_icon_button(
-                                    ui,
-                                    Codicon::Eye,
-                                    14.0,
-                                    &crate::keys::Shortcut::MarkdownPreview.hint("Open Markdown Preview"),
-                                )
-                                .clicked()
-                            {
-                                open_preview = true;
                             }
                             if ui.add_enabled_ui(!nested, |ui| toolbar::history_toggle(ui, self.diff_history_active)).inner {
                                 self.diff_history_active = !self.diff_history_active;
@@ -1243,8 +1242,12 @@ impl CtrlGitApp {
                             )
                         })
                 });
-                // Back along the preview's links first, then out of the file.
+                // Back along the preview's links first, then to the diff the preview was opened
+                // from, then out of the file.
                 if editor_back && !self.preview_go_back() {
+                    if self.back_to_change_diff() {
+                        return;
+                    }
                     close_editor = true;
                 }
 
@@ -1331,10 +1334,8 @@ impl CtrlGitApp {
                 if text_requests.toggle_diagrams {
                     self.toggle_mermaid_diagrams();
                 }
-                if let Some(preview) = text_requests.preview
-                    && preview != previewing
-                {
-                    self.set_markdown_preview(preview);
+                if text_requests.toggle_preview {
+                    self.toggle_markdown_preview();
                 }
                 if text_requests.toggle_wrap {
                     self.toggle_word_wrap();

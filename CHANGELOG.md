@@ -53,6 +53,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   branch's remote, the only remote, `origin` or the repository's folder; the URLs are read with
   the submodules' other settings, in process, with no git process of their own.
 
+### Changed
+- **The Markdown preview is easier to read**, set as GitHub and VS Code set Markdown: lines 1.6
+  times the text's size apart (they were about 1.25, crowded), the text's size (1em) of space
+  between paragraphs, lists, code blocks, quotes and tables, more room above a heading than
+  below it, items a quarter of it apart, code blocks with 16 px around the code and their own
+  line spacing, quotes a step quieter than the text (alerts keep the text's colour), table
+  cells with GitHub's padding and every second row shaded, and a thicker rule. Running text is
+  at most about 80 characters wide (it was about 115), as typography and WCAG advise; code
+  blocks, tables, images and diagrams keep the whole column, and a table's columns share it out
+  without spilling over when they can. Inline `code` keeps its background around its letters,
+  on a row of its own too. All of it follows the interface's text size and zoom.
+- **One eye turns the Markdown preview on and off.** The eye in the header of a Markdown file's
+  diff now sits beside the close button, where the preview's header has it: it lights up while
+  the preview is shown, and a second click closes the preview back to the diff it came from (or,
+  for a file opened from **Files**, after following a link or stepping to another file, or with
+  another commit selected since, to the file's source). From the *Staged* list it goes back to
+  the staged diff, and a file staged meanwhile shows the diff its row now shows. `Alt+←` and the
+  mouse's back button go back to that diff too, after the links followed. The separate *Source*
+  (`</>`) button is gone; `Ctrl+Shift+V`, *View: Toggle Markdown Preview* and the *View* menu do
+  the same as the eye.
+
 ### Fixed
 - **Staging a folder that is a Git repository of its own asks first**: `git add` records only
   its checked-out commit (an *embedded repository*, as git warns), not its files, and clones get

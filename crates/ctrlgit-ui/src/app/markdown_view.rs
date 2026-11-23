@@ -27,6 +27,27 @@ pub struct PreviewPlace {
     pub preview: bool,
 }
 
+/// The change a preview was opened from, its diff to go back to when the preview is turned off:
+/// the eye that opened the preview closes it, back where it was (Matteo, 2026-11-23: a second
+/// icon to go back was confusing).
+#[derive(Clone, Debug)]
+pub(super) struct PreviewOrigin {
+    pub file: FileChange,
+    pub working_tree: bool,
+    pub staged: bool,
+    pub source: DiffSource,
+    /// The file view's place the preview was opened at: once it shows another file (a link
+    /// followed) or another revision, the preview turns off to its source.
+    pub path: String,
+    pub rev: Option<String>,
+    /// The commit (or the two of a comparison) whose change it is, `None` for the working
+    /// tree: once the inspector shows another, the preview turns off to its source.
+    pub selection: Option<(String, String)>,
+    /// How a Markdown file opened before (the last choice), given back with the diff: a look at
+    /// a diff's preview is not a new choice.
+    pub preview_before: bool,
+}
+
 /// The longest way back kept.
 const MAX_BACK: usize = 50;
 
@@ -72,6 +93,7 @@ impl CtrlGitApp {
         anchor: Option<String>,
         from: Option<PreviewPlace>,
     ) {
+        self.preview_origin = None;
         match rev {
             None => {
                 let from_files = self.editor_from_files;
@@ -158,9 +180,15 @@ impl CtrlGitApp {
         let same_file = self.editor_file_path.as_deref() == Some(read.path.as_str())
             && self.editor_revision.as_deref() == Some(read.rev.as_str());
         if !same_file {
+            // The change the preview was opened from, kept when this is the file read for it.
+            let origin = self
+                .preview_origin
+                .take()
+                .filter(|o| o.path == read.path && o.rev.as_deref() == Some(read.rev.as_str()));
             let from_files = self.editor_from_files;
             self.show_editor_file(read.path.clone());
             self.editor_from_files = from_files;
+            self.preview_origin = origin;
             self.markdown.view.reset();
         }
         self.editor_revision = Some(read.rev);
@@ -176,12 +204,22 @@ impl CtrlGitApp {
         }
     }
 
+    /// Whether the file view, not a diff (or the conflict editor), is on screen. Stepping files
+    /// from the file view (Previous / Next File) keeps the file view and marks the file in the
+    /// list, without its diff.
+    pub(super) fn file_view_on_screen(&self) -> bool {
+        let state = &self.inspector_state;
+        self.editor_file_path.is_some()
+            && state.conflict_editor.is_none()
+            && !(state.selected_file.is_some() && state.diff_content.is_some())
+    }
+
     /// Whether the file view shows a Markdown file's preview now: not its editor, blame or
     /// history, which take its place while they are on.
     pub(super) fn markdown_preview_visible(&self) -> bool {
         self.editor_preview
             && self.editor_shows_markdown()
-            && self.inspector_state.selected_file.is_none()
+            && self.file_view_on_screen()
             && !self.editor_edit_mode
             && !self.editor_blame_active
             && !self.editor_history_active
@@ -200,34 +238,181 @@ impl CtrlGitApp {
     }
 
     /// The preview shown, or hidden, in the file view, as it is on screen; or, over the diff of
-    /// a Markdown file, its preview at the same revision. The palette and Ctrl+Shift+V.
+    /// a Markdown file, its preview at the same revision. Hidden, a preview opened from a
+    /// change's diff (or its file menu) goes back to that diff; any other shows its source. The
+    /// eye in the diff's and the file view's bars, the palette and Ctrl+Shift+V.
     pub fn toggle_markdown_preview(&mut self) {
-        if self.editor_shows_markdown() && self.inspector_state.selected_file.is_none() {
-            self.set_markdown_preview(!self.markdown_preview_visible());
+        if self.editor_shows_markdown() && self.file_view_on_screen() {
+            let visible = self.markdown_preview_visible();
+            if visible && self.back_to_change_diff() {
+                return;
+            }
+            self.set_markdown_preview(!visible);
             return;
         }
         if let Some(file) = self.inspector_state.selected_file.clone()
             && is_markdown_path(&file.path)
         {
             let working_tree = self.inspector_state.is_working_tree;
-            self.preview_file_change(&file, working_tree);
+            self.preview_file_change(&file, working_tree, None);
             return;
         }
         self.set_status(MARKDOWN_FIRST);
     }
 
     /// *Open Markdown Preview* of a file in a list: the working tree's, or as the commit (or
-    /// commits) shown have it.
-    pub(super) fn preview_file_change(&mut self, file: &FileChange, working_tree: bool) {
-        if working_tree {
+    /// commits) shown have it. `staged`: from the working tree's Staged list (`Some(true)`) or
+    /// its Unstaged one, or `None` from the diff on screen.
+    pub(super) fn preview_file_change(
+        &mut self,
+        file: &FileChange,
+        working_tree: bool,
+        staged: Option<bool>,
+    ) {
+        let diff = self.diff_of_change(file, working_tree, staged);
+        let selection = self.inspector_selection();
+        let preview_before = self.editor_preview;
+        let (path, rev) = if working_tree {
             if file.status.contains('D') {
                 self.set_status(format!("{} is deleted in the working tree", file.path));
                 return;
             }
-            self.open_markdown_preview(file.path.clone(), None);
+            (file.path.clone(), None)
         } else if let Some((rev, path)) = self.committed_version(file) {
-            self.open_markdown_preview(path, Some(rev));
+            (path, Some(rev))
+        } else {
+            return;
+        };
+        if !is_markdown_path(&path) {
+            self.set_status(format!("{path} is not a Markdown file"));
+            return;
         }
+        self.open_markdown_preview(path.clone(), rev.clone());
+        self.preview_origin = diff.map(|(source, staged)| PreviewOrigin {
+            file: file.clone(),
+            working_tree,
+            staged,
+            source,
+            path,
+            rev,
+            selection,
+            preview_before,
+        });
+    }
+
+    /// The commit the inspector shows (both ends of a comparison), `None` for the working tree.
+    fn inspector_selection(&self) -> Option<(String, String)> {
+        if let Some(md) = self.multi_commit_detail.as_ref() {
+            Some((md.base.clone(), md.target.clone()))
+        } else {
+            self.commit_detail
+                .as_ref()
+                .map(|detail| (detail.hash.clone(), String::new()))
+        }
+    }
+
+    /// The diff of `file` the change lists show for it, and whether it is the staged one: the
+    /// one on screen when it is that file's, else the one a click on its row would show (in
+    /// the `staged` list, when the menu says which).
+    fn diff_of_change(
+        &self,
+        file: &FileChange,
+        working_tree: bool,
+        staged: Option<bool>,
+    ) -> Option<(DiffSource, bool)> {
+        let state = &self.inspector_state;
+        if staged.is_none()
+            && state
+                .selected_file
+                .as_ref()
+                .is_some_and(|shown| shown.path == file.path)
+            && state.is_working_tree == working_tree
+            && state.diff_content.is_some()
+            && let Some(source) = self.active_diff_source.clone()
+        {
+            return Some((source, state.is_staged));
+        }
+        if working_tree {
+            let working = &self.repo_state.as_ref()?.working;
+            let in_unstaged = working.unstaged.iter().any(|f| f.path == file.path);
+            let in_staged = working.staged.iter().any(|f| f.path == file.path);
+            if !in_unstaged && !in_staged {
+                return None;
+            }
+            let staged = match staged {
+                Some(true) => in_staged || !in_unstaged,
+                _ => !in_unstaged,
+            };
+            let source = if staged {
+                DiffSource::Staged
+            } else {
+                DiffSource::Unstaged
+            };
+            return Some((source, staged));
+        }
+        let source = if let Some(md) = self.multi_commit_detail.as_ref() {
+            DiffSource::Compare {
+                from: md.base.clone(),
+                to: md.target.clone(),
+            }
+        } else {
+            self.commit_detail.as_ref()?.diff_source_for(file)
+        };
+        Some((source, false))
+    }
+
+    /// Turns the preview off back to the diff it was opened from, when the file view still
+    /// shows the file it was opened at and the inspector the same commit; `false` when there is
+    /// none (the preview then turns off to the file's source). Also Alt+← and the mouse's back
+    /// button, with no link to go back along.
+    pub(super) fn back_to_change_diff(&mut self) -> bool {
+        let Some(mut origin) = self.preview_origin.take() else {
+            return false;
+        };
+        if self.editor_file_path.as_deref() != Some(origin.path.as_str())
+            || self.editor_revision != origin.rev
+            || self.inspector_selection() != origin.selection
+        {
+            return false;
+        }
+        if origin.working_tree {
+            // Staged, committed or discarded since: the diff a click on its row shows now, or
+            // none when it is in neither list.
+            let Some(repo) = self.repo_state.as_ref() else {
+                return false;
+            };
+            let working = &repo.working;
+            let find =
+                |list: &[FileChange]| list.iter().find(|f| f.path == origin.file.path).cloned();
+            let (staged, unstaged) = (find(&working.staged), find(&working.unstaged));
+            let (file, staged) = match (origin.staged, staged, unstaged) {
+                (true, Some(file), _) | (false, Some(file), None) => (file, true),
+                (_, _, Some(file)) => (file, false),
+                (_, None, None) => return false,
+            };
+            origin.source = if staged {
+                DiffSource::Staged
+            } else {
+                DiffSource::Unstaged
+            };
+            origin.file = file;
+            origin.staged = staged;
+        }
+        self.editor_preview = origin.preview_before;
+        self.editor_file_path = None;
+        self.editor_file_content = None;
+        self.editor_revision = None;
+        self.editor_revision_read = None;
+        self.editor_blame_result = None;
+        self.markdown.view.reset();
+        let state = &mut self.inspector_state;
+        state.conflict_editor = None;
+        state.selected_file = Some(origin.file.clone());
+        state.is_working_tree = origin.working_tree;
+        state.is_staged = origin.staged;
+        state.diff_selection.clear();
+        self.request_file_diff(origin.source, &origin.file, true);
+        true
     }
 
     /// Mermaid blocks as diagrams, or as code, for this session: the preview's switch and the
@@ -258,7 +443,7 @@ impl CtrlGitApp {
 
     /// Whether the palette's *Toggle Markdown Preview* has a file to act on.
     pub(super) fn markdown_preview_possible(&self) -> bool {
-        (self.editor_shows_markdown() && self.inspector_state.selected_file.is_none())
+        (self.editor_shows_markdown() && self.file_view_on_screen())
             || self
                 .inspector_state
                 .selected_file

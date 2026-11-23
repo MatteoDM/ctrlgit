@@ -46,8 +46,8 @@ pub struct TextRequests {
     pub reveal_in_folder: bool,
     pub filter_graph: bool,
     pub step_file: Option<bool>,
-    /// Preview (`true`) or Source (`false`) chosen.
-    pub preview: Option<bool>,
+    /// The preview's switch was clicked.
+    pub toggle_preview: bool,
     /// The preview's Mermaid switch was clicked.
     pub toggle_diagrams: bool,
 }
@@ -91,8 +91,8 @@ pub fn render_file_editor_view(
                 }
                 ui.separator();
                 if text.markdown {
-                    if let Some(preview) = crate::toolbar::markdown_toggle(ui, previewing) {
-                        requests.preview = Some(preview);
+                    if crate::toolbar::markdown_toggle(ui, previewing) {
+                        requests.toggle_preview = true;
                     }
                     if previewing && crate::toolbar::diagrams_toggle(ui, text.diagrams) {
                         requests.toggle_diagrams = true;

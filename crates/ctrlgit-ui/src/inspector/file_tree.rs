@@ -1435,6 +1435,7 @@ pub fn render_working_tree_node(
                     action = Some(InspectorAction::PreviewMarkdown {
                         file: file.clone(),
                         working_tree: true,
+                        staged: is_staged,
                     });
                 }
                 if !multi

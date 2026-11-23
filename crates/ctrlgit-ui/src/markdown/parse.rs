@@ -182,6 +182,8 @@ pub enum Kind {
     TableRow {
         table: u32,
         header: bool,
+        /// Every second body row is shaded, as GitHub shades them.
+        stripe: bool,
         cells: Vec<Inline>,
     },
     Rule,
@@ -256,6 +258,8 @@ pub struct Block {
 pub struct Table {
     pub align: Vec<Alignment>,
     pub chars: Vec<u32>,
+    /// Its body rows read so far.
+    pub rows: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -785,6 +789,7 @@ impl Reader {
                 self.doc.tables.push(Table {
                     chars: vec![0; align.len()],
                     align,
+                    rows: 0,
                 });
                 self.table = Some(self.doc.tables.len() as u32 - 1);
             }
@@ -872,14 +877,20 @@ impl Reader {
                 let header = matches!(tag, TagEnd::TableHead);
                 let cells = std::mem::take(&mut self.row);
                 if let Some(table) = self.table {
+                    let mut stripe = false;
                     if let Some(columns) = self.doc.tables.get_mut(table as usize) {
                         for (column, cell) in columns.chars.iter_mut().zip(&cells) {
                             *column = (*column).max(cell.text.chars().count().min(120) as u32);
+                        }
+                        if !header {
+                            columns.rows += 1;
+                            stripe = columns.rows % 2 == 0;
                         }
                     }
                     self.push_block(Kind::TableRow {
                         table,
                         header,
+                        stripe,
                         cells,
                     });
                 }

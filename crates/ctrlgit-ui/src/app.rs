@@ -711,6 +711,9 @@ pub struct CtrlGitApp {
     editor_revision_read: Option<markdown_view::RevisionRead>,
     /// Where the preview's links came from, to go back to (Alt+←, the mouse's back button).
     pub preview_back: Vec<markdown_view::PreviewPlace>,
+    /// The change whose diff the preview was opened from: turning the preview off goes back
+    /// to it.
+    preview_origin: Option<markdown_view::PreviewOrigin>,
     /// The Markdown preview's documents, its place in the one shown, its images.
     pub markdown: crate::markdown::Markdown,
     /// The setting of the Mermaid diagrams last followed: a change resets the view's switch.
@@ -1344,6 +1347,7 @@ impl CtrlGitApp {
             editor_revision: None,
             editor_revision_read: None,
             preview_back: Vec::new(),
+            preview_origin: None,
             markdown: crate::markdown::Markdown::default(),
             mermaid_setting_seen: None,
             diff_blame_active: false,
@@ -3792,6 +3796,7 @@ impl CtrlGitApp {
         self.active_tab = AppTab::Graph;
         self.editor_revision = None;
         self.editor_revision_read = None;
+        self.preview_origin = None;
         self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;

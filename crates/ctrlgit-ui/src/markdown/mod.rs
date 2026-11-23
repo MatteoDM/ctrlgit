@@ -123,7 +123,7 @@ impl Markdown {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     egui::RichText::new(format!(
-                        "This file is too large to preview ({} MB): switch to Source",
+                        "This file is too large to preview ({} MB): turn the preview off (the eye) for its source",
                         doc.source_len >> 20
                     ))
                     .font(crate::theme::font_body())

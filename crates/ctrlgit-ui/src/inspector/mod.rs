@@ -34,6 +34,8 @@ pub enum InspectorAction {
     PreviewMarkdown {
         file: FileChange,
         working_tree: bool,
+        /// From the Staged list: turning the preview off shows the staged diff.
+        staged: bool,
     },
     /// Compare the file in the external diff tool (`git difftool`): of the working tree
     /// (`staged` says which side), or of the commit, stash or range shown (`staged` `None`).
@@ -885,6 +887,7 @@ pub fn render_inspector(
                                                 Some(InspectorAction::PreviewMarkdown {
                                                     file: file.clone(),
                                                     working_tree: false,
+                                                    staged: false,
                                                 });
                                         }
                                         if crate::external_editor::diff_tool_entry(
@@ -1853,6 +1856,7 @@ pub fn render_inspector(
                                     requested_action = Some(InspectorAction::PreviewMarkdown {
                                         file: file.clone(),
                                         working_tree: true,
+                                        staged: false,
                                     });
                                 }
                                 if !multi
@@ -2264,6 +2268,7 @@ pub fn render_inspector(
                                     requested_action = Some(InspectorAction::PreviewMarkdown {
                                         file: file.clone(),
                                         working_tree: true,
+                                        staged: true,
                                     });
                                 }
                                 if !multi
@@ -3152,6 +3157,7 @@ impl From<FileRowAction> for InspectorAction {
             FileRowAction::PreviewMarkdown(file) => InspectorAction::PreviewMarkdown {
                 file,
                 working_tree: false,
+                staged: false,
             },
         }
     }
