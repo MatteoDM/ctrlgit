@@ -97,8 +97,15 @@ fn commands_since(repo: &Path, after: u64) -> Vec<GitCommandLogEntry> {
         .collect()
 }
 
+/// The highest id logged so far, not the last entry's: an id is taken before its entry goes
+/// into the log, so under load another test's command can land after one of this test with a
+/// lower id.
 fn last_command_id() -> u64 {
-    get_git_command_log().last().map_or(0, |entry| entry.id)
+    get_git_command_log()
+        .iter()
+        .map(|entry| entry.id)
+        .max()
+        .unwrap_or(0)
 }
 
 #[test]

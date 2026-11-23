@@ -26,7 +26,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   and handle the files of the nested submodules too (a nested submodule at another commit is
   named and left, for a discard inside its submodule). Its row's menu offers what applies to it
   (*Open Submodule*, *Discard Submodule Changes…*, the folder), and Stash, *Discard all* and
-  *Export Working Changes as Patch* don't count it. It follows `submodule.<name>.ignore`, then
+  *Export Working Changes as Patch* don't count it; the graph's WIP row and the header of the
+  changes count it apart from the files (*1 file modified, 1 submodule with changes inside*),
+  and its panel has none of the diff's tools. It follows `submodule.<name>.ignore`, then
   `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`,
   as git does, and *Show submodule status*; the reading stays in process, at the same
   intervals. A nested submodule is looked into only when it is a submodule of the index inside

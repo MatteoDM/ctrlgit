@@ -2881,7 +2881,7 @@ pub fn render_graph_canvas(
                         let wip_title = wip_message.0.trim();
                         if wip_title.is_empty() {
                             text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
-                            let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
+                            let sub_text = format!(": Uncommitted changes ({})", wip_summary(repo));
                             let sub_x = wip_text_x + crate::fit::text_width(ui, "// WIP", font_body()) + 2.0;
                             crate::fit::paint_elided(
                                 &text_painter,
@@ -4682,5 +4682,55 @@ mod tests {
         check(&state, &repo, "read again, not laid out yet");
         state.update_cache(&repo);
         check(&state, &repo, "read again");
+    }
+}
+
+/// What the graph's WIP row says of the uncommitted changes: the files, and apart the
+/// submodules listed only for the work inside them, which are no file of this repository.
+fn wip_summary(repo: &ctrlgit_core::types::RepoState) -> String {
+    let plural =
+        |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    let files = repo.own_changes();
+    let inside = repo.changes - files;
+    match (files, inside) {
+        (files, 0) => format!("{} modified", plural(files, "file", "files")),
+        (0, inside) => format!(
+            "{} with changes inside",
+            plural(inside, "submodule", "submodules")
+        ),
+        (files, inside) => format!(
+            "{} modified, {} with changes inside",
+            plural(files, "file", "files"),
+            plural(inside, "submodule", "submodules")
+        ),
+    }
+}
+
+#[cfg(test)]
+mod wip_summary_tests {
+    use super::wip_summary;
+    use ctrlgit_core::types::RepoState;
+
+    fn repo(files: usize, inside: &[&str]) -> RepoState {
+        let mut repo = RepoState {
+            changes: files + inside.len(),
+            ..Default::default()
+        };
+        repo.working.work_inside_submodules = inside.iter().map(|p| p.to_string()).collect();
+        repo
+    }
+
+    #[test]
+    fn the_wip_row_tells_files_from_submodules_with_work_inside() {
+        assert_eq!(wip_summary(&repo(1, &[])), "1 file modified");
+        assert_eq!(wip_summary(&repo(3, &[])), "3 files modified");
+        assert_eq!(
+            wip_summary(&repo(0, &["deps/lib"])),
+            "1 submodule with changes inside"
+        );
+        assert_eq!(
+            wip_summary(&repo(2, &["a", "b"])),
+            "2 files modified, 2 submodules with changes inside"
+        );
     }
 }

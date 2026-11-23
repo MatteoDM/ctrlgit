@@ -632,7 +632,8 @@ impl CtrlGitApp {
                             if toolbar::close_button(ui, "Close diff (Esc)") {
                                 close_diff = true;
                             }
-                            if !is_image {
+                            // The panel of a submodule's work inside has no text: no diff tools.
+                            if !is_image && !inside_only {
                                 ui.separator();
                                 if let Some(mode) = toolbar::diff_style(ui, self.inspector_state.diff_mode, diff_shown) {
                                     self.set_diff_mode(mode);

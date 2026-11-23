@@ -1288,8 +1288,14 @@ pub fn render_inspector(
                         let title_text = if left_w < ui_px(110.0) {
                             format!("{} changes", total_changes)
                         } else {
+                            // A submodule with work inside is no file of this repository.
+                            let file = if repo.working.work_inside_submodules.is_empty() {
+                                "file "
+                            } else {
+                                ""
+                            };
                             format!(
-                                "{} file change{} on {}",
+                                "{} {file}change{} on {}",
                                 total_changes,
                                 if total_changes == 1 { "" } else { "s" },
                                 branch_name

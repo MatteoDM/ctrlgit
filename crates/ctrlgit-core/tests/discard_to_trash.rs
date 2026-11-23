@@ -143,10 +143,15 @@ fn bin_items(name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The highest id logged so far, not the last entry's: an id is taken before its entry goes
+/// into the log, so under load another test's command can land after one of this test with a
+/// lower id.
 fn last_command_id() -> u64 {
     ctrlgit_core::get_git_command_log()
-        .last()
-        .map_or(0, |entry| entry.id)
+        .iter()
+        .map(|entry| entry.id)
+        .max()
+        .unwrap_or(0)
 }
 
 fn commands_since(repo: &Path, after: u64) -> Vec<String> {
