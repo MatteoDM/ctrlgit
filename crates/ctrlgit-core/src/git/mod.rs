@@ -8,3 +8,4 @@ pub mod inproc_state;
 mod left_locks;
 pub mod parse;
 pub mod status_choice;
+pub mod submodule_url;

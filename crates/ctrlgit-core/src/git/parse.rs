@@ -1091,7 +1091,7 @@ pub(crate) fn declared_submodules(
     declared.retain(|_, d| gitlinks.contains(&d.path));
     let names: Vec<&str> = declared.keys().map(String::as_str).collect();
     // Its own configuration: its `diff.ignoreSubmodules` too, as git reads it there.
-    let config = submodule_config(root, &names, in_process_only)?;
+    let config = submodule_config(root, &names, in_process_only, false)?;
     apply_submodule_config(&mut declared, config.overrides, config.default_ignore);
     let mut paths: Vec<(String, Option<String>)> =
         declared.into_values().map(|d| (d.path, d.ignore)).collect();
@@ -1162,81 +1162,138 @@ fn parse_gitmodules_output(output: &str) -> HashMap<String, Declared> {
 /// `submodule.<name>.ignore` set there (by name: it wins over `.gitmodules`),
 /// `diff.ignoreSubmodules` (the `ignore` of a submodule without one of its own) and whether
 /// `status.showUntrackedFiles` hides the untracked files, which git then doesn't count inside
-/// submodules either. In process when it can, else one `git config` (`None` then for
-/// `in_process_only`).
+/// submodules either. With `with_urls`, also what `git submodule sync` compares
+/// ([`crate::git::submodule_url`]): each `submodule.<name>.url` and the remotes, whose default
+/// one a relative URL is taken against (read by the `git config` anyway). In process when it
+/// can, else one `git config` (`None` then for `in_process_only`).
 pub(crate) struct SubmoduleConfig {
     pub overrides: HashMap<String, String>,
     pub default_ignore: Option<String>,
     pub hides_untracked: bool,
+    /// `submodule.<name>.url` by name.
+    pub urls: HashMap<String, String>,
+    /// `submodule.<name>.active` by name, and every `submodule.active`: whether git syncs it.
+    pub active: HashMap<String, String>,
+    pub active_specs: Vec<String>,
+    pub remotes: crate::git::submodule_url::RemoteSetup,
 }
 
 pub(crate) fn submodule_config(
     root: &str,
     names: &[&str],
     in_process_only: bool,
+    with_urls: bool,
 ) -> Option<SubmoduleConfig> {
     let in_process = crate::git::inproc::enabled()
         .then(|| {
             let read = |key: &str| crate::git::inproc::config_string(root, key).ok();
-            let overrides = names
-                .iter()
-                .map(|name| {
-                    read(&format!("submodule.{name}.ignore"))
-                        .map(|value| value.map(|value| (name.to_string(), value)))
-                })
-                .collect::<Option<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .collect();
+            // Every `submodule.<name>.<what>` in one read.
+            let by_name = |what: &str| -> Option<HashMap<String, String>> {
+                let keys: Vec<String> = names
+                    .iter()
+                    .map(|name| format!("submodule.{name}.{what}"))
+                    .collect();
+                let values = crate::git::inproc::config_strings_of(root, &keys).ok()?;
+                Some(
+                    names
+                        .iter()
+                        .zip(values)
+                        .filter_map(|(name, value)| Some((name.to_string(), value?)))
+                        .collect(),
+                )
+            };
+            let (urls, active, active_specs, remotes) = if with_urls {
+                (
+                    by_name("url")?,
+                    by_name("active")?,
+                    crate::git::inproc::config_strings(root, "submodule.active").ok()?,
+                    crate::git::inproc::remote_setup(root).ok()?,
+                )
+            } else {
+                Default::default()
+            };
             Some(SubmoduleConfig {
-                overrides,
+                overrides: by_name("ignore")?,
                 default_ignore: read("diff.ignoreSubmodules")?,
                 hides_untracked: hides_untracked_files(
                     read("status.showUntrackedFiles")?.as_deref(),
                 ),
+                urls,
+                active,
+                active_specs,
+                remotes,
             })
         })
         .flatten();
     if in_process.is_some() || in_process_only {
         return in_process;
     }
-    let out = crate::git::exec::git_exec(
-        root,
-        &[
-            "config",
-            "--get-regexp",
-            "^(submodule\\..*\\.ignore|diff\\.ignoresubmodules|status\\.showuntrackedfiles)$",
-        ],
-    )
-    .unwrap_or_default();
+    // `-z`: a key and its value split by a newline, so a name with a space stays whole.
+    let pattern = if with_urls {
+        "^(submodule\\..*\\.(ignore|url|active)|submodule\\.active|remote\\..*\\.url|branch\\..*\\.remote|diff\\.ignoresubmodules|status\\.showuntrackedfiles)$"
+    } else {
+        "^(submodule\\..*\\.ignore|diff\\.ignoresubmodules|status\\.showuntrackedfiles)$"
+    };
+    let out = crate::git::exec::git_exec(root, &["config", "-z", "--get-regexp", pattern])
+        .unwrap_or_default();
     let mut config = SubmoduleConfig {
         overrides: HashMap::new(),
         default_ignore: None,
         hides_untracked: false,
+        urls: HashMap::new(),
+        active: HashMap::new(),
+        active_specs: Vec::new(),
+        remotes: Default::default(),
     };
     let mut untracked = None;
+    let head_branch = with_urls
+        .then(|| crate::git::gitdir::read_head_branch(std::path::Path::new(root)))
+        .flatten();
+    let mut branch_remotes: HashMap<String, String> = HashMap::new();
+    let by_name = |key: &str, what: &str| -> Option<String> {
+        key.strip_prefix("submodule.")?
+            .strip_suffix(what)
+            .map(str::to_string)
+    };
     // The last value of a key wins, as git reads it.
-    for line in out.lines() {
-        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+    for entry in out.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
         let value = value.to_string();
         if key.eq_ignore_ascii_case("diff.ignoresubmodules") {
             config.default_ignore = Some(value);
         } else if key.eq_ignore_ascii_case("status.showuntrackedfiles") {
             untracked = Some(value);
+        } else if key == "submodule.active" {
+            config.active_specs.push(value);
+        } else if let Some(name) = by_name(key, ".ignore") {
+            config.overrides.insert(name, value);
+        } else if let Some(name) = by_name(key, ".url") {
+            config.urls.insert(name, value);
+        } else if let Some(name) = by_name(key, ".active") {
+            config.active.insert(name, value);
         } else if let Some(name) = key
-            .strip_prefix("submodule.")
-            .and_then(|rest| rest.strip_suffix(".ignore"))
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.strip_suffix(".url"))
         {
-            config.overrides.insert(name.to_string(), value);
+            match config.remotes.remotes.iter_mut().find(|(n, _)| n == name) {
+                Some((_, url)) => *url = Some(value),
+                None => config.remotes.remotes.push((name.to_string(), Some(value))),
+            }
+        } else if let Some(name) = key
+            .strip_prefix("branch.")
+            .and_then(|rest| rest.strip_suffix(".remote"))
+        {
+            branch_remotes.insert(name.to_string(), value);
         }
     }
+    config.remotes.branch_remote = head_branch.and_then(|branch| branch_remotes.remove(&branch));
     config.hides_untracked = hides_untracked_files(untracked.as_deref());
     Some(config)
 }
 
 /// The parent's `diff.ignoreSubmodules` ([`submodule_config`]).
 pub(crate) fn default_submodule_ignore(root: &str) -> Option<String> {
-    submodule_config(root, &[], false).and_then(|config| config.default_ignore)
+    submodule_config(root, &[], false, false).and_then(|config| config.default_ignore)
 }
 
 /// The changed tracked files (each counted once, staged or not) and the untracked files of a
@@ -1320,12 +1377,31 @@ pub fn read_submodules(
     // submodule at another commit from the list, as git does.
     let mut most = SubmoduleLook::All;
     let names: Vec<&str> = declared.keys().map(String::as_str).collect();
-    if let Some(config) = submodule_config(root, &names, false) {
+    let mut configured_urls = HashMap::new();
+    let mut active = HashMap::new();
+    let mut active_specs = Vec::new();
+    let mut parent_remotes = crate::git::submodule_url::RemoteSetup::default();
+    if let Some(config) = submodule_config(root, &names, false, true) {
         apply_submodule_config(&mut declared, config.overrides, config.default_ignore);
         if config.hides_untracked {
             most = SubmoduleLook::Tracked;
         }
+        configured_urls = config.urls;
+        active = config.active;
+        active_specs = config.active_specs;
+        parent_remotes = config.remotes;
     }
+    // A relative URL with no remote to take it against is taken against the parent's folder.
+    let root_dirs = if parent_remotes.default_remote().1.is_none()
+        && declared
+            .values()
+            .any(|d| crate::git::submodule_url::is_relative_url(&d.url))
+    {
+        crate::git::submodule_url::root_spellings(root)
+    } else {
+        Vec::new()
+    };
+    let (parent_remotes, root_dirs) = (&parent_remotes, &root_dirs);
 
     // Every gitlink recorded in the parent's HEAD, in one `ls-tree` when it can't be read in
     // process.
@@ -1410,14 +1486,21 @@ pub fn read_submodules(
                 SubmoduleLook::Nothing
             };
             let known_status = known.and_then(|known| known.get(&path).cloned());
+            // Only an active submodule is synced by git: an inactive one is not compared.
+            let configured_url = configured_urls.remove(&name).filter(|_| {
+                crate::git::submodule_url::is_active(
+                    active.get(&name).map(String::as_str),
+                    &active_specs,
+                    &path,
+                ) == Some(true)
+            });
             handles.push(s.spawn(move || {
                 let sub_root = Path::new(root).join(&path);
                 let initialized = sub_root.join(".git").exists();
-                let head_branch = if initialized {
-                    crate::git::gitdir::read_head_branch(&sub_root).or(branch.clone())
-                } else {
-                    branch.clone()
-                };
+                let checked_out_branch = initialized
+                    .then(|| crate::git::gitdir::read_head_branch(&sub_root))
+                    .flatten();
+                let head_branch = checked_out_branch.clone().or(branch.clone());
 
                 let mut recorded_missing = false;
                 let (head, ahead, behind) = if !initialized {
@@ -1482,6 +1565,28 @@ pub fn read_submodules(
                     (None, None)
                 };
 
+                // The submodule's own remotes, from its configuration file, in process only: a
+                // git process per submodule on every refresh is too dear. Without them only the
+                // parent's URL is compared.
+                let own_remotes = (initialized && configured_url.is_some())
+                    .then(|| {
+                        crate::git::inproc_state::submodule_remote_setup(
+                            &sub_root,
+                            checked_out_branch.as_deref(),
+                        )
+                        .inspect_err(|e| log::debug!("remotes of submodule {path}: {e}"))
+                        .ok()
+                    })
+                    .flatten();
+                let url_drift = crate::git::submodule_url::url_drift(
+                    &url,
+                    &path,
+                    configured_url.as_deref(),
+                    parent_remotes,
+                    root_dirs,
+                    own_remotes.as_ref(),
+                );
+
                 Submodule {
                     path,
                     parent: String::new(),
@@ -1504,6 +1609,7 @@ pub fn read_submodules(
                     operation: initialized
                         .then(|| crate::git::gitdir::detect_operation(&sub_root))
                         .flatten(),
+                    url_drift,
                 }
             }));
         }

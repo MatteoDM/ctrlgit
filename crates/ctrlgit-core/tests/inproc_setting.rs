@@ -757,3 +757,63 @@ fn the_submodule_check_before_a_push_follows_the_setting() {
     assert_eq!(with_git, in_process);
     let _ = fs::remove_dir_all(&area);
 }
+
+/// The URL `.gitmodules` gives against the parent's `submodule.<name>.url` (a relative one taken
+/// against the branch's remote): the same in process and with git, where it costs no `git`
+/// beyond the one `git config` the submodules' settings were already read with.
+#[test]
+fn a_submodule_url_that_differs_is_found_alike_with_the_setting_off() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_inproc_submodule_url_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    fs::write(
+        dir.join(".gitmodules"),
+        "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n",
+    )
+    .unwrap();
+    for (key, value) in [
+        ("remote.origin.url", "https://host.invalid/o/app.git"),
+        ("remote.fork.url", "https://host.invalid/f/app.git"),
+        ("branch.main.remote", "fork"),
+        ("submodule.lib.url", "https://host.invalid/o/lib.git"),
+    ] {
+        git(&dir, &["config", key, value]);
+    }
+    let root = dir.to_str().unwrap();
+    let drift = || {
+        let mut submodules = detect_submodules(root);
+        submodules.sort_by(|a, b| a.name.cmp(&b.name));
+        submodules
+            .into_iter()
+            .map(|s| (s.name, s.url_drift))
+            .collect::<Vec<_>>()
+    };
+
+    inproc::set_enabled(true);
+    let in_process = drift();
+    inproc::set_enabled(false);
+    clear_git_command_log();
+    let with_git = drift();
+    let configs = get_git_command_log()
+        .iter()
+        .filter(|entry| {
+            entry.command.contains(" config ") && !entry.command.contains(".gitmodules")
+        })
+        .count();
+    inproc::set_enabled(true);
+    let expected = ctrlgit_core::types::SubmoduleUrlDrift {
+        // The branch follows `fork`: git takes the relative URL against it.
+        declared: "https://host.invalid/f/lib.git".into(),
+        configured: Some("https://host.invalid/o/lib.git".into()),
+        remote: None,
+    };
+    assert_eq!(in_process, vec![("lib".to_string(), Some(expected))]);
+    assert_eq!(with_git, in_process);
+    assert_eq!(configs, 1, "{:?}", get_git_command_log());
+    let _ = fs::remove_dir_all(&dir);
+}

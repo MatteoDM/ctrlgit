@@ -52,6 +52,8 @@ pub enum PickKind {
     EditSubmodule,
     /// The submodule whose changes are discarded.
     DiscardSubmodule,
+    /// The submodule whose URL is synchronized with `.gitmodules`.
+    SyncSubmoduleUrl,
     /// The submodule deleted.
     DeleteSubmodule,
     /// The nested repository (an untracked folder that is a repository of its own) opened.
@@ -93,6 +95,8 @@ pub struct PaletteContext {
     pub changed_submodules: bool,
     /// An untracked folder of the changes is a Git repository of its own.
     pub nested_repositories: bool,
+    /// Git uses another URL than `.gitmodules` gives for a submodule.
+    pub drifting_submodules: bool,
     /// A linked worktree other than the one open, which can be removed.
     pub removable_worktrees: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
@@ -277,6 +281,7 @@ pub enum PaletteCommand {
     UpdateAllSubmodules,
     EditSubmodule,
     DiscardSubmoduleChanges,
+    SyncSubmoduleUrl,
     DeleteSubmodule,
     OpenNestedRepository,
     AddNestedAsSubmodule,
@@ -489,6 +494,7 @@ impl PaletteCommand {
         PaletteCommand::AddSubmodule,
         PaletteCommand::EditSubmodule,
         PaletteCommand::DiscardSubmoduleChanges,
+        PaletteCommand::SyncSubmoduleUrl,
         PaletteCommand::DeleteSubmodule,
         PaletteCommand::OpenNestedRepository,
         PaletteCommand::AddNestedAsSubmodule,
@@ -638,6 +644,7 @@ impl PaletteCommand {
             }
             PaletteCommand::EditSubmodule => "Git: Edit Submodule…",
             PaletteCommand::DiscardSubmoduleChanges => "Git: Discard Submodule Changes…",
+            PaletteCommand::SyncSubmoduleUrl => "Git: Sync Submodule URL with .gitmodules…",
             PaletteCommand::DeleteSubmodule => "Git: Delete Submodule…",
             PaletteCommand::OpenNestedRepository => "Git: Open Nested Repository…",
             PaletteCommand::AddNestedAsSubmodule => "Git: Add Nested Repository as Submodule…",
@@ -956,6 +963,7 @@ impl PaletteCommand {
             | EditSubmodule
             | DeleteSubmodule
             | DiscardSubmoduleChanges
+            | SyncSubmoduleUrl
                 if !c.has_submodules =>
             {
                 Some("No submodules")
@@ -965,6 +973,9 @@ impl PaletteCommand {
             }
             DiscardSubmoduleChanges if !c.changed_submodules => {
                 Some("Every submodule is at its recorded commit with no uncommitted changes")
+            }
+            SyncSubmoduleUrl if !c.drifting_submodules => {
+                Some("Git uses the URL .gitmodules gives for every submodule")
             }
             RemoveWorktree if !c.removable_worktrees => {
                 Some("No linked worktree other than the one open")
@@ -1109,6 +1120,7 @@ impl PaletteCommand {
             EditSubmodule | AddNestedAsSubmodule => Codicon::Stack,
             OpenNestedRepository => Codicon::Repo,
             DiscardSubmoduleChanges => Codicon::Discard,
+            SyncSubmoduleUrl => Codicon::Refresh,
             DeleteSubmodule | RemoveWorktree => Codicon::Trash,
             OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
@@ -1839,6 +1851,7 @@ mod tests {
             has_submodules: true,
             changed_submodules: true,
             nested_repositories: true,
+            drifting_submodules: true,
             removable_worktrees: true,
             operation: Some("rebase".to_string()),
             has_conflicts: false,

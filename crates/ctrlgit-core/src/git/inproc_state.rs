@@ -765,6 +765,43 @@ pub fn gitmodules_output(root: &str) -> InprocResult<String> {
     Ok(out)
 }
 
+/// A checked-out submodule's remotes, read from its own configuration file (`config` in its
+/// git directory) alone: one file read per submodule on a full refresh, not the opening of a
+/// repository with every configuration file it reads. `head_branch` is the branch checked out
+/// there. A remote set up in an included or global file is not seen.
+pub fn submodule_remote_setup(
+    root: &std::path::Path,
+    head_branch: Option<&str>,
+) -> InprocResult<crate::git::submodule_url::RemoteSetup> {
+    require_enabled()?;
+    let dirs = crate::git::gitdir::resolve_git_dirs(root).ok_or("not a repository")?;
+    let file = gix::config::File::from_path_no_includes(
+        dirs.common_dir.join("config"),
+        gix::config::Source::Local,
+    )
+    .map_err(err)?;
+    let mut remotes: Vec<(String, Option<String>)> = Vec::new();
+    for section in file.sections_by_name("remote").into_iter().flatten() {
+        let Some(name) = section.header().subsection_name() else {
+            continue;
+        };
+        let name = lossy(name);
+        if !remotes.iter().any(|(known, _)| *known == name) {
+            let url = file
+                .string(format!("remote.{name}.url").as_str())
+                .map(|value| lossy(value.as_ref()));
+            remotes.push((name, url));
+        }
+    }
+    let branch_remote = head_branch
+        .and_then(|branch| file.string(format!("branch.{branch}.remote").as_str()))
+        .map(|value| lossy(value.as_ref()));
+    Ok(crate::git::submodule_url::RemoteSetup {
+        remotes,
+        branch_remote,
+    })
+}
+
 /// The commits recorded for `paths` in `HEAD` where they are gitlinks (submodules), as
 /// `git ls-tree -z HEAD -- <paths>` lists them; empty on an unborn branch.
 /// The paths among `paths` that are gitlinks (submodules) in the index of the repository at

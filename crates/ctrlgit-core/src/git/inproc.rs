@@ -803,6 +803,34 @@ pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
         .map(|value| lossy(value.as_ref())))
 }
 
+/// [`config_string`] of several keys, from one opening of the repository: a submodule's
+/// settings for each of hundreds of submodules cost one check of the configuration files.
+pub fn config_strings_of(root: &str, keys: &[String]) -> InprocResult<Vec<Option<String>>> {
+    let repo = open(root)?;
+    let snapshot = repo.config_snapshot();
+    Ok(keys
+        .iter()
+        .map(|key| {
+            snapshot
+                .string(key.as_str())
+                .map(|value| lossy(value.as_ref()))
+        })
+        .collect())
+}
+
+/// `git config --get-all <key>`: every value, in the order git reads them.
+pub fn config_strings(root: &str, key: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    Ok(repo
+        .config_snapshot()
+        .plumbing()
+        .strings(key)
+        .unwrap_or_default()
+        .iter()
+        .map(|value| lossy(value.as_ref()))
+        .collect())
+}
+
 /// The keys [`crate::ops::repo_health`] reads, as its `git config -z --get-regexp` gives them
 /// to it: `(key in lowercase, value)`, the last value of a key set more than once, every
 /// `maintenance.repo`, and `remote.<name>.promisor` of each remote. The booleans as `true` /
@@ -842,6 +870,39 @@ pub fn speedup_config(root: &str) -> InprocResult<Vec<(String, String)>> {
         }
     }
     Ok(out)
+}
+
+/// The remotes of the repository at `root` with their `remote.<name>.url` (`None` without
+/// one), and the remote its checked-out branch follows (`branch.<name>.remote`): what git picks
+/// its default remote from ([`crate::git::submodule_url::RemoteSetup`]).
+pub fn remote_setup(root: &str) -> InprocResult<crate::git::submodule_url::RemoteSetup> {
+    let repo = open(root)?;
+    let snapshot = repo.config_snapshot();
+    let branch = repo.head_name().map_err(err)?.and_then(|name| {
+        lossy(name.as_bstr())
+            .strip_prefix("refs/heads/")
+            .map(str::to_string)
+    });
+    let branch_remote = branch.and_then(|branch| {
+        snapshot
+            .string(format!("branch.{branch}.remote").as_str())
+            .map(|value| lossy(value.as_ref()))
+    });
+    let remotes = repo
+        .remote_names()
+        .iter()
+        .map(|name| {
+            let name = lossy(name.as_ref());
+            let url = snapshot
+                .string(format!("remote.{name}.url").as_str())
+                .map(|value| lossy(value.as_ref()));
+            (name, url)
+        })
+        .collect();
+    Ok(crate::git::submodule_url::RemoteSetup {
+        remotes,
+        branch_remote,
+    })
 }
 
 /// `git symbolic-ref --quiet --short HEAD`: the checked-out branch, `None` when HEAD is

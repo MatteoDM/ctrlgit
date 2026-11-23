@@ -270,6 +270,34 @@ pub struct Submodule {
     /// A merge, rebase, cherry-pick or revert in progress inside the submodule.
     #[serde(default)]
     pub operation: Option<String>,
+    /// Git still clones or fetches it from another URL than `.gitmodules` gives (changed by a
+    /// pull, say), until `git submodule sync`.
+    #[serde(default, rename = "urlDrift")]
+    pub url_drift: Option<SubmoduleUrlDrift>,
+}
+
+/// The URLs git uses for a submodule that differ from the one `.gitmodules` gives, which
+/// `git submodule sync` would write in their place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmoduleUrlDrift {
+    /// The URL of `.gitmodules`, a relative one resolved as git does: what sync writes.
+    pub declared: String,
+    /// The parent's `submodule.<name>.url`, when it differs: what `git submodule update`
+    /// clones from.
+    #[serde(default)]
+    pub configured: Option<String>,
+    /// The submodule's remote and its URL, when it differs: what a fetch inside it uses.
+    #[serde(default)]
+    pub remote: Option<(String, String)>,
+}
+
+impl SubmoduleUrlDrift {
+    /// This repository's own URL differs, as a change of `.gitmodules` (a pull) leaves it: to
+    /// warn about. The submodule's remote alone is nearly always set so on purpose (a fork to
+    /// push to), and is only said.
+    pub fn needs_sync(&self) -> bool {
+        self.configured.is_some()
+    }
 }
 
 impl Submodule {

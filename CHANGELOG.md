@@ -38,6 +38,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its right-click menu offers these instead of the file actions, and the palette has *Git: Open
   Nested Repository…* and *Git: Add Nested Repository as Submodule…*. One with no commit yet
   says so before git would refuse it.
+- **A submodule whose URL git still takes from before `.gitmodules` changed is said, and synced
+  in one click.** git copies a submodule's URL out of `.gitmodules` only when it is initialized:
+  after a pull that changes it, `git submodule update` still clones from the old one
+  (`submodule.<name>.url` here) and a fetch inside the submodule still uses its old remote,
+  until `git submodule sync`, and git says nothing. The submodule's row now gets a ⚠ and a
+  `URL ≠` badge, its tooltip and *Edit Submodule* say which URL `.gitmodules` gives and which
+  each place still has, with **Sync URL** beside them, and the status bar says it after the pull
+  or checkout that brought the new URL. *Git: Sync Submodule URL with .gitmodules…* in the palette
+  lists only the submodules that differ. Nothing is synced on its own (a different URL can be a
+  mirror on purpose); a submodule remote alone set elsewhere, usually a fork to push to, is said
+  in the tooltip and *Edit Submodule* without a warning, and an inactive submodule, which git
+  doesn't sync, is not compared. A relative URL is resolved as git resolves it, against the
+  branch's remote, the only remote, `origin` or the repository's folder; the URLs are read with
+  the submodules' other settings, in process, with no git process of their own.
 
 ### Fixed
 - **Staging a folder that is a Git repository of its own asks first**: `git add` records only

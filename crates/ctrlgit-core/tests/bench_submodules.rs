@@ -162,3 +162,43 @@ fn bench_submodule_status_on_the_idle_tick() {
         let _ = std::fs::remove_dir_all(area);
     }
 }
+
+/// What reading the submodules costs a full refresh (every git action, `F5`, a change of
+/// HEAD, refs or the configuration), working trees left out: the `.gitmodules`, the parent's
+/// configuration (the URLs compared with `.gitmodules` among it), the gitlinks, and each
+/// submodule's `HEAD`, operation and remotes. `CTRLGIT_BENCH_SUBMODULES` submodules (50 here) of
+/// `CTRLGIT_BENCH_SUB_FILES` files (10).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_reading_the_submodules_on_a_full_refresh() {
+    let count = env_number("CTRLGIT_BENCH_SUBMODULES", 50);
+    let files = env_number("CTRLGIT_BENCH_SUB_FILES", 10);
+    let parent = synthetic(count, files);
+    let root = parent.to_string_lossy().to_string();
+    let working = ctrlgit_core::types::WorkingState::default();
+    let read = || ctrlgit_core::git::parse::read_submodules(&root, &working, false, None);
+    // Warm: the first read opens the repositories and fills the OS cache.
+    assert_eq!(read().len(), count);
+    clear_git_command_log();
+    let mut times: Vec<Duration> = (0..RUNS)
+        .map(|_| {
+            let started = Instant::now();
+            let submodules = read();
+            let took = started.elapsed();
+            assert_eq!(submodules.len(), count);
+            took
+        })
+        .collect();
+    times.sort();
+    let processes = get_git_command_log().len() as f64 / RUNS as f64;
+    eprintln!(
+        "{count} submodules read for a full refresh: {:.2?} (median of {RUNS}, {:.2?} to {:.2?}), \
+         {processes:.1} git processes",
+        times[RUNS / 2],
+        times[0],
+        times[RUNS - 1]
+    );
+    if let Some(area) = parent.parent() {
+        let _ = std::fs::remove_dir_all(area);
+    }
+}

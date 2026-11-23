@@ -123,6 +123,43 @@ impl SubmoduleEditor {
     }
 }
 
+/// What a refresh says when `.gitmodules` now gives a submodule another URL than in the state
+/// shown before (a pull or a checkout brought it) and git still uses the old one: git copies it
+/// only on `git submodule sync`. In memory, once per full refresh.
+pub(crate) fn url_change_note(before: &RepoState, after: &RepoState) -> Option<String> {
+    if before.root != after.root {
+        return None;
+    }
+    let changed: Vec<&str> = after
+        .submodules
+        .iter()
+        .filter(|s| s.url_drift.as_ref().is_some_and(|d| d.needs_sync()))
+        .filter(|s| {
+            before
+                .submodules
+                .iter()
+                .any(|b| b.name == s.name && b.url != s.url)
+        })
+        .map(|s| s.path.as_str())
+        .collect();
+    match changed.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "Submodule '{one}': .gitmodules gives a new URL, but git still uses the old one. \
+             Sync URL, in its menu or Edit Submodule, makes it follow"
+        )),
+        several => Some(format!(
+            "Submodules {}: .gitmodules gives new URLs, but git still uses the old ones. \
+             Sync URL, in their menus or Edit Submodule, makes them follow",
+            several
+                .iter()
+                .map(|path| format!("'{path}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 /// " (already moved to 'x', URL set)" when something was done before a step failed.
 fn already(done: &[String]) -> String {
     if done.is_empty() {
@@ -269,24 +306,34 @@ impl CtrlGitApp {
         );
     }
 
-    /// The submodules to choose from in the palette's second step: with `changed`, only those
-    /// with something to discard.
-    pub(crate) fn open_submodule_pick(&mut self, kind: PickKind, title: &str, changed: bool) {
+    /// The submodules to choose from in the palette's second step: those `offered` takes. For
+    /// *Sync URL*, what it changes is their detail.
+    pub(crate) fn open_submodule_pick(
+        &mut self,
+        kind: PickKind,
+        title: &str,
+        offered: impl Fn(&Submodule) -> bool,
+    ) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
         };
         let items: Vec<PickItem> = repo
             .submodules
             .iter()
-            .filter(|s| !changed || (s.initialized && (s.is_dirty() || s.is_moved())))
+            .filter(|s| offered(s))
             .map(|s| PickItem {
                 label: s.path.clone(),
-                detail: crate::sidebar::submodule_tooltip(s, true)
-                    .lines()
-                    .skip(1)
-                    .filter(|line| !line.starts_with("Name:") && !line.starts_with("URL:"))
-                    .collect::<Vec<_>>()
-                    .join(" \u{00B7} "),
+                detail: if kind == PickKind::SyncSubmoduleUrl {
+                    crate::sidebar::submodule_url_drift_lines(s)
+                } else {
+                    crate::sidebar::submodule_tooltip(s, true)
+                        .lines()
+                        .skip(1)
+                        .filter(|line| !line.starts_with("Name:") && !line.starts_with("URL:"))
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                }
+                .join(" \u{00B7} "),
                 value: s.path.clone(),
             })
             .collect();
@@ -430,6 +477,9 @@ fn state_line(ui: &mut egui::Ui, sub: &Submodule) {
     if let Some(operation) = &sub.operation {
         parts.push(format!("a {operation} in progress"));
     }
+    if sub.url_drift.as_ref().is_some_and(|d| d.needs_sync()) {
+        parts.push("git uses another URL than .gitmodules".into());
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(icon.glyph().to_string()).color(color));
         ui.label(
@@ -520,6 +570,105 @@ pub(crate) fn render_work_inside_submodule(
     action
 }
 
+/// Which URLs git uses for the submodule when they are not the one `.gitmodules` gives, with
+/// *Sync URL* beside them (not while fields are changed: `typed`, which closing would lose);
+/// nothing when they are. Returns the action clicked.
+fn url_drift_note(ui: &mut egui::Ui, sub: &Submodule, typed: bool) -> Option<SidebarAction> {
+    let drift = sub.url_drift.as_ref()?;
+    let tone = if drift.needs_sync() {
+        warning()
+    } else {
+        text_muted()
+    };
+    let mut action = None;
+    ui.add_space(6.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, tone))
+        .corner_radius(crate::theme::RADIUS_SMALL)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if drift.needs_sync() {
+                sentence(
+                    ui,
+                    format!(
+                        "{} Git uses another URL than .gitmodules gives",
+                        Codicon::Warning.glyph()
+                    ),
+                    warning(),
+                );
+            } else {
+                sentence(
+                    ui,
+                    "Its remote fetches from another URL than .gitmodules gives",
+                    text_secondary(),
+                );
+            }
+            // The URL on a line of its own, wrapped: a long one never leaves the window.
+            let row = |ui: &mut egui::Ui, what: String, url: &str| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(what)
+                            .font(font_small())
+                            .color(text_muted()),
+                    )
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(url)
+                            .font(font_small())
+                            .color(text_primary()),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+                );
+            };
+            row(ui, ".gitmodules:".into(), &drift.declared);
+            if let Some(configured) = &drift.configured {
+                row(
+                    ui,
+                    format!("submodule.{}.url here (clones and updates):", sub.name),
+                    configured,
+                );
+            }
+            if let Some((remote, url)) = &drift.remote {
+                row(
+                    ui,
+                    format!("The submodule's remote '{remote}' (fetches):"),
+                    url,
+                );
+            }
+            sentence(
+                ui,
+                if drift.needs_sync() {
+                    "git copies the URL when the submodule is initialized and keeps it until \
+                     synced: a pull that changed .gitmodules (or, for a relative URL, a new URL \
+                     of this repository's remote) leaves it so. If it points elsewhere on \
+                     purpose (a mirror), leave it."
+                } else {
+                    "This repository's own URL is the one .gitmodules gives: a remote set \
+                     elsewhere is usually on purpose (a fork to push to). Sync URL sets it back."
+                },
+                text_muted(),
+            );
+            if ui
+                .add_enabled(
+                    !typed,
+                    egui::Button::new(format!("{} Sync URL", Codicon::Refresh.glyph())),
+                )
+                .on_hover_text(format!(
+                    "git submodule sync -- {}: set to {}",
+                    sub.path, drift.declared
+                ))
+                .on_disabled_hover_text("Save or revert the changes typed below first")
+                .clicked()
+            {
+                action = Some(SidebarAction::SyncSubmodule(sub.path.clone()));
+            }
+        });
+    action
+}
+
 fn short_hash(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
@@ -575,6 +724,11 @@ pub(super) fn render_edit_submodule(
         return;
     };
     state_line(ui, &sub);
+    let typed = editor.url_changed() || editor.branch_changed() || editor.path_changed();
+    if let Some(action) = url_drift_note(ui, &sub, typed) {
+        *run = Some(DialogRun::Sidebar(action));
+        *close = true;
+    }
     ui.add_space(8.0);
 
     let url = field(
@@ -1099,4 +1253,73 @@ pub(super) fn render_remove_worktree(
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ctrlgit_core::types::SubmoduleUrlDrift;
+
+    fn state(root: &str, subs: &[(&str, &str, Option<SubmoduleUrlDrift>)]) -> RepoState {
+        RepoState {
+            root: root.to_string(),
+            submodules: subs
+                .iter()
+                .map(|(path, url, drift)| Submodule {
+                    path: path.to_string(),
+                    name: path.to_string(),
+                    url: url.to_string(),
+                    url_drift: drift.clone(),
+                    ..Submodule::default()
+                })
+                .collect(),
+            ..RepoState::default()
+        }
+    }
+
+    fn drift(configured: Option<&str>) -> Option<SubmoduleUrlDrift> {
+        Some(SubmoduleUrlDrift {
+            declared: "new".into(),
+            configured: configured.map(str::to_string),
+            remote: Some(("origin".into(), "old".into())),
+        })
+    }
+
+    #[test]
+    fn the_status_bar_names_only_submodules_whose_gitmodules_url_just_changed() {
+        let before = state("/r", &[("a", "old", None), ("b", "old", None)]);
+        // One changed and differs now: named.
+        let after = state(
+            "/r",
+            &[("a", "new", drift(Some("old"))), ("b", "old", None)],
+        );
+        let note = url_change_note(&before, &after).expect("a note");
+        assert!(
+            note.starts_with("Submodule 'a': .gitmodules gives a new URL"),
+            "{note}"
+        );
+        // Both: named together.
+        let after = state(
+            "/r",
+            &[
+                ("a", "new", drift(Some("old"))),
+                ("b", "new", drift(Some("old"))),
+            ],
+        );
+        assert!(
+            url_change_note(&before, &after)
+                .is_some_and(|note| note.starts_with("Submodules 'a', 'b':"))
+        );
+        // Another repository (a tab switched), a URL already synced, a submodule just added, a
+        // drift that was there before with the same URL, or the submodule's remote alone: none.
+        assert_eq!(url_change_note(&state("/other", &[]), &after), None);
+        let synced = state("/r", &[("a", "new", None), ("b", "old", None)]);
+        assert_eq!(url_change_note(&before, &synced), None);
+        let added = state("/r", &[("c", "new", drift(Some("old")))]);
+        assert_eq!(url_change_note(&before, &added), None);
+        let stale = state("/r", &[("a", "old", drift(Some("older")))]);
+        assert_eq!(url_change_note(&stale, &stale), None);
+        let remote_only = state("/r", &[("a", "new", drift(None))]);
+        assert_eq!(url_change_note(&before, &remote_only), None);
+    }
 }

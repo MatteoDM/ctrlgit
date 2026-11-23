@@ -293,7 +293,7 @@ impl CtrlGitApp {
                         Some(std::slice::from_ref(&path)),
                         false,
                     )
-                    .map(|_| format!("Synchronized submodule '{path}'"))
+                    .map(|_| format!("Submodule '{path}' now uses the URL .gitmodules gives"))
                     .map_err(|e| format!("Failed to sync submodule: {e}"))
                 });
             }
@@ -844,6 +844,8 @@ impl CtrlGitApp {
                     .any(|s| s.initialized && (s.is_dirty() || s.is_moved()))
             }),
             nested_repositories: repo.is_some_and(|r| !r.working.nested_repositories.is_empty()),
+            drifting_submodules: repo
+                .is_some_and(|r| r.submodules.iter().any(|s| s.url_drift.is_some())),
             removable_worktrees: repo.is_some_and(|r| {
                 r.worktrees
                     .iter()
@@ -1085,6 +1087,9 @@ impl CtrlGitApp {
             PickKind::DiscardSubmodule => self.open_discard_submodule(&value),
             PickKind::OpenNestedRepository => self.open_nested_repository(&value),
             PickKind::AddNestedAsSubmodule => self.add_nested_as_submodule(value),
+            PickKind::SyncSubmoduleUrl => {
+                self.handle_sidebar_action(ctx, SidebarAction::SyncSubmodule(value))
+            }
             PickKind::DeleteSubmodule => self.open_delete_submodule(&value),
             PickKind::RemoveWorktree => self.open_remove_worktree(&value, false, false),
         }
@@ -1598,15 +1603,20 @@ impl CtrlGitApp {
                 "Add nested repository as submodule",
             ),
             PaletteCommand::EditSubmodule => {
-                self.open_submodule_pick(PickKind::EditSubmodule, "Edit submodule", false)
+                self.open_submodule_pick(PickKind::EditSubmodule, "Edit submodule", |_| true)
             }
             PaletteCommand::DiscardSubmoduleChanges => self.open_submodule_pick(
                 PickKind::DiscardSubmodule,
                 "Discard the changes of submodule",
-                true,
+                |s| s.initialized && (s.is_dirty() || s.is_moved()),
+            ),
+            PaletteCommand::SyncSubmoduleUrl => self.open_submodule_pick(
+                PickKind::SyncSubmoduleUrl,
+                "Sync the URL of submodule (git submodule sync)",
+                |s| s.url_drift.is_some(),
             ),
             PaletteCommand::DeleteSubmodule => {
-                self.open_submodule_pick(PickKind::DeleteSubmodule, "Delete submodule", false)
+                self.open_submodule_pick(PickKind::DeleteSubmodule, "Delete submodule", |_| true)
             }
             PaletteCommand::RemoveWorktree => self.open_worktree_pick(),
             PaletteCommand::PruneWorktrees => {

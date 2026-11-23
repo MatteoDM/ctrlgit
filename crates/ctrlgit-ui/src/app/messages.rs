@@ -727,6 +727,10 @@ impl CtrlGitApp {
                     ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
                 let prev_forge = self.sidebar_state.forge_provider;
                 self.sidebar_state.forge_provider = detected_forge;
+                let url_note = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|before| submodules::url_change_note(before, &new_state));
                 // The rows replaced are freed on a thread: up to 90 ms on 280 000 rows.
                 let replaced = self.repo_state.replace(natural_order(new_state));
                 crate::worker::free_on_thread(replaced);
@@ -748,9 +752,17 @@ impl CtrlGitApp {
                 self.settle_expectations();
                 self.settle_half_done();
                 if let Some(status) = self.status_after_refresh.take() {
-                    self.set_status(status);
+                    self.set_status(match url_note {
+                        Some(note) => format!("{}. {note}", status.trim_end_matches('.')),
+                        None => status,
+                    });
                 } else if let Some(error) = selected_diff_error {
-                    self.set_status(error);
+                    self.set_status(match url_note {
+                        Some(note) => format!("{}. {note}", error.trim_end_matches('.')),
+                        None => error,
+                    });
+                } else if let Some(note) = url_note {
+                    self.set_status(note);
                 } else if announce {
                     self.set_status("Repository refreshed");
                 }

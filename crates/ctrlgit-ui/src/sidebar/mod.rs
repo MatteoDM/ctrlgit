@@ -3410,7 +3410,11 @@ Right-click for options",
                             if menu_btn.hovered() { text_bright() } else { text_muted() },
                         );
                     }
-                    let badges = if show_status { submodule_badges(sub) } else { Vec::new() };
+                    let badges = if show_status {
+                        submodule_badges(sub)
+                    } else {
+                        submodule_url_badge(sub).into_iter().collect()
+                    };
                     paint_row_label_and_badges_from(
                         painter,
                         row_rect,
@@ -4142,7 +4146,8 @@ Right-click for options",
 
 /// The icon before a submodule's own: what needs attention first. Not checked out, its
 /// recorded commit not fetched, or an operation or conflict: a warning; uncommitted work
-/// inside: the orange arrows; else a green check.
+/// inside: the orange arrows; git using another URL than `.gitmodules` gives: a warning; else a
+/// green check.
 pub(crate) fn submodule_status_icon(sub: &ctrlgit_core::types::Submodule) -> (Codicon, Color32) {
     if sub.conflicted || sub.operation.is_some() {
         (Codicon::Warning, danger())
@@ -4150,6 +4155,8 @@ pub(crate) fn submodule_status_icon(sub: &ctrlgit_core::types::Submodule) -> (Co
         (Codicon::Warning, warning())
     } else if sub.is_dirty() {
         (Codicon::Refresh, warning())
+    } else if sub.url_drift.as_ref().is_some_and(|d| d.needs_sync()) {
+        (Codicon::Warning, warning())
     } else {
         (Codicon::Check, success())
     }
@@ -4171,7 +4178,57 @@ pub(crate) fn submodule_badges(sub: &ctrlgit_core::types::Submodule) -> Vec<RowB
     } else if let Some(text) = ahead_behind_text(sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
         badges.push(RowBadge::new(text.clone(), text, warning()));
     }
+    badges.extend(submodule_url_badge(sub));
     badges
+}
+
+/// `URL ≠` when this repository uses another URL than `.gitmodules` gives for it: shown with
+/// *Show submodule status* off too (read with the submodules anyway, and it decides where
+/// updates clone from). The submodule's remote alone set elsewhere (a fork) is only said.
+pub(crate) fn submodule_url_badge(sub: &ctrlgit_core::types::Submodule) -> Option<RowBadge> {
+    sub.url_drift
+        .as_ref()
+        .is_some_and(|d| d.needs_sync())
+        .then(|| RowBadge::new("URL \u{2260}", "\u{2260}", warning()).outlined())
+}
+
+/// What differs between the URL `.gitmodules` gives and the ones git uses, and what *Sync URL*
+/// does about it: a sentence per line, empty when nothing differs.
+pub(crate) fn submodule_url_drift_lines(sub: &ctrlgit_core::types::Submodule) -> Vec<String> {
+    let Some(drift) = &sub.url_drift else {
+        return Vec::new();
+    };
+    let mut lines = vec![if drift.needs_sync() {
+        format!(
+            "Git uses another URL than .gitmodules gives ({})",
+            drift.declared
+        )
+    } else {
+        format!(
+            "Its remote fetches from another URL than .gitmodules gives ({}): fine if on purpose, as a fork to push to",
+            drift.declared
+        )
+    }];
+    if let Some(configured) = &drift.configured {
+        lines.push(format!(
+            "This repository's submodule.{}.url (what an update clones from): {configured}",
+            sub.name
+        ));
+    }
+    if let Some((remote, url)) = &drift.remote {
+        lines.push(format!(
+            "The submodule's remote '{remote}' (what a fetch in it uses): {url}"
+        ));
+    }
+    lines.push(format!(
+        "Sync URL (git submodule sync) sets {} to the .gitmodules URL",
+        if drift.configured.is_some() && drift.remote.is_some() {
+            "both"
+        } else {
+            "it"
+        }
+    ));
+    lines
 }
 
 /// `1↑`, `2↓` or `1↑ 2↓`; nothing at 0 and 0.
@@ -4198,6 +4255,7 @@ pub(crate) fn submodule_tooltip(sub: &ctrlgit_core::types::Submodule, show_statu
     if !sub.url.is_empty() {
         lines.push(format!("URL: {}", sub.url));
     }
+    lines.extend(submodule_url_drift_lines(sub));
     if let Some(operation) = &sub.operation {
         lines.push(format!(
             "A {operation} is in progress in it: open it to continue or abort it. Until then its HEAD is an unfinished commit; don't commit it in the parent."
@@ -4279,19 +4337,20 @@ fn submodule_menu(
     config: &ctrlgit_core::config::CtrlGitConfig,
 ) -> Option<SidebarAction> {
     ui.set_min_width(240.0);
-    let mut chosen = None;
-    let mut entry = |ui: &mut egui::Ui,
-                     enabled: bool,
-                     label: &str,
-                     why: Option<&str>,
-                     action: SidebarAction| {
+    // Shared with the entries built by hand (Sync URL), which a `&mut` would keep out.
+    let chosen = std::cell::Cell::new(None);
+    let entry = |ui: &mut egui::Ui,
+                 enabled: bool,
+                 label: &str,
+                 why: Option<&str>,
+                 action: SidebarAction| {
         let button = ui.add_enabled(enabled, egui::Button::new(label));
         let button = match why {
             Some(why) => button.on_disabled_hover_text(why),
             None => button,
         };
         if button.clicked() {
-            chosen = Some(action);
+            chosen.set(Some(action));
             crate::popup::close(ui);
         }
     };
@@ -4346,13 +4405,21 @@ fn submodule_menu(
         None,
         SidebarAction::OpenSubmodule(full_path.to_string()),
     );
-    entry(
-        ui,
-        true,
-        "\u{E094} Sync URL (git submodule sync)",
-        None,
-        SidebarAction::SyncSubmodule(sub.path.clone()),
-    );
+    let sync = ui
+        .add(egui::Button::new(if sub.url_drift.as_ref().is_some_and(|d| d.needs_sync()) {
+            egui::RichText::new("\u{E094} Sync URL (git submodule sync)").color(warning())
+        } else {
+            egui::RichText::new("\u{E094} Sync URL (git submodule sync)")
+        }))
+        .on_hover_text(if sub.url_drift.is_some() {
+            submodule_url_drift_lines(sub).join("\n")
+        } else {
+            "Copy the URL of .gitmodules into this repository's configuration and the submodule's remote".to_string()
+        });
+    if sync.clicked() {
+        chosen.set(Some(SidebarAction::SyncSubmodule(sub.path.clone())));
+        crate::popup::close(ui);
+    }
     ui.separator();
     entry(
         ui,
@@ -4400,7 +4467,7 @@ fn submodule_menu(
         None,
         SidebarAction::CopyBranchName(sub.path.clone()),
     );
-    chosen
+    chosen.into_inner()
 }
 
 /// What a worktree's row tells on hover.

@@ -112,6 +112,16 @@ plain untracked folder (VS Code may open it as a repository of its own from a sc
 workspace's subfolders); none offers to add it as a submodule. Tests: `staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_with_no_commit`,
 `e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`.
 
+**A submodule's URL.** git copies `.gitmodules`' URL into `submodule.<name>.url` and the
+clone's remote only at `init`, and never again until `git submodule sync` (not `init`, not
+`pull --recurse-submodules`). CtrlGit compares them on every read of the submodules
+(`git::submodule_url::url_drift`, a port of git's `relative_url`, `get_up_path` and
+`repo_default_remote`) and says the difference, with *Sync URL*; it never syncs on its own: a
+different URL may be a mirror or fork set on purpose. Tests: `a_relative_url_is_resolved_as_git_submodule_sync_resolves_it`
+(what CtrlGit says is what git then writes, for every kind of parent remote),
+`a_url_a_pull_changes_in_gitmodules_is_said_until_sync_copies_it`,
+`e2e_a_pulled_submodule_url_is_said_and_synced_in_one_click`.
+
 **Exit 0 is not "done".** git exits 0 and changes nothing more often than it seems: `git clean
 -fd` skips a nested repository, `git restore` leaves a submodule at its commit, a cache of git
 can hide a change. Stage, Unstage and Discard (of files, a list, everything) leave what they

@@ -1178,3 +1178,156 @@ fn e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys() {
         }
     );
 }
+
+/// A pull that changes a submodule's URL in `.gitmodules` leaves git on the old one until
+/// `git submodule sync`: the status bar says so after the pull, the row shows it, *Edit
+/// Submodule* says which URL is which with *Sync URL* beside them, and the palette's second step
+/// offers only the submodules that differ.
+#[test]
+fn e2e_a_pulled_submodule_url_is_said_and_synced_in_one_click() {
+    run_isolated!(
+        "e2e_a_pulled_submodule_url_is_said_and_synced_in_one_click",
+        |area| {
+            let f = fixture(area);
+            let work = area.join("work");
+            git(
+                area,
+                &[
+                    "clone",
+                    "-q",
+                    "--recurse-submodules",
+                    f.parent.to_str().unwrap(),
+                    "work",
+                ],
+            );
+            fs::write(work.join("working.txt"), "x\n").unwrap();
+            let moved = area.join("moved");
+            git(
+                area,
+                &[
+                    "clone",
+                    "-q",
+                    "--bare",
+                    f.library.to_str().unwrap(),
+                    "moved",
+                ],
+            );
+            let moved = moved.to_str().unwrap().to_string();
+            let old = f.library.to_str().unwrap().to_string();
+            git(
+                &f.parent,
+                &[
+                    "config",
+                    "-f",
+                    ".gitmodules",
+                    "submodule.deps/lib.url",
+                    &moved,
+                ],
+            );
+            git(&f.parent, &["commit", "-qam", "the library moved"]);
+
+            let mut d = Driver::open(&work);
+            d.settle();
+            assert!(submodule(&d.app, "deps/lib").is_some_and(|s| s.url_drift.is_none()));
+            assert!(!d.has("URL \u{2260}"));
+            assert!(!d.app.palette_context().drifting_submodules);
+
+            d.app.execute_palette_command(PaletteCommand::Pull);
+            d.run_until("the new URL pulled", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.url_drift.is_some())
+            });
+            d.settle();
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            assert!(
+                status.contains("Submodule 'deps/lib': .gitmodules gives a new URL"),
+                "{status}"
+            );
+            // The row: its warning and the badge.
+            assert!(d.has("URL \u{2260}"), "{:?}", d.visible_labels());
+            assert!(d.icon_in(Codicon::Warning.glyph(), row_icons_area(&d, "deps/lib")));
+            let s = submodule(&d.app, "deps/lib").unwrap().clone();
+            let tip = crate::sidebar::submodule_tooltip(&s, true);
+            assert!(
+                tip.contains(&format!(
+                    "Git uses another URL than .gitmodules gives ({moved})"
+                )) && tip.contains(&format!(
+                    "submodule.deps/lib.url (what an update clones from): {old}"
+                )) && tip.contains(&format!("remote 'origin' (what a fetch in it uses): {old}")),
+                "{tip}"
+            );
+
+            // Edit Submodule: which is which, and Sync URL one click away.
+            let before = d.texts.clone();
+            d.context_click_label("Submodule deps/lib");
+            d.settle();
+            d.click_label("\u{E3B4} Edit deps/lib\u{2026}");
+            d.settle();
+            assert!(d.has_text_starting_with(&format!(
+                "{} Git uses another URL than .gitmodules gives",
+                Codicon::Warning.glyph()
+            )));
+            assert!(d.has("submodule.deps/lib.url here (clones and updates):"));
+            assert!(d.has("The submodule's remote 'origin' (fetches):"));
+            assert_eq!(d.overlay_problems(&before), Vec::<String>::new());
+            d.click_label(&format!("{} Sync URL", Codicon::Refresh.glyph()));
+            d.run_until("the URL synced", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.url_drift.is_none())
+            });
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                git_stdout(&work, &["config", "--get", "submodule.deps/lib.url"]).trim(),
+                moved
+            );
+            assert_eq!(
+                git_stdout(&work.join("deps/lib"), &["remote", "get-url", "origin"]).trim(),
+                moved
+            );
+            assert!(!d.has("URL \u{2260}"));
+            assert!(d.icon_in(Codicon::Check.glyph(), row_icons_area(&d, "deps/lib")));
+
+            // The palette: nothing to offer now; once a URL differs, only that submodule.
+            assert!(!d.app.palette_context().drifting_submodules);
+            git(
+                &work,
+                &[
+                    "config",
+                    "submodule.deps/lib.url",
+                    "https://example.invalid/mirror.git",
+                ],
+            );
+            d.app.refresh_state();
+            d.run_until("the parent's URL changed by hand", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.url_drift.is_some())
+            });
+            d.settle();
+            assert!(d.app.palette_context().drifting_submodules);
+            d.app
+                .execute_palette_command(PaletteCommand::SyncSubmoduleUrl);
+            d.settle();
+            assert_eq!(d.app.command_palette.mode, PaletteMode::Pick);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::SyncSubmoduleUrl)
+            );
+            assert!(
+                d.has_text_starting_with("Git uses another URL than .gitmodules gives"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("synced from the palette", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.url_drift.is_none())
+            });
+            assert_eq!(
+                git_stdout(&work, &["config", "--get", "submodule.deps/lib.url"]).trim(),
+                moved
+            );
+        }
+    );
+}

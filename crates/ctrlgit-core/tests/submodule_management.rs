@@ -1672,3 +1672,232 @@ fn a_nested_submodule_follows_its_own_repository_ignore_settings() {
     assert_eq!(git_status_paths(&n.outer), vec!["mid"]);
     assert_eq!(listed(&n), vec!["mid"]);
 }
+
+fn gitmodules_url(repo: &Path, value: &str) {
+    git(
+        repo,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.url",
+            value,
+        ],
+    );
+}
+
+fn config_get(repo: &Path, key: &str) -> String {
+    git(repo, &["config", "--get", key]).trim().to_string()
+}
+
+#[test]
+fn a_url_a_pull_changes_in_gitmodules_is_said_until_sync_copies_it() {
+    let f = Fixture::new("url_drift_pull");
+    assert_eq!(f.state().url_drift, None, "as added: nothing differs");
+    // A clone of the parent with its submodule, which then pulls a new URL.
+    let work = f.area.0.join("work");
+    git(
+        &f.area.0,
+        &[
+            "clone",
+            "-q",
+            "--recurse-submodules",
+            root(&f.parent),
+            "work",
+        ],
+    );
+    configure(&work);
+    assert_eq!(only(detect_submodules(root(&work))).url_drift, None);
+    let moved = f.area.0.join("moved");
+    git(
+        &f.area.0,
+        &["clone", "-q", "--bare", root(&f.source), "moved"],
+    );
+    gitmodules_url(&f.parent, root(&moved));
+    git(&f.parent, &["commit", "-qam", "the library moved"]);
+    git(&work, &["pull", "-q", "--no-rebase"]);
+
+    let old = root(&f.source).to_string();
+    let s = only(detect_submodules(root(&work)));
+    let drift = s.url_drift.expect("the URLs differ after the pull");
+    assert_eq!(drift.declared, root(&moved));
+    assert_eq!(drift.configured.as_deref(), Some(old.as_str()));
+    assert_eq!(drift.remote, Some(("origin".to_string(), old.clone())));
+    // What git itself still uses, as said.
+    assert_eq!(config_get(&work, "submodule.deps/lib.url"), old);
+    assert_eq!(config_get(&work.join("deps/lib"), "remote.origin.url"), old);
+
+    // `git submodule init` keeps the old one, as git does; sync copies the new one.
+    git(&work, &["submodule", "init", "-q"]);
+    assert!(only(detect_submodules(root(&work))).url_drift.is_some());
+    ctrlgit_core::ops::sync_submodules(root(&work), Some(&["deps/lib".to_string()]), false)
+        .expect("sync");
+    assert_eq!(only(detect_submodules(root(&work))).url_drift, None);
+    assert_eq!(config_get(&work, "submodule.deps/lib.url"), root(&moved));
+
+    // A refresh after the sync (the configuration changed) reads it again.
+    let (state, _) = full_state(&work);
+    assert_eq!(only(state.submodules).url_drift, None);
+}
+
+#[test]
+fn only_the_side_that_differs_is_said_and_a_submodule_not_initialized_never_is() {
+    let f = Fixture::new("url_drift_sides");
+    // The submodule's remote pointed elsewhere by hand: the parent's URL still matches.
+    git(
+        &f.sub(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/fork.git",
+        ],
+    );
+    let drift = f.state().url_drift.expect("the submodule's remote differs");
+    assert_eq!(drift.configured, None);
+    assert_eq!(
+        drift.remote,
+        Some((
+            "origin".to_string(),
+            "https://example.invalid/fork.git".to_string()
+        ))
+    );
+    // Another remote of the submodule with the URL: git (2.51 and later) syncs that one, and
+    // fetches the submodule's commits from it.
+    git(&f.sub(), &["remote", "add", "upstream", root(&f.source)]);
+    assert_eq!(f.state().url_drift, None);
+    git(&f.sub(), &["remote", "remove", "upstream"]);
+
+    // Only the parent's configuration differs (edited by hand, a local mirror).
+    git(&f.sub(), &["remote", "set-url", "origin", root(&f.source)]);
+    git(
+        &f.parent,
+        &[
+            "config",
+            "submodule.deps/lib.url",
+            "https://example.invalid/mirror.git",
+        ],
+    );
+    let drift = f.state().url_drift.expect("the parent's URL differs");
+    assert_eq!(
+        drift.configured.as_deref(),
+        Some("https://example.invalid/mirror.git")
+    );
+    assert_eq!(drift.remote, None);
+
+    // Inactive: `git submodule sync` leaves it, so nothing is said of it either.
+    git(&f.parent, &["config", "submodule.deps/lib.active", "false"]);
+    git(&f.parent, &["submodule", "sync", "-q"]);
+    assert_eq!(
+        config_get(&f.parent, "submodule.deps/lib.url"),
+        "https://example.invalid/mirror.git",
+        "git did not sync it"
+    );
+    assert_eq!(f.state().url_drift, None);
+    git(
+        &f.parent,
+        &["config", "--unset", "submodule.deps/lib.active"],
+    );
+    git(&f.parent, &["config", "submodule.active", "other"]);
+    assert_eq!(f.state().url_drift, None, "left out of submodule.active");
+    git(&f.parent, &["config", "--add", "submodule.active", "deps"]);
+    assert!(f.state().url_drift.is_some(), "in submodule.active");
+    git(&f.parent, &["config", "--unset-all", "submodule.active"]);
+
+    // Not initialized (no URL in the parent's configuration): `init` will copy it, nothing to say.
+    git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
+    gitmodules_url(&f.parent, "https://example.invalid/elsewhere.git");
+    let s = f.state();
+    assert!(!s.initialized);
+    assert_eq!(s.url_drift, None);
+}
+
+/// A relative `.gitmodules` URL is taken as `git submodule sync` takes it, whatever the parent's
+/// remote looks like: after a sync nothing differs, and after a change of `.gitmodules` the URL
+/// said is the one git then writes.
+#[test]
+fn a_relative_url_is_resolved_as_git_submodule_sync_resolves_it() {
+    let f = Fixture::new("url_drift_relative");
+    let sub = f.sub();
+    let setups: &[(&str, &[(&str, &str)])] = &[
+        (
+            "an ssh URL",
+            &[("origin", "ssh://host.invalid/org/app.git")],
+        ),
+        (
+            "an scp-like URL",
+            &[("origin", "user@host.invalid:org/app")],
+        ),
+        (
+            "a trailing slash",
+            &[("origin", "https://host.invalid/a/b/")],
+        ),
+        ("a relative path", &[("origin", "../up/app")]),
+        ("a file URL", &[("origin", "file:///srv/git/app.git")]),
+        (
+            "one remote not named origin",
+            &[("upstream", "https://host.invalid/u/app")],
+        ),
+        (
+            "origin among several",
+            &[
+                ("fork", "https://host.invalid/f/app"),
+                ("origin", "https://host.invalid/o/app"),
+            ],
+        ),
+        (
+            "the remote the branch follows",
+            &[
+                ("fork", "https://host.invalid/f/app"),
+                ("origin", "https://host.invalid/o/app"),
+            ],
+        ),
+        ("no remote: the parent's folder", &[]),
+    ];
+    for (what, remotes) in setups {
+        for name in git(&f.parent, &["remote"]).lines() {
+            git(&f.parent, &["remote", "remove", name]);
+        }
+        for (name, url) in *remotes {
+            git(&f.parent, &["remote", "add", name, url]);
+        }
+        if what.contains("branch follows") {
+            git(&f.parent, &["config", "branch.main.remote", "fork"]);
+        }
+        for (url, then) in [("../lib.git", "../../other/lib"), ("./libs/lib", "../lib/")] {
+            gitmodules_url(&f.parent, url);
+            git(&f.parent, &["submodule", "sync", "-q"]);
+            assert_eq!(
+                f.state().url_drift,
+                None,
+                "{what}, {url}: synced, so nothing differs"
+            );
+            gitmodules_url(&f.parent, then);
+            let drift = f
+                .state()
+                .url_drift
+                .unwrap_or_else(|| panic!("{what}, {then}: .gitmodules changed"));
+            let (before_parent, before_own) = (
+                config_get(&f.parent, "submodule.deps/lib.url"),
+                config_get(&sub, "remote.origin.url"),
+            );
+            assert_eq!(
+                drift.configured.as_deref(),
+                Some(before_parent.as_str()),
+                "{what}"
+            );
+            assert_eq!(
+                drift.remote,
+                Some(("origin".to_string(), before_own)),
+                "{what}"
+            );
+            git(&f.parent, &["submodule", "sync", "-q"]);
+            assert_eq!(
+                drift.declared,
+                config_get(&f.parent, "submodule.deps/lib.url"),
+                "{what}, {then}: the URL said is the one git writes"
+            );
+            assert_eq!(f.state().url_drift, None, "{what}, {then}: synced");
+        }
+    }
+}
