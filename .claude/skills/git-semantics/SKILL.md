@@ -281,6 +281,22 @@ Push?**) with git's two suggestions instead of showing the error; *Push To…* /
 `a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`,
 `e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push`.
 
+**Submodule commits on push.** A push never sends, without asking, commits that record a
+submodule commit none of the submodule's remote-tracking branches has (whoever clones or pulls
+could not check it out; Fork and SourceTree warn, git's `--recurse-submodules=check` refuses).
+Every push of the parent goes through `CtrlGitApp::start_push` (`app/submodule_push.rs`), whose job
+runs `ops::unpushed_submodules` first, as git's check decides (gitlinks changed in
+`<tip> --not --remotes=<remote>` whatever `ignore` says, a merge's only where they differ from every
+parent; a commit the submodule lacks, only its reflog reaches, or a submodule without remote
+branches passes), but commit by commit where git passes a whole submodule, and asks
+**Submodule Commits Not Pushed**: *Push Submodules First* (`ops::push_submodules`: the checked-out
+branch holding the commits, else the only one; none, nothing is pushed; an upstream on another
+remote is kept; a refusal there is the submodule's, `is_submodule_push_failure`, never the parent's
+*Push Rejected*), *Push Anyway*, *Cancel*; an answer for a repository no longer shown pushes nothing.
+`push.recurseSubmodules` or `submodule.recurse` set, to any value, leaves it to git. Tests in
+`tests/submodule_push.rs`, `e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first` and its
+neighbours.
+
 **Patches.** Paths in `---`/`+++` lines are written as git writes them (`ops::patch_path`: C
 quotes for tabs, newlines, control characters, `"` and `\`). Test:
 `lines_of_a_file_with_a_tab_in_its_name_are_staged`.

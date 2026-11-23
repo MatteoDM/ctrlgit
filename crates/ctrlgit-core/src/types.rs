@@ -211,6 +211,23 @@ pub struct Worktree {
     pub operation: Option<String>,
 }
 
+/// A submodule whose commits, recorded by the commits a push sends, are on none of its
+/// remote-tracking branches: whoever clones or pulls the parent could not check it out
+/// (`ops::unpushed_submodules`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpushedSubmodule {
+    /// Its folder in the parent.
+    pub path: String,
+    /// Full ids of those commits; the one the pushed branch records now first.
+    pub commits: Vec<String>,
+    /// The submodule's local branch that holds all of them, which *Push Submodules First*
+    /// pushes: its checked-out branch when that does, else the only one that does. `None` when
+    /// none does (a commit made on a detached HEAD) or several do.
+    pub branch: Option<String>,
+    /// Where that branch pushes, as `git push` there would choose.
+    pub remote: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Submodule {
     pub path: String,

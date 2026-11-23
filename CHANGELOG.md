@@ -12,6 +12,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **A push asks first when it would record submodule commits no remote has.** Whoever cloned or
+  pulled such a push could not check the submodule out; CtrlGit used to push without a word.
+  Every push of the parent (the toolbar's *Push*, its menu and the branch's, the palette,
+  *Commit and Push*, *Push To…*, *Force Push…*, a branch dropped on a remote branch, *Publish
+  and Create* of a pull request) now looks first, as `git push --recurse-submodules=check`
+  does — the gitlinks the commits the remote lacks change, each submodule's commit checked
+  against its remote-tracking branches, read in process, commit by commit — and when one is missing
+  **Submodule Commits Not Pushed** names the submodule, the commit and where its branch pushes:
+  **Push Submodules First** (the submodule's branch, then the parent; if the submodule's remote
+  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*. A commit made on a detached HEAD in the submodule is named, with what to do: put it
+  on a branch there. When you set `push.recurseSubmodules` or `submodule.recurse` in git, git
+  decides, as in a terminal; **Settings → Git & Identity → Submodules on Push** sets
+  `push.recurseSubmodules` for the repository or for all of them. Without a `.gitmodules` the
+  push costs nothing more.
+
 ### Fixed
 - **A submodule with uncommitted work inside is in the list of changes**, as `git status` lists
   it (` M deps/lib`), not only when it is at another commit: one with changed or untracked files

@@ -2560,9 +2560,7 @@ impl CtrlGitApp {
                 )
                 .on_hover_text(&push_tooltip);
                 if push_button.clone().clicked() {
-                    self.run_git_action_async("Push", |root| {
-                        push(&root, None).map_err(|error| error.to_string())
-                    });
+                    self.start_push(PushRequest::Current, SubmodulesFirst::Check);
                 }
                 crate::popup::context_menu(&push_button, "toolbar-push", |ui| {
                     if ui.button("Push To…").clicked() {
@@ -3613,10 +3611,9 @@ impl CtrlGitApp {
                 push: then_push, ..
             } => {
                 if then_push {
-                    // As the toolbar's Push: a refusal offers Pull first, never a force.
-                    self.run_git_action_async("Push", |root| {
-                        push(&root, None).map_err(|e| e.to_string())
-                    });
+                    // As the toolbar's Push: a refusal offers Pull first, never a force, and
+                    // submodule commits no remote has are asked about first.
+                    self.start_push(PushRequest::Current, SubmodulesFirst::Check);
                 }
                 self.inspector_state.commit_error = None;
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
@@ -4830,6 +4827,20 @@ impl eframe::App for CtrlGitApp {
                 }
             }
             Some(DialogRun::Checkout(branch)) => self.checkout_branch(&branch),
+            Some(DialogRun::Push {
+                root,
+                request,
+                first,
+            }) => {
+                if root.as_ref().is_none_or(|root| *root == self.repo_root) {
+                    self.start_push(request, first);
+                } else {
+                    self.set_status(format!(
+                        "Nothing was pushed: the question was about {}, which is no longer shown; push again there",
+                        repo_display_name(root.as_deref().unwrap_or_default())
+                    ));
+                }
+            }
             Some(DialogRun::Sidebar(action)) => self.handle_sidebar_action(&ctx, action),
             Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
@@ -6431,6 +6442,7 @@ mod repo_tabs;
 mod repo_view;
 mod repo_work;
 mod restore_file;
+mod submodule_push;
 mod submodules;
 pub(crate) use repo_work::run_caught;
 mod code_search;
@@ -6446,6 +6458,7 @@ mod working_changes;
 pub use prompt_modal::*;
 use ref_picker::render_ref_picker;
 pub use reflog_view::ReflogState;
+pub use submodule_push::{PushRequest, SubmodulesFirst};
 use tabs::{editor_tab_label, render_compare_tab, render_primary_tab, tab_item_width};
 pub(crate) use tabs::{render_tab_item, top_bar_zone};
 #[cfg(test)]

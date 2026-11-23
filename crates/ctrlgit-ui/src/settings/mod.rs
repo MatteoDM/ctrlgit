@@ -380,6 +380,9 @@ pub struct SettingsState {
     /// `rebase.updateRefs` of the repository and the global config, read once per repository
     /// as `(repo_root, local, global)`.
     pub update_refs: Option<(String, Option<bool>, Option<bool>)>,
+    /// `push.recurseSubmodules` of the repository and the global config, read once per
+    /// repository as `(repo_root, local, global)`.
+    pub push_recurse_submodules: Option<(String, Option<String>, Option<String>)>,
     pub request_clone_folder_picker: bool,
     pub request_export_settings_picker: bool,
     pub request_import_settings_picker: bool,
@@ -500,6 +503,7 @@ impl Default for SettingsState {
             diff_tool_input: String::new(),
             autocrlf: None,
             update_refs: None,
+            push_recurse_submodules: None,
             request_clone_folder_picker: false,
             request_export_settings_picker: false,
             request_import_settings_picker: false,

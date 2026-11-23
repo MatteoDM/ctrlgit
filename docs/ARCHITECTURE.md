@@ -294,6 +294,18 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   (`inproc_state::tree_entries`, `git ls-tree -z --full-tree`, one command for the root and one
   for the other folders; a submodule asked as a folder lists itself, as git does) and the
   templates' text (`blob_texts`, `git cat-file --batch`).
+- The check before a push (`ops::unpushed_submodules`, only when a push is asked and only with a
+  `.gitmodules`), in `git/inproc_push.rs`: `push.recurseSubmodules` / `submodule.recurse`
+  (`git config --get-regexp`), the remote the push goes to (`ops::push_remote`'s `git config` and
+  `git remote`), the gitlinks the pushed commits change (`git log -c --raw --root --full-history
+  <tip> --not --remotes=<remote> -- <submodules>` and `git ls-tree <tip>`), and in each submodule
+  the commits no remote-tracking branch reaches (`git rev-list --all --not --remotes`) with the
+  branches that hold them (`git for-each-ref --contains`). Shallow clones, grafts, replace refs, a
+  remote named like a pattern, a submodule with linked worktrees, and more than 20 000 commits to
+  push (a first push to an empty remote, or one never fetched: git's path-limited `log` is faster
+  there, 15 s against 54 s for the 1.5 million commits of Linux) are left to git
+  (`tests/submodule_push.rs` compares both on every case it builds, and on a real repository with
+  `CTRLGIT_COMPARE_REPO` and `--ignored`).
 
 Their output matches the `git` commands they replace (`show -s`, `diff-tree -r --name-status`,
 `diff -U5 --no-ext-diff --submodule=short`) in everything the app shows or uses, so parsers and

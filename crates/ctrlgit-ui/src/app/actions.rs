@@ -610,11 +610,7 @@ impl CtrlGitApp {
                     pull(&root, mode, options).map_err(|e| e.to_string())
                 });
             }
-            BranchAction::Push => {
-                self.run_git_action_async("Push", |root| {
-                    push(&root, None).map_err(|e| e.to_string())
-                });
-            }
+            BranchAction::Push => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
             BranchAction::ForcePushPrompt(branch) => {
                 self.prompt_modal = Some(PromptModal::ForcePushConfirm {
                     branch,
@@ -788,20 +784,17 @@ impl CtrlGitApp {
                 set_upstream,
                 force,
             } => {
-                let force_opt = if force { Some("forceWithLease") } else { None };
-                self.queue_local_job(&label, None, move |root| {
-                    ctrlgit_core::ops::push_branch_to(
-                        root,
-                        &local,
-                        &remote,
-                        &remote_branch,
+                self.start_push(
+                    PushRequest::Branch {
+                        label,
+                        local,
+                        remote,
+                        target: remote_branch,
                         set_upstream,
-                        force_opt,
-                    )
-                    .map_err(|e| {
-                        format!("Push of '{local}' to {remote}/{remote_branch} failed: {e}")
-                    })
-                });
+                        force,
+                    },
+                    SubmodulesFirst::Check,
+                );
             }
             DropAction::Compare { base, head } => {
                 self.compare_base = base;
@@ -1104,11 +1097,7 @@ impl CtrlGitApp {
                     pull(&root, configured, options).map_err(|error| error.to_string())
                 });
             }
-            PaletteCommand::Push => {
-                self.run_git_action_async("Push", |root| {
-                    push(&root, None).map_err(|error| error.to_string())
-                });
-            }
+            PaletteCommand::Push => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
             PaletteCommand::PullMerge => self.pull_with(PullMode::Merge),
             PaletteCommand::PullRebase => self.pull_with(PullMode::Rebase),
             PaletteCommand::PullFastForwardOnly => self.pull_with(PullMode::FastForwardOnly),

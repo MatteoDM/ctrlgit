@@ -1,0 +1,603 @@
+//! Pushing a parent whose commits record submodule commits no remote of the submodule has:
+//! `ops::unpushed_submodules` finds them as `git push --recurse-submodules=check` does (checked
+//! against it here), the user's `push.recurseSubmodules` / `submodule.recurse` leave it to git,
+//! `ops::push_submodules` pushes the submodule's branch, and the in-process reads give what
+//! their `git` commands give. Every remote is a bare repository reached through a path.
+
+mod common;
+
+use ctrlgit_core::git::inproc_push;
+use ctrlgit_core::ops::{
+    is_submodule_push_failure, push, push_recursion_configured_cli, push_remote, push_submodules,
+    pushed_gitlinks_cli, submodule_commits_cli, unpushed_submodules,
+};
+use ctrlgit_core::types::UnpushedSubmodule;
+use ctrlgit_core::{clear_git_command_log, get_git_command_log};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Lets git clone local submodules (`protocol.file.allow`) for every git this binary starts,
+/// CtrlGit's included, and keeps the user's global and system configuration (a
+/// `push.recurseSubmodules` of theirs) out of CtrlGit's commands.
+fn isolate_git() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: every test calls this before it starts any process, and `call_once` holds the
+    // others until the variables are set; nothing reads the environment meanwhile.
+    ONCE.call_once(|| unsafe {
+        let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&empty);
+        std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::set_var("GIT_CONFIG_COUNT", "1");
+        std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
+        std::env::set_var("GIT_CONFIG_VALUE_0", "always");
+    });
+}
+
+struct TestArea(PathBuf);
+
+impl TestArea {
+    fn new(name: &str) -> Self {
+        isolate_git();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_subpush_{name}_{}_{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary area");
+        Self(root)
+    }
+}
+
+impl Drop for TestArea {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn configure(repo: &Path) {
+    git(repo, &["config", "user.name", "CtrlGit Test"]);
+    git(repo, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
+}
+
+fn run(root: &Path, args: &[&str]) -> std::process::Output {
+    common::git()
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("start git")
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = run(root, args);
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn commit_file(repo: &Path, path: &str, content: &str, message: &str) -> String {
+    std::fs::write(repo.join(path), content).expect("write file");
+    git(repo, &["add", path]);
+    git(repo, &["commit", "-qm", message]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+fn root(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 temp path")
+}
+
+/// `lib.git` and `parent.git` (bare), and a clone of the parent with `lib.git` at `deps/lib`,
+/// both pushed: nothing is missing yet. The submodule's clone is on `main`.
+struct Fixture {
+    area: TestArea,
+    lib_remote: PathBuf,
+    parent: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let area = TestArea::new(name);
+        let seed = area.0.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "-q", "-b", "main"]);
+        configure(&seed);
+        commit_file(&seed, "lib.txt", "v1\n", "lib v1");
+        let lib_remote = area.0.join("lib.git");
+        git(
+            &area.0,
+            &["clone", "-q", "--bare", root(&seed), root(&lib_remote)],
+        );
+        let parent_remote = area.0.join("parent.git");
+        git(
+            &area.0,
+            &["init", "-q", "--bare", "-b", "main", root(&parent_remote)],
+        );
+        let parent = area.0.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        git(&parent, &["init", "-q", "-b", "main"]);
+        configure(&parent);
+        git(&parent, &["remote", "add", "origin", root(&parent_remote)]);
+        commit_file(&parent, "root.txt", "root\n", "root");
+        git(
+            &parent,
+            &["submodule", "add", "-q", root(&lib_remote), "deps/lib"],
+        );
+        configure(&parent.join("deps/lib"));
+        git(&parent, &["commit", "-qm", "add submodule"]);
+        git(&parent, &["push", "-q", "-u", "origin", "main"]);
+        Self {
+            area,
+            lib_remote,
+            parent,
+        }
+    }
+
+    fn sub(&self) -> PathBuf {
+        self.parent.join("deps/lib")
+    }
+
+    /// A commit in the submodule, recorded by a commit of the parent: neither pushed.
+    fn record_new_lib_commit(&self, content: &str) -> String {
+        let commit = commit_file(&self.sub(), "lib.txt", content, content);
+        git(&self.parent, &["add", "deps/lib"]);
+        git(
+            &self.parent,
+            &["commit", "-qm", &format!("lib at {content}")],
+        );
+        commit
+    }
+
+    fn check(&self) -> Vec<UnpushedSubmodule> {
+        unpushed_submodules(root(&self.parent), None, None).expect("check the submodules")
+    }
+
+    /// What `git push --recurse-submodules=check` says: whether it would refuse.
+    fn git_check_refuses(&self) -> bool {
+        let output = run(
+            &self.parent,
+            &["push", "--dry-run", "--recurse-submodules=check"],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let refused = stderr.contains("not be found on any remote");
+        assert!(refused || output.status.success(), "{stderr}");
+        refused
+    }
+
+    fn on_lib_remote(&self, commit: &str) -> bool {
+        run(
+            &self.lib_remote,
+            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+        )
+        .status
+        .success()
+    }
+
+    /// Both ways of reading agree on what this push sends: the in-process reads and git's.
+    fn reads_agree(&self, tip: &str, remote: &str) {
+        let paths = ["deps/lib"];
+        let parent = root(&self.parent);
+        let cli = pushed_gitlinks_cli(parent, tip, remote, &paths).expect("git log");
+        let inproc = inproc_push::pushed_gitlinks(parent, tip, remote, &paths).expect("gix walk");
+        assert_eq!(inproc, cli, "gitlinks pushed from {tip} to {remote}");
+        let sub = self.sub();
+        let commits: Vec<String> = cli.changed.values().flatten().cloned().collect();
+        let cli = submodule_commits_cli(root(&sub), &commits).expect("git rev-list");
+        let inproc = inproc_push::submodule_commits(root(&sub), &commits).expect("gix walk");
+        assert_eq!(inproc, cli, "submodule commits {commits:?}");
+        assert_eq!(
+            inproc_push::push_recursion_configured(parent).expect("gix config"),
+            push_recursion_configured_cli(parent)
+        );
+        for (repo, branch) in [
+            (parent, tip.trim_start_matches("refs/heads/")),
+            (root(&sub), "main"),
+        ] {
+            assert_eq!(
+                inproc_push::push_remote(repo, branch).expect("gix config"),
+                push_remote(repo, Some(branch)).ok(),
+                "where {branch} of {repo} pushes"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_submodule_commit_no_remote_has_is_named_and_pushed_first_on_request() {
+    let f = Fixture::new("missing");
+    assert!(f.check().is_empty());
+    assert!(!f.git_check_refuses());
+
+    let commit = f.record_new_lib_commit("v2");
+    assert!(f.git_check_refuses());
+    f.reads_agree("refs/heads/main", "origin");
+    assert_eq!(
+        f.check(),
+        vec![UnpushedSubmodule {
+            path: "deps/lib".into(),
+            commits: vec![commit.clone()],
+            branch: Some("main".into()),
+            remote: Some("origin".into()),
+        }]
+    );
+
+    let message = push_submodules(root(&f.parent), &f.check()).expect("push the submodule");
+    assert!(message.contains("deps/lib"), "{message}");
+    assert!(f.on_lib_remote(&commit));
+    assert!(f.check().is_empty());
+    assert!(!f.git_check_refuses());
+    push(root(&f.parent), None).expect("push the parent");
+    assert_eq!(
+        git(&f.parent, &["rev-parse", "origin/main"]),
+        git(&f.parent, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn every_commit_pushed_counts_and_the_one_recorded_now_comes_first() {
+    let f = Fixture::new("several");
+    let first = f.record_new_lib_commit("v2");
+    let second = f.record_new_lib_commit("v3");
+    f.reads_agree("refs/heads/main", "origin");
+    let found = f.check();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].commits, vec![second.clone(), first.clone()]);
+
+    // The submodule pushed by hand up to the first: only the second is missing.
+    git(
+        &f.sub(),
+        &["push", "-q", "origin", &format!("{first}:refs/heads/main")],
+    );
+    git(&f.sub(), &["fetch", "-q"]);
+    f.reads_agree("refs/heads/main", "origin");
+    assert_eq!(f.check()[0].commits, vec![second]);
+}
+
+#[test]
+fn the_users_git_configuration_decides_instead() {
+    let f = Fixture::new("configured");
+    f.record_new_lib_commit("v2");
+    assert_eq!(f.check().len(), 1);
+    for (key, value) in [
+        ("push.recurseSubmodules", "no"),
+        ("push.recurseSubmodules", "check"),
+        ("submodule.recurse", "false"),
+        ("submodule.recurse", "true"),
+    ] {
+        git(&f.parent, &["config", key, value]);
+        assert!(f.check().is_empty(), "{key}={value}");
+        f.reads_agree("refs/heads/main", "origin");
+        git(&f.parent, &["config", "--unset", key]);
+    }
+    // With `check` the push is git's, which refuses and says why.
+    git(&f.parent, &["config", "push.recurseSubmodules", "check"]);
+    let error = push(root(&f.parent), None)
+        .expect_err("git refuses")
+        .to_string();
+    assert!(error.contains("not be found on any remote"), "{error}");
+}
+
+#[test]
+fn a_commit_on_no_branch_is_named_and_nothing_is_pushed() {
+    let f = Fixture::new("detached");
+    git(&f.sub(), &["checkout", "-q", "--detach"]);
+    let commit = f.record_new_lib_commit("v2");
+    assert!(f.git_check_refuses());
+    f.reads_agree("refs/heads/main", "origin");
+    let found = f.check();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].commits, vec![commit.clone()]);
+    assert_eq!(
+        (found[0].branch.as_deref(), found[0].remote.as_deref()),
+        (None, None)
+    );
+    let error = push_submodules(root(&f.parent), &found).expect_err("no branch to push");
+    assert!(error.to_string().contains("on no branch"), "{error}");
+    assert!(!f.on_lib_remote(&commit));
+
+    // Put on a branch other than the checked-out one: that branch is pushed, set upstream.
+    git(&f.sub(), &["branch", "feature"]);
+    let found = f.check();
+    assert_eq!(found[0].branch.as_deref(), Some("feature"));
+    assert_eq!(found[0].remote.as_deref(), Some("origin"));
+    push_submodules(root(&f.parent), &found).expect("push the submodule's branch");
+    assert!(f.on_lib_remote(&commit));
+    assert_eq!(
+        git(
+            &f.sub(),
+            &["rev-parse", "--abbrev-ref", "feature@{upstream}"]
+        ),
+        "origin/feature"
+    );
+    assert!(f.check().is_empty());
+
+    // A commit only the reflog reaches passes, as in git: nobody can push it from here.
+    git(&f.sub(), &["checkout", "-q", "--detach", "feature"]);
+    let orphan = f.record_new_lib_commit("v3");
+    git(&f.sub(), &["checkout", "-q", "main"]);
+    assert!(!f.git_check_refuses());
+    f.reads_agree("refs/heads/main", "origin");
+    assert!(f.check().is_empty(), "{orphan} is reachable from nothing");
+}
+
+#[test]
+fn only_the_commits_the_remote_lacks_are_looked_at() {
+    let f = Fixture::new("range");
+    let commit = f.record_new_lib_commit("v2");
+    // The parent's commit pushed without its submodule (someone did): git's check, which only
+    // looks at what this push sends, passes, and so does CtrlGit's.
+    git(
+        &f.parent,
+        &["push", "-q", "--recurse-submodules=no", "origin", "main"],
+    );
+    assert!(!f.git_check_refuses());
+    f.reads_agree("refs/heads/main", "origin");
+    assert!(f.check().is_empty());
+
+    // A new branch without new commits sends nothing new; with a commit of its own it does,
+    // even though nothing of it is on the remote under its name.
+    git(&f.parent, &["checkout", "-q", "-b", "topic"]);
+    assert!(f.check().is_empty());
+    let next = f.record_new_lib_commit("v3");
+    f.reads_agree("refs/heads/topic", "origin");
+    let found = f.check();
+    assert_eq!(found[0].commits, vec![next]);
+    assert!(!found[0].commits.contains(&commit));
+    // To another remote that has nothing: every gitlink the branch records counts.
+    let other = f.area.0.join("other.git");
+    git(&f.area.0, &["init", "-q", "--bare", root(&other)]);
+    git(&f.parent, &["remote", "add", "other", root(&other)]);
+    f.reads_agree("refs/heads/topic", "other");
+    let found = unpushed_submodules(root(&f.parent), Some("topic"), Some("other")).unwrap();
+    assert_eq!(found[0].commits.len(), 2, "{found:?}");
+}
+
+#[test]
+fn a_merge_counts_a_gitlink_only_where_it_differs_from_every_parent() {
+    let f = Fixture::new("merge");
+    let base = git(&f.parent, &["rev-parse", "HEAD"]);
+    let a = f.record_new_lib_commit("a");
+    git(&f.parent, &["checkout", "-q", "-b", "side", &base]);
+    git(
+        &f.sub(),
+        &["checkout", "-q", "-B", "side-lib", "origin/main"],
+    );
+    let b = f.record_new_lib_commit("b");
+    git(&f.parent, &["checkout", "-q", "main"]);
+    git(&f.sub(), &["checkout", "-q", "main"]);
+    // Taking main's side: the merge records `a`, which a parent has; `b` still counts from the
+    // side branch's own commit.
+    let merged = run(&f.parent, &["merge", "-q", "--no-edit", "side"]);
+    if !merged.status.success() {
+        git(
+            &f.parent,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("160000,{a},deps/lib"),
+            ],
+        );
+        git(
+            &f.parent,
+            &["commit", "-qm", "merge side, keep a", "--no-edit"],
+        );
+    }
+    f.reads_agree("refs/heads/main", "origin");
+    let mut commits = f.check()[0].commits.clone();
+    commits.sort();
+    let mut expected = vec![a.clone(), b.clone()];
+    expected.sort();
+    assert_eq!(commits, expected);
+
+    // A merge recording a third commit, which neither parent had: that one counts too.
+    let c = commit_file(&f.sub(), "lib.txt", "c\n", "c");
+    git(&f.parent, &["checkout", "-q", "-b", "other", &base]);
+    git(&f.parent, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    git(&f.parent, &["checkout", "-q", "main"]);
+    git(&f.parent, &["merge", "-q", "--no-commit", "other"]);
+    git(
+        &f.parent,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("160000,{c},deps/lib"),
+        ],
+    );
+    git(&f.parent, &["commit", "-qm", "merge other at c"]);
+    f.reads_agree("refs/heads/main", "origin");
+    let found = f.check();
+    assert_eq!(found[0].commits.first(), Some(&c));
+    assert_eq!(found[0].commits.len(), 3);
+}
+
+#[test]
+fn without_a_gitmodules_nothing_is_read() {
+    let area = TestArea::new("plain");
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    configure(&repo);
+    commit_file(&repo, "a.txt", "a\n", "a");
+    clear_git_command_log();
+    assert!(
+        unpushed_submodules(root(&repo), None, None)
+            .unwrap()
+            .is_empty()
+    );
+    let ran: Vec<String> = get_git_command_log()
+        .into_iter()
+        .filter(|entry| Path::new(&entry.repo_path).starts_with(&repo))
+        .map(|entry| entry.command)
+        .collect();
+    assert!(ran.is_empty(), "{ran:?}");
+}
+
+#[test]
+fn a_submodule_without_remote_branches_or_not_checked_out_passes_as_in_git() {
+    let f = Fixture::new("no_remote_refs");
+    f.record_new_lib_commit("v2");
+    // Its remote-tracking branches gone: git's check passes it.
+    for name in git(
+        &f.sub(),
+        &["for-each-ref", "--format=%(refname)", "refs/remotes/"],
+    )
+    .lines()
+    {
+        git(&f.sub(), &["update-ref", "--no-deref", "-d", name]);
+    }
+    assert!(!f.git_check_refuses());
+    f.reads_agree("refs/heads/main", "origin");
+    assert!(f.check().is_empty());
+
+    // Not checked out: nothing to look at.
+    let f = Fixture::new("not_checked_out");
+    f.record_new_lib_commit("v2");
+    git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
+    assert!(f.check().is_empty());
+}
+
+/// On a real repository (`CTRLGIT_COMPARE_REPO`), the worst case of the check: a remote with no
+/// remote-tracking branch, so every commit of `HEAD`'s branch is looked at. Prints both reads'
+/// times and checks they agree (or that the in-process one declined, past its limit). `CTRLGIT_COMPARE_PATHS` (comma-separated) are the gitlink paths
+/// looked at, `deps/lib` by default.
+#[test]
+#[ignore]
+fn existing_repository_push_check_matches_git() {
+    let Ok(repo) = std::env::var("CTRLGIT_COMPARE_REPO") else {
+        return;
+    };
+    let paths = std::env::var("CTRLGIT_COMPARE_PATHS").unwrap_or_else(|_| "deps/lib".into());
+    let paths: Vec<&str> = paths.split(',').collect();
+    let branch = git(Path::new(&repo), &["symbolic-ref", "--short", "HEAD"]);
+    let tip = format!("refs/heads/{branch}");
+    let started = std::time::Instant::now();
+    let cli = pushed_gitlinks_cli(&repo, &tip, "no-such-remote", &paths).expect("git log");
+    let git_time = started.elapsed();
+    let started = std::time::Instant::now();
+    // Past its limit the in-process read declines, and git answers.
+    let inproc = inproc_push::pushed_gitlinks(&repo, &tip, "no-such-remote", &paths);
+    let inproc_time = started.elapsed();
+    let commits = git(Path::new(&repo), &["rev-list", "--count", &tip]);
+    println!(
+        "{commits} commits, {} gitlink paths changed: git {git_time:?}, in process {inproc_time:?}",
+        cli.changed.len()
+    );
+    match inproc {
+        Ok(inproc) => assert_eq!(inproc, cli),
+        Err(declined) => println!("in process declined: {declined}"),
+    }
+}
+
+#[test]
+fn a_submodule_ignored_by_its_settings_is_still_checked_as_git_does() {
+    let f = Fixture::new("ignored");
+    git(
+        &f.parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.ignore",
+            "all",
+        ],
+    );
+    git(&f.parent, &["commit", "-qam", "ignore lib"]);
+    // `git add` leaves a submodule set to `ignore = all` alone: recorded by hand.
+    let commit = commit_file(&f.sub(), "lib.txt", "v2\n", "v2");
+    let cacheinfo = format!("160000,{commit},deps/lib");
+    git(&f.parent, &["update-index", "--cacheinfo", &cacheinfo]);
+    git(&f.parent, &["commit", "-qm", "lib at v2"]);
+    git(&f.parent, &["config", "diff.ignoreSubmodules", "all"]);
+    assert!(f.git_check_refuses());
+    f.reads_agree("refs/heads/main", "origin");
+    assert_eq!(f.check()[0].commits, vec![commit]);
+}
+
+#[test]
+fn a_refused_submodule_push_says_it_was_the_submodules_and_pushes_nothing_here() {
+    let f = Fixture::new("sub_rejected");
+    f.record_new_lib_commit("v2");
+    // Someone else pushed to the library meanwhile.
+    let other = f.area.0.join("other");
+    git(
+        &f.area.0,
+        &["clone", "-q", root(&f.lib_remote), root(&other)],
+    );
+    configure(&other);
+    commit_file(&other, "theirs.txt", "theirs\n", "theirs");
+    git(&other, &["push", "-q"]);
+    let parent_remote_before = git(&f.parent, &["rev-parse", "origin/main"]);
+
+    let error = push_submodules(root(&f.parent), &f.check())
+        .expect_err("the library's remote refuses")
+        .to_string();
+    assert!(is_submodule_push_failure(&error), "{error}");
+    assert!(
+        error.contains("deps/lib") && error.contains("pull there first"),
+        "{error}"
+    );
+    assert_eq!(
+        git(&f.parent, &["rev-parse", "origin/main"]),
+        parent_remote_before
+    );
+}
+
+#[test]
+fn a_branch_whose_upstream_is_on_another_remote_is_pushed_without_losing_it() {
+    // A fork's triangular setup in the submodule: `feature` tracks `origin/main`, pushes go to
+    // `fork` (`remote.pushDefault`).
+    let f = Fixture::new("triangular");
+    let fork = f.area.0.join("fork.git");
+    git(
+        &f.area.0,
+        &["clone", "-q", "--bare", root(&f.lib_remote), root(&fork)],
+    );
+    let sub = f.sub();
+    git(&sub, &["remote", "add", "fork", root(&fork)]);
+    git(&sub, &["fetch", "-q", "fork"]);
+    git(&sub, &["config", "remote.pushDefault", "fork"]);
+    git(&sub, &["checkout", "-q", "--detach"]);
+    let commit = f.record_new_lib_commit("v2");
+    git(&sub, &["branch", "-q", "--track", "feature", "origin/main"]);
+    git(&sub, &["update-ref", "refs/heads/feature", &commit]);
+
+    let found = f.check();
+    assert_eq!(found[0].branch.as_deref(), Some("feature"));
+    assert_eq!(found[0].remote.as_deref(), Some("fork"));
+    push_submodules(root(&f.parent), &found).expect("push to the fork");
+    assert_eq!(git(&fork, &["rev-parse", "refs/heads/feature"]), commit);
+    assert_eq!(
+        git(&sub, &["rev-parse", "--abbrev-ref", "feature@{upstream}"]),
+        "origin/main",
+        "the upstream stays"
+    );
+    assert!(f.check().is_empty());
+}
+
+#[test]
+fn every_commit_is_checked_on_its_own_where_git_passes_the_whole_submodule() {
+    // A commit only the reflog reaches makes git pass the whole submodule; CtrlGit still names
+    // the other one, which nobody could fetch either.
+    let f = Fixture::new("one_by_one");
+    git(&f.sub(), &["checkout", "-q", "--detach"]);
+    f.record_new_lib_commit("abandoned");
+    git(&f.sub(), &["checkout", "-q", "main"]);
+    let kept = f.record_new_lib_commit("kept");
+    assert!(!f.git_check_refuses(), "git passes the submodule");
+    f.reads_agree("refs/heads/main", "origin");
+    assert_eq!(f.check()[0].commits, vec![kept]);
+}

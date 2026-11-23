@@ -685,3 +685,75 @@ fn a_pull_requests_proposal_follows_the_setting() {
     assert_eq!(with_git, in_process);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_submodule_check_before_a_push_follows_the_setting() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let area = std::env::temp_dir().join(format!(
+        "ctrlgit_inproc_submodule_push_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&area);
+    fs::create_dir_all(&area).expect("create area");
+    let identity = |dir: &PathBuf| {
+        git(dir, &["config", "user.name", "CtrlGit Test"]);
+        git(
+            dir,
+            &["config", "user.email", "ctrlgit-test@example.invalid"],
+        );
+    };
+    let seed = area.join("seed");
+    fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    identity(&seed);
+    fs::write(seed.join("lib.txt"), "v1\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-qm", "v1"]);
+    git(&area, &["clone", "-q", "--bare", "seed", "lib.git"]);
+    git(&area, &["init", "-q", "--bare", "-b", "main", "parent.git"]);
+    let parent = area.join("parent");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    identity(&parent);
+    git(&parent, &["remote", "add", "origin", "../parent.git"]);
+    let lib = area.join("lib.git");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "add lib"]);
+    git(&parent, &["push", "-q", "-u", "origin", "main"]);
+    let sub = parent.join("lib");
+    identity(&sub);
+    fs::write(sub.join("lib.txt"), "v2\n").unwrap();
+    git(&sub, &["commit", "-qam", "v2"]);
+    git(&parent, &["commit", "-qam", "lib at v2"]);
+    let root = parent.to_str().unwrap();
+
+    inproc::set_enabled(true);
+    clear_git_command_log();
+    let in_process = ctrlgit_core::ops::unpushed_submodules(root, None, None).unwrap();
+    assert_eq!(in_process.len(), 1, "{in_process:?}");
+    assert!(
+        !ran(&["log", "--raw"]) && !ran(&["rev-list", "--all"]) && !ran(&["config"]),
+        "{:?} {:?}",
+        get_git_command_log(),
+        fallbacks()
+    );
+
+    inproc::set_enabled(false);
+    clear_git_command_log();
+    let with_git = ctrlgit_core::ops::unpushed_submodules(root, None, None).unwrap();
+    assert!(ran(&["log", "--raw"]) && ran(&["rev-list", "--all"]));
+    inproc::set_enabled(true);
+    assert_eq!(with_git, in_process);
+    let _ = fs::remove_dir_all(&area);
+}

@@ -186,6 +186,14 @@ pub enum PromptModal {
         branch: String,
         reason: String,
     },
+    /// A push stopped before git ran because the commits it sends record submodule commits no
+    /// remote of the submodule has: push them first, push anyway, or cancel.
+    SubmodulesNotPushed {
+        /// The repository asked about: the answer pushes nothing once another is shown.
+        root: String,
+        request: PushRequest,
+        submodules: Vec<ctrlgit_core::types::UnpushedSubmodule>,
+    },
     /// A push the remote refused because it has commits the branch doesn't: offers Pull first,
     /// force push only as a second, explicit choice. `pull` is the configured pull mode and
     /// options.
@@ -390,6 +398,14 @@ pub(super) enum DialogRun {
     },
     /// Run what this entry of a sidebar menu runs (*Edit Submodule*'s buttons).
     Sidebar(crate::sidebar::SidebarAction),
+    /// Push, after what the submodules' check asks for (every push goes through
+    /// `CtrlGitApp::start_push`).
+    Push {
+        /// The repository the question was about (`None`: the one shown).
+        root: Option<String>,
+        request: PushRequest,
+        first: SubmodulesFirst,
+    },
 }
 
 /// What the Export Patch dialog exports.
@@ -1273,6 +1289,7 @@ pub(super) fn render_prompt_modal(
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::PushRejected { .. } => "Push Rejected",
+            PromptModal::SubmodulesNotPushed { .. } => "Submodule Commits Not Pushed",
             PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0 => {
                 "Branch Has Diverged"
             }
@@ -2392,6 +2409,9 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
+                    PromptModal::SubmodulesNotPushed { root, request, submodules } => {
+                        super::submodule_push::render_question(ui, root, request, submodules, focus_now, &mut close, run);
+                    }
                     PromptModal::PushRejected { branch, pull: (pull_mode, options) } => {
                         ui.set_min_width(400.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2550,12 +2570,8 @@ Commits on your local branches will not be affected."
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let push_label = format!("Push to {}/{}", remote, target.trim());
                                 if ui.add_enabled(ready, solid_button(push_label.clone(), Tone::Accent)).clicked() || enter {
-                                    let (remote, target, set_upstream) = (remote.clone(), target.trim().to_string(), *set_upstream);
-                                    *run = DialogRun::job(queue(push_label, None, move |root| {
-                                        push_to(root, &remote, &target, set_upstream)
-                                            .map(|()| format!("Pushed to {remote}/{target}"))
-                                            .map_err(|e| format!("Push to {remote}/{target} failed: {e}"))
-                                    }));
+                                    let request = PushRequest::To { remote: remote.clone(), target: target.trim().to_string(), set_upstream: *set_upstream };
+                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
                                     close = true;
                                 }
                             });
@@ -2671,12 +2687,8 @@ Commits on your local branches will not be affected."
                                 let btn_safe = solid_button("Force with Lease (Safe)", Tone::Warning);
 
                                 if ui.add(btn_safe).on_hover_text("Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't pulled, even after a background fetch (--force-with-lease)").clicked() {
-                                    let branch = branch.clone();
-                                    *run = DialogRun::job(queue("Force pushing", None, move |root| {
-                                        push(root, Some("--force-with-lease"))
-                                            .map(|_| format!("Force-pushed '{branch}' (--force-with-lease) successfully"))
-                                            .map_err(|e| format!("Force push failed: {e}"))
-                                    }));
+                                    let request = PushRequest::Force { branch: branch.clone(), flag: "--force-with-lease".to_string() };
+                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
                                     close = true;
                                 }
 
@@ -2690,12 +2702,8 @@ Commits on your local branches will not be affected."
                                 .fill(egui::Color32::TRANSPARENT);
 
                                 if ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
-                                    let branch = branch.clone();
-                                    *run = DialogRun::job(queue("Force pushing", None, move |root| {
-                                        push(root, Some("--force"))
-                                            .map(|_| format!("Force-pushed '{branch}' (--force) successfully"))
-                                            .map_err(|e| format!("Force push failed: {e}"))
-                                    }));
+                                    let request = PushRequest::Force { branch: branch.clone(), flag: "--force".to_string() };
+                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
                                     close = true;
                                 }
                             });

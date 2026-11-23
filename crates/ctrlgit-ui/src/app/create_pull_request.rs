@@ -393,11 +393,15 @@ impl CtrlGitApp {
             window.error = None;
             window.phase = CreatePrPhase::Publishing;
         }
-        self.run_git_action_async(PUBLISH_FOR_PULL_REQUEST, move |root| {
-            ctrlgit_core::ops::push_branch_to(&root, &local, &remote, &branch, set_upstream, None)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+        self.start_push(
+            PushRequest::PullRequestHead {
+                local,
+                remote,
+                target: branch,
+                set_upstream,
+            },
+            SubmodulesFirst::Check,
+        );
     }
 
     /// What the push of *Publish and Create* ended with: on success the request goes; a failure
@@ -422,6 +426,13 @@ impl CtrlGitApp {
                 window.phase = CreatePrPhase::Editing;
                 window.error = Some(if ctrlgit_core::git::exec::is_cancelled(error) {
                     "The push was cancelled: nothing was created".to_string()
+                } else if super::submodule_push::is_question(error) {
+                    format!(
+                        "{}. Push the submodule first (Push on the branch, from its menu or the toolbar, offers to), then create the pull request.",
+                        super::submodule_push::readable(error)
+                    )
+                } else if ctrlgit_core::ops::is_submodule_push_failure(error) {
+                    format!("The push failed, so nothing was created: {error}")
                 } else if is_push_rejection(error) {
                     format!(
                         "The server refused the push of '{}': it has commits this branch lacks. Pull them, then try again.",

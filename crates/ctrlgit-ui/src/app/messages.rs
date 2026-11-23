@@ -248,7 +248,11 @@ impl CtrlGitApp {
                     _ => {}
                 }
                 if let Err(message) = result {
-                    self.set_status(format!("{message} (in {})", repo_display_name(&root)));
+                    self.set_status(format!(
+                        "{} (in {})",
+                        super::submodule_push::readable(&message),
+                        repo_display_name(&root)
+                    ));
                 }
                 self.repo_cache.retain(|cached| cached.root != root);
                 continue;
@@ -270,6 +274,10 @@ impl CtrlGitApp {
                         name,
                         unmerged: true,
                     });
+                }
+                (Err(message), _) if super::submodule_push::is_question(&message) => {
+                    self.ask_about_unpushed_submodules(&message);
+                    self.set_status(super::submodule_push::readable(&message).to_string());
                 }
                 (Ok(message), follow_up) => {
                     self.expect_after_job(&root, &message, follow_up.as_ref());
@@ -800,7 +808,10 @@ impl CtrlGitApp {
                 let name = repo_display_name(&root);
                 match result {
                     Ok(()) => self.set_status(format!("{label} completed in {name}")),
-                    Err(error) => self.set_status(format!("{label} failed in {name}: {error}")),
+                    Err(error) => self.set_status(format!(
+                        "{label} failed in {name}: {}",
+                        super::submodule_push::readable(&error)
+                    )),
                 }
                 self.repo_cache.retain(|cached| cached.root != root);
                 ctx.request_repaint();
@@ -833,6 +844,17 @@ impl CtrlGitApp {
                     }
                     Some(format!("{} completed", label))
                 }
+                // Submodule commits no remote has: nothing was pushed, the question says why.
+                // The pull request window says it itself, and is on top.
+                Err(error) if super::submodule_push::is_question(&error) => {
+                    if label != create_pull_request::PUBLISH_FOR_PULL_REQUEST {
+                        self.ask_about_unpushed_submodules(&error);
+                    }
+                    Some(super::submodule_push::readable(&error).to_string())
+                }
+                // A submodule's push failed before this one: said as it is, never this
+                // repository's rejection, upstream name or LFS locks.
+                Err(error) if ctrlgit_core::ops::is_submodule_push_failure(&error) => Some(error),
                 // Done in part (a stash saved, files left behind): its message says both.
                 Err(error) if ctrlgit_core::ops::is_partly_done(&error) => Some(error),
                 Err(error) if label == "Push" && lfs_locked_push_message(&error).is_some() => {

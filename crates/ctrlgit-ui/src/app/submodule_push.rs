@@ -1,0 +1,419 @@
+//! Every push of the parent repository goes through [`CtrlGitApp::start_push`]: before git sends
+//! anything, the job checks (`ops::unpushed_submodules`, on the push's own thread, only when a
+//! push is asked) that the submodule commits the pushed commits record are on a remote of the
+//! submodule. When some are not, nothing is pushed and **Submodule Commits Not Pushed** asks:
+//! push the submodules first, push anyway, or cancel — naming each submodule, its commit and
+//! where its branch pushes. The user's `push.recurseSubmodules` / `submodule.recurse` leave it to
+//! git, which then pushes, refuses or ignores them as configured.
+
+use super::*;
+use ctrlgit_core::types::UnpushedSubmodule;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What a push sends, kept so that the question can run it again once answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushRequest {
+    /// The current branch, as `git push` (toolbar, menus, palette, Commit and Push).
+    Current,
+    /// The current branch forced (`--force`, `--force-with-lease`), from *Force Push…*.
+    Force { branch: String, flag: String },
+    /// *Push To…*: the current branch to `remote`/`target`.
+    To {
+        remote: String,
+        target: String,
+        set_upstream: bool,
+    },
+    /// A local branch dropped on a remote one (`label` is the drop menu's entry).
+    Branch {
+        label: String,
+        local: String,
+        remote: String,
+        target: String,
+        set_upstream: bool,
+        force: bool,
+    },
+    /// *Publish and Create*: the head of a pull request pushed before it is asked for.
+    PullRequestHead {
+        local: String,
+        remote: String,
+        target: String,
+        set_upstream: bool,
+    },
+}
+
+impl PushRequest {
+    /// The local branch (`None`: the current one) and the remote (`None`: where `git push`
+    /// sends it) the check looks at.
+    fn branch_and_remote(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            PushRequest::Current | PushRequest::Force { .. } => (None, None),
+            PushRequest::To { remote, .. } => (None, Some(remote)),
+            PushRequest::Branch { local, remote, .. }
+            | PushRequest::PullRequestHead { local, remote, .. } => (Some(local), Some(remote)),
+        }
+    }
+}
+
+/// What the push does about submodule commits no remote has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmodulesFirst {
+    /// Look, and ask when some are missing (every push the user starts).
+    Check,
+    /// Push the submodules' branches first, then this push (*Push Submodules First*).
+    Push,
+    /// Push without looking (*Push Anyway*).
+    Skip,
+}
+
+/// Between the sentence a job's error says and what the question needs to open.
+const QUESTION: &str = "\u{1}ctrlgit-submodules-not-pushed\u{1}";
+
+/// The questions push jobs ended with, waiting for the app that started them to take them
+/// ([`question_of`]): the job's error only carries the number. A handful at most; one never
+/// taken (its repository closed meanwhile) goes when newer ones come.
+type Asked = (u64, PushRequest, Vec<UnpushedSubmodule>);
+static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
+static NEXT_QUESTION: AtomicU64 = AtomicU64::new(1);
+
+/// The error a push job ends with when submodule commits are missing: a sentence, then the
+/// number of what the question needs, which [`question_of`] takes back.
+fn question(request: &PushRequest, missing: &[UnpushedSubmodule]) -> String {
+    let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+    let mut asked = ASKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if asked.len() >= 16 {
+        asked.remove(0);
+    }
+    asked.push((id, request.clone(), missing.to_vec()));
+    format!("{}{QUESTION}{id}", not_pushed_sentence(missing))
+}
+
+/// The request and the submodules of a job's error made by [`question`], taken: a second call
+/// with the same error gives `None`.
+pub(crate) fn question_of(error: &str) -> Option<(PushRequest, Vec<UnpushedSubmodule>)> {
+    let (_, id) = error.split_once(QUESTION)?;
+    let id: u64 = id.parse().ok()?;
+    let mut asked = ASKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = asked.iter().position(|(asked_id, ..)| *asked_id == id)?;
+    let (_, request, missing) = asked.remove(at);
+    Some((request, missing))
+}
+
+/// Whether a job's error is a [`question`].
+pub(crate) fn is_question(error: &str) -> bool {
+    error.contains(QUESTION)
+}
+
+/// A job's error said to the user: the sentence of a [`question`], other errors as they are.
+pub(crate) fn readable(error: &str) -> &str {
+    error.split_once(QUESTION).map_or(error, |(said, _)| said)
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// "Nothing was pushed: commit abc1234 of submodule 'deps/lib' is on none of its remotes".
+fn not_pushed_sentence(missing: &[UnpushedSubmodule]) -> String {
+    let named: Vec<String> = missing
+        .iter()
+        .map(|s| {
+            let commit = s.commits.first().map(|c| short(c)).unwrap_or_default();
+            format!("{commit} of submodule '{}'", s.path)
+        })
+        .collect();
+    format!(
+        "Nothing was pushed: commit {} is on no remote of the submodule",
+        named.join(", ")
+    )
+}
+
+/// What the check and the submodules' push do before the parent is pushed, on the push's
+/// thread. `Ok` lets the push go on (with what was pushed first, if anything); a check that
+/// fails lets it go on too, as without the check: git's own push is the authority.
+fn before_push(
+    root: &str,
+    request: &PushRequest,
+    first: SubmodulesFirst,
+) -> Result<Option<String>, String> {
+    if first == SubmodulesFirst::Skip {
+        return Ok(None);
+    }
+    let (branch, remote) = request.branch_and_remote();
+    let missing = match ctrlgit_core::ops::unpushed_submodules(root, branch, remote) {
+        Ok(missing) => missing,
+        Err(error) => {
+            log::warn!("checking the submodules before a push failed: {error}");
+            return Ok(None);
+        }
+    };
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    if first == SubmodulesFirst::Check {
+        return Err(question(request, &missing));
+    }
+    // A failure says it was the submodule's (`is_submodule_push_failure`): never the parent's
+    // *Push Rejected*, *Where to Push?* or LFS locks.
+    let pushed =
+        ctrlgit_core::ops::push_submodules(root, &missing).map_err(|error| error.to_string())?;
+    // What the submodules' push left missing (a hook that accepted nothing, a branch moved
+    // meanwhile) is still missing: the parent is not pushed.
+    if let Ok(still) = ctrlgit_core::ops::unpushed_submodules(root, branch, remote)
+        && !still.is_empty()
+    {
+        return Err(format!(
+            "{pushed}, but {}",
+            not_pushed_sentence(&still).replacen("Nothing was pushed: ", "", 1)
+        ));
+    }
+    Ok(Some(pushed))
+}
+
+impl CtrlGitApp {
+    /// Pushes as `request` says, after the submodules' check `first` asks for. Every way to push
+    /// the parent comes here, with the label, thread and messages it always had.
+    pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) {
+        match request.clone() {
+            PushRequest::Current => {
+                self.run_git_action_async("Push", move |root| {
+                    before_push(&root, &request, first)?;
+                    push(&root, None).map_err(|error| error.to_string())
+                });
+            }
+            PushRequest::Force { branch, flag } => {
+                self.queue_local_job("Force pushing", None, move |root| {
+                    let first_pushed = before_push(root, &request, first)?;
+                    push(root, Some(&flag))
+                        .map(|_| {
+                            with_first(
+                                first_pushed,
+                                format!("Force-pushed '{branch}' ({flag}) successfully"),
+                            )
+                        })
+                        .map_err(|e| format!("Force push failed: {e}"))
+                });
+            }
+            PushRequest::To {
+                remote,
+                target,
+                set_upstream,
+            } => {
+                let label = format!("Push to {remote}/{target}");
+                self.queue_local_job(&label, None, move |root| {
+                    let first_pushed = before_push(root, &request, first)?;
+                    push_to(root, &remote, &target, set_upstream)
+                        .map(|()| with_first(first_pushed, format!("Pushed to {remote}/{target}")))
+                        .map_err(|e| format!("Push to {remote}/{target} failed: {e}"))
+                });
+            }
+            PushRequest::Branch {
+                label,
+                local,
+                remote,
+                target,
+                set_upstream,
+                force,
+            } => {
+                let force = force.then_some("forceWithLease");
+                self.queue_local_job(&label, None, move |root| {
+                    let first_pushed = before_push(root, &request, first)?;
+                    ctrlgit_core::ops::push_branch_to(
+                        root,
+                        &local,
+                        &remote,
+                        &target,
+                        set_upstream,
+                        force,
+                    )
+                    .map(|message| with_first(first_pushed, message))
+                    .map_err(|e| format!("Push of '{local}' to {remote}/{target} failed: {e}"))
+                });
+            }
+            PushRequest::PullRequestHead {
+                local,
+                remote,
+                target,
+                set_upstream,
+            } => {
+                self.run_git_action_async(
+                    create_pull_request::PUBLISH_FOR_PULL_REQUEST,
+                    move |root| {
+                        before_push(&root, &request, first)?;
+                        ctrlgit_core::ops::push_branch_to(
+                            &root,
+                            &local,
+                            &remote,
+                            &target,
+                            set_upstream,
+                            None,
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                    },
+                );
+            }
+        }
+    }
+
+    /// A push job ended with the question: asks it, over whatever is on screen once that closes.
+    pub(super) fn ask_about_unpushed_submodules(&mut self, error: &str) -> bool {
+        let Some((request, submodules)) = question_of(error) else {
+            return false;
+        };
+        self.offer_modal(PromptModal::SubmodulesNotPushed {
+            root: self.repo_root.clone(),
+            request,
+            submodules,
+        });
+        true
+    }
+}
+
+/// `message`, after what was pushed first when something was.
+fn with_first(first: Option<String>, message: String) -> String {
+    match first {
+        Some(first) => format!("{first}; {message}"),
+        None => message,
+    }
+}
+
+/// The body of **Submodule Commits Not Pushed**: each submodule with its commit and where its
+/// branch pushes, then the three choices. Sets `run` to the push chosen.
+pub(super) fn render_question(
+    ui: &mut egui::Ui,
+    root: &str,
+    request: &PushRequest,
+    submodules: &[UnpushedSubmodule],
+    focus_now: bool,
+    close: &mut bool,
+    run: &mut Option<DialogRun>,
+) {
+    ui.set_min_width(460.0);
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *close = true;
+    }
+    ui.label(
+        egui::RichText::new(
+            "The commits you are pushing record submodule commits that are on none of the submodule's remotes: whoever clones or pulls them can't check those submodules out.",
+        )
+        .font(font_body())
+        .color(text_bright()),
+    );
+    ui.add_space(8.0);
+    for submodule in submodules {
+        let commit = submodule
+            .commits
+            .first()
+            .map(|c| short(c))
+            .unwrap_or_default();
+        let more = match submodule.commits.len() {
+            0 | 1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        ui.label(
+            egui::RichText::new(format!("{}: commit {commit}{more}", submodule.path))
+                .font(font_body())
+                .strong()
+                .color(text_primary()),
+        );
+        let where_to = match (&submodule.branch, &submodule.remote) {
+            (Some(branch), Some(remote)) => {
+                format!("On its branch '{branch}', which pushes to '{remote}'.")
+            }
+            (Some(branch), None) => {
+                format!("On its branch '{branch}', which has no remote to push to.")
+            }
+            (None, _) => "On no branch of the submodule, or on several: open the submodule and push the branch that should have it.".to_string(),
+        };
+        ui.label(
+            egui::RichText::new(where_to)
+                .font(font_small())
+                .color(text_muted()),
+        );
+        ui.add_space(4.0);
+    }
+    let pushable = submodules
+        .iter()
+        .all(|s| s.branch.is_some() && s.remote.is_some());
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if safe_choice(ui, "Cancel (Esc)", focus_now) {
+            *close = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let first = ui
+                .add_enabled(
+                    pushable,
+                    solid_button("Push Submodules First", Tone::Accent),
+                )
+                .on_hover_text(
+                    "Push each submodule's branch to its remote, then push here, like git push --recurse-submodules=on-demand",
+                )
+                .on_disabled_hover_text(
+                    "A submodule has no single branch holding its commit, or no remote to push it to: push it from the submodule",
+                );
+            if first.clicked() {
+                *run = Some(DialogRun::Push {
+                    root: Some(root.to_string()),
+                    request: request.clone(),
+                    first: SubmodulesFirst::Push,
+                });
+                *close = true;
+            }
+            ui.add_space(4.0);
+            let anyway = egui::Button::new(
+                egui::RichText::new("Push Anyway")
+                    .font(font_small())
+                    .color(warning()),
+            )
+            .fill(egui::Color32::TRANSPARENT);
+            if ui
+                .add(anyway)
+                .on_hover_text("Push here only: the submodule commits stay on this computer")
+                .clicked()
+            {
+                *run = Some(DialogRun::Push {
+                    root: Some(root.to_string()),
+                    request: request.clone(),
+                    first: SubmodulesFirst::Skip,
+                });
+                *close = true;
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_carries_what_it_needs_and_reads_as_a_sentence() {
+        let request = PushRequest::To {
+            remote: "origin".into(),
+            target: "main".into(),
+            set_upstream: false,
+        };
+        let missing = vec![UnpushedSubmodule {
+            path: "deps/lib".into(),
+            commits: vec!["0123456789abcdef".into()],
+            branch: Some("main".into()),
+            remote: Some("origin".into()),
+        }];
+        let error = question(&request, &missing);
+        assert!(is_question(&error));
+        assert_eq!(question_of(&error), Some((request, missing)));
+        assert_eq!(question_of(&error), None, "taken once");
+        assert_eq!(
+            readable(&error),
+            "Nothing was pushed: commit 0123456 of submodule 'deps/lib' is on no remote of the submodule"
+        );
+        assert_eq!(readable("Push failed"), "Push failed");
+        assert_eq!(question_of("Push failed"), None);
+    }
+}

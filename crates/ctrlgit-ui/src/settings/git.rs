@@ -211,6 +211,93 @@ fn render_update_refs_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &s
     );
 }
 
+/// *Submodules on Push*: `push.recurseSubmodules` of the repository and of every repository,
+/// written as git writes it. Not set (and no `submodule.recurse`), CtrlGit asks before a push
+/// sends submodule commits no remote of the submodule has.
+fn render_push_submodules_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &str) {
+    if state
+        .push_recurse_submodules
+        .as_ref()
+        .is_none_or(|(root, ..)| root != repo_root)
+    {
+        let local = (!repo_root.is_empty())
+            .then(|| ctrlgit_core::ops::get_push_recurse_submodules(repo_root, false))
+            .flatten();
+        let global = ctrlgit_core::ops::get_push_recurse_submodules(repo_root, true);
+        state.push_recurse_submodules = Some((repo_root.to_string(), local, global));
+    }
+    let (_, local, global) = state.push_recurse_submodules.clone().unwrap_or_default();
+    card_frame(
+        ui,
+        "Submodules on Push (push.recurseSubmodules)",
+        "What a push does when its commits record submodule commits that no remote of the submodule has",
+        |ui| {
+            let mut apply = |ui: &mut Ui, global_scope: bool, current: Option<String>| {
+                let mut selected = current.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(if global_scope {
+                            "All repositories (--global):"
+                        } else {
+                            "This repository:"
+                        })
+                        .strong()
+                        .color(text_primary()),
+                    );
+                    let mut values: Vec<Option<String>> =
+                        [None, Some("check"), Some("on-demand"), Some("no")]
+                            .into_iter()
+                            .map(|value| value.map(str::to_string))
+                            .collect();
+                    // A value set elsewhere (`only`) stays shown.
+                    if !values.contains(&current) {
+                        values.push(current.clone());
+                    }
+                    for value in values {
+                        let label = value.clone().unwrap_or_else(|| "Not set".to_string());
+                        ui.radio_value(&mut selected, value, label);
+                    }
+                });
+                if selected != current {
+                    let root = if repo_root.is_empty() { "." } else { repo_root };
+                    let message = match ctrlgit_core::ops::set_push_recurse_submodules(
+                        root,
+                        global_scope,
+                        selected.as_deref(),
+                    ) {
+                        Ok(()) => format!(
+                            "push.recurseSubmodules {} {}",
+                            if global_scope {
+                                "globally"
+                            } else {
+                                "in this repository"
+                            },
+                            selected.map_or("removed".to_string(), |v| format!("set to {v}"))
+                        ),
+                        Err(e) => format!("Could not change push.recurseSubmodules: {e}"),
+                    };
+                    state.feedback_message = Some((message, Instant::now()));
+                    state.push_recurse_submodules = None;
+                }
+            };
+            if !repo_root.is_empty() {
+                apply(ui, false, local);
+            }
+            apply(ui, true, global);
+            ui.label(
+                egui::RichText::new(
+                    "Not set, CtrlGit asks before such a push: push the submodules first, push anyway, \
+                     or cancel. check refuses the push, on-demand pushes the submodules first without \
+                     asking, no pushes without looking — in CtrlGit and in a terminal. The repository \
+                     setting wins over the global one; submodule.recurse=true works as on-demand.",
+                )
+                .font(font_small())
+                .color(text_muted()),
+            );
+        },
+    );
+}
+
 /// *Commit Template*: the file a new commit message starts from (`commit.template`), written
 /// with *Apply* to the repository or for every repository.
 fn render_commit_template_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &str) {
@@ -435,6 +522,21 @@ pub(super) fn render_git_identity_section(
         ],
     ) {
         render_update_refs_card(ui, state, repo_root);
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "submodule",
+            "submodules",
+            "push",
+            "recurse",
+            "on-demand",
+            "push.recursesubmodules",
+            "git config",
+        ],
+    ) {
+        render_push_submodules_card(ui, state, repo_root);
     }
 
     if matches_filter(

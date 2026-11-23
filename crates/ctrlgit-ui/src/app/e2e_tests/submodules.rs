@@ -948,3 +948,233 @@ fn e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do() {
         }
     );
 }
+
+/// `lib.git` and `parent.git` (bare), and `parent`, a clone with `lib.git` at `deps/lib`, both
+/// pushed; then a commit in the submodule (on its `main`, or on a detached HEAD) recorded by a
+/// commit of the parent, neither pushed. Returns the remotes, the parent and that commit.
+struct PushFixture {
+    lib_remote: PathBuf,
+    parent_remote: PathBuf,
+    parent: PathBuf,
+    commit: String,
+}
+
+fn push_fixture(area: &Path, detached: bool) -> PushFixture {
+    // The identity, `core.autocrlf` and local submodules, for every git of the test.
+    let _ = fixture(area);
+    let seed = area.join("seed");
+    fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    fs::write(seed.join("lib.txt"), "v1\n").unwrap();
+    git(&seed, &["add", "lib.txt"]);
+    git(&seed, &["commit", "-qm", "lib v1"]);
+    let lib_remote = area.join("lib.git");
+    git(area, &["clone", "-q", "--bare", "seed", "lib.git"]);
+    let parent_remote = area.join("parent.git");
+    git(area, &["init", "-q", "--bare", "-b", "main", "parent.git"]);
+    let parent = area.join("pushing");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    git(
+        &parent,
+        &["remote", "add", "origin", parent_remote.to_str().unwrap()],
+    );
+    fs::write(parent.join("README.md"), "# parent\n").unwrap();
+    git(&parent, &["add", "README.md"]);
+    git(&parent, &["commit", "-qm", "parent"]);
+    git(
+        &parent,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            lib_remote.to_str().unwrap(),
+            "deps/lib",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "add lib"]);
+    git(&parent, &["push", "-q", "-u", "origin", "main"]);
+    let sub = parent.join("deps/lib");
+    if detached {
+        git(&sub, &["checkout", "-q", "--detach"]);
+    }
+    fs::write(sub.join("lib.txt"), "v2\n").unwrap();
+    git(&sub, &["commit", "-qam", "lib v2"]);
+    let commit = head_hash(&sub);
+    git(&parent, &["commit", "-qam", "lib at v2"]);
+    fs::write(parent.join("working.txt"), "a change\n").unwrap();
+    PushFixture {
+        lib_remote,
+        parent_remote,
+        parent: canonical_path(&parent).expect("canonical"),
+        commit,
+    }
+}
+
+impl PushFixture {
+    fn parent_pushed(&self) -> bool {
+        git_stdout(&self.parent_remote, &["rev-parse", "main"]).trim() == head_hash(&self.parent)
+    }
+
+    fn lib_pushed(&self) -> bool {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.lib_remote)
+            .args(["cat-file", "-e", &format!("{}^{{commit}}", self.commit)])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+fn asking(app: &CtrlGitApp) -> bool {
+    matches!(
+        app.prompt_modal,
+        Some(PromptModal::SubmodulesNotPushed { .. })
+    )
+}
+
+#[test]
+fn e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first() {
+    run_isolated!(
+        "e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first",
+        |area| {
+            let f = push_fixture(area, false);
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Push ↑1");
+            d.run_until("the question", asking);
+            d.settle();
+            let named = format!("deps/lib: commit {}", &f.commit[..7]);
+            assert!(
+                d.has("Submodule Commits Not Pushed")
+                    && d.has(&named)
+                    && d.has("On its branch 'main', which pushes to 'origin'.")
+                    && d.has("Push Submodules First")
+                    && d.has("Push Anyway"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // Nothing went before the answer, and Esc keeps it so.
+            assert!(!f.parent_pushed() && !f.lib_pushed());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(!f.parent_pushed() && !f.lib_pushed());
+
+            d.click_label("Push ↑1");
+            d.run_until("the question again", asking);
+            d.settle();
+            d.click_label("Push Submodules First");
+            d.run_until("both pushed", |_| f.parent_pushed());
+            assert!(f.lib_pushed(), "the submodule went first");
+        }
+    );
+}
+
+#[test]
+fn e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request() {
+    run_isolated!(
+        "e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request",
+        |area| {
+            let f = push_fixture(area, true);
+            let mut d = Driver::open(&f.parent);
+            d.app.execute_palette_command(PaletteCommand::PushTo);
+            d.settle();
+            d.click_label("Push to origin/main");
+            d.run_until("the question", asking);
+            d.settle();
+            assert!(
+                d.has("On no branch of the submodule, or on several: open the submodule and push the branch that should have it."),
+                "{:?}",
+                d.visible_labels()
+            );
+            // No branch to push: Push Submodules First does nothing.
+            d.click_label("Push Submodules First");
+            d.settle();
+            assert!(asking(&d.app));
+            d.click_label("Push Anyway");
+            d.run_until("the parent pushed", |_| f.parent_pushed());
+            assert!(!f.lib_pushed(), "the submodule's commit stays here");
+        }
+    );
+}
+
+#[test]
+fn e2e_push_recurse_submodules_set_in_settings_lets_git_push_the_submodule() {
+    run_isolated!(
+        "e2e_push_recurse_submodules_set_in_settings_lets_git_push_the_submodule",
+        |area| {
+            let f = push_fixture(area, false);
+            let mut d = Driver::open(&f.parent);
+            d.app
+                .execute_palette_command(PaletteCommand::OpenIdentitySettings);
+            d.app.settings_state.search_query = "recurseSubmodules".into();
+            d.settle();
+            assert!(
+                d.has("Submodules on Push (push.recurseSubmodules)"),
+                "{:?}",
+                d.visible_labels()
+            );
+            let this_repository = d
+                .widget_matches("on-demand")
+                .into_iter()
+                .filter(|widget| widget.role == Role::RadioButton)
+                .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
+                .expect("the repository's on-demand")
+                .center;
+            d.click(this_repository);
+            d.settle();
+            assert_eq!(
+                git_stdout(&f.parent, &["config", "--local", "push.recurseSubmodules"]).trim(),
+                "on-demand"
+            );
+
+            // git decides now: no question, and it pushes the submodule itself.
+            d.app.execute_palette_command(PaletteCommand::Push);
+            d.run_until("the parent pushed", |_| f.parent_pushed());
+            assert!(!asking(&d.app));
+            assert!(f.lib_pushed());
+        }
+    );
+}
+
+#[test]
+fn e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys() {
+    run_isolated!(
+        "e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys",
+        |area| {
+            let f = push_fixture(area, false);
+            // Someone else pushed to the submodule's remote meanwhile.
+            let seed = area.join("seed");
+            fs::write(seed.join("other.txt"), "x\n").unwrap();
+            git(&seed, &["add", "other.txt"]);
+            git(&seed, &["commit", "-qm", "theirs"]);
+            git(
+                &seed,
+                &["push", "-q", f.lib_remote.to_str().unwrap(), "main"],
+            );
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Push ↑1");
+            d.run_until("the question", asking);
+            d.settle();
+            d.click_label("Push Submodules First");
+            d.run_until("the push's answer", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+                    || status_text(app).contains("failed")
+            });
+            d.settle();
+            // Not the parent's *Push Rejected*: its Pull or Force Push would act here.
+            assert!(
+                !matches!(d.app.prompt_modal, Some(PromptModal::PushRejected { .. })),
+                "{:?}",
+                d.app.prompt_modal
+            );
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("Pushing a submodule failed")
+                    && status.contains("pull there first"),
+                "{status}"
+            );
+            assert!(!f.parent_pushed() && !f.lib_pushed());
+        }
+    );
+}
