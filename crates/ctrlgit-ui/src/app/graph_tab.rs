@@ -169,6 +169,12 @@ impl CtrlGitApp {
                                         .to_string();
                                     self.handle_sidebar_action(ui.ctx(), crate::sidebar::SidebarAction::OpenSubmodule(full));
                                 }
+                                InspectorAction::OpenNestedRepository(path) => {
+                                    self.open_nested_repository(&path);
+                                }
+                                InspectorAction::AddNestedAsSubmodule(path) => {
+                                    self.add_nested_as_submodule(path);
+                                }
                                 InspectorAction::DiscardFiles(paths) => {
                                     // From the unstaged list: what is staged stays staged,
                                     // so a staged rename's old name is left alone too.
@@ -591,6 +597,7 @@ impl CtrlGitApp {
                 let mut save_file = false;
                 let mut open_preview = false;
                 let mut submodule_action = None;
+                let mut nested_action = None;
                 let ctx = ui.ctx().clone();
                 ui.vertical(|ui| {
                     // Center-Stage Diff Top Bar (tabbed editor)
@@ -605,6 +612,15 @@ impl CtrlGitApp {
                         .filter(|sub| sub.is_dirty())
                         .cloned();
                     let inside_only = work_inside.is_some() && self.is_work_inside_submodule(&file.path);
+                    // An untracked folder that is a repository of its own: its own panel, no diff.
+                    let nested = is_working_tree && !is_staged && self.is_nested_repository(&file.path);
+                    if nested {
+                        // A folder: no file view, blame or history of it (they stay on from the
+                        // row selected before; the file view would try to open it every frame).
+                        self.diff_file_mode = false;
+                        self.diff_blame_active = false;
+                        self.diff_history_active = false;
+                    }
                     // What the actions would change: the selected added and removed lines.
                     let is_hex = self.is_hex_diff_active(diff, &file.path);
                     let sel_count = self.inspector_state.diff_selection.selected_changes;
@@ -632,8 +648,9 @@ impl CtrlGitApp {
                             if toolbar::close_button(ui, "Close diff (Esc)") {
                                 close_diff = true;
                             }
-                            // The panel of a submodule's work inside has no text: no diff tools.
-                            if !is_image && !inside_only {
+                            // The panel of a submodule's work inside, or of a repository of its
+                            // own, has no text: no diff tools.
+                            if !is_image && !inside_only && !nested {
                                 ui.separator();
                                 if let Some(mode) = toolbar::diff_style(ui, self.inspector_state.diff_mode, diff_shown) {
                                     self.set_diff_mode(mode);
@@ -669,7 +686,7 @@ impl CtrlGitApp {
                                     self.inspector_state.diff_selection.view.find.request_open();
                                 }
                                 // Hidden when blame is turned off in Settings.
-                                if self.config.blame_enabled && toolbar::blame_toggle(ui, self.diff_blame_active, !is_hex) {
+                                if self.config.blame_enabled && toolbar::blame_toggle(ui, self.diff_blame_active, !is_hex && !nested) {
                                     self.diff_blame_active = !self.diff_blame_active;
                                     self.diff_file_mode = false;
                                     self.diff_history_active = false;
@@ -678,7 +695,7 @@ impl CtrlGitApp {
                                     }
                                 }
                                 let toggle_file = if is_working_tree {
-                                    toolbar::edit_toggle(ui, self.diff_file_mode, !is_hex)
+                                    toolbar::edit_toggle(ui, self.diff_file_mode, !is_hex && !nested)
                                 } else {
                                     toolbar::committed_file_toggle(ui, self.diff_file_mode, !is_hex)
                                 };
@@ -722,7 +739,7 @@ impl CtrlGitApp {
                             {
                                 open_preview = true;
                             }
-                            if toolbar::history_toggle(ui, self.diff_history_active) {
+                            if ui.add_enabled_ui(!nested, |ui| toolbar::history_toggle(ui, self.diff_history_active)).inner {
                                 self.diff_history_active = !self.diff_history_active;
                                 self.diff_blame_active = false;
                                 self.diff_file_mode = false;
@@ -777,6 +794,15 @@ impl CtrlGitApp {
                                     if ui.add(stage_btn).on_hover_text("Stage the Selected Lines").clicked() {
                                         diff_action = Some(DiffAction::StageSelectedLines);
                                     }
+                                }
+                            } else if nested {
+                                ui.separator();
+                                if ui
+                                    .button(format!("{} Open Repository", Codicon::Repo.glyph()))
+                                    .on_hover_text("Open this repository in a CtrlGit tab, to see and commit its changes")
+                                    .clicked()
+                                {
+                                    nested_action = Some(InspectorAction::OpenNestedRepository(file.path.clone()));
                                 }
                             } else if self.is_hex_diff_active(diff, &file.path) && is_working_tree {
                                 ui.separator();
@@ -950,6 +976,13 @@ impl CtrlGitApp {
                                 ui.spinner();
                             });
                         }
+                    } else if nested {
+                        let focused = ui.ctx().input(|i| i.focused);
+                        let read = self.nested_panel_read(&file.path, focused);
+                        // Kept when None: the header's Open Repository may have set it.
+                        if let Some(action) = super::nested_repos::render_nested_repository(ui, &file.path, read.as_ref()) {
+                            nested_action = Some(action);
+                        }
                     } else if is_image_path(&file.path) {
                         self.render_image_diff(ui, file);
                     } else if self.is_hex_diff_active(diff, &file.path) {
@@ -1017,6 +1050,10 @@ impl CtrlGitApp {
                 }
                 if let Some(action) = submodule_action {
                     self.handle_sidebar_action(&ctx, action);
+                    return;
+                }
+                if let Some(action) = nested_action {
+                    self.nested_repository_action(action);
                     return;
                 }
                 if let Some(choice) = encoding_choice {

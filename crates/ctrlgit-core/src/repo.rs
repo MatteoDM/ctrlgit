@@ -260,6 +260,7 @@ fn refresh(
             (path.as_str(), dirty)
         }),
     );
+    mark_nested_repositories(root_path, &mut working);
     let operation_detail = operation
         .as_deref()
         .and_then(|kind| crate::ops::operation_detail(root, kind));
@@ -357,6 +358,22 @@ fn list_work_inside_submodules<'a>(
         });
         working.work_inside_submodules.push(path.to_string());
     }
+}
+
+/// Finds the untracked folders of the list that are Git repositories of their own
+/// ([`WorkingState::nested_repositories`]). The untracked files are listed one by one
+/// (`--untracked-files=all`), so git lists a folder (`?? nested/`) only when it found a
+/// repository there and did not look inside; a probe of its `.git` (a folder, or the file of a
+/// worktree or of a submodule taken out of the index) says so for certain. One probe per such
+/// folder, on the refresh's thread, only when the status changed.
+fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
+    working.nested_repositories = working
+        .unstaged
+        .iter()
+        .filter(|file| file.status == "?" && file.path.ends_with('/'))
+        .filter(|file| std::fs::symlink_metadata(root.join(&file.path).join(".git")).is_ok())
+        .map(|file| file.path.clone())
+        .collect();
 }
 
 /// Fingerprints `.gitmodules`, each submodule's own history and its status entries in the
@@ -808,6 +825,7 @@ fn assemble_repo_state_with_status(
         &mut working,
         submodules.iter().map(|s| (s.path.as_str(), s.is_dirty())),
     );
+    mark_nested_repositories(Path::new(root), &mut working);
 
     let changes_count = change_count(&working);
 
@@ -1600,7 +1618,7 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
 
 /// The output of `git <args>`, read in process by `read` when possible; the git command runs
 /// when in-process reads are off or `read` declines.
-fn read_or_git<T: Into<ReadOutput>>(
+pub(crate) fn read_or_git<T: Into<ReadOutput>>(
     root: &str,
     read: impl FnOnce(&str) -> Result<T, String>,
     args: &[&str],
@@ -1621,7 +1639,7 @@ fn read_or_git<T: Into<ReadOutput>>(
 
 /// What a command printed; `None` where the command fails (`rev-parse --verify` of an unborn
 /// HEAD, `symbolic-ref` of a detached one).
-struct ReadOutput(Option<String>);
+pub(crate) struct ReadOutput(Option<String>);
 
 impl From<String> for ReadOutput {
     fn from(out: String) -> Self {

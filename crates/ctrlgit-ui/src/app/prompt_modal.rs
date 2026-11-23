@@ -139,6 +139,10 @@ pub enum PromptModal {
         url: String,
         path: String,
         branch: String,
+        /// *Add as Submodule…* of a nested repository: the repository already there, which git
+        /// adds as it is (no clone). Its path is not typed, and what it lacks (a commit, a
+        /// remote) is said before Add.
+        existing: Option<Box<ctrlgit_core::ops::NestedRepository>>,
     },
     DeinitSubmoduleConfirm {
         path: String,
@@ -263,6 +267,14 @@ pub enum PromptModal {
     MarkResolvedWithMarkers {
         paths: Vec<String>,
     },
+    /// A Stage covering untracked folders that are Git repositories of their own: git would
+    /// record each as an embedded repository (its commit only). `paths`: what was asked
+    /// (`None`: Stage All); `others`: something else would be staged too.
+    StageNestedRepositories {
+        paths: Option<Vec<String>>,
+        repositories: Vec<String>,
+        others: bool,
+    },
     /// Send the open conflicts of a file to the AI? `send` is what goes, to whom.
     ResolveWithAi {
         send: Box<ctrlgit_core::ai::AiConflictSend>,
@@ -367,6 +379,14 @@ pub(super) enum DialogRun {
     },
     /// Stage these conflicted files although conflict markers remain in them.
     MarkResolvedWithMarkers(Vec<String>),
+    /// Stage `paths` (`None`: all) covering these nested repositories, as `how` says.
+    StageNested {
+        paths: Option<Vec<String>>,
+        repositories: Vec<String>,
+        how: ctrlgit_core::ops::NestedStaging,
+    },
+    /// *Add as Submodule…* of this nested repository.
+    AddNestedAsSubmodule(String),
     /// Put the conflict markers back in these files (`None`: all of the commit's).
     RestartConflicts(Option<Vec<String>>),
     /// Send what the user saw to the AI, about the file still open.
@@ -956,7 +976,7 @@ fn discard_error(failed: &str, error: ctrlgit_core::AppError) -> String {
 }
 
 /// The first few of `names`, for a question about all of them.
-fn listed_names(names: &[String]) -> String {
+pub(super) fn listed_names(names: &[String]) -> String {
     let shown: Vec<&str> = names.iter().map(String::as_str).take(4).collect();
     match names.len().saturating_sub(shown.len()) {
         0 => shown.join(", "),
@@ -1309,6 +1329,13 @@ pub(super) fn render_prompt_modal(
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
             PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
             PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
+            PromptModal::StageNestedRepositories { repositories, .. } => {
+                if repositories.len() == 1 {
+                    "Stage a Git Repository"
+                } else {
+                    "Stage Git Repositories"
+                }
+            }
             PromptModal::ResolveWithAi { .. } => "Resolve with AI",
             PromptModal::SendCommitToAi { .. } => "AI Commit Message",
             PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
@@ -1356,6 +1383,7 @@ pub(super) fn render_prompt_modal(
         // The commands of an untrusted repository are long lines of code; a submodule's URL and
         // the files a discard lists are long too.
         let is_trust = matches!(m, PromptModal::TrustRepository { .. })
+            || matches!(m, PromptModal::StageNestedRepositories { .. })
             || matches!(m, PromptModal::CleanUpBranches(_))
             || matches!(m, PromptModal::ConflictPreview(_))
             || matches!(m, PromptModal::EditSubmodule(_))
@@ -1597,6 +1625,71 @@ pub(super) fn render_prompt_modal(
                                     close = true;
                                 }
                             });
+                        });
+                    }
+                    PromptModal::StageNestedRepositories { paths, repositories, others } => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(super::nested_repos::stage_nested_question(repositories))
+                                    .color(text_primary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(if repositories.len() == 1 {
+                                    "To record where it comes from too, add it as a submodule; to keep it out of this repository, add it to .gitignore (its row's menu)."
+                                } else {
+                                    "To record where they come from too, add them as submodules; to keep them out of this repository, add them to .gitignore (their rows' menus)."
+                                })
+                                .color(text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        let stage = |how| DialogRun::StageNested {
+                            paths: paths.clone(),
+                            repositories: repositories.clone(),
+                            how,
+                        };
+                        // The two ways to stage on a row of their own, the way out below: one
+                        // row would not hold them at a large text size.
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if *others
+                                    && ui
+                                        .add(solid_button("Stage the Rest", Tone::Accent))
+                                        .on_hover_text("Stage everything else and leave the repositories untracked")
+                                        .clicked()
+                                {
+                                    *run = Some(stage(ctrlgit_core::ops::NestedStaging::LeaveOut));
+                                    close = true;
+                                }
+                                let embed = if repositories.len() == 1 {
+                                    "Stage as Embedded Repository"
+                                } else {
+                                    "Stage as Embedded Repositories"
+                                };
+                                if ui.add(solid_button(embed, Tone::Warning)).clicked() {
+                                    *run = Some(stage(ctrlgit_core::ops::NestedStaging::Embed));
+                                    close = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            if let [one] = repositories.as_slice() {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.button(format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph())).clicked() {
+                                        *run = Some(DialogRun::AddNestedAsSubmodule(one.clone()));
+                                        close = true;
+                                    }
+                                });
+                            }
                         });
                     }
                     PromptModal::MarkResolvedWithMarkers { paths } => {
@@ -2966,8 +3059,46 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::AddSubmodule { url, path, branch } => {
-                        ui.label(egui::RichText::new("Add an external Git repository as a submodule of this repository.").color(text_secondary()));
+                    PromptModal::AddSubmodule { url, path, branch, existing } => {
+                        let no_commit = existing.as_ref().is_some_and(|repository| repository.head.is_none());
+                        if let Some(repository) = existing {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "Add the repository already in '{path}' as a submodule: git adds it as it is (no clone), recording its current commit and the URL below in .gitmodules, where clones of this repository fetch it from."
+                                    ))
+                                    .color(text_secondary()),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(super::nested_repos::state_words(repository))
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+                            if no_commit {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("It has no commit yet: git adds a submodule only at a commit. Open it and commit there first.")
+                                            .color(warning()),
+                                    )
+                                    .wrap(),
+                                );
+                            } else if repository.remote_url().is_none() {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("It has no remote: type the URL clones of this repository will fetch it from, and push it there.")
+                                            .color(warning()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("Add an external Git repository as a submodule of this repository.").color(text_secondary()));
+                        }
                         ui.add_space(6.0);
 
                         ui.label("Repository URL / Local Path:");
@@ -2989,7 +3120,11 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(6.0);
                         ui.label("Submodule Path (directory in worktree):");
-                        let named_field = ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY).hint_text("e.g. deps/mylib"));
+                        // The repository already there: its folder is the path.
+                        let named_field = ui.add_enabled(
+                            existing.is_none(),
+                            egui::TextEdit::singleline(path).desired_width(f32::INFINITY).hint_text("e.g. deps/mylib"),
+                        );
                         crate::icons::name_field(ui, &named_field, "Submodule Path (directory in worktree)");
 
                         ui.add_space(6.0);
@@ -2997,7 +3132,7 @@ Commits on your local branches will not be affected."
                         let named_field = ui.add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY).hint_text("e.g. main or leave blank for default"));
                         crate::icons::name_field(ui, &named_field, "Branch to Track (optional)");
 
-                        let can_submit = !url.trim().is_empty() && !path.trim().is_empty();
+                        let can_submit = !url.trim().is_empty() && !path.trim().is_empty() && !no_commit;
 
                         if enter_submits(ui) && can_submit {
                             let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());

@@ -70,6 +70,11 @@ impl Expectation {
             if working.is_work_inside_submodule(&file.path) && in_unstaged() {
                 continue;
             }
+            // A repository of its own a Stage left out (asked to, or with no commit yet): the
+            // job's message says so.
+            if matches!(self.kind, Expected::Staged) && working.is_nested_repository(&file.path) {
+                continue;
+            }
             let path = file.path.trim_end_matches('/');
             // The path itself, or a folder of it that the job was given.
             let Some(index) =

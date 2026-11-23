@@ -223,6 +223,7 @@ pub fn parse_status(output: &str) -> WorkingState {
         git_view_out_of_date: false,
         work_inside_submodules: Vec::new(),
         hidden_submodules: Vec::new(),
+        nested_repositories: Vec::new(),
     }
 }
 

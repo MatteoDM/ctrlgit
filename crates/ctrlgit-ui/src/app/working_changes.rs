@@ -21,6 +21,18 @@ impl CtrlGitApp {
             }
             return;
         }
+        // A folder that is a repository of its own: git would record its commit only (an
+        // embedded repository), or fail the whole command when it has none. Asked first.
+        let repositories = self.nested_repositories_covered(&paths);
+        if !repositories.is_empty() {
+            let others = paths.iter().any(|path| !repositories.contains(path));
+            self.offer_modal(PromptModal::StageNestedRepositories {
+                paths: Some(paths),
+                repositories,
+                others,
+            });
+            return;
+        }
         let follow_up = Some(JobFollowUp::Expect {
             kind: Expected::Staged,
             paths: paths.clone(),
@@ -30,9 +42,12 @@ impl CtrlGitApp {
         let kept = self.hidden_submodules();
         self.queue_local_job("Staging", follow_up, move |root| {
             ctrlgit_core::ops::stage_files_keeping(root, &paths, &kept)
-                .map(|_| match &note {
-                    Some(note) => format!("Staged {} file(s). {note}", paths.len()),
-                    None => format!("Staged {} file(s)", paths.len()),
+                .map(|refused| {
+                    let staged = match &note {
+                        Some(note) => format!("Staged {} file(s). {note}", paths.len()),
+                        None => format!("Staged {} file(s)", paths.len()),
+                    };
+                    format!("{staged}{}", super::nested_repos::refused_note(&refused))
                 })
                 .map_err(|e| format!("Stage failed: {}", e))
         });
@@ -56,6 +71,17 @@ impl CtrlGitApp {
     /// Stage All (`git add -A`): what the unstaged list shows on the click must leave it.
     pub(super) fn stage_all_changes(&mut self) {
         let paths = self.listed_paths(false);
+        // The untracked folders that are repositories of their own: asked first, as for one.
+        let repositories = self.nested_repositories();
+        if !repositories.is_empty() {
+            let others = paths.iter().any(|path| !repositories.contains(path));
+            self.offer_modal(PromptModal::StageNestedRepositories {
+                paths: None,
+                repositories,
+                others,
+            });
+            return;
+        }
         let follow_up = Some(JobFollowUp::Expect {
             kind: Expected::Staged,
             paths,
@@ -63,8 +89,58 @@ impl CtrlGitApp {
         let kept = self.hidden_submodules();
         self.queue_local_job("Staging all changes", follow_up, move |root| {
             ctrlgit_core::ops::stage_all_keeping(root, &kept)
-                .map(|_| "Staged all changes".to_string())
+                .map(|refused| {
+                    format!(
+                        "Staged all changes{}",
+                        super::nested_repos::refused_note(&refused)
+                    )
+                })
                 .map_err(|e| format!("Stage all failed: {}", e))
+        });
+    }
+
+    /// Stages `paths` (`None`: Stage All) covering the nested `repositories`, as the
+    /// confirmation's choice `how` says: they are left out, or staged as git would (embedded
+    /// repositories, one with no commit left out and named). Never `git add` of a repository
+    /// with no commit: it fails the whole command.
+    pub(super) fn stage_nested(
+        &mut self,
+        paths: Option<Vec<String>>,
+        repositories: Vec<String>,
+        how: ctrlgit_core::ops::NestedStaging,
+    ) {
+        let follow_up = Some(JobFollowUp::Expect {
+            kind: Expected::Staged,
+            paths: paths.clone().unwrap_or_else(|| self.listed_paths(false)),
+        });
+        let kept = self.hidden_submodules();
+        self.queue_local_job("Staging", follow_up, move |root| {
+            let done = ctrlgit_core::ops::stage_with_nested_repositories(
+                root,
+                paths.as_deref(),
+                &repositories,
+                how,
+                &kept,
+            )
+            .map_err(|e| format!("Stage failed: {e}"))?;
+            let staged = match &paths {
+                None => "Staged all changes".to_string(),
+                Some(paths) => {
+                    // The files given, not the repositories (said apart).
+                    let is_repository = |path: &String| {
+                        repositories
+                            .iter()
+                            .any(|r| r.trim_end_matches('/') == path.trim_end_matches('/'))
+                    };
+                    match paths.iter().filter(|p| !is_repository(p)).count() {
+                        0 => String::new(),
+                        count => format!("Staged {count} file(s)"),
+                    }
+                }
+            };
+            Ok(super::nested_repos::nested_staged_message(
+                &staged, &done, how,
+            ))
         });
     }
 
@@ -336,6 +412,12 @@ impl CtrlGitApp {
         // Submodules listed for the work inside them stay listed: Stage says why, and the
         // selection stays where it is.
         if !staged && paths.iter().all(|path| self.is_work_inside_submodule(path)) {
+            self.stage_paths(paths);
+            return;
+        }
+        // A repository of its own: Stage asks first, and the selection stays where it is
+        // until the answer (a Cancel leaves it there).
+        if !staged && !self.nested_repositories_covered(&paths).is_empty() {
             self.stage_paths(paths);
             return;
         }

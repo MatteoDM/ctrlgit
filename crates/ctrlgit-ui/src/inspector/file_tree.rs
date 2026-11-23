@@ -71,7 +71,9 @@ impl TreeNode {
         let mut root = BTreeMap::new();
 
         for file in files {
-            let parts: Vec<&str> = file.path.split('/').collect();
+            // An untracked folder listed whole (`nested/`, a repository of its own) is a leaf
+            // named after the folder, not a folder holding a file with no name.
+            let parts: Vec<&str> = file.path.trim_end_matches('/').split('/').collect();
             Self::insert_path(&mut root, "", &parts, file.clone());
         }
 
@@ -1330,6 +1332,16 @@ pub fn render_working_tree_node(
                     }
                     return;
                 }
+                // A repository of its own, alone: its own menu. In a selection of several, the
+                // files' menu (Stage asks first, Discard keeps it).
+                if submodules.nested(&f_path)
+                    && !(selected_files.len() > 1 && selected_files.contains(&f_path))
+                {
+                    if let Some(picked) = crate::inspector::nested_repository_menu(ui, &f_path) {
+                        action = Some(picked);
+                    }
+                    return;
+                }
                 // Made only while the menu shows: every row drawn made it, a pass over all the
                 // files per row.
                 let relevant_selected: Vec<String> = all_files
@@ -1499,8 +1511,8 @@ pub fn render_working_tree_node(
                 pos2(icon_center, row_rect.center().y),
                 crate::theme::icon_size(),
             );
-            if hint.is_some() {
-                paint_codicon(ui.painter(), f_rect, Codicon::Stack, accent());
+            if let Some(mark) = hint {
+                paint_codicon(ui.painter(), f_rect, mark.icon, accent());
             } else {
                 paint_file_icon(ui.painter(), f_rect, name);
             }
@@ -1521,13 +1533,12 @@ pub fn render_working_tree_node(
                     name,
                     font_small(),
                     name_color,
-                    hint,
+                    hint.words,
                     font_small(),
                     text_muted(),
                 );
                 if resp.hovered() {
-                    resp.clone()
-                        .on_hover_text(format!("{}: submodule ({hint})", file.path));
+                    resp.clone().on_hover_text(hint.tooltip(&file.path));
                 }
             } else {
                 let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(

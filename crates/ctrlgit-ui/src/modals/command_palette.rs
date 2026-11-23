@@ -54,6 +54,10 @@ pub enum PickKind {
     DiscardSubmodule,
     /// The submodule deleted.
     DeleteSubmodule,
+    /// The nested repository (an untracked folder that is a repository of its own) opened.
+    OpenNestedRepository,
+    /// The nested repository added as a submodule.
+    AddNestedAsSubmodule,
     /// The linked worktree removed.
     RemoveWorktree,
     /// The open repository tab shown (*Switch to Repository Tab…*).
@@ -87,6 +91,8 @@ pub struct PaletteContext {
     pub has_submodules: bool,
     /// A submodule has uncommitted changes or is not at its recorded commit.
     pub changed_submodules: bool,
+    /// An untracked folder of the changes is a Git repository of its own.
+    pub nested_repositories: bool,
     /// A linked worktree other than the one open, which can be removed.
     pub removable_worktrees: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
@@ -272,6 +278,8 @@ pub enum PaletteCommand {
     EditSubmodule,
     DiscardSubmoduleChanges,
     DeleteSubmodule,
+    OpenNestedRepository,
+    AddNestedAsSubmodule,
     AddWorktree,
     RemoveWorktree,
     PruneWorktrees,
@@ -482,6 +490,8 @@ impl PaletteCommand {
         PaletteCommand::EditSubmodule,
         PaletteCommand::DiscardSubmoduleChanges,
         PaletteCommand::DeleteSubmodule,
+        PaletteCommand::OpenNestedRepository,
+        PaletteCommand::AddNestedAsSubmodule,
         PaletteCommand::SyncAllSubmodules,
         PaletteCommand::UpdateAllSubmodules,
         PaletteCommand::ManageLocallyIgnored,
@@ -629,6 +639,8 @@ impl PaletteCommand {
             PaletteCommand::EditSubmodule => "Git: Edit Submodule…",
             PaletteCommand::DiscardSubmoduleChanges => "Git: Discard Submodule Changes…",
             PaletteCommand::DeleteSubmodule => "Git: Delete Submodule…",
+            PaletteCommand::OpenNestedRepository => "Git: Open Nested Repository…",
+            PaletteCommand::AddNestedAsSubmodule => "Git: Add Nested Repository as Submodule…",
             PaletteCommand::AddWorktree => "Git: Add Worktree…",
             PaletteCommand::RemoveWorktree => "Git: Remove Worktree…",
             PaletteCommand::PruneWorktrees => {
@@ -948,6 +960,9 @@ impl PaletteCommand {
             {
                 Some("No submodules")
             }
+            OpenNestedRepository | AddNestedAsSubmodule if !c.nested_repositories => {
+                Some("No folder of the changes is a Git repository of its own")
+            }
             DiscardSubmoduleChanges if !c.changed_submodules => {
                 Some("Every submodule is at its recorded commit with no uncommitted changes")
             }
@@ -1091,7 +1106,8 @@ impl PaletteCommand {
             EditFileShown | OpenFileShownInEditor => Codicon::Edit,
             OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
-            EditSubmodule => Codicon::Stack,
+            EditSubmodule | AddNestedAsSubmodule => Codicon::Stack,
+            OpenNestedRepository => Codicon::Repo,
             DiscardSubmoduleChanges => Codicon::Discard,
             DeleteSubmodule | RemoveWorktree => Codicon::Trash,
             OpenReflog | FindLostCommits => Codicon::History,
@@ -1822,6 +1838,7 @@ mod tests {
             has_stashes: true,
             has_submodules: true,
             changed_submodules: true,
+            nested_repositories: true,
             removable_worktrees: true,
             operation: Some("rebase".to_string()),
             has_conflicts: false,

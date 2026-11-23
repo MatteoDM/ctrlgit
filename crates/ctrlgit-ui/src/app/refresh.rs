@@ -496,6 +496,14 @@ impl CtrlGitApp {
             self.inspector_state.diff_selection.clear();
         }
         self.inspector_state.is_staged = is_staged;
+        // A repository of its own has no diff, only its panel (read from the state given: the
+        // app's may be taken out while this runs).
+        if !is_staged && repo.working.is_nested_repository(&file.path) {
+            self.diff_loading = false;
+            self.diff_error = None;
+            self.inspector_state.diff_content = Some("".into());
+            return None;
+        }
         // The current diff stays visible and is replaced when the new one arrives.
         self.request_file_diff(source, &file, false);
         None

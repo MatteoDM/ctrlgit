@@ -3259,3 +3259,376 @@ fn e2e_actions_git_did_keep_their_message() {
         );
     });
 }
+
+/// An untracked folder that is a repository of its own (`?? nested/`) is listed as one, not as
+/// a plain folder: its row says "Git repository" with the repository icon, its panel says what
+/// git does with it and its state inside (read for the panel only), Stage asks before git
+/// records it as an embedded repository (or leaves it out, without a repository with no commit
+/// failing the whole `git add -A`), *Add as Submodule…* records it with its remote's URL, and
+/// *Open Repository* opens it in a tab, from its menu and from the palette.
+#[test]
+fn e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule() {
+    run_isolated!(
+        "e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule",
+        |area| {
+            use crate::modals::{PaletteCommand, PaletteMode, PickKind};
+            let repo = fixture_repo(area);
+            let nested = repo.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "-q", "-b", "main"]);
+            git(&nested, &["config", "user.name", "Nested"]);
+            git(&nested, &["config", "user.email", "nested@example.invalid"]);
+            fs::write(nested.join("inner.txt"), "inner\n").unwrap();
+            git(&nested, &["add", "inner.txt"]);
+            git(&nested, &["commit", "-qm", "inner"]);
+            git(
+                &nested,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/nested.git",
+                ],
+            );
+            fs::write(nested.join("inner.txt"), "inner changed\n").unwrap();
+            let nested_head = git_stdout(&nested, &["rev-parse", "HEAD"])
+                .trim()
+                .to_string();
+            let empty = repo.join("empty");
+            fs::create_dir_all(&empty).unwrap();
+            git(&empty, &["init", "-q", "-b", "main"]);
+            fs::write(empty.join("todo.txt"), "todo\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the repositories marked", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working.nested_repositories.len() == 2
+                        && r.working.is_nested_repository("nested/")
+                        && r.working.is_nested_repository("empty/")
+                })
+            });
+            d.click_label("Changes");
+            d.settle();
+            // Each row says what it is, with the repository icon.
+            assert_eq!(
+                d.count_text(crate::inspector::NESTED_REPOSITORY_WORDS),
+                2,
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("nested"), "{:?}", d.visible_labels());
+
+            // Its panel: what it is, its state inside, the ways on. No diff is read for it.
+            d.click_label("nested");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Git repository 'nested'"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "On branch main at {} \u{00B7} 1 uncommitted change \u{00B7} origin \
+                     https://example.invalid/nested.git",
+                    &nested_head[..7]
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has_text_starting_with(
+                "A repository of its own inside this one, not a submodule"
+            ));
+            // No diff asked of git, which has none for it: on the click, nor on a refresh of
+            // the working tree while it stays selected.
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+            let before = last_git_command_id();
+            d.app.refresh_incremental();
+            d.run_until("the edit read", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "a.txt"))
+            });
+            d.settle();
+            let diffs: Vec<String> = git_commands_since(&repo, before)
+                .into_iter()
+                .filter(|command| command.contains(" diff ") && command.contains("nested"))
+                .collect();
+            assert!(diffs.is_empty(), "{diffs:?}");
+            let status = status_text(&d.app);
+            assert!(!status.contains("Could not load the diff"), "{status}");
+            assert!(d.app.diff_error.is_none());
+
+            // Stage all asks first; Stage the Rest leaves both repositories untracked, and the
+            // one with no commit does not fail the rest (git add -A would).
+            d.click_label("Stage all");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage Git Repositories"));
+            assert!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"])
+                    .trim()
+                    .is_empty(),
+                "nothing runs before the answer"
+            );
+            d.click_label("Stage the Rest");
+            d.run_until("the stage and its check", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            // The list's Stage all stages what it shows: here a.txt and dir/b.txt.
+            assert_eq!(
+                status,
+                "Staged 2 file(s); 'empty/', 'nested/' left out, untracked"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+                "a.txt\ndir/b.txt"
+            );
+            git(&repo, &["reset", "-q"]);
+            d.app.refresh_state();
+            d.run_until("the reset read", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.is_empty())
+            });
+            d.settle();
+
+            // From the panel, as git does: an embedded repository at its commit.
+            d.click_label("Stage as Embedded Repository\u{2026}");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage a Git Repository"));
+            assert!(
+                d.has_text_starting_with("'nested/' is a Git repository of its own"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Stage the Rest"), "nothing else was asked");
+            d.click_label("Stage as Embedded Repository");
+            d.run_until("the stage and its check", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert_eq!(
+                status,
+                "Staged 'nested/' as an embedded repository (its commit only)"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "-s", "--", "nested"]).trim(),
+                format!("160000 {nested_head} 0\tnested")
+            );
+            git(&repo, &["reset", "-q"]);
+            d.app.refresh_state();
+            d.run_until("back to untracked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            d.settle();
+
+            // The one with no commit says so before git would refuse it.
+            d.click_label("empty");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                d.has_text_starting_with("It has no commit yet"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // The menu of its row offers what applies to a repository: the panel's buttons
+            // and the header's Open Repository are on screen too.
+            d.context_click_label("nested");
+            d.settle();
+            let open = format!("{} Open Repository", Codicon::Repo.glyph());
+            let add = format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph());
+            assert_eq!(d.widget_matches(&open).len(), 3, "{:?}", d.visible_labels());
+            assert_eq!(d.widget_matches(&add).len(), 2, "{:?}", d.visible_labels());
+            assert!(!d.has("Stash File..."), "no file actions");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // Add as Submodule… from its panel: Add Submodule filled in for it.
+            d.click_label("nested");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            d.click_label(&add);
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Add Submodule"));
+            assert!(
+                matches!(
+                    &d.app.prompt_modal,
+                    Some(PromptModal::AddSubmodule { url, path, existing: Some(_), .. })
+                        if url == "https://example.invalid/nested.git" && path == "nested"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Add Submodule");
+            d.run_until("the submodule added", |app| {
+                app.local_jobs_pending == 0 && repo_has(app, ".gitmodules")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "-s", "--", "nested"]).trim(),
+                format!("160000 {nested_head} 0\tnested")
+            );
+            assert_eq!(
+                fs::read_to_string(nested.join("inner.txt")).unwrap(),
+                "inner changed\n",
+                "its work stays where it was"
+            );
+
+            // Open Repository from the header of its panel (above the panel's own button).
+            d.click_label("empty");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            let mut buttons: Vec<Pos2> = d
+                .widget_matches(&open)
+                .iter()
+                .map(|w| w.rect.center())
+                .collect();
+            buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
+            assert_eq!(buttons.len(), 2, "{:?}", d.visible_labels());
+            let tabs_before = d.app.open_repo_tabs.len();
+            d.click(buttons[0]);
+            d.run_until("a tab opened", |app| app.open_repo_tabs.len() > tabs_before);
+            let opened = d.app.repo_root.clone();
+            assert_eq!(
+                canonical_path(Path::new(&opened)).unwrap(),
+                canonical_path(&empty).unwrap()
+            );
+            d.app.close_repo_tab_confirmed(
+                d.app
+                    .open_repo_tabs
+                    .iter()
+                    .position(|tab| *tab == opened)
+                    .unwrap(),
+            );
+            d.run_until("back on the repository", |app| {
+                canonical_path(Path::new(&app.repo_root)).ok() == Some(repo.clone())
+                    && app.repo_state.is_some()
+                    && !app.is_refreshing
+            });
+            d.settle();
+
+            // Open Repository from the palette: the second step lists the one left.
+            d.run_until("the submodule no longer nested", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working.nested_repositories == ["empty/"] && !app.is_refreshing
+                })
+            });
+            d.app
+                .execute_palette_command(PaletteCommand::OpenNestedRepository);
+            d.settle();
+            assert_eq!(d.app.command_palette.mode, PaletteMode::Pick);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::OpenNestedRepository)
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            let empty_root = canonical_path(&empty).unwrap();
+            d.run_until("the repository opened in a tab", |app| {
+                app.open_repo_tabs
+                    .iter()
+                    .any(|tab| canonical_path(Path::new(tab)).ok() == Some(empty_root.clone()))
+            });
+        }
+    );
+}
+
+/// Whether `name` exists at the top of the repository the app shows.
+fn repo_has(app: &CtrlGitApp, name: &str) -> bool {
+    Path::new(&app.repo_root).join(name).exists()
+}
+
+/// The panel of a nested repository comes back after a read whose answer was dropped (the
+/// repository shown changed meanwhile), and shows even when the file view, blame or history
+/// was on for the row selected before; Stage from the keyboard leaves the selection where it
+/// is until the question is answered, and Cancel stages nothing.
+#[test]
+fn e2e_the_panel_of_a_nested_repository_survives_a_dropped_read_and_the_file_modes() {
+    run_isolated!(
+        "e2e_the_panel_of_a_nested_repository_survives_a_dropped_read_and_the_file_modes",
+        |area| {
+            let repo = fixture_repo(area);
+            let nested = repo.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "-q", "-b", "main"]);
+            fs::write(nested.join("inner.txt"), "inner\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+
+            // The file view left on by the file selected before.
+            d.click_label("b.txt");
+            d.settle();
+            d.app.diff_file_mode = true;
+            d.app.diff_history_active = false;
+            d.click_label("nested");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(!d.app.diff_file_mode, "a folder has no file view");
+            assert!(d.has_text_starting_with("Git repository 'nested'"));
+
+            // A read whose answer never came (dropped because another repository was shown
+            // when it arrived, or stopped): the panel asks again instead of waiting forever.
+            if let Some(panel) = d.app.nested_panel.as_mut() {
+                panel.read = None;
+                panel.in_flight = Some("nested/".to_string());
+            }
+            d.settle();
+            d.run_until("the repository read again", |app| {
+                app.reads_pending == 0
+                    && app
+                        .nested_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.read.is_some())
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Git repository 'nested'"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has_text_starting_with("On branch main, no commit yet"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // Space stages the selected row: the question comes, the selection stays, and
+            // Cancel stages nothing.
+            d.key(Key::Space, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage a Git Repository"));
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.as_str()),
+                Some("nested/")
+            );
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"])
+                    .trim()
+                    .is_empty()
+            );
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.as_str()),
+                Some("nested/")
+            );
+        }
+    );
+}

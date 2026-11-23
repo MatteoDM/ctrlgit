@@ -27,8 +27,28 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   decides, as in a terminal; **Settings → Git & Identity → Submodules on Push** sets
   `push.recurseSubmodules` for the repository or for all of them. Without a `.gitmodules` the
   push costs nothing more.
+- **A folder that is a Git repository of its own (not a submodule) is shown as one** in the list
+  of changes, where git lists it as one untracked folder (`?? nested/`) and never looks inside:
+  its row has the repository icon and says *Git repository* (in the tree it is one row, no
+  longer a folder holding a file with no name), and its panel says what git does with it and
+  its state inside (branch, commit, how many uncommitted changes, remote), read for the panel
+  only, on a thread, for the one selected. **Open Repository** opens it in a tab, **Add as
+  Submodule…** opens *Add Submodule* filled in with its folder and its remote's URL (git adds the
+  repository already there, as its own hint suggests), and *Add to .gitignore* keeps it out;
+  its right-click menu offers these instead of the file actions, and the palette has *Git: Open
+  Nested Repository…* and *Git: Add Nested Repository as Submodule…*. One with no commit yet
+  says so before git would refuse it.
 
 ### Fixed
+- **Staging a folder that is a Git repository of its own asks first**: `git add` records only
+  its checked-out commit (an *embedded repository*, as git warns), not its files, and clones get
+  an empty folder. *Stage*, *Stage all* and staging a folder holding one now say so and offer
+  **Stage the Rest** (the repositories stay untracked), **Stage as Embedded Repository** (what
+  git does) or *Add as Submodule…*. A nested repository with no commit no longer makes *Stage
+  all* fail for every file (`git add -A` refuses it whole): it is left out and named, also when
+  `status.showUntrackedFiles=no` hides it from the list. A remote given as a relative path is
+  made absolute for *Add as Submodule…* (`.gitmodules` would read it from this repository's
+  remote).
 - **A submodule with uncommitted work inside is in the list of changes**, as `git status` lists
   it (` M deps/lib`), not only when it is at another commit: one with changed or untracked files
   inside it, or inside a submodule nested in it at any depth, shows among the unstaged changes

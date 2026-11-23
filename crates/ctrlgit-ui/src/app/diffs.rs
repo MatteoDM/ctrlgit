@@ -597,6 +597,16 @@ impl CtrlGitApp {
         self.active_diff_source = Some(source.clone());
         self.diff_request_id += 1;
         let id = self.diff_request_id;
+        // A folder that is a repository of its own has no diff (git never looks inside): its
+        // panel shows what it is instead, and asking git would only fail.
+        if matches!(source, DiffSource::Unstaged | DiffSource::Worktree)
+            && self.is_nested_repository(&file.path)
+        {
+            self.diff_loading = false;
+            self.diff_error = None;
+            self.inspector_state.diff_content = Some("".into());
+            return;
+        }
         let encoding = self.file_encodings.get(&file.path).cloned();
         if encoding.is_none()
             && let Some(diff) = cached_change_diff(&self.repo_root, &source, file)

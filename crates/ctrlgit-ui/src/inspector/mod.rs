@@ -64,6 +64,10 @@ pub enum InspectorAction {
     DiscardFiles(Vec<String>),
     /// Open the submodule at this path (from the repository's root) in CtrlGit.
     OpenSubmodule(String),
+    /// Open the nested repository listed as this path (`nested/`) in a CtrlGit tab.
+    OpenNestedRepository(String),
+    /// Add the nested repository listed as this path as a submodule (*Add as Submodule…*).
+    AddNestedAsSubmodule(String),
     /// *Discard all* of the unstaged list: what it shows, what is staged kept.
     DiscardAllUnstaged(Vec<FileChange>),
     /// Add a pattern to the repository's `.gitignore`.
@@ -1746,6 +1750,17 @@ pub fn render_inspector(
                                     }
                                     return;
                                 }
+                                // A repository of its own, alone: its own menu. In a selection of
+                                // several, the files' menu (Stage asks first, Discard keeps it).
+                                if repo.working.is_nested_repository(&f_path)
+                                    && !(state.selected_files.len() > 1
+                                        && state.selected_files.contains(&f_path))
+                                {
+                                    if let Some(action) = nested_repository_menu(ui, &f_path) {
+                                        requested_action = Some(action);
+                                    }
+                                    return;
+                                }
                                 // Made only while the menu shows: every row drawn made it, a pass
                                 // over the whole list per row.
                                 let unstaged_selected: Vec<String> = repo
@@ -3142,13 +3157,41 @@ impl From<FileRowAction> for InspectorAction {
     }
 }
 
-/// What the unstaged rows of the submodules say: the submodules, and the paths listed only for
-/// the work inside them. Empty for the staged list.
+/// What the unstaged rows of the submodules and of the nested repositories say: the
+/// submodules, the paths listed only for the work inside them, and the untracked folders that
+/// are repositories of their own. Empty for the staged list.
 #[derive(Clone, Copy, Default)]
 pub struct SubmoduleRows<'a> {
     pub submodules: &'a [ctrlgit_core::types::Submodule],
     pub work_inside: &'a [String],
+    pub nested: &'a [String],
 }
+
+/// What a row that is a repository says beside its name: its icon, its words after the name,
+/// and what its tooltip says it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowMark {
+    pub icon: Codicon,
+    pub words: &'static str,
+    nested: bool,
+}
+
+impl RowMark {
+    /// The row's tooltip.
+    pub fn tooltip(&self, path: &str) -> String {
+        if self.nested {
+            format!(
+                "{path}: a Git repository of its own, not a submodule. Git does not look inside \
+                 it; open it to see its changes."
+            )
+        } else {
+            format!("{path}: submodule ({})", self.words)
+        }
+    }
+}
+
+/// The words a nested repository's row says after its name.
+pub const NESTED_REPOSITORY_WORDS: &str = "Git repository";
 
 impl<'a> SubmoduleRows<'a> {
     /// The unstaged list's, from the state shown.
@@ -3156,17 +3199,36 @@ impl<'a> SubmoduleRows<'a> {
         Self {
             submodules: &repo.submodules,
             work_inside: &repo.working.work_inside_submodules,
+            nested: &repo.working.nested_repositories,
         }
     }
 
-    /// What the row of `path` says after its name, in `git status`'s words ("modified
-    /// content", "new commits"), when it is a submodule. A walk of the submodules (a handful) for
-    /// a row drawn, nothing allocated.
-    pub fn hint(&self, path: &str) -> Option<&'static str> {
+    /// What the row of `path` says after its name: a submodule's state in `git status`'s words
+    /// ("modified content", "new commits"), or that a folder is a Git repository of its own. A
+    /// walk of the submodules and nested repositories (a handful) for a row drawn, nothing
+    /// allocated.
+    pub fn hint(&self, path: &str) -> Option<RowMark> {
+        if self.nested.iter().any(|p| p == path) {
+            return Some(RowMark {
+                icon: Codicon::Repo,
+                words: NESTED_REPOSITORY_WORDS,
+                nested: true,
+            });
+        }
         self.submodules
             .iter()
             .find(|sub| sub.path == path)
             .and_then(|sub| sub.git_status_words())
+            .map(|words| RowMark {
+                icon: Codicon::Stack,
+                words,
+                nested: false,
+            })
+    }
+
+    /// Whether `path` is an untracked folder that is a Git repository of its own.
+    pub fn nested(&self, path: &str) -> bool {
+        self.nested.iter().any(|p| p == path)
     }
 
     /// Whether `path` is listed only for the work inside its submodule.
@@ -3213,9 +3275,66 @@ pub(crate) fn work_inside_submodule_menu(ui: &mut Ui, path: &str) -> Option<Insp
     action
 }
 
+/// The right-click menu of an untracked folder that is a Git repository of its own (`nested/`):
+/// it is opened, added as a submodule, staged as git would (an embedded repository, asked
+/// first) or ignored; the file actions (edit, stash, history, discard, which never deletes a
+/// repository) don't apply.
+pub(crate) fn nested_repository_menu(ui: &mut Ui, path: &str) -> Option<InspectorAction> {
+    let mut action = None;
+    if ui
+        .button(format!("{} Open Repository", Codicon::Repo.glyph()))
+        .on_hover_text("Open this repository in a CtrlGit tab, to see and commit its changes")
+        .clicked()
+    {
+        action = Some(InspectorAction::OpenNestedRepository(path.to_string()));
+        crate::popup::close(ui);
+    }
+    if ui
+        .button(format!(
+            "{} Add as Submodule\u{2026}",
+            Codicon::Stack.glyph()
+        ))
+        .on_hover_text(
+            "Record it as a submodule (git submodule add): this repository keeps its commit and \
+             the URL it is cloned from",
+        )
+        .clicked()
+    {
+        action = Some(InspectorAction::AddNestedAsSubmodule(path.to_string()));
+        crate::popup::close(ui);
+    }
+    ui.separator();
+    if ui
+        .button("Stage as Embedded Repository\u{2026}")
+        .on_hover_text("What git add does: records its commit only, after asking")
+        .clicked()
+    {
+        action = Some(InspectorAction::StageFiles(vec![path.to_string()]));
+        crate::popup::close(ui);
+    }
+    let pattern = ctrlgit_core::gitignore_path_pattern(path, true);
+    if ui
+        .button(format!("Add '{pattern}' to .gitignore"))
+        .clicked()
+    {
+        action = Some(InspectorAction::AddToGitignore(pattern));
+        crate::popup::close(ui);
+    }
+    ui.separator();
+    if ui.button("Open in Folder").clicked() {
+        action = Some(InspectorAction::RevealInFolder(path.to_string()));
+        crate::popup::close(ui);
+    }
+    if ui.button("Copy Relative Path").clicked() {
+        ui.ctx().copy_text(path.to_string());
+        crate::popup::close(ui);
+    }
+    action
+}
+
 /// The path of a flat list's row, between `left` and `right` from the row's edges: the folders
 /// quieter than the file's name, which stays whole when the path has to be shortened. `suffix`:
-/// what a submodule's row says after it, with the submodule icon.
+/// what a submodule's or a nested repository's row says after it, with its icon.
 #[allow(clippy::too_many_arguments)]
 fn paint_row_path(
     ui: &Ui,
@@ -3225,42 +3344,47 @@ fn paint_row_path(
     right: f32,
     file: &FileChange,
     is_selected: bool,
-    suffix: Option<&str>,
+    suffix: Option<RowMark>,
 ) {
-    // The file's icon (a submodule's, for one with work inside), then its path.
+    // The file's icon (a submodule's or a repository's), then its path.
     let icon = crate::theme::icon_px();
     let icon_rect = Rect::from_center_size(
         pos2(row_rect.left() + left + icon / 2.0, row_rect.center().y),
         crate::theme::icon_size(),
     );
-    if suffix.is_some() {
-        crate::icons::paint_codicon(ui.painter(), icon_rect, Codicon::Stack, accent());
+    if let Some(mark) = suffix {
+        crate::icons::paint_codicon(ui.painter(), icon_rect, mark.icon, accent());
     } else {
         file_tree::paint_file_icon(ui.painter(), icon_rect, &file.path);
     }
     let left = left + icon + 6.0;
     let path = file.display_path();
-    if let Some(suffix) = suffix {
+    if let Some(mark) = suffix {
+        // A nested repository's path is shown without its slash: the words say what it is.
+        let shown = if mark.nested {
+            path.trim_end_matches('/')
+        } else {
+            &path
+        };
         crate::fit::paint_name_and_suffix(
             ui.painter(),
             row_rect.left() + left,
             row_rect.center().y,
             row_rect.right() - right,
-            &path,
+            shown,
             font_small(),
             if is_selected {
                 text_bright()
             } else {
                 text_primary()
             },
-            suffix,
+            mark.words,
             font_small(),
             text_muted(),
         );
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &*path));
         if resp.hovered() {
-            resp.clone()
-                .on_hover_text(format!("{path}: submodule ({suffix})"));
+            resp.clone().on_hover_text(mark.tooltip(&path));
         }
         return;
     }

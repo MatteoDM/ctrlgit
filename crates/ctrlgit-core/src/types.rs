@@ -439,6 +439,13 @@ pub struct WorkingState {
     /// would stage their new commit unseen).
     #[serde(rename = "hiddenSubmodules", default)]
     pub hidden_submodules: Vec<String>,
+    /// Untracked folders that are Git repositories of their own but not submodules, as listed
+    /// (`nested/`, with the slash): `git status` lists one as `?? nested/` and never looks
+    /// inside. `git add` would record it as an embedded repository (its commit only), `git
+    /// clean -fd` keeps it. Found once per refresh (a probe of `<folder>/.git` per untracked
+    /// folder), never per row drawn.
+    #[serde(rename = "nestedRepositories", default)]
+    pub nested_repositories: Vec<String>,
 }
 
 impl WorkingState {
@@ -446,6 +453,12 @@ impl WorkingState {
     /// ([`WorkingState::work_inside_submodules`]).
     pub fn is_work_inside_submodule(&self, path: &str) -> bool {
         self.work_inside_submodules.iter().any(|p| p == path)
+    }
+
+    /// Whether `path` (as listed, `nested/`) is an untracked folder that is a Git repository of
+    /// its own ([`WorkingState::nested_repositories`]).
+    pub fn is_nested_repository(&self, path: &str) -> bool {
+        self.nested_repositories.iter().any(|p| p == path)
     }
 }
 

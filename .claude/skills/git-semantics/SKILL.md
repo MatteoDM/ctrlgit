@@ -98,6 +98,20 @@ commit nothing showed. `all` is compared exactly, as git does. Tests:
 `work_inside_a_nested_submodule_lists_the_submodule_holding_it`,
 `e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do`.
 
+**A repository of its own that is not a submodule** (`?? nested/`): git lists it as one
+untracked folder, never looks inside, records only its commit on `git add` (an embedded
+repository, with a warning) and refuses one with no commit, failing the whole `git add -A`. The
+refresh marks it (`WorkingState::nested_repositories`, a `.git` probe per untracked folder,
+only when the status changed); its row and panel say what it is, its state inside is read for
+the panel only (`ops::read_nested_repository`, the one selected). Any Stage covering one asks
+first (`PromptModal::StageNestedRepositories`): leave them out or embed them as git does, with
+`:(exclude,literal)` pathspecs for those left out and always for one with no commit
+(`ops::stage_with_nested_repositories`). *Add as Submodule…* is `git submodule add <its remote>
+<folder>`, git's own advice. In the parent's changes VS Code and GitHub Desktop list it as a
+plain untracked folder (VS Code may open it as a repository of its own from a scan of the
+workspace's subfolders); none offers to add it as a submodule. Tests: `staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_with_no_commit`,
+`e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`.
+
 **Exit 0 is not "done".** git exits 0 and changes nothing more often than it seems: `git clean
 -fd` skips a nested repository, `git restore` leaves a submodule at its commit, a cache of git
 can hide a change. Stage, Unstage and Discard (of files, a list, everything) leave what they

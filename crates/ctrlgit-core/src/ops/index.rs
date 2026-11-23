@@ -63,11 +63,56 @@ pub(super) fn literal_pathspecs(paths: &[String]) -> Vec<String> {
 }
 
 pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    stage_files_keeping(root, paths, &[])
+    stage_files_keeping(root, paths, &[]).map(|_| ())
 }
 
 pub fn stage_all(root: &str) -> AppResult<()> {
-    stage_all_keeping(root, &[])
+    stage_all_keeping(root, &[]).map(|_| ())
+}
+
+/// The nested repositories with no commit a `git add` refused, from its error: git stops at
+/// the first one ("error: 'empty/' does not have a commit checked out"), failing the whole
+/// command. git's messages are read in English (`LC_MESSAGES=C`).
+fn refused_without_commit(error: &str) -> Vec<String> {
+    error
+        .lines()
+        .filter_map(|line| {
+            // The line may carry CtrlGit's prefix ("Git error: error: '…").
+            let start = line.find("error: '")? + "error: '".len();
+            let rest = &line[start..];
+            let (path, tail) = rest.rsplit_once('\'')?;
+            (tail.trim() == "does not have a commit checked out").then(|| path.to_string())
+        })
+        .collect()
+}
+
+/// Runs `add` (given the extra paths to leave out) until git no longer refuses a nested
+/// repository with no commit, leaving each one out: `git add` fails for every file because of
+/// one, which the list may not even show (`status.showUntrackedFiles=no`). Returns the
+/// repositories left out (as git named them, `empty/`). One more process per such repository.
+fn add_leaving_out_repositories_without_commit(
+    mut add: impl FnMut(&[String]) -> AppResult<()>,
+) -> AppResult<Vec<String>> {
+    let mut left_out: Vec<String> = Vec::new();
+    loop {
+        let excluded: Vec<String> = left_out
+            .iter()
+            .map(|path| path.trim_end_matches('/').to_string())
+            .collect();
+        match add(&excluded) {
+            Ok(()) => return Ok(left_out),
+            Err(error) => {
+                let refused: Vec<String> = refused_without_commit(&error.to_string())
+                    .into_iter()
+                    .filter(|path| !left_out.contains(path))
+                    .collect();
+                if refused.is_empty() || left_out.len() > 1000 {
+                    return Err(error);
+                }
+                left_out.extend(refused);
+            }
+        }
+    }
 }
 
 /// `:(exclude,literal)` pathspecs for the paths of `kept` that one of `paths` covers (itself or
@@ -88,27 +133,51 @@ fn excluded_pathspecs(paths: &[&str], kept: &[String]) -> Vec<String> {
 
 /// [`stage_files`], leaving `kept` out where a folder given covers one of them: the submodules
 /// `ignore = all` hides from the list (`WorkingState::hidden_submodules`), whose new commit
-/// `git add` would stage although nothing showed it.
-pub fn stage_files_keeping(root: &str, paths: &[String], kept: &[String]) -> AppResult<()> {
+/// `git add` would stage although nothing showed it. A nested repository with no commit, which
+/// git refuses failing every file, is left out too: returned.
+pub fn stage_files_keeping(
+    root: &str,
+    paths: &[String],
+    kept: &[String],
+) -> AppResult<Vec<String>> {
     let given: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let excluded = excluded_pathspecs(&given, kept);
-    // In front of `--`, so every batch of paths carries them (an exclusion alone would mean
-    // everything else).
-    let mut command = vec!["add"];
-    command.extend(excluded.iter().map(String::as_str));
-    git_exec_paths(root, &command, &literal_pathspecs(paths))
+    add_leaving_out_repositories_without_commit(|refused| {
+        // A repository given itself is not passed at all: an exclusion of the only path given
+        // would match nothing, which git refuses.
+        let left: Vec<String> = paths
+            .iter()
+            .filter(|path| !refused.iter().any(|r| r == path.trim_end_matches('/')))
+            .cloned()
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        let mut kept = kept.to_vec();
+        kept.extend(refused.iter().cloned());
+        let excluded = excluded_pathspecs(&given, &kept);
+        // In front of `--`, so every batch of paths carries them (an exclusion alone would
+        // mean everything else).
+        let mut command = vec!["add"];
+        command.extend(excluded.iter().map(String::as_str));
+        git_exec_paths(root, &command, &literal_pathspecs(&left))
+    })
 }
 
-/// [`stage_all`] (`git add -A`), leaving `kept` out, as [`stage_files_keeping`].
-pub fn stage_all_keeping(root: &str, kept: &[String]) -> AppResult<()> {
-    let excluded = excluded_pathspecs(&["."], kept);
-    let mut args = vec!["add", "-A"];
-    if !excluded.is_empty() {
-        args.extend(["--", "."]);
-        args.extend(excluded.iter().map(String::as_str));
-    }
-    git_exec(root, &args)?;
-    Ok(())
+/// [`stage_all`] (`git add -A`), leaving `kept` out, as [`stage_files_keeping`], and a nested
+/// repository with no commit (returned).
+pub fn stage_all_keeping(root: &str, kept: &[String]) -> AppResult<Vec<String>> {
+    add_leaving_out_repositories_without_commit(|refused| {
+        let mut kept = kept.to_vec();
+        kept.extend(refused.iter().cloned());
+        let excluded = excluded_pathspecs(&["."], &kept);
+        let mut args = vec!["add", "-A"];
+        if !excluded.is_empty() {
+            args.extend(["--", "."]);
+            args.extend(excluded.iter().map(String::as_str));
+        }
+        git_exec(root, &args)?;
+        Ok(())
+    })
 }
 
 /// Takes `paths` out of the index. A staged rename is undone by passing both of its paths.

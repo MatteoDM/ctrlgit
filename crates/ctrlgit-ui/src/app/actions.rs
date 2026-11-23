@@ -283,6 +283,7 @@ impl CtrlGitApp {
                     url: String::new(),
                     path: String::new(),
                     branch: String::new(),
+                    existing: None,
                 });
             }
             SidebarAction::SyncSubmodule(path) => {
@@ -842,6 +843,7 @@ impl CtrlGitApp {
                     .iter()
                     .any(|s| s.initialized && (s.is_dirty() || s.is_moved()))
             }),
+            nested_repositories: repo.is_some_and(|r| !r.working.nested_repositories.is_empty()),
             removable_worktrees: repo.is_some_and(|r| {
                 r.worktrees
                     .iter()
@@ -1081,6 +1083,8 @@ impl CtrlGitApp {
             PickKind::CoAuthor => self.add_coauthor(&value),
             PickKind::EditSubmodule => self.open_edit_submodule(&value),
             PickKind::DiscardSubmodule => self.open_discard_submodule(&value),
+            PickKind::OpenNestedRepository => self.open_nested_repository(&value),
+            PickKind::AddNestedAsSubmodule => self.add_nested_as_submodule(value),
             PickKind::DeleteSubmodule => self.open_delete_submodule(&value),
             PickKind::RemoveWorktree => self.open_remove_worktree(&value, false, false),
         }
@@ -1569,6 +1573,7 @@ impl CtrlGitApp {
                     url: String::new(),
                     path: String::new(),
                     branch: String::new(),
+                    existing: None,
                 });
             }
             PaletteCommand::SyncAllSubmodules => {
@@ -1585,6 +1590,13 @@ impl CtrlGitApp {
                         .map_err(|e| failed("Submodule update failed", e))
                 });
             }
+            PaletteCommand::OpenNestedRepository => {
+                self.open_nested_pick(PickKind::OpenNestedRepository, "Open nested repository")
+            }
+            PaletteCommand::AddNestedAsSubmodule => self.open_nested_pick(
+                PickKind::AddNestedAsSubmodule,
+                "Add nested repository as submodule",
+            ),
             PaletteCommand::EditSubmodule => {
                 self.open_submodule_pick(PickKind::EditSubmodule, "Edit submodule", false)
             }

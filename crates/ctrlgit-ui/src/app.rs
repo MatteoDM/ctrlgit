@@ -619,6 +619,9 @@ pub struct CtrlGitApp {
         ctrlgit_core::ops::PatchApply,
         Result<String, String>,
     )>,
+    /// What the panel of the nested repository selected shows, read on a thread
+    /// (`nested_repos`).
+    nested_panel: Option<nested_repos::NestedPanel>,
     /// The dialogs background answers opened while another was on screen: each shown once the
     /// one before is answered, in the order they came, never in its place (`offer_modal`).
     pub(crate) pending_modal: std::collections::VecDeque<PromptModal>,
@@ -1283,6 +1286,7 @@ impl CtrlGitApp {
             hide_stashes: false,
             prompt_modal: None,
             patch_check: None,
+            nested_panel: None,
             pending_modal: std::collections::VecDeque::new(),
             branch_drop_menu: None,
             askpass,
@@ -4844,6 +4848,12 @@ impl eframe::App for CtrlGitApp {
             Some(DialogRun::Sidebar(action)) => self.handle_sidebar_action(&ctx, action),
             Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
+            Some(DialogRun::StageNested {
+                paths,
+                repositories,
+                how,
+            }) => self.stage_nested(paths, repositories, how),
+            Some(DialogRun::AddNestedAsSubmodule(path)) => self.add_nested_as_submodule(path),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);
                 self.refresh_after_git_action();
@@ -6433,6 +6443,7 @@ mod large_repo;
 mod latest;
 mod message_history;
 mod messages;
+mod nested_repos;
 mod prompt_modal;
 mod ref_picker;
 pub mod reflog_view;
