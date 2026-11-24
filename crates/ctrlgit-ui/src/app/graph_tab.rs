@@ -1800,7 +1800,7 @@ impl CtrlGitApp {
         let push = if push && amend && self.inspector_state.amend_published {
             done.push_str(
                 "\nNot pushed: the amended commit was already on the remote, so the branch \
-                 needs a force push (Push, then Force with lease)",
+                 needs a force push (Push, then Force Push (with lease))",
             );
             false
         } else {

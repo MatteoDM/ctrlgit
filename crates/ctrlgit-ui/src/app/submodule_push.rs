@@ -18,6 +18,13 @@ pub enum PushRequest {
     Current,
     /// The current branch forced (`--force`, `--force-with-lease`), from *Force Push…*.
     Force { branch: String, flag: String },
+    /// The current branch over its remote branch, leased on `tip`: the commit the user saw listed
+    /// in *Replace the Remote Branch* (`ops::push_replacing`).
+    Replace {
+        branch: String,
+        remote_branch: String,
+        tip: String,
+    },
     /// *Push To…*: the current branch to `remote`/`target`.
     To {
         remote: String,
@@ -47,7 +54,9 @@ impl PushRequest {
     /// sends it) the check looks at.
     fn branch_and_remote(&self) -> (Option<&str>, Option<&str>) {
         match self {
-            PushRequest::Current | PushRequest::Force { .. } => (None, None),
+            PushRequest::Current | PushRequest::Force { .. } | PushRequest::Replace { .. } => {
+                (None, None)
+            }
             PushRequest::To { remote, .. } => (None, Some(remote)),
             PushRequest::Branch { local, remote, .. }
             | PushRequest::PullRequestHead { local, remote, .. } => (Some(local), Some(remote)),
@@ -182,7 +191,38 @@ impl CtrlGitApp {
             PushRequest::Current => {
                 self.run_git_action_async("Push", move |root| {
                     before_push(&root, &request, first)?;
-                    push(&root, None).map_err(|error| error.to_string())
+                    // A rejection is explained here, on the push's thread: the answer picks the
+                    // dialog (`push_refusal`).
+                    push(&root, None)
+                        .map_err(|error| super::push_refusal::explain(&root, error.to_string()))
+                });
+            }
+            PushRequest::Replace {
+                branch,
+                remote_branch,
+                tip,
+            } => {
+                self.queue_local_job("Force pushing", None, move |root| {
+                    let first_pushed = before_push(root, &request, first)?;
+                    ctrlgit_core::ops::push_replacing(root, &branch, &tip)
+                        .map(|()| {
+                            with_first(
+                                first_pushed,
+                                format!(
+                                    "Replaced '{remote_branch}' with '{branch}' (force push with lease)"
+                                ),
+                            )
+                        })
+                        .map_err(|e| {
+                            let e = e.to_string();
+                            if e.contains("stale info") {
+                                format!(
+                                    "Nothing pushed: '{remote_branch}' changed since it was last fetched. Push again to see what is new there"
+                                )
+                            } else {
+                                format!("Force push failed: {e}")
+                            }
+                        })
                 });
             }
             PushRequest::Force { branch, flag } => {

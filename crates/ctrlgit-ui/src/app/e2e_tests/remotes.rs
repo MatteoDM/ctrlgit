@@ -66,6 +66,150 @@ fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
     });
 }
 
+/// A branch rewritten here after it was pushed (a soft reset and a new commit, as for a squash):
+/// the refused push offers to replace the remote branch, force with lease first, the old
+/// commits listed. A pull would bring them back.
+#[test]
+fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
+    run_isolated!(
+        "e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            git(&me, &["switch", "-q", "-c", "feature"]);
+            for n in 1..=2 {
+                fs::write(me.join(format!("w{n}.txt")), "wip\n").expect("write");
+                git(&me, &["add", "."]);
+                git(&me, &["commit", "-qm", &format!("wip {n}")]);
+            }
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            git(&me, &["reset", "-q", "--soft", "main"]);
+            git(&me, &["commit", "-qm", "feature squashed"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+
+            let mut d = Driver::open(&me);
+            // Reachable by name too, saying what it replaces.
+            d.app.execute_palette_command(PaletteCommand::ForcePush);
+            d.settle();
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::ForcePushConfirm { ref reason, .. })
+                        if reason.starts_with("Replaces 'origin/feature' with 'feature'")
+                ),
+                "{:?}",
+                d.app.prompt_modal.as_ref().map(|_| ())
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+
+            d.click_label("Push ↑1");
+            d.run_until("the replace question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::ReplaceRemote { .. }))
+            });
+            d.settle();
+            let labels = d.visible_labels();
+            for wanted in [
+                "Force Push (with lease)",
+                "Compare…",
+                "Pull",
+                "Cancel (Esc)",
+            ] {
+                assert!(d.has(wanted), "{wanted}: {labels:?}");
+            }
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.starts_with("You rewrote 'feature' here")),
+                "{labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l.ends_with("wip 2 — me")),
+                "{labels:?}"
+            );
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "feature"]),
+                "wip 2\nwip 1\nbase\n",
+                "nothing is pushed before the choice"
+            );
+
+            d.click_label("Force Push (with lease)");
+            d.run_until("the force push", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "feature"]),
+                "feature squashed\nbase\n"
+            );
+            assert!(
+                d.app.status_message.as_ref().is_some_and(|(status, _)| {
+                    status == "Replaced 'origin/feature' with 'feature' (force push with lease)"
+                }),
+                "{:?}",
+                d.app.status_message
+            );
+        }
+    );
+}
+
+/// Commits the branch never had, all with the user's email — pushed from their other computer:
+/// Pull is the main button, and replacing them takes a second confirmation (counter-review of
+/// 24/11/2026, 2).
+#[test]
+fn e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed() {
+    run_isolated!(
+        "e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let laptop = clone_of(area, &origin, "laptop");
+            let email = git_stdout(&me, &["config", "user.email"]);
+            git(&laptop, &["config", "user.email", email.trim()]);
+            fs::write(laptop.join("laptop.txt"), "laptop\n").expect("write");
+            git(&laptop, &["add", "."]);
+            git(&laptop, &["commit", "-qm", "laptop work"]);
+            git(&laptop, &["push", "-q", "origin", "main"]);
+            fs::write(me.join("desk.txt"), "desk\n").expect("write");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "desk work"]);
+            git(&me, &["fetch", "-q"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+
+            let mut d = Driver::open(&me);
+            d.click_label("Push ↑1");
+            d.run_until("the question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::ReplaceRemote { .. }))
+            });
+            d.settle();
+            let labels = d.visible_labels();
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.contains("Pushed from another computer? Pull them")),
+                "{labels:?}"
+            );
+            d.click_label("Force Push (with lease)");
+            d.settle();
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::ForcePushConfirm {
+                        replace: Some(_),
+                        ..
+                    })
+                ),
+                "a second confirmation"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "main"]),
+                "laptop work\nbase\n",
+                "nothing replaced without the confirmation"
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_a_rejected_push_offers_pull_before_force() {
     run_isolated!("e2e_a_rejected_push_offers_pull_before_force", |area| {
@@ -106,6 +250,11 @@ fn e2e_a_rejected_push_offers_pull_before_force() {
         git(&me, &["commit", "-qm", "base"]);
         git(&me, &["push", "-q", "-u", "origin", "main"]);
         let other = clone("other");
+        // A colleague: commits under their own email.
+        git(
+            &other,
+            &["config", "user.email", "colleague@example.invalid"],
+        );
         fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
         git(&other, &["add", "."]);
         git(&other, &["commit", "-qm", "colleague work"]);
@@ -124,6 +273,14 @@ fn e2e_a_rejected_push_offers_pull_before_force() {
         d.settle();
         assert!(
             d.has("Pull") && d.has("Force Push…"),
+            "{:?}",
+            d.visible_labels()
+        );
+        // The colleague's commit is named, with its author.
+        assert!(
+            d.visible_labels()
+                .iter()
+                .any(|label| label.ends_with("colleague work — other")),
             "{:?}",
             d.visible_labels()
         );

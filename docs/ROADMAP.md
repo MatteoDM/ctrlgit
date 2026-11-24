@@ -50,6 +50,23 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
 
 ### Media priorità
 
+Force push dopo una riscrittura (24/11/2026): la prima fase è fatta (dialogo *Replace the Remote
+Branch*, *Push Rejected* con i commit e gli autori, Force Push nella palette e nel menu
+*Repository*; i 16 scenari validati da Matteo sono nell'artifact "Force push in CtrlGit"). Resta
+la seconda fase:
+- [ ] **Bottone della toolbar *Force Push ↑N*** quando il branch è riscritto qui, come GitHub
+  Desktop: richiede di leggere il reflog del branch a ogni refresh in cui è indietro rispetto
+  all'upstream (in process, con gix). Misurare prima su un repository grande e su Windows.
+- [ ] **Integra e sostituisci** (riscritto qui e un collega ha pushato sopra la versione vecchia):
+  cherry-pick dei suoi commit mai avuti sulla versione nuova, poi force push con lease.
+- [ ] **Commit and Push dopo l'amend di un commit pushato**: oggi si ferma e dice di fare il
+  force push; potrebbe offrirlo direttamente.
+- [ ] Punti minori della seconda contro-revisione (24/11/2026, non corretti): in
+  `explain_push_refusal` l'insieme dei commit "mai avuti" non ha limite (un ramo remoto con una
+  storia estranea enorme li mette tutti in memoria, solo dopo un rifiuto); un merge dell'utente
+  annullato con un reset finisce in *Others* per i commit dei colleghi del secondo genitore, che
+  però restano sul loro ramo: prudente, ma potrebbe essere *Rewritten*.
+
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [x] **Client fsmonitor in process**: chiuso il 21/11/2026. La fase 5 della revisione vista git
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3) ha misurato su Windows che il monitor non

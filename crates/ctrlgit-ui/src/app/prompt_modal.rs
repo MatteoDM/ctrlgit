@@ -189,6 +189,10 @@ pub enum PromptModal {
     ForcePushConfirm {
         branch: String,
         reason: String,
+        /// Lease on a commit the user saw listed (*Replace the Remote Branch* for commits the
+        /// branch never had): *Force with Lease* then pushes with `ops::push_replacing`, in that
+        /// repository only.
+        replace: Option<ForceReplace>,
     },
     /// A push stopped before git ran because the commits it sends record submodule commits no
     /// remote of the submodule has: push them first, push anyway, or cancel.
@@ -200,9 +204,20 @@ pub enum PromptModal {
     },
     /// A push the remote refused because it has commits the branch doesn't: offers Pull first,
     /// force push only as a second, explicit choice. `pull` is the configured pull mode and
-    /// options.
+    /// options; `refusal` lists the commits only the remote has, when they could be read.
     PushRejected {
         branch: String,
+        pull: (PullMode, PullOptions),
+        refusal: Option<ctrlgit_core::ops::PushRefusal>,
+    },
+    /// A push refused because the remote still has the version of the branch it was rewritten
+    /// from here (amend, reword, rebase, reset, undo), or commits that are all the user's: offers
+    /// to replace it (force push with a lease on the commit listed), the old version listed.
+    /// `ahead` is how many commits the branch sends.
+    ReplaceRemote {
+        /// The repository the question is about: a force push from it goes there or nowhere.
+        root: String,
+        refusal: ctrlgit_core::ops::PushRefusal,
         pull: (PullMode, PullOptions),
     },
     /// Local branch `branch` tracks `remote_branch` but points elsewhere — typically after a
@@ -356,6 +371,14 @@ pub enum PromptModal {
         /// A Git command is still running (quitting can wait for it).
         running: bool,
     },
+}
+
+/// A force push leased on a commit shown to the user, in the repository it was shown for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForceReplace {
+    pub root: String,
+    pub remote_branch: String,
+    pub tip: String,
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -1309,6 +1332,7 @@ pub(super) fn render_prompt_modal(
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::PushRejected { .. } => "Push Rejected",
+            PromptModal::ReplaceRemote { .. } => "Replace the Remote Branch",
             PromptModal::SubmodulesNotPushed { .. } => "Submodule Commits Not Pushed",
             PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0 => {
                 "Branch Has Diverged"
@@ -2505,24 +2529,47 @@ Commits on your local branches will not be affected."
                     PromptModal::SubmodulesNotPushed { root, request, submodules } => {
                         super::submodule_push::render_question(ui, root, request, submodules, focus_now, &mut close, run);
                     }
-                    PromptModal::PushRejected { branch, pull: (pull_mode, options) } => {
-                        ui.set_min_width(400.0);
+                    PromptModal::PushRejected { branch, pull: (pull_mode, options), refusal } => {
+                        let refusal = &*refusal;
+                        ui.set_min_width(440.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "The remote has commits that '{branch}' doesn't have, probably pushed by someone else."
-                            ))
-                            .font(font_body())
-                            .color(text_bright()),
-                        );
+                        // Someone else's, or never in the branch here: what a pull brings in.
+                        let theirs: Vec<&ctrlgit_core::ops::RemoteOnlyCommit> = refusal
+                            .as_ref()
+                            .map(|r| r.remote_only.iter().filter(|c| !c.had || !c.mine).collect())
+                            .unwrap_or_default();
+                        let rewritten_too = refusal.as_ref().is_some_and(|r| r.remote_only.iter().any(|c| c.had && c.mine));
+                        let headline = match refusal {
+                            Some(r) if !theirs.is_empty() => format!(
+                                "'{}' has {} commit(s) that '{branch}' doesn't have:",
+                                r.remote_branch,
+                                if r.more { format!("{}+", theirs.len()) } else { theirs.len().to_string() }
+                            ),
+                            _ => format!("The remote has commits that '{branch}' doesn't have, probably pushed by someone else."),
+                        };
+                        ui.label(egui::RichText::new(headline).font(font_body()).color(text_bright()));
+                        if !theirs.is_empty() {
+                            ui.add_space(4.0);
+                            for commit in theirs.iter().take(6) {
+                                ui.label(
+                                    egui::RichText::new(super::push_refusal::annotated_line(commit, branch))
+                                        .font(font_code())
+                                        .color(text_primary()),
+                                );
+                            }
+                            if theirs.len() > 6 {
+                                ui.label(egui::RichText::new(format!("…and {} more", theirs.len() - 6)).font(font_small()).color(text_muted()));
+                            }
+                        }
                         ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("Pull them into your branch, then push again. Force push only if those commits must be deleted from the remote.")
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
+                        let advice = if rewritten_too {
+                            format!("You also rewrote '{branch}' here: Pull brings their commits in, and the old version of yours back with them. Force push only if their commits must be deleted from the remote.")
+                        } else {
+                            "Pull them into your branch, then push again. Force push only if those commits must be deleted from the remote.".to_string()
+                        };
+                        ui.label(egui::RichText::new(advice).font(font_small()).color(text_muted()));
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel (Esc)", focus_now) {
@@ -2546,8 +2593,146 @@ Commits on your local branches will not be affected."
                                 if ui.add(force).clicked() {
                                     next_modal = Some(PromptModal::ForcePushConfirm {
                                         branch: branch.clone(),
-                                        reason: "The remote has commits your branch doesn't have. A force push deletes them from the remote.".to_string(),
+                                        reason: match refusal {
+                                            Some(r) if !theirs.is_empty() => super::push_refusal::force_reason(r),
+                                            _ => "The remote has commits your branch doesn't have. A force push deletes them from the remote.".to_string(),
+                                        },
+                                        replace: None,
                                     });
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ReplaceRemote { root, refusal, pull: (pull_mode, options) } => {
+                        let ahead = refusal.ahead;
+                        ui.set_min_width(460.0);
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        let branch = refusal.branch.clone();
+                        let remote_branch = refusal.remote_branch.clone();
+                        let own_unverified = refusal.kind() == ctrlgit_core::ops::RefusalKind::OwnUnverified;
+                        let count = if refusal.more {
+                            format!("{}+", refusal.remote_only.len())
+                        } else {
+                            refusal.remote_only.len().to_string()
+                        };
+                        let headline = if own_unverified {
+                            format!("'{remote_branch}' has {count} commit(s) that '{branch}' never had here, all with your email. Pushed from another computer? Pull them. An older version of the branch, deleted here and created again? Replace it.")
+                        } else {
+                            format!("You rewrote '{branch}' here (amend, reword, rebase, reset or undo): '{remote_branch}' still has its previous version.")
+                        };
+                        ui.label(egui::RichText::new(headline).font(font_body()).color(text_bright()));
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("Leaves '{remote_branch}' ({count}):"))
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                        for commit in refusal.remote_only.iter().take(6) {
+                            let mut line = super::push_refusal::commit_line(commit);
+                            if !commit.mine {
+                                line.push_str("  (not yours)");
+                            }
+                            ui.label(
+                                egui::RichText::new(line)
+                                    .font(font_code())
+                                    .color(if commit.mine { text_primary() } else { warning() }),
+                            );
+                        }
+                        if refusal.remote_only.len() > 6 {
+                            ui.label(
+                                egui::RichText::new(format!("…and {} more", refusal.remote_only.len() - 6))
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+                        }
+                        if own_unverified && refusal.remote_only.iter().any(|c| c.had) {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!("You also rewrote '{branch}' here: Pull brings your old version back next to the new one."))
+                                    .font(font_small())
+                                    .color(warning()),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Arrives: {ahead} commit(s) of '{branch}'. The force push is leased on {}: if anyone pushed to '{remote_branch}' since it was last fetched, nothing is replaced.",
+                                &refusal.tip[..refusal.tip.len().min(7)]
+                            ))
+                            .font(font_small())
+                            .color(text_muted()),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let force_clicked = if own_unverified {
+                                    // Maybe their own work from another computer: Pull comes first.
+                                    ui.add(egui::Button::new(egui::RichText::new("Force Push (with lease)").color(warning())))
+                                } else {
+                                    ui.add(solid_button("Force Push (with lease)", Tone::Warning))
+                                }
+                                .on_hover_text(format!("Replace '{remote_branch}' with '{branch}' (git push --force-with-lease)"))
+                                .clicked();
+                                if force_clicked && own_unverified {
+                                    // Commits never seen here, maybe work from another computer:
+                                    // deleting them takes a second, explicit confirmation.
+                                    next_modal = Some(PromptModal::ForcePushConfirm {
+                                        branch: branch.clone(),
+                                        reason: super::push_refusal::force_reason(refusal),
+                                        replace: Some(ForceReplace {
+                                            root: root.clone(),
+                                            remote_branch: remote_branch.clone(),
+                                            tip: refusal.tip.clone(),
+                                        }),
+                                    });
+                                } else if force_clicked {
+                                    let request = PushRequest::Replace {
+                                        branch: branch.clone(),
+                                        remote_branch: remote_branch.clone(),
+                                        tip: refusal.tip.clone(),
+                                    };
+                                    *run = Some(DialogRun::Push { root: Some(root.clone()), request, first: SubmodulesFirst::Check });
+                                    close = true;
+                                }
+                                ui.add_space(4.0);
+                                if ui
+                                    .button("Compare…")
+                                    .on_hover_text(format!("Compare the two versions commit by commit (range-diff of '{remote_branch}' and '{branch}'); push again afterwards"))
+                                    .clicked()
+                                {
+                                    *run = Some(DialogRun::Branch(crate::branch_menu::BranchAction::RangeDiff {
+                                        old: remote_branch.clone(),
+                                        new: branch.clone(),
+                                    }));
+                                    close = true;
+                                }
+                                ui.add_space(4.0);
+                                let pull_clicked = if own_unverified {
+                                    ui.add(solid_button("Pull", Tone::Accent))
+                                        .on_hover_text("Bring these commits into your branch, then push again")
+                                        .clicked()
+                                } else {
+                                    let pull_button = egui::Button::new(
+                                        egui::RichText::new("Pull").font(font_small()).color(text_muted()),
+                                    )
+                                    .fill(egui::Color32::TRANSPARENT);
+                                    ui.add(pull_button)
+                                        .on_hover_text("Brings the old version back into your branch, next to or instead of what you rewrote")
+                                        .clicked()
+                                };
+                                if pull_clicked {
+                                    let (pull_mode, options) = (*pull_mode, *options);
+                                    *run = DialogRun::job(queue("Pulling", None, move |root| {
+                                        pull(root, pull_mode, options)
+                                            .map(|_| "Pulled: push again to publish your commits".to_string())
+                                            .map_err(|e| format!("Pull failed: {e}"))
+                                    }));
+                                    close = true;
                                 }
                             });
                         });
@@ -2732,7 +2917,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::ForcePushConfirm { branch, reason } => {
+                    PromptModal::ForcePushConfirm { branch, reason, replace } => {
                         ui.set_min_width(400.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
@@ -2779,9 +2964,27 @@ Commits on your local branches will not be affected."
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let btn_safe = solid_button("Force with Lease (Safe)", Tone::Warning);
 
-                                if ui.add(btn_safe).on_hover_text("Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't pulled, even after a background fetch (--force-with-lease)").clicked() {
-                                    let request = PushRequest::Force { branch: branch.clone(), flag: "--force-with-lease".to_string() };
-                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
+                                let safe_hover = match replace {
+                                    Some(target) => format!("Overwrite '{}' only while it is still at {}, the commit listed: refuses if anyone pushed since it was last fetched (--force-with-lease)", target.remote_branch, &target.tip[..target.tip.len().min(7)]),
+                                    None => "Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't pulled, even after a background fetch (--force-with-lease)".to_string(),
+                                };
+                                if ui.add(btn_safe).on_hover_text(safe_hover).clicked() {
+                                    *run = Some(match replace {
+                                        Some(target) => DialogRun::Push {
+                                            root: Some(target.root.clone()),
+                                            request: PushRequest::Replace {
+                                                branch: branch.clone(),
+                                                remote_branch: target.remote_branch.clone(),
+                                                tip: target.tip.clone(),
+                                            },
+                                            first: SubmodulesFirst::Check,
+                                        },
+                                        None => DialogRun::Push {
+                                            root: None,
+                                            request: PushRequest::Force { branch: branch.clone(), flag: "--force-with-lease".to_string() },
+                                            first: SubmodulesFirst::Check,
+                                        },
+                                    });
                                     close = true;
                                 }
 

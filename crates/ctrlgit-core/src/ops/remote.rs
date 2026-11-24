@@ -329,7 +329,21 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
     let upstream_ref = upstream_ref.trim();
     if !upstream_ref.is_empty() {
         if with_lease {
-            force_args = vec![lease_on_integrated_tip(root, &branch, upstream_ref, None)?];
+            // On where the push really goes: a fork's pushRemote, or `push.default=current`,
+            // is not the upstream.
+            // Where git can't name it (an upstream in this repository, a mirror): on the
+            // upstream, as before.
+            let target =
+                config_entries(root).and_then(|config| push_target(root, &branch, &config));
+            force_args = vec![match target {
+                Ok(target) => lease_on_integrated_tip(
+                    root,
+                    &branch,
+                    &target.tracking,
+                    Some(&target.remote_ref),
+                )?,
+                Err(_) => lease_on_integrated_tip(root, &branch, upstream_ref, None)?,
+            }];
         }
         let mut args = vec!["push"];
         args.extend(force_args.iter().map(String::as_str));
@@ -495,6 +509,370 @@ fn lease_on_integrated_tip(
         )));
     }
     Ok(format!("--force-with-lease={remote_ref}:{tip}"))
+}
+
+/// How many of the commits only the remote has [`explain_push_refusal`] lists.
+pub const REFUSAL_LIST: usize = 200;
+
+/// A commit the remote branch has and the local one hasn't, as a rejected push explains it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteOnlyCommit {
+    pub id: String,
+    pub summary: String,
+    pub author: String,
+    /// Authored with the repository's `user.email`.
+    pub mine: bool,
+    /// Part of the branch here at some point: its tip, or a commit its reflog went through.
+    pub had: bool,
+}
+
+/// What the commits only the remote has are, which decides what a rejected push offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// Every one is the user's and was in the branch here: it was rewritten here (amend, reword,
+    /// rebase, squash, reset, undo). A force push replaces the old version; a pull would bring it
+    /// back.
+    Rewritten,
+    /// All the user's, some never in the branch here: pushed from another computer of theirs, or
+    /// an older version of a branch deleted and created again. Pull first; replacing it is a
+    /// second, confirmed step.
+    OwnUnverified,
+    /// Some are someone else's — never in the branch, or pulled and then dropped by a reset: a
+    /// pull brings them in. `rewritten_too` when the branch also dropped commits of the user's it
+    /// had, which a pull brings back as well.
+    Others { rewritten_too: bool },
+    /// Nothing known only to the remote: the remote-tracking branch is behind the remote and
+    /// could not be fetched.
+    Unknown,
+}
+
+/// Why `git push` of `branch` was refused as *non-fast-forward* / *fetch first*: the commits
+/// only `remote_branch` has, each with whether the branch had it and who wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushRefusal {
+    pub branch: String,
+    /// The remote-tracking branch of where the push goes, `origin/feature`.
+    pub remote_branch: String,
+    /// Its commit: what a replacing push leases on ([`push_replacing`]).
+    pub tip: String,
+    /// The commits only the remote has, newest first, at most [`REFUSAL_LIST`].
+    pub remote_only: Vec<RemoteOnlyCommit>,
+    /// Whether there are more than [`REFUSAL_LIST`].
+    pub more: bool,
+    /// How many commits the branch has that the remote branch hasn't: what a push sends.
+    pub ahead: usize,
+}
+
+impl PushRefusal {
+    pub fn kind(&self) -> RefusalKind {
+        if self.remote_only.is_empty() {
+            return RefusalKind::Unknown;
+        }
+        let all_mine = !self.more && self.remote_only.iter().all(|c| c.mine);
+        if all_mine && self.remote_only.iter().all(|c| c.had) {
+            RefusalKind::Rewritten
+        } else if all_mine {
+            RefusalKind::OwnUnverified
+        } else {
+            RefusalKind::Others {
+                rewritten_too: self.remote_only.iter().any(|c| c.had && c.mine),
+            }
+        }
+    }
+}
+
+/// The repository's configuration, once (`git config -z --list`): key (section and name in
+/// lower case, as git prints them) and value, in the order git reads them.
+fn config_entries(root: &str) -> AppResult<Vec<(String, String)>> {
+    let raw = git_exec(root, &["config", "-z", "--list"])?;
+    Ok(raw
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.split_once('\n') {
+            Some((key, value)) => (key.to_string(), value.to_string()),
+            None => (entry.to_string(), "true".to_string()),
+        })
+        .collect())
+}
+
+/// The last value of `key` (the one git uses).
+fn config_value<'a>(config: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    config
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Where `git push` of `branch` goes, as git decides it.
+struct PushTarget {
+    /// The remote it pushes to.
+    remote: String,
+    /// The branch it updates there (`refs/heads/…`).
+    remote_ref: String,
+    /// The remote-tracking branch that shows it here.
+    tracking: String,
+    /// Whether the branch has an upstream (`branch.<name>.remote` and `.merge`).
+    has_upstream: bool,
+}
+
+/// [`PushTarget`] of `branch`, as `git push` without arguments decides it. The remote is git's
+/// own answer (`%(push:remotename)`: `branch.<name>.pushRemote`, `remote.pushDefault`,
+/// `branch.<name>.remote`, `origin`). A push refspec of that remote (`remote.<name>.push`, as
+/// `refs/heads/*:refs/heads/users/me/*`) gives the branch updated (`%(push:remoteref)`);
+/// otherwise, pushing to the upstream's remote with `push.default` other than `current` /
+/// `matching`, it is the upstream's (`branch.<name>.merge`), and else (a fork's pushRemote, no
+/// upstream, `push.default=current`) the one of the same name. An error when git pushes into this
+/// repository (upstream `.`), mirrors the remote, or the branch has no remote-tracking branch
+/// under `refs/remotes/`: no explanation then.
+fn push_target(root: &str, branch: &str, config: &[(String, String)]) -> AppResult<PushTarget> {
+    let refs = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)%00%(push:remotename)%00%(push:remoteref)%00%(push)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    let mut fields = refs.trim_end_matches(['\n', '\r']).split('\0');
+    let upstream = fields.next().unwrap_or_default().to_string();
+    let git_remote = fields.next().unwrap_or_default().to_string();
+    let push_ref = fields.next().unwrap_or_default().to_string();
+    let push_tracking = fields.next().unwrap_or_default().to_string();
+
+    let up_remote = config_value(config, &format!("branch.{branch}.remote"))
+        .filter(|remote| !remote.is_empty());
+    let merge = config_value(config, &format!("branch.{branch}.merge")).filter(|m| !m.is_empty());
+    let remote = if git_remote.is_empty() {
+        // No answer from git (no upstream, no pushDefault): the only remote, or `origin`.
+        let mut remotes: Vec<&str> = config
+            .iter()
+            .filter_map(|(key, _)| {
+                let rest = key.strip_prefix("remote.")?;
+                ["url", "pushurl", "fetch"]
+                    .iter()
+                    .find_map(|name| rest.strip_suffix(&format!(".{name}")[..]))
+            })
+            .collect();
+        remotes.sort_unstable();
+        remotes.dedup();
+        match remotes[..] {
+            [only] => only.to_string(),
+            _ if remotes.contains(&"origin") => "origin".to_string(),
+            [] => {
+                return Err(AppError::GitError(
+                    "No remote is configured; add a remote first.".to_string(),
+                ));
+            }
+            _ => {
+                return Err(AppError::GitError(
+                    "This branch has no upstream and several remotes are configured: set remote.pushDefault.".to_string(),
+                ));
+            }
+        }
+    } else {
+        git_remote
+    };
+    if remote == "." {
+        return Err(AppError::General(format!(
+            "'{branch}' pushes into this repository, not to a remote."
+        )));
+    }
+    not_an_option(&remote, "remote")?;
+    if config_value(config, &format!("remote.{remote}.mirror")).is_some_and(|v| v == "true") {
+        return Err(AppError::General(format!(
+            "'{remote}' is a mirror: a push updates every branch there."
+        )));
+    }
+    let has_upstream = up_remote.is_some_and(|r| r != ".") && merge.is_some();
+    let push_default = config_value(config, "push.default")
+        .unwrap_or("simple")
+        .to_ascii_lowercase();
+    let (remote_ref, tracking) = if !push_ref.is_empty() {
+        (push_ref, push_tracking)
+    } else if let (Some(up_remote), Some(merge)) = (up_remote, merge)
+        && up_remote == remote
+        && !matches!(push_default.as_str(), "current" | "matching")
+    {
+        let tracking = if upstream.is_empty() {
+            format!(
+                "refs/remotes/{remote}/{}",
+                merge.strip_prefix("refs/heads/").unwrap_or(merge)
+            )
+        } else {
+            upstream
+        };
+        (merge.to_string(), tracking)
+    } else {
+        (
+            format!("refs/heads/{branch}"),
+            format!("refs/remotes/{remote}/{branch}"),
+        )
+    };
+    if !tracking.starts_with("refs/remotes/") || !remote_ref.starts_with("refs/heads/") {
+        return Err(AppError::General(format!(
+            "'{branch}' pushes to '{remote_ref}', which no remote-tracking branch shows here."
+        )));
+    }
+    Ok(PushTarget {
+        remote,
+        remote_ref,
+        tracking,
+        has_upstream,
+    })
+}
+
+/// Brings the remote branch `git push` of `branch` updates into its remote-tracking branch
+/// (`git fetch <remote> +<branch>:<tracking>`), after a refused push: the remote may have
+/// commits no fetch brought yet (*fetch first*, or a *non-fast-forward* whose new commits came
+/// through another branch), which [`explain_push_refusal`] has to see.
+pub fn fetch_push_target(root: &str, branch: &str) -> AppResult<()> {
+    not_an_option(branch, "branch")?;
+    let config = config_entries(root)?;
+    let target = push_target(root, branch, &config)?;
+    let refspec = format!("+{}:{}", target.remote_ref, target.tracking);
+    git_exec(
+        root,
+        &[
+            "fetch",
+            "--no-write-fetch-head",
+            "--quiet",
+            "--no-recurse-submodules",
+            &target.remote,
+            &refspec,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Explains a push of `branch` refused because the remote has commits it hasn't: each commit
+/// only the remote-tracking branch of where the push goes has, whether the branch had it (its
+/// tip or its reflog, as [`lease_on_integrated_tip`] checks) and whether it is the user's
+/// (`user.email`). Read once, after git refused, never per frame.
+pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> {
+    not_an_option(branch, "branch")?;
+    let config = config_entries(root)?;
+    let target = push_target(root, branch, &config)?;
+    let tip = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{}^{{commit}}", target.tracking),
+        ],
+    )?
+    .trim()
+    .to_string();
+    let local = format!("refs/heads/{branch}");
+    let me = config_value(&config, "user.email")
+        .map(|email| email.trim().to_lowercase())
+        .unwrap_or_default();
+
+    // Every state the branch went through: what it "had".
+    let mut history: Vec<String> = git_exec(root, &["log", "-g", "--format=%H", &local])
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    history.push(local.clone());
+    history.sort();
+    history.dedup();
+    let mut input = format!("{tip}\n--not\n");
+    for rev in &history {
+        input.push_str(rev);
+        input.push('\n');
+    }
+    let never: std::collections::HashSet<String> =
+        git_exec_stdin(root, &["rev-list", "--stdin"], &input)?
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect();
+
+    let limit = format!("--max-count={}", REFUSAL_LIST + 1);
+    let log = git_exec(
+        root,
+        &[
+            "log",
+            &limit,
+            "--format=%H%x1f%an%x1f%ae%x1f%s",
+            &tip,
+            "--not",
+            &local,
+            "--",
+        ],
+    )?;
+    let mut remote_only: Vec<RemoteOnlyCommit> = log
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\u{1f}');
+            let id = fields.next()?.trim().to_string();
+            let author = fields.next()?.to_string();
+            let email = fields.next()?.trim().to_lowercase();
+            let summary = fields.next().unwrap_or_default().to_string();
+            Some(RemoteOnlyCommit {
+                had: !never.contains(&id),
+                mine: !me.is_empty() && email == me,
+                id,
+                summary,
+                author,
+            })
+        })
+        .collect();
+    let more = remote_only.len() > REFUSAL_LIST;
+    remote_only.truncate(REFUSAL_LIST);
+    let ahead = git_exec(root, &["rev-list", "--count", &format!("{tip}..{local}")])
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
+    Ok(PushRefusal {
+        branch: branch.to_string(),
+        remote_branch: target
+            .tracking
+            .strip_prefix("refs/remotes/")
+            .unwrap_or(&target.tracking)
+            .to_string(),
+        tip,
+        remote_only,
+        more,
+        ahead,
+    })
+}
+
+/// Force-pushes `branch`, which must still be the one checked out, where `git push` sends it,
+/// only while the remote branch is still at `expected_tip`
+/// (`git push --force-with-lease=<remote ref>:<expected_tip> <remote> <branch>:<remote ref>`):
+/// the commit the user saw listed before choosing to replace it. If anyone pushed since, git
+/// refuses (*stale info*). Without an upstream the branch becomes the upstream.
+pub fn push_replacing(root: &str, branch: &str, expected_tip: &str) -> AppResult<()> {
+    let expected_tip = expected_tip.trim();
+    if expected_tip.is_empty() || !expected_tip.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(AppError::General(format!(
+            "'{expected_tip}' is not a commit id."
+        )));
+    }
+    not_an_option(branch, "branch")?;
+    let current = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+    if current != branch {
+        return Err(AppError::General(format!(
+            "Nothing pushed: '{branch}' is no longer the branch checked out."
+        )));
+    }
+    let config = config_entries(root)?;
+    let target = push_target(root, branch, &config)?;
+    let lease = format!("--force-with-lease={}:{expected_tip}", target.remote_ref);
+    let refspec = format!("refs/heads/{branch}:{}", target.remote_ref);
+    let mut args = vec!["push", lease.as_str()];
+    if !target.has_upstream {
+        args.push("--set-upstream");
+    }
+    args.extend([target.remote.as_str(), refspec.as_str()]);
+    git_exec(root, &args)?;
+    Ok(())
 }
 
 /// Adds a new git remote: `git remote add <name> <url>`.

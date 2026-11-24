@@ -2201,6 +2201,39 @@ impl CtrlGitApp {
         });
     }
 
+    /// *Confirm Force Push* for `branch` (`None`: the one checked out), saying what it replaces.
+    /// From the Push button's menu, the branch's menu, *Repository → Force Push…* and the palette;
+    /// a refused push explains itself instead (`push_refusal`).
+    fn open_force_push(&mut self, branch: Option<String>) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let Some(branch) = branch.or_else(|| repo.branch.clone()) else {
+            self.set_status("Check out a branch to push it");
+            return;
+        };
+        let upstream = repo
+            .branches
+            .iter()
+            .find(|b| b.name == branch)
+            .and_then(|b| b.upstream.as_ref())
+            .filter(|u| !u.gone);
+        let reason = match upstream {
+            Some(upstream) => format!(
+                "Replaces '{}' with '{branch}': the commits only '{}' has are deleted from it. Force with Lease refuses when one of them was never in '{branch}' (someone else's), or when the remote changed since it was last fetched.",
+                upstream.name, upstream.name
+            ),
+            None => format!(
+                "'{branch}' is pushed under its own name and replaces a branch of that name on the remote, if there is one."
+            ),
+        };
+        self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+            branch,
+            reason,
+            replace: None,
+        });
+    }
+
     /// Opens Pull From, starting from the upstream of the current branch.
     fn open_pull_from(&mut self) {
         let Some(repo) = self.repo_state.as_ref() else {
@@ -2576,15 +2609,7 @@ impl CtrlGitApp {
                         crate::popup::close(ui);
                     }
                     if ui.button("Force Push…").clicked() {
-                        let branch = self
-                            .repo_state
-                            .as_ref()
-                            .and_then(|repo| repo.branch.clone())
-                            .unwrap_or_else(|| "HEAD".to_string());
-                        self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                            branch,
-                            reason: "Force push requested from toolbar options.".to_string(),
-                        });
+                        self.open_force_push(None);
                         crate::popup::close(ui);
                     }
                 });
@@ -3619,8 +3644,8 @@ impl CtrlGitApp {
                 push: then_push, ..
             } => {
                 if then_push {
-                    // As the toolbar's Push: a refusal offers Pull first, never a force, and
-                    // submodule commits no remote has are asked about first.
+                    // As the toolbar's Push: a refusal is explained (`push_refusal`), never
+                    // forced, and submodule commits no remote has are asked about first.
                     self.start_push(PushRequest::Current, SubmodulesFirst::Check);
                 }
                 self.inspector_state.commit_error = None;
@@ -5864,6 +5889,7 @@ mod tests {
         app.prompt_modal = Some(PromptModal::ForcePushConfirm {
             branch: "feature".into(),
             reason: "Remote contains additional commits".into(),
+            replace: None,
         });
 
         for (tab, width) in [
@@ -6450,6 +6476,7 @@ mod message_history;
 mod messages;
 mod nested_repos;
 mod prompt_modal;
+mod push_refusal;
 mod ref_picker;
 pub mod reflog_view;
 mod refresh;

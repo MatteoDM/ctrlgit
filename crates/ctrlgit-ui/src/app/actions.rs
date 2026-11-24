@@ -613,10 +613,7 @@ impl CtrlGitApp {
             }
             BranchAction::Push => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
             BranchAction::ForcePushPrompt(branch) => {
-                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                    branch,
-                    reason: "Force push requested from branch context menu.".to_string(),
-                });
+                self.open_force_push(Some(branch));
             }
             BranchAction::MergeIntoCurrent(name) => {
                 self.queue_local_job(&format!("Merging '{name}'"), None, move |root| {
@@ -1112,6 +1109,7 @@ impl CtrlGitApp {
             PaletteCommand::PullFastForwardOnly => self.pull_with(PullMode::FastForwardOnly),
             PaletteCommand::PullFrom => self.open_pull_from(),
             PaletteCommand::PushTo => self.open_push_to(false),
+            PaletteCommand::ForcePush => self.open_force_push(None),
             PaletteCommand::SwitchBranch => {
                 let items = self.branch_pick_items(true, true);
                 self.command_palette

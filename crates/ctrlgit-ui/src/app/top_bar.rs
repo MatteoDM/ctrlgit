@@ -279,6 +279,16 @@ impl CtrlGitApp {
                                         self.open_push_to(false);
                                         crate::popup::close(ui);
                                     }
+                                    if ui
+                                        .button("Force Push…")
+                                        .on_hover_text(
+                                            "Replace the remote branch with the current branch (with lease, or --force)",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_force_push(None);
+                                        crate::popup::close(ui);
+                                    }
                                     // Where Tower and GitKraken have it: the branches merged or
                                     // gone, listed to tick and delete together.
                                     if ui

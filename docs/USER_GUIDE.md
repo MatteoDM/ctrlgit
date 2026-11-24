@@ -300,7 +300,7 @@ In the tree view (**Tree View** in the lists' header), right-click a folder of t
 
 **Committing.** Type a summary (and optionally a description) under the staged list and press **Commit** or `Ctrl+Enter` (from the message, or with no other text field or dialog taking the keys). The box empties when you commit; if git refuses the commit — a `commit-msg` or `pre-commit` hook, a missing identity, a signing failure — your message comes back, after anything typed meanwhile. Ticking **Amend** fills an empty box with the last commit's message, so amending to add a file keeps the message unless you change it; unticking it takes the message back out if you did not edit it. When the last commit is already on a remote branch, a warning says that amending it will need a force push. After a successful amend the box is unticked.
 
-**Push after the commit.** Tick **Push** beside *Sign-off* and *Sign* and the button becomes *Commit and push changes to N files*: once git has made the commit, the branch is pushed as the toolbar's Push does, so a push the remote refuses offers *Pull* first and never forces. The choice is kept (`ctrlgit.commit.pushAfterCommit`). An amend of a commit already on the remote is not pushed: it needs a force push, which is never automatic, and the status bar says so. *Git: Commit Staged Changes and Push* in the command palette does the same.
+**Push after the commit.** Tick **Push** beside *Sign-off* and *Sign* and the button becomes *Commit and push changes to N files*: once git has made the commit, the branch is pushed as the toolbar's Push does, so a push the remote refuses asks the same questions (see [Safe Force Push with Lease](#7-safe-force-push-with-lease)) and never forces on its own. The choice is kept (`ctrlgit.commit.pushAfterCommit`). An amend of a commit already on the remote is not pushed: it needs a force push, which is never automatic, and the status bar says so. *Git: Commit Staged Changes and Push* in the command palette does the same.
 
 **Before git refuses the commit.** When git has no name or email for you, a line above the button says so, with **Set Name and Email…** (*Settings → Git & Identity*); ticking *Sign* with SSH signing and no key says that too, with **Choose a Signing Key…**. The commit button stays in view.
 
@@ -421,12 +421,19 @@ Bisect finds the first bad commit by halving the commits in between at each answ
 
 CtrlGit strictly enforces **explicit confirmation** before any destructive push:
 
-- If a push is rejected because the remote branch has commits yours doesn't (someone else pushed, or you rewrote commits you had pushed), CtrlGit will **NEVER** silently force push. A **Push Rejected** dialog offers:
-  - **Pull** (the main button): brings the remote's commits into your branch with your pull setting; then push again.
-  - **Force Push…**: opens the force push confirmation below, for when those commits must really go.
-  - **Cancel (`Esc`)**.
+- If a push is rejected because the remote branch has commits yours doesn't, CtrlGit will **NEVER** silently force push. It first looks at those commits on the branch the push goes to — the upstream, the branch of the same name on your push remote (`branch.<name>.pushRemote`, as in a fork) or with `push.default=current`, or the one a push refspec names (`remote.<name>.push`) — fetching it first, and asks what fits:
+  - **You rewrote the branch here** — an amend, *Edit commit message…* on an older commit, an interactive rebase (squash, fixup, drop, reorder), a rebase onto another branch, a reset, or *Undo* of a pushed commit: every commit only the remote has is yours (your `user.email`) and was part of your branch (its tip or its reflog). **Replace the Remote Branch** lists them (*Leaves 'origin/feature'*) and how many of yours arrive:
+    - **Force Push (with lease)** (the main button): replaces the remote branch at once, leased on the commit listed: if anyone pushed there since it was last fetched, nothing is replaced and the status bar says to push again.
+    - **Compare…**: the two versions side by side, commit by commit (*Range-Diff*); push again afterwards.
+    - **Pull**: brings the old version back into your branch, next to or instead of what you rewrote — rarely what you want here.
+    - **Cancel (`Esc`)**.
+  - **Commits your branch never had, all with your email** (pushed from another computer of yours, or an older version of a branch you deleted and created again): the same dialog, with **Pull** as the main button; **Force Push (with lease)** beside it asks for confirmation first, and its *Force with Lease* replaces the remote branch only while it is still at the commit listed.
+  - **Someone else's commits** — never in your branch, or pulled and then dropped by a reset: **Push Rejected** names them with their authors (*you had it, then dropped it*, *yours, never in 'feature' here*) and offers:
+    - **Pull** (the main button): brings the remote's commits into your branch with your pull setting; then push again. If you also rewrote your branch, it says that the pull brings your old version back too.
+    - **Force Push…**: opens the force push confirmation below, which says which of their commits it would delete (*Force with Lease* refuses the ones your branch never had, not the ones you pulled and dropped).
+    - **Cancel (`Esc`)**.
 - A push the server refuses for other reasons (a protected branch, a server hook: `[remote rejected]`) only shows the server's message: neither a pull nor a force push fixes it.
-- The **Confirm Force Push** dialog (also from *Force Push…* in the Push button's and the current branch's right-click menus):
+- The **Confirm Force Push** dialog (also from *Force Push…* in the Push button's and the current branch's right-click menus, in the *Repository* menu, and *Git: Force Push Current Branch…* in the command palette) says what it replaces:
   - **Force with Lease (Safe) (`--force-with-lease`)**: overwrites the remote branch only if every commit on it, as last fetched, is one your branch contained at some point (its tip now, or anything its reflog went through), and only if the remote has not moved since. It refuses when someone else pushed commits you never pulled — even when the background fetch already brought them into `origin/…`, which would make a plain `--force-with-lease` pass. This is what `git push --force-with-lease --force-if-includes` checks, done by CtrlGit so it works with any git version.
   - **Force (`--force`)**: Unconditional overwrite.
   - **Cancel (`Esc`)**: Closes the dialog without sending any commands.

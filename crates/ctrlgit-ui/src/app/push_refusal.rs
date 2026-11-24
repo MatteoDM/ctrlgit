@@ -1,0 +1,168 @@
+//! A push of the current branch the remote refused because it has commits the branch hasn't
+//! (*non-fast-forward*, *fetch first*) is explained on the push's own thread
+//! ([`explain`]: `ops::fetch_push_target`, then `ops::explain_push_refusal`), and the answer
+//! picks the dialog:
+//!
+//! - the branch was rewritten here (amend, reword, rebase, reset, undo): **Replace the Remote
+//!   Branch**, whose main button force-pushes with a lease on the commit it lists — a pull would
+//!   bring the old version back;
+//! - the user's own commits the branch never had (another computer, a branch created again): the
+//!   same dialog with *Pull* first, replacing confirmed in *Confirm Force Push*;
+//! - someone else's commits: **Push Rejected**, with *Pull* first and those commits listed.
+//!
+//! The job's error carries only a number ([`MARK`]); the explanation waits here until the app
+//! takes it ([`take`]). Read once per refused push, never per frame.
+
+use super::*;
+use ctrlgit_core::ops::PushRefusal;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Between git's message and the number of the explanation.
+const MARK: &str = "\u{1}ctrlgit-push-refusal\u{1}";
+
+static EXPLAINED: Mutex<Vec<(u64, PushRefusal)>> = Mutex::new(Vec::new());
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// `error`, from a push of the current branch: when it is a rejection a pull could resolve, the
+/// commits only the remote has are read (the remote branch fetched first)
+/// and their explanation is kept for [`take`]. Any other error, or one that could not be
+/// explained, is returned as it is: *Push Rejected* then opens as before.
+pub(crate) fn explain(root: &str, error: String) -> String {
+    if !is_push_rejection(&error) {
+        return error;
+    }
+    let Ok(branch) =
+        ctrlgit_core::git::exec::git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .map(|name| name.trim().to_string())
+    else {
+        return error;
+    };
+    // The remote-tracking branch may be behind the remote — *fetch first*, but also a
+    // *non-fast-forward* whose new commits came here through another branch — and an
+    // explanation of a version the remote no longer has would hide them: the remote branch is
+    // fetched first, and a rejection that could not be fetched is left unexplained.
+    if let Err(fetch_error) = ctrlgit_core::ops::fetch_push_target(root, &branch) {
+        log::warn!("fetching the remote branch after a refused push failed: {fetch_error}");
+        return error;
+    }
+    match ctrlgit_core::ops::explain_push_refusal(root, &branch) {
+        Ok(refusal) => {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let mut explained = EXPLAINED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if explained.len() >= 8 {
+                explained.remove(0);
+            }
+            explained.push((id, refusal));
+            format!("{error}{MARK}{id}")
+        }
+        Err(explain_error) => {
+            log::warn!("explaining a refused push failed: {explain_error}");
+            error
+        }
+    }
+}
+
+/// The explanation [`explain`] kept for `error`, taken: a second call gives `None`.
+pub(crate) fn take(error: &str) -> Option<PushRefusal> {
+    let (_, id) = error.split_once(MARK)?;
+    let id: u64 = id.trim().parse().ok()?;
+    let mut explained = EXPLAINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = explained.iter().position(|(kept, _)| *kept == id)?;
+    Some(explained.remove(at).1)
+}
+
+/// `error` without the number [`explain`] added.
+pub(crate) fn readable(error: &str) -> &str {
+    error.split_once(MARK).map_or(error, |(said, _)| said)
+}
+
+/// "abc1234 wip 3 — Matteo", for the lists of the dialogs.
+pub(crate) fn commit_line(commit: &ctrlgit_core::ops::RemoteOnlyCommit) -> String {
+    let short = &commit.id[..commit.id.len().min(7)];
+    format!("{short}  {} — {}", commit.summary, commit.author)
+}
+
+/// `commit_line`, with why it is listed: someone else's, the user's own never in `branch` here,
+/// or someone else's the branch had and dropped (pulled, then reset away).
+pub(crate) fn annotated_line(commit: &ctrlgit_core::ops::RemoteOnlyCommit, branch: &str) -> String {
+    let line = commit_line(commit);
+    match (commit.mine, commit.had) {
+        (true, false) => format!("{line}  (yours, never in '{branch}' here)"),
+        (false, true) => format!("{line}  (you had it, then dropped it)"),
+        _ => line,
+    }
+}
+
+/// The sentence of a force push confirmation that names what it deletes from the remote: the
+/// commits that are someone else's or that the branch never had.
+pub(crate) fn force_reason(refusal: &PushRefusal) -> String {
+    let listed: Vec<&ctrlgit_core::ops::RemoteOnlyCommit> = refusal
+        .remote_only
+        .iter()
+        .filter(|c| !c.had || !c.mine)
+        .collect();
+    let named: Vec<String> = listed
+        .iter()
+        .take(3)
+        .map(|c| format!("'{}' by {}", c.summary, c.author))
+        .collect();
+    let more = if listed.len() > 3 || refusal.more {
+        " and more"
+    } else {
+        ""
+    };
+    let dropped = listed.iter().any(|c| c.had);
+    let lease = if dropped {
+        " Force with Lease lets through the ones you had and dropped."
+    } else {
+        ""
+    };
+    format!(
+        "A force push deletes from '{}' {} commit(s) that are someone else's or that '{}' never had: {}{more}.{lease}",
+        refusal.remote_branch,
+        listed.len(),
+        refusal.branch,
+        named.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal() -> PushRefusal {
+        PushRefusal {
+            branch: "feature".into(),
+            remote_branch: "origin/feature".into(),
+            tip: "abc".into(),
+            remote_only: Vec::new(),
+            more: false,
+            ahead: 0,
+        }
+    }
+
+    #[test]
+    fn an_explanation_is_taken_once_and_never_shown() {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        EXPLAINED.lock().unwrap().push((id, refusal()));
+        let error = format!("! [rejected] feature -> feature (non-fast-forward){MARK}{id}");
+        assert!(is_push_rejection(&error));
+        assert_eq!(
+            readable(&error),
+            "! [rejected] feature -> feature (non-fast-forward)"
+        );
+        assert_eq!(take(&error), Some(refusal()));
+        assert_eq!(take(&error), None);
+    }
+
+    #[test]
+    fn other_errors_are_left_as_they_are() {
+        let error = "fatal: unable to access the remote".to_string();
+        assert_eq!(explain("/nonexistent", error.clone()), error);
+    }
+}

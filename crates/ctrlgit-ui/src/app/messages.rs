@@ -822,7 +822,7 @@ impl CtrlGitApp {
                     Ok(()) => self.set_status(format!("{label} completed in {name}")),
                     Err(error) => self.set_status(format!(
                         "{label} failed in {name}: {}",
-                        super::submodule_push::readable(&error)
+                        super::push_refusal::readable(super::submodule_push::readable(&error))
                     )),
                 }
                 self.repo_cache.retain(|cached| cached.root != root);
@@ -873,15 +873,40 @@ impl CtrlGitApp {
                     lfs_locked_push_message(&error)
                 }
                 Err(error) if label == "Push" && is_push_rejection(&error) => {
-                    let branch = self
-                        .repo_state
-                        .as_ref()
-                        .and_then(|repo| repo.branch.clone())
-                        .unwrap_or_else(|| "HEAD".to_string());
-                    self.offer_modal(PromptModal::PushRejected {
-                        branch,
-                        pull: self.configured_pull(),
+                    // Explained on the push's thread (`push_refusal`): a branch rewritten here,
+                    // or whose missing commits are all the user's, is offered to replace the
+                    // remote one; someone else's commits are offered to pull first.
+                    let refusal = super::push_refusal::take(&error);
+                    let replace = refusal.as_ref().is_some_and(|r| {
+                        matches!(
+                            r.kind(),
+                            ctrlgit_core::ops::RefusalKind::Rewritten
+                                | ctrlgit_core::ops::RefusalKind::OwnUnverified
+                        )
                     });
+                    match refusal {
+                        Some(refusal) if replace => {
+                            self.offer_modal(PromptModal::ReplaceRemote {
+                                root: self.repo_root.clone(),
+                                refusal,
+                                pull: self.configured_pull(),
+                            });
+                        }
+                        refusal => {
+                            let branch = refusal
+                                .as_ref()
+                                .map(|r| r.branch.clone())
+                                .or_else(|| self.repo_state.as_ref().and_then(|r| r.branch.clone()))
+                                .unwrap_or_else(|| "HEAD".to_string());
+                            self.offer_modal(PromptModal::PushRejected {
+                                branch,
+                                pull: self.configured_pull(),
+                                refusal: refusal.filter(|r| {
+                                    r.kind() != ctrlgit_core::ops::RefusalKind::Unknown
+                                }),
+                            });
+                        }
+                    }
                     None
                 }
                 Err(error) if label == "Push" && is_upstream_name_mismatch(&error) => {

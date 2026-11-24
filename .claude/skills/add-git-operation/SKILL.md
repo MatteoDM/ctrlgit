@@ -137,9 +137,11 @@ Pick the entry point that matches the existing ones:
 | Loses uncommitted work or history | add a `DestructiveAction` variant, map it in `request_destructive` to a `confirm_*` config flag, describe it in `destructive_question` (`app/prompt_modal.rs`), execute it in `run_destructive`, and add the toggle to `render_confirmations_section` in `settings/general.rs` (see the `add-setting` skill). Call `self.request_destructive(...)`, never the op directly. |
 
 Other conventions:
-- Never force a push automatically. A rejected push (`is_push_rejection`) opens
-  `PromptModal::PushRejected`, which offers *Pull* first and force with lease only as an explicit
-  second choice (see the `git-semantics` skill).
+- Never force a push automatically. A rejected push (`is_push_rejection`) of the current branch
+  is explained on its thread (`app/push_refusal.rs`, `ops::explain_push_refusal`): a branch
+  rewritten here opens `PromptModal::ReplaceRemote` (force with a lease on the commit listed
+  first), someone else's commits `PromptModal::PushRejected` (*Pull* first, force as an explicit
+  second choice). See the `git-semantics` skill.
 - Panels do not run git themselves: `render_sidebar` returns `SidebarAction`
   (`sidebar/mod.rs`), `render_graph_canvas` returns `GraphAction` (`graph/canvas.rs`) and
   `render_inspector` returns `InspectorAction` (`inspector/mod.rs`). Add a variant to the right

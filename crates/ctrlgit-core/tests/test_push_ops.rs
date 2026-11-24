@@ -511,3 +511,347 @@ fn auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_as
     .expect("pull with prune");
     assert!(!tracked("gone-c"));
 }
+
+/// The colleague of `team` with an email of their own: their commits are not the user's.
+fn colleague_with_own_email(team: &Team) {
+    git(
+        &team.other,
+        &["config", "user.email", "colleague@example.invalid"],
+    );
+}
+
+fn refusal(team: &Team) -> ctrlgit_core::ops::PushRefusal {
+    ctrlgit_core::ops::explain_push_refusal(team.me.to_str().unwrap(), "main")
+        .expect("explain the refused push")
+}
+
+fn summaries(refusal: &ctrlgit_core::ops::PushRefusal) -> Vec<(String, bool, bool)> {
+    refusal
+        .remote_only
+        .iter()
+        .map(|c| (c.summary.clone(), c.had, c.mine))
+        .collect()
+}
+
+#[test]
+fn a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version() {
+    // Amend, reword, rebase, squash, reset, undo: the remote keeps the version the branch was
+    // rewritten from, and every commit of it is in the branch's reflog. A pull would bring it
+    // back; replacing it is what the user wants.
+    let team = team("refusal_rewritten");
+    let me = team.me.to_str().unwrap();
+    for n in 1..=2 {
+        std::fs::write(team.me.join(format!("w{n}.txt")), "wip\n").expect("write");
+        git(&team.me, &["add", "."]);
+        git(&team.me, &["commit", "-qm", &format!("wip {n}")]);
+    }
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["reset", "-q", "--soft", "HEAD~2"]);
+    git(&team.me, &["commit", "-qm", "squashed"]);
+    push(me, None).expect_err("a plain push is rejected");
+
+    let refusal = refusal(&team);
+    assert_eq!(refusal.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    assert_eq!(refusal.remote_branch, "origin/main");
+    assert_eq!(
+        summaries(&refusal),
+        vec![
+            ("wip 2".to_string(), true, true),
+            ("wip 1".to_string(), true, true)
+        ]
+    );
+
+    ctrlgit_core::ops::push_replacing(me, "main", &refusal.tip).expect("replace the old version");
+    assert_eq!(remote_log(&team), "squashed\nbase");
+}
+
+#[test]
+fn a_push_refused_for_a_colleagues_commit_is_explained_as_theirs() {
+    let team = team("refusal_colleague");
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    std::fs::write(team.me.join("mine.txt"), "mine\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "mine"]);
+    git(&team.me, &["fetch", "-q"]);
+
+    let refusal = refusal(&team);
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: false
+        }
+    );
+    assert_eq!(
+        summaries(&refusal),
+        vec![("colleague work".to_string(), false, false)]
+    );
+    assert_eq!(refusal.remote_only[0].author, "other");
+}
+
+#[test]
+fn a_rewrite_with_a_colleagues_commit_on_the_old_version_names_both() {
+    let team = team("refusal_both");
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+
+    let refusal = refusal(&team);
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+    assert_eq!(
+        summaries(&refusal),
+        vec![
+            ("colleague work".to_string(), false, false),
+            ("base".to_string(), true, true)
+        ]
+    );
+}
+
+#[test]
+fn a_branch_created_again_with_the_same_name_is_explained_as_the_users_own() {
+    // Deleting a branch deletes its reflog: the commits of its old version are no longer known
+    // as the branch's, but they are all the user's.
+    let team = team("refusal_recreated");
+    let me = team.me.to_str().unwrap();
+    git(&team.me, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(team.me.join("old.txt"), "old\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "old version"]);
+    git(&team.me, &["push", "-q", "-u", "origin", "feat"]);
+    git(&team.me, &["checkout", "-q", "main"]);
+    git(&team.me, &["branch", "-q", "-D", "feat"]);
+    git(&team.me, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(team.me.join("new.txt"), "new\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "fresh start"]);
+    git(&team.me, &["branch", "-q", "-u", "origin/feat"]);
+
+    let refusal = ctrlgit_core::ops::explain_push_refusal(me, "feat").expect("explain");
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::OwnUnverified
+    );
+    assert_eq!(refusal.remote_only.len(), 1);
+    assert!(refusal.remote_only[0].mine && !refusal.remote_only[0].had);
+    push(me, Some("forceWithLease")).expect_err("the reflog cannot vouch for it");
+
+    ctrlgit_core::ops::push_replacing(me, "feat", &refusal.tip).expect("replace it");
+    assert_eq!(
+        git(&team.origin, &["log", "--format=%s", "feat"]),
+        "fresh start\nbase"
+    );
+}
+
+#[test]
+fn replacing_refuses_when_the_remote_moved_since_the_last_fetch_until_it_is_fetched() {
+    // *fetch first*: the remote-tracking branch still shows the old version, which the branch
+    // had, so the refusal looks like a rewrite; the lease on that commit refuses, and fetching
+    // the remote branch shows the colleague's commit.
+    let team = team("refusal_fetch_first");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    amend_my_commit(&team);
+    colleague_pushes(&team, "colleague.txt");
+
+    let stale = refusal(&team);
+    assert_eq!(stale.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    let error = ctrlgit_core::ops::push_replacing(me, "main", &stale.tip).expect_err("stale lease");
+    assert!(error.to_string().contains("stale info"), "{error}");
+    assert_eq!(remote_log(&team), "colleague work\nbase");
+
+    ctrlgit_core::ops::fetch_push_target(me, "main").expect("fetch the remote branch");
+    assert_eq!(
+        refusal(&team).kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+}
+
+#[test]
+fn a_colleagues_commit_pulled_and_then_reset_away_is_never_taken_for_a_rewrite() {
+    // The commit was in the branch's reflog (pulled, then a reset dropped it), so the lease of
+    // `--force-if-includes` lets a force push delete it: the refusal must still name it as the
+    // colleague's, never offer to replace it in one click (counter-review of 24/11/2026, 1).
+    let team = team("refusal_pulled_then_reset");
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["pull", "-q", "--no-rebase"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD@{1}"]);
+    std::fs::write(team.me.join("mine.txt"), "mine\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "mine"]);
+
+    let refusal = refusal(&team);
+    assert_eq!(
+        summaries(&refusal),
+        vec![("colleague work".to_string(), true, false)]
+    );
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: false
+        }
+    );
+    assert_eq!(refusal.ahead, 1);
+}
+
+#[test]
+fn a_fork_branch_is_explained_and_replaced_where_git_pushes_it() {
+    // The GitHub fork flow: `feature` made from `origin/main` (its upstream), pushed to the fork
+    // (`branch.feature.pushRemote`). The refusal is about fork/feature, not origin/main
+    // (counter-review of 24/11/2026, 3).
+    let team = team("refusal_fork");
+    let me = team.me.to_str().unwrap();
+    let fork = team.origin.with_file_name("fork.git");
+    git(
+        team.origin.parent().unwrap(),
+        &["init", "--bare", "-q", "-b", "main", "fork.git"],
+    );
+    git(&team.me, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    git(
+        &team.me,
+        &["checkout", "-q", "-b", "feature", "--track", "origin/main"],
+    );
+    git(&team.me, &["config", "branch.feature.pushRemote", "fork"]);
+    std::fs::write(team.me.join("feature.txt"), "one\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "feature work"]);
+    git(&team.me, &["push", "-q", "fork", "feature"]);
+    git(&team.me, &["fetch", "-q", "fork"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--amend", "-m", "feature work, reworded"],
+    );
+    push(me, None).expect_err("a plain push is rejected");
+
+    let refusal = ctrlgit_core::ops::explain_push_refusal(me, "feature").expect("explain");
+    assert_eq!(refusal.remote_branch, "fork/feature");
+    assert_eq!(refusal.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    assert_eq!(refusal.ahead, 1);
+    ctrlgit_core::ops::push_replacing(me, "feature", &refusal.tip).expect("replace on the fork");
+    assert_eq!(
+        git(&fork, &["log", "--format=%s", "feature"]),
+        "feature work, reworded\nbase"
+    );
+    assert_eq!(
+        git(
+            &team.me,
+            &["rev-parse", "--abbrev-ref", "feature@{upstream}"]
+        ),
+        "origin/main",
+        "the upstream stays the main line"
+    );
+}
+
+#[test]
+fn replacing_refuses_once_another_branch_is_checked_out() {
+    let team = team("refusal_other_branch");
+    let me = team.me.to_str().unwrap();
+    amend_my_commit(&team);
+    let refusal = refusal(&team);
+    git(&team.me, &["checkout", "-q", "-b", "elsewhere"]);
+    let error = ctrlgit_core::ops::push_replacing(me, "main", &refusal.tip)
+        .expect_err("not the branch checked out");
+    assert!(
+        error
+            .to_string()
+            .contains("no longer the branch checked out"),
+        "{error}"
+    );
+    assert_eq!(remote_log(&team), "base");
+}
+
+#[test]
+fn a_push_refspec_is_explained_and_replaced_on_the_branch_it_names_never_the_shared_one() {
+    // `remote.origin.push = refs/heads/*:refs/heads/users/me/*`: `git push` of main updates
+    // users/me/main, and the shared main must never be forced (second counter-review of
+    // 24/11/2026, 1).
+    let team = team("refusal_push_refspec");
+    let me = team.me.to_str().unwrap();
+    git(
+        &team.me,
+        &[
+            "config",
+            "remote.origin.push",
+            "refs/heads/*:refs/heads/users/me/*",
+        ],
+    );
+    std::fs::write(team.me.join("mine.txt"), "mine\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "mine"]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["fetch", "-q"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--amend", "-m", "mine, reworded"],
+    );
+    push(me, None).expect_err("a plain push is rejected");
+
+    let refusal = ctrlgit_core::ops::explain_push_refusal(me, "main").expect("explain");
+    assert_eq!(refusal.remote_branch, "origin/users/me/main");
+    assert_eq!(refusal.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    ctrlgit_core::ops::push_replacing(me, "main", &refusal.tip).expect("replace");
+    assert_eq!(
+        git(&team.origin, &["log", "--format=%s", "users/me/main"]),
+        "mine, reworded\nbase"
+    );
+    assert_eq!(remote_log(&team), "base", "the shared main is untouched");
+}
+
+#[test]
+fn a_stale_remote_tracking_branch_is_fetched_before_the_refusal_is_explained() {
+    // The colleague's commit is already here (through another branch), so git says
+    // *non-fast-forward*, not *fetch first*, while origin/main is behind: fetching the remote
+    // branch first shows it (second counter-review of 24/11/2026, 2).
+    let team = team("refusal_stale_nff");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.other, &["push", "-q", "origin", "main:side"]);
+    git(
+        &team.me,
+        &[
+            "fetch",
+            "-q",
+            "origin",
+            "refs/heads/side:refs/remotes/origin/side",
+        ],
+    );
+    amend_my_commit(&team);
+    let error = push(me, None).expect_err("rejected");
+    assert!(error.to_string().contains("non-fast-forward"), "{error}");
+    assert_eq!(
+        refusal(&team).kind(),
+        ctrlgit_core::ops::RefusalKind::Rewritten,
+        "origin/main is behind: only the old version shows"
+    );
+    ctrlgit_core::ops::fetch_push_target(me, "main").expect("fetch");
+    assert_eq!(
+        refusal(&team).kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+}
+
+#[test]
+fn a_branch_whose_upstream_is_in_this_repository_is_not_explained() {
+    let team = team("refusal_local_upstream");
+    let me = team.me.to_str().unwrap();
+    git(
+        &team.me,
+        &["checkout", "-q", "-b", "topic", "--track", "main"],
+    );
+    let error = ctrlgit_core::ops::explain_push_refusal(me, "topic").expect_err("local");
+    assert!(
+        error.to_string().contains("pushes into this repository"),
+        "{error}"
+    );
+}

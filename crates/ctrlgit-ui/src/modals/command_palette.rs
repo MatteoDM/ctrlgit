@@ -194,6 +194,7 @@ pub enum PaletteCommand {
     PullFrom,
     Push,
     PushTo,
+    ForcePush,
     SwitchBranch,
     CreateBranch,
     RenameCurrentBranch,
@@ -398,6 +399,7 @@ impl PaletteCommand {
         PaletteCommand::PullFastForwardOnly,
         PaletteCommand::PullFrom,
         PaletteCommand::PushTo,
+        PaletteCommand::ForcePush,
         PaletteCommand::CreateTag,
         PaletteCommand::StashSave,
         PaletteCommand::StashStaged,
@@ -535,6 +537,7 @@ impl PaletteCommand {
             PaletteCommand::PullFrom => "Git: Pull From…",
             PaletteCommand::Push => "Git: Push to Remote",
             PaletteCommand::PushTo => "Git: Push To…",
+            PaletteCommand::ForcePush => "Git: Force Push Current Branch…",
             PaletteCommand::SwitchBranch => "Git: Switch to Branch…",
             PaletteCommand::CreateBranch => "Git: Create New Branch…",
             PaletteCommand::RenameCurrentBranch => "Git: Rename Current Branch…",
@@ -827,11 +830,12 @@ impl PaletteCommand {
                 Some(NO_REMOTE)
             }
             Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom | Push | PushTo
+            | ForcePush
                 if !c.has_remotes =>
             {
                 Some(NO_REMOTE)
             }
-            Pull | PullMerge | PullRebase | PullFastForwardOnly | Push | PushTo
+            Pull | PullMerge | PullRebase | PullFastForwardOnly | Push | PushTo | ForcePush
             | RenameCurrentBranch | CommitAndPush
                 if !c.on_branch =>
             {
@@ -1046,7 +1050,7 @@ impl PaletteCommand {
         match self {
             Fetch | LfsFetchAll => Codicon::RepoFetch,
             Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom => Codicon::RepoPull,
-            Push | PushTo | CommitAndPush => Codicon::RepoPush,
+            Push | PushTo | ForcePush | CommitAndPush => Codicon::RepoPush,
             SwitchBranch | CreateBranch | RenameCurrentBranch | DeleteBranch => Codicon::GitBranch,
             MergeIntoCurrent | RerereRun | ContinueOperation => Codicon::GitMerge,
             RebaseCurrentOnto => Codicon::GitCommit,

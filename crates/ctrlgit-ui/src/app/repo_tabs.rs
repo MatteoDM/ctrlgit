@@ -672,7 +672,12 @@ impl CtrlGitApp {
             // A confirmation asked about the repository left would act on this one.
             if matches!(
                 self.prompt_modal,
-                Some(PromptModal::DestructiveConfirm { .. })
+                Some(
+                    PromptModal::DestructiveConfirm { .. }
+                        | PromptModal::ForcePushConfirm { .. }
+                        | PromptModal::ReplaceRemote { .. }
+                        | PromptModal::PushRejected { .. }
+                )
             ) {
                 self.prompt_modal = None;
             }

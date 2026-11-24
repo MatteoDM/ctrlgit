@@ -54,6 +54,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the submodules' other settings, in process, with no git process of their own.
 
 ### Changed
+- **A push refused after you rewrote the branch offers to replace the remote one.** After an
+  amend, a reword of an older commit, an interactive rebase, a rebase onto another branch, a
+  reset or *Undo* of a pushed commit, the refused push used to say *probably pushed by someone
+  else* and offer *Pull* first, which brought the old version back (merged next to the new one,
+  or replacing it). CtrlGit now looks at the commits only the remote has — fetching that branch
+  first, the one the push really updates (a fork's `pushRemote`, a `remote.<name>.push` refspec
+  included) — and when all of them are yours and were part of your branch here (its
+  reflog), **Replace the Remote Branch** lists them and offers **Force Push (with lease)** first,
+  leased on the commit it lists, **Compare…** (range-diff of the two versions) and *Pull* last.
+  Commits never in your branch but all with your email (another computer of yours, a branch
+  created again) get the same dialog with *Pull* first, and replacing them asks for confirmation.
+  Someone else's commits — including one you pulled and then reset away — keep **Push Rejected**,
+  which now names them with their authors, and its force push confirmation says which of them it
+  would delete. *Force with Lease* of a branch pushed to a fork leases on the fork's branch. **Force Push…** is also in the *Repository* menu and the command palette
+  (*Git: Force Push Current Branch…*), and its confirmation says what it replaces.
 - **The Markdown preview is easier to read**, set as GitHub and VS Code set Markdown: lines 1.6
   times the text's size apart (they were about 1.25, crowded), the text's size (1em) of space
   between paragraphs, lists, code blocks, quotes and tables, more room above a heading than

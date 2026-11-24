@@ -141,8 +141,26 @@ confirmation names it from the list (`destructive_note`), and CtrlGit's own refu
 `e2e_a_nested_repository_is_never_said_discarded`,
 `a_discard_of_a_nested_repository_is_refused_and_says_why`.
 
-**Force push.** Never force automatically. A rejected push first offers *Pull*; force is a
-second, explicit choice (`PromptModal::PushRejected`). "Force with lease" never relies on a bare
+**Force push.** Never force automatically, and never offer a pull that undoes what the user
+just did. A rejected push of the current branch is explained first (`ops::explain_push_refusal`,
+on the push's thread, on the branch `git push` really updates — `push_target`: git's
+`%(push:remotename)` / `%(push:remoteref)`, then `push.default`; that branch is fetched first): when every commit only the remote
+has is the user's (`user.email`) AND was in the branch here (tip or reflog: it was rewritten here
+— amend, reword, rebase, reset, undo), **Replace the Remote Branch** (`PromptModal::ReplaceRemote`)
+lists them and offers *Force Push (with lease)* first (`ops::push_replacing`, leased on the commit
+listed, refused if another branch is checked out), *Pull* last: a pull would bring the old version
+back. Being in the reflog alone is not enough: a colleague's commit pulled and then reset away is
+in it too, and `--force-if-includes` would let it be deleted. When some were never in the branch
+and all are the user's — another computer of theirs, or a branch deleted and created again — the
+same dialog offers *Pull* first and replacing goes through *Confirm Force Push*. Someone else's
+commits keep **Push Rejected**: *Pull* first, force a second, explicit choice, those commits named
+with their authors. Tests:
+`a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
+`a_colleagues_commit_pulled_and_then_reset_away_is_never_taken_for_a_rewrite`,
+`a_fork_branch_is_explained_and_replaced_where_git_pushes_it`,
+`a_push_refspec_is_explained_and_replaced_on_the_branch_it_names_never_the_shared_one` and their neighbours in
+`tests/test_push_ops.rs`, `e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch`,
+`e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed`. "Force with lease" never relies on a bare
 `--force-with-lease`: the background fetch updates `origin/*`, which makes it always pass.
 `ops::push` checks that the remote's known tip was contained by the branch (its tip or reflog,
 what `--force-if-includes` checks) and passes an explicit `--force-with-lease=<ref>:<sha>` — for a branch without an upstream too
