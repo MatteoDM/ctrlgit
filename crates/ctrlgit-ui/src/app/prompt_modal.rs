@@ -1419,6 +1419,17 @@ pub(super) fn render_prompt_modal(
         } else {
             440.0
         };
+        // What a dialog's own lines need (commit lists, a path): the window is made that wide,
+        // its title bar with it. Asked from inside with `set_min_width`, the content spilled
+        // past the window's width and its title bar stayed narrower (found in the real window,
+        // 24/11/2026).
+        let content_w: f32 = match m {
+            PromptModal::ReplaceRemote { .. } | PromptModal::SubmodulesNotPushed { .. } => 460.0,
+            PromptModal::PushRejected { .. } => 440.0,
+            PromptModal::RemoveStaleLock { .. } | PromptModal::LeaveConfirm { .. } => 420.0,
+            _ => 0.0,
+        };
+        let prompt_w = prompt_w.max(content_w + 2.0 * f32::from(crate::theme::DIALOG_MARGIN));
         // Never wider than the window: a narrow one keeps the dialog's title and buttons in it.
         let prompt_w = prompt_w.min(ctx.viewport_rect().width() - 24.0).max(200.0);
         // Nothing behind a dialog answers while it asks.
@@ -1564,7 +1575,6 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::RemoveStaleLock { path, minutes } => {
-                        ui.set_min_width(420.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!(
@@ -2531,7 +2541,6 @@ Commits on your local branches will not be affected."
                     }
                     PromptModal::PushRejected { branch, pull: (pull_mode, options), refusal } => {
                         let refusal = &*refusal;
-                        ui.set_min_width(440.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
@@ -2643,7 +2652,6 @@ Commits on your local branches will not be affected."
                     }
                     PromptModal::ReplaceRemote { root, refusal, pull: (pull_mode, options) } => {
                         let ahead = refusal.ahead;
-                        ui.set_min_width(460.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
@@ -4111,7 +4119,6 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::LeaveConfirm { target, reasons, running } => {
-                        ui.set_min_width(420.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }

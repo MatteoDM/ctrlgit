@@ -111,6 +111,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **The title bar of a few dialogs covers them whole again.** *Push Rejected*, *Submodule
+  Commits Not Pushed*, *Remove Git Lock File* and the dialog asked before leaving a repository
+  or quitting were wider than their window: their title bar stopped short of the right edge,
+  off-centre above the text. The window is now made as wide as their lines need.
 - **A discard no longer throws away the work inside submodules when `submodule.recurse` is
   on.** With `submodule.recurse=true` (often advised), the `git restore` and `git checkout --
   .` behind *Discard*, *Discard All*, the graph's *Discard all changes*, *Discard Submodule

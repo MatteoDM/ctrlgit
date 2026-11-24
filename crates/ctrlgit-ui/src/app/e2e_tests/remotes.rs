@@ -2862,3 +2862,99 @@ fn e2e_the_pull_requests_header_refreshes_with_an_arrow_and_creates_with_a_plus(
         }
     );
 }
+
+/// The dialogs whose lines need more room than the usual 440 px (commit lists, a path) are made
+/// that wide, title bar included: asked from inside, the content spilled past the window and its
+/// title bar stayed narrower, off-centre above the text (found in the real window, 24/11/2026).
+#[test]
+fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
+    run_isolated!(
+        "e2e_wide_dialogs_keep_their_title_bar_over_their_content",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            d.settle();
+            let commit = |id: &str, summary: &str, author: &str, mine: bool| {
+                ctrlgit_core::ops::RemoteOnlyCommit {
+                    id: id.repeat(40)[..40].to_string(),
+                    summary: summary.into(),
+                    author: author.into(),
+                    mine,
+                    had: mine,
+                    reapplied: false,
+                    merge: false,
+                }
+            };
+            let refusal = ctrlgit_core::ops::PushRefusal {
+                branch: "main".into(),
+                remote_branch: "origin/main".into(),
+                tip: "b".repeat(40),
+                remote_only: vec![
+                    commit("b", "Luca: fix", "Luca", false),
+                    commit("a", "base", "Matteo", true),
+                ],
+                more: false,
+                ahead: 1,
+            };
+            let pull = (PullMode::Merge, PullOptions::default());
+            let dialogs = [
+                (
+                    "Replace the Remote Branch",
+                    PromptModal::ReplaceRemote {
+                        root: d.app.repo_root.clone(),
+                        refusal: ctrlgit_core::ops::PushRefusal {
+                            remote_only: vec![commit("a", "base", "Matteo", true)],
+                            ..refusal.clone()
+                        },
+                        pull,
+                    },
+                ),
+                (
+                    "Push Rejected",
+                    PromptModal::PushRejected {
+                        branch: "main".into(),
+                        pull,
+                        refusal: Some(refusal.clone()),
+                    },
+                ),
+                (
+                    "Remove Git Lock File",
+                    PromptModal::RemoveStaleLock {
+                        path: ".git/index.lock".into(),
+                        minutes: 12,
+                    },
+                ),
+            ];
+            for (title, modal) in dialogs {
+                d.app.prompt_modal = None;
+                d.settle();
+                let before = d.texts.clone();
+                d.app.prompt_modal = Some(modal);
+                d.settle();
+                let shown: Vec<&TextHit> = d
+                    .texts
+                    .iter()
+                    .filter(|t| {
+                        !before
+                            .iter()
+                            .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
+                    })
+                    .collect();
+                let heading = shown
+                    .iter()
+                    .find(|t| t.text == title)
+                    .unwrap_or_else(|| panic!("{title} shown"));
+                let content = shown.iter().filter(|t| t.text != title);
+                let left = content
+                    .clone()
+                    .map(|t| t.rect.left())
+                    .fold(f32::MAX, f32::min);
+                let right = content.map(|t| t.rect.right()).fold(f32::MIN, f32::max);
+                assert!(
+                    ((left + right) / 2.0 - heading.center.x).abs() < 3.0,
+                    "{title}: title centred at {} over content {left}..{right}",
+                    heading.center.x
+                );
+            }
+        }
+    );
+}

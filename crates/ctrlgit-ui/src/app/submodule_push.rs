@@ -353,7 +353,6 @@ pub(super) fn render_question(
     close: &mut bool,
     run: &mut Option<DialogRun>,
 ) {
-    ui.set_min_width(460.0);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         *close = true;
     }
