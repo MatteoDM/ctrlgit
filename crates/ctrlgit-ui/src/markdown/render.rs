@@ -398,7 +398,12 @@ fn margin_above(block: &Block, previous: Option<&Block>) -> f32 {
     let after_item = matches!(previous.kind, Kind::Item { .. });
     let gap = match &block.kind {
         Kind::Heading { .. } => HEADING_GAP,
-        Kind::Item { .. } if after_item || block.tight => ITEM_GAP,
+        // The next item of the list, or a nested list's first under its item's text; a list of
+        // its own after another is a block away.
+        Kind::Item { .. } if block.tight || (after_item && block.indent > previous.indent) => {
+            ITEM_GAP
+        }
+        Kind::Item { .. } if block.indent == 1 => BLOCK_GAP,
         Kind::TableRow { table, .. } => match &previous.kind {
             Kind::TableRow { table: other, .. } if other == table => 0.0,
             _ => BLOCK_GAP,
@@ -2017,6 +2022,32 @@ mod tests {
         assert_eq!(gap(6), em(RULE_GAP).round(), "above a rule");
         assert_eq!(gap(7), em(RULE_GAP).round(), "below a rule");
         assert!(gap(2) > gap(1) && gap(1) > gap(5));
+    }
+
+    /// A list right after a quote, or after another list, is a block away, as in GitHub: it
+    /// used to start a list item's quarter of an em under the quote. Inside a list the items
+    /// after a quote or a nested list stay close.
+    #[test]
+    fn a_list_after_a_quote_or_another_list_is_a_block_away() {
+        let doc = super::super::parse::parse(
+            "> A quote.\n\n1. First\n2. Second\n\n<!-- -->\n\n- Other list\n\n\
+             - Item\n\n  > Its quote.\n- Next item\n",
+        );
+        let gap = |i: usize| margin_above(&doc.blocks[i], Some(&doc.blocks[i - 1]));
+        let at = |text: &str| {
+            doc.blocks
+                .iter()
+                .position(|b| format!("{:?}", b.kind).contains(text))
+                .unwrap_or_else(|| panic!("{text} in {:?}", doc.blocks))
+        };
+        assert_eq!(gap(at("First")), em(BLOCK_GAP).round(), "after the quote");
+        assert_eq!(gap(at("Second")), em(ITEM_GAP).round(), "between its items");
+        assert_eq!(gap(at("Other list")), em(BLOCK_GAP).round(), "after a list");
+        assert_eq!(
+            gap(at("Next item")),
+            em(ITEM_GAP).round(),
+            "after a quote inside the list"
+        );
     }
 
     /// The text column stops at about 80 characters, however wide the window: it was 920

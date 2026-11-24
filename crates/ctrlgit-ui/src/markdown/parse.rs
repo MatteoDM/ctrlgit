@@ -822,7 +822,9 @@ impl Reader {
             TagEnd::BlockQuote(_) => {
                 self.flush();
                 self.pop_container();
-                self.tight_next = true;
+                // Inside a list item, what follows is of the same list; a list after a quote
+                // of its own is a block away, as in GitHub.
+                self.tight_next = self.items > 0;
             }
             TagEnd::CodeBlock => {
                 if let Some((lang, text)) = self.code.take() {
@@ -853,7 +855,9 @@ impl Reader {
             TagEnd::List(_) => {
                 self.flush();
                 self.pop_container();
-                self.tight_next = true;
+                // A nested list ends inside its item: the next item follows close. A list of
+                // its own ends: the next list is a block away.
+                self.tight_next = self.items > 0;
             }
             TagEnd::Item => {
                 self.html_close_to_container();

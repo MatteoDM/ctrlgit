@@ -100,7 +100,9 @@ pub fn paint_elided_clipped(
 }
 
 /// A name followed by a small suffix such as a count, "name (3)": the suffix always shows, right
-/// after the name, and the name is shortened with "…" to leave it room before `right`.
+/// after the name, and the name is shortened with "…" to leave it room before `right`. A suffix
+/// too wide for that (a submodule's "modified content, untracked content" in a narrow list)
+/// leaves the name up to half the room and is itself shortened in the rest, never dropped.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_name_and_suffix(
     painter: &egui::Painter,
@@ -115,17 +117,29 @@ pub fn paint_name_and_suffix(
     suffix_color: Color32,
 ) {
     const GAP: f32 = 6.0;
-    let suffix_galley = painter.layout_no_wrap(suffix.to_owned(), suffix_font, suffix_color);
+    let suffix_galley =
+        painter.layout_no_wrap(suffix.to_owned(), suffix_font.clone(), suffix_color);
     let name_room = right - left - suffix_galley.size().x - GAP;
     if name_room < 12.0 {
+        let room = right - left;
+        if room < 6.0 {
+            return;
+        }
+        let name_galley = elided_with(painter, name, font, color, (room / 2.0).max(12.0).min(room));
+        let suffix_left = left + name_galley.size().x + GAP;
+        painter.galley(
+            egui::pos2(left, center_y - name_galley.size().y / 2.0),
+            name_galley,
+            color,
+        );
         paint_elided(
             painter,
-            egui::pos2(left, center_y),
+            egui::pos2(suffix_left, center_y),
             egui::Align::Min,
-            name,
-            font,
-            color,
-            right - left,
+            suffix,
+            suffix_font,
+            suffix_color,
+            right - suffix_left,
         );
         return;
     }
@@ -524,6 +538,51 @@ mod tests {
         );
         // And it stays put: the same controls change nothing from one frame to the next.
         assert!(!settled(5) && !frame(5) && !frame(5));
+    }
+
+    /// A suffix too wide for the row (a submodule's "modified content, untracked content" in the
+    /// narrow list of changes) is shortened after the name, inside the row: it used to be
+    /// dropped, leaving the row with no word of the submodule's state.
+    #[test]
+    fn a_suffix_too_wide_for_the_row_is_shortened_not_dropped() {
+        let ctx = egui::Context::default();
+        let (left, right) = (10.0, 130.0);
+        let suffix = "modified content, untracked content";
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            super::paint_name_and_suffix(
+                ui.painter(),
+                left,
+                20.0,
+                right,
+                "a",
+                egui::FontId::proportional(12.0),
+                egui::Color32::WHITE,
+                suffix,
+                egui::FontId::proportional(12.0),
+                egui::Color32::GRAY,
+            );
+        });
+        output.textures_delta.clear();
+        // (text, shortened, where it is drawn)
+        let texts: Vec<(String, bool, egui::Rect)> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_string(),
+                    text.galley.elided,
+                    text.visual_bounding_rect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let shown = |prefix: &str| texts.iter().find(|(text, ..)| text.starts_with(prefix));
+        let (_, name_shortened, name) = shown("a").expect("the name");
+        assert!(!name_shortened, "{texts:?}");
+        let (_, shortened, words) = shown("modified").expect("the state");
+        assert!(*shortened, "{texts:?}");
+        assert!(words.left() > name.right(), "after the name: {texts:?}");
+        assert!(words.right() <= right + 0.5, "inside the row: {texts:?}");
     }
 
     #[test]

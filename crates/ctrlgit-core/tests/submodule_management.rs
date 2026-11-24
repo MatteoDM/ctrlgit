@@ -652,6 +652,57 @@ fn every_discard_puts_a_submodule_at_another_commit_back_at_the_recorded_one() {
     assert_eq!(tracked_status(&f), "");
 }
 
+/// With `submodule.recurse=true` (often advised), `git restore -- .` and `git checkout -- .`
+/// force every submodule back to its recorded commit and throw away the uncommitted work inside
+/// it, with nothing in the bin. Every discard of the parent keeps that work, as the confirmation
+/// says.
+#[test]
+fn a_discard_keeps_the_work_inside_submodules_with_submodule_recurse_set() {
+    let f = Fixture::new("discard_recurse");
+    let sub = f.sub();
+    git(&f.parent, &["config", "submodule.recurse", "true"]);
+    let inside = |f: &Fixture| std::fs::read_to_string(f.sub().join("lib.txt")).unwrap();
+    let edit = |f: &Fixture| {
+        std::fs::write(f.sub().join("lib.txt"), "mine\n").unwrap();
+        std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
+    };
+    let root_txt = |f: &Fixture| std::fs::read_to_string(f.parent.join("root.txt")).unwrap();
+
+    // git alone throws it away.
+    edit(&f);
+    git(&f.parent, &["restore", "--worktree", "--", "."]);
+    assert_eq!(
+        inside(&f),
+        "v1\n",
+        "git with submodule.recurse resets the submodule"
+    );
+
+    // Discard all of the unstaged list.
+    edit(&f);
+    let list = unstaged_list(&f);
+    discard_unstaged_changes(root(&f.parent), &list).expect("discard all of the list");
+    assert_eq!(root_txt(&f), "root\n");
+    assert_eq!(inside(&f), "mine\n", "Discard All");
+
+    // Discard of a file, unstaged and staged.
+    edit(&f);
+    discard_unstaged_files(root(&f.parent), &["root.txt".to_string()]).expect("discard");
+    assert_eq!(root_txt(&f), "root\n");
+    assert_eq!(inside(&f), "mine\n", "Discard of the unstaged file");
+    edit(&f);
+    git(&f.parent, &["add", "root.txt"]);
+    discard_files(root(&f.parent), &["root.txt".to_string()]).expect("discard staged");
+    assert_eq!(root_txt(&f), "root\n");
+    assert_eq!(inside(&f), "mine\n", "Discard of the staged file");
+
+    // The graph's Discard all changes.
+    edit(&f);
+    discard_all(root(&f.parent)).expect("discard all");
+    assert_eq!(root_txt(&f), "root\n");
+    assert_eq!(inside(&f), "mine\n", "Discard all changes");
+    assert_eq!(head(&sub), f.first);
+}
+
 #[test]
 fn a_discard_keeps_a_submodule_with_uncommitted_changes_where_it_is_and_says_why() {
     let f = Fixture::new("discard_moved_dirty");
@@ -748,15 +799,17 @@ fn a_discard_keeps_a_submodule_with_a_commit_no_branch_has_and_says_why() {
 fn a_discard_leaves_a_submodule_the_ignore_setting_hides_and_costs_nothing_without_one() {
     let f = Fixture::new("discard_moved_ignored");
     let sub = f.sub();
-    // A file of the parent: no git command about the submodule.
+    // A file of the parent: no git command about the submodule (`--no-recurse-submodules`, which
+    // every discard passes, is not one).
     std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
     let before = last_command_id();
     discard_unstaged_files(root(&f.parent), &["root.txt".to_string()]).expect("discard");
     let commands = commands_under(&f.parent, before);
     assert!(
-        commands
-            .iter()
-            .all(|c| !c.command.contains("submodule") && !c.command.contains("deps/lib")),
+        commands.iter().all(|c| {
+            let command = c.command.replace("--no-recurse-submodules", "");
+            !command.contains("submodule") && !command.contains("deps/lib")
+        }),
         "{:?}",
         commands.iter().map(|c| &c.command).collect::<Vec<_>>()
     );
@@ -1690,6 +1743,40 @@ fn config_get(repo: &Path, key: &str) -> String {
     git(repo, &["config", "--get", key]).trim().to_string()
 }
 
+/// Sync URL of a submodule whose path reads as a pattern (`lib[1]`) syncs that one only, not
+/// `lib1` too: the path goes to git as a literal pathspec.
+#[test]
+fn sync_url_takes_the_path_literally() {
+    let f = Fixture::new("sync_literal");
+    for path in ["lib[1]", "lib1"] {
+        git(
+            &f.parent,
+            &["submodule", "add", "-q", root(&f.source), path],
+        );
+    }
+    git(&f.parent, &["commit", "-qm", "two more"]);
+    for name in ["lib[1]", "lib1"] {
+        let key = format!("submodule.{name}.url");
+        git(
+            &f.parent,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                &key,
+                "https://example.invalid/new.git",
+            ],
+        );
+    }
+    ctrlgit_core::ops::sync_submodules(root(&f.parent), Some(&["lib[1]".to_string()]), false)
+        .expect("sync");
+    assert_eq!(
+        config_get(&f.parent, "submodule.lib[1].url"),
+        "https://example.invalid/new.git"
+    );
+    assert_eq!(config_get(&f.parent, "submodule.lib1.url"), root(&f.source));
+}
+
 #[test]
 fn a_url_a_pull_changes_in_gitmodules_is_said_until_sync_copies_it() {
     let f = Fixture::new("url_drift_pull");
@@ -1911,6 +1998,8 @@ fn a_submodule_named_with_a_space_is_listed_as_any_other() {
         &f.parent,
         &["submodule", "add", "-q", root(&f.source), "Third Party/x"],
     );
+    // The clone takes Git for Windows' system `core.autocrlf=true`, as `deps/lib` would.
+    configure(&f.parent.join("Third Party/x"));
     git(&f.parent, &["commit", "-qm", "add Third Party/x"]);
     let spaced = |submodules: Vec<Submodule>| {
         submodules

@@ -77,15 +77,14 @@ pub fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
 
 /// Synchronizes submodules' remote URL configuration: `git submodule sync [--recursive] [-- <paths>]`.
 pub fn sync_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
-    let mut args = vec!["submodule", "sync"];
+    let mut args = vec!["submodule".to_string(), "sync".to_string()];
     if recursive {
-        args.push("--recursive");
+        args.push("--recursive".to_string());
     }
     if let Some(p) = paths {
-        args.push("--");
-        for path in p {
-            args.push(path.as_str());
-        }
+        args.push("--".to_string());
+        // Literal: a submodule at `lib[1]` is not a pattern that also syncs `lib1`.
+        args.extend(p.iter().map(|path| format!(":(literal){path}")));
     }
     git_exec(root, &args)?;
     Ok(())
@@ -374,8 +373,10 @@ pub fn discard_submodule_changes(root: &str, path: &str, remove_untracked: bool)
     let sub_root = Path::new(root).join(path).to_string_lossy().to_string();
     if !preview.changed.is_empty() || (remove_untracked && !preview.untracked.is_empty()) {
         // `git checkout -- .` and `git clean -fd` leave what is inside a nested submodule: each
-        // is discarded on its own, the deepest first and before the submodule, so the bin
-        // refusing its files stops the discard before git ran anywhere.
+        // is discarded on its own, the deepest first and before the submodule. Each puts its
+        // files in the bin before its git runs, so the bin refusing one's files stops the
+        // discard there: the ones before it are already discarded (and in the bin), the rest
+        // untouched.
         for nested in &preview.nested {
             let nested_root = Path::new(&sub_root)
                 .join(nested)

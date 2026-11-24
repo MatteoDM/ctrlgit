@@ -75,6 +75,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **A discard no longer throws away the work inside submodules when `submodule.recurse` is
+  on.** With `submodule.recurse=true` (often advised), the `git restore` and `git checkout --
+  .` behind *Discard*, *Discard All*, the graph's *Discard all changes*, *Discard Submodule
+  Changes…* and *Restore This Version* forced every submodule back to its recorded commit and
+  reset its uncommitted files, with nothing in the bin, while the confirmation said they stay.
+  Every discard and restore now passes `--no-recurse-submodules`; a submodule at another commit
+  is put back as before, only when that costs none of its work.
+- **Sync URL syncs only the submodule named**: its path goes to git literally, so a submodule at
+  `lib[1]` no longer syncs `lib1` too.
 - **A submodule whose name has a space is no longer missing.** `git submodule add <url>
   "Third Party/x"` names it after its path, and `.gitmodules` was read up to the first space of
   that name: the submodule was left out of the sidebar, of the list of changes, of *Discard* and

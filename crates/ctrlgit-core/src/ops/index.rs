@@ -388,7 +388,7 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
         }
     }
     if !restore.is_empty() {
-        run_or_one_by_one(root, &["restore", "--worktree"], &restore)?;
+        run_or_one_by_one(root, &RESTORE_WORKTREE, &restore)?;
     }
     if !clean.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &clean)?;
@@ -478,7 +478,13 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
 
     if !tracked.is_empty() {
         if has_head {
-            let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
+            let restore = [
+                "restore",
+                NO_RECURSE_SUBMODULES,
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+            ];
             run_or_one_by_one(root, &restore, &tracked)?;
         } else {
             let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
@@ -576,6 +582,15 @@ fn is_a_repository(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(".git")).is_ok()
 }
 
+/// Given to every `restore` and `checkout` that discards or restores: with `submodule.recurse=true`
+/// git would force each submodule back to the commit recorded (`read-tree --reset` inside it),
+/// throwing away the uncommitted work there with nothing in the bin. A submodule at another
+/// commit is moved back by `put_back_discarded_submodules`, only when that costs none of its work.
+pub(crate) const NO_RECURSE_SUBMODULES: &str = "--no-recurse-submodules";
+
+/// `git restore --worktree` from the index, submodules left as they are ([`NO_RECURSE_SUBMODULES`]).
+const RESTORE_WORKTREE: [&str; 3] = ["restore", NO_RECURSE_SUBMODULES, "--worktree"];
+
 /// Throws away the unstaged changes to `paths`, as Discard does in the list of unstaged files:
 /// tracked files go back to their staged version (`git restore --worktree`, the index is left
 /// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
@@ -593,7 +608,7 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
         trash_before_discarding(root, changed, &untracked)?;
     }
     if !tracked.is_empty() {
-        run_or_one_by_one(root, &["restore", "--worktree"], &tracked)?;
+        run_or_one_by_one(root, &RESTORE_WORKTREE, &tracked)?;
     }
     if !untracked.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
@@ -656,7 +671,14 @@ pub fn discard_unstaged_changes(
     {
         git_exec(
             root,
-            &["restore", "--worktree", "--ignore-unmerged", "--", "."],
+            &[
+                "restore",
+                NO_RECURSE_SUBMODULES,
+                "--worktree",
+                "--ignore-unmerged",
+                "--",
+                ".",
+            ],
         )?;
     }
     if unstaged.iter().any(|f| f.status == "?") {
@@ -882,7 +904,7 @@ pub(crate) fn discard_all_changes(root: &str, remove_untracked: bool) -> AppResu
     }
     if has_head {
         git_exec(root, &["reset", "HEAD"])?;
-        git_exec(root, &["checkout", "--", "."])?;
+        git_exec(root, &["checkout", NO_RECURSE_SUBMODULES, "--", "."])?;
     } else {
         git_exec(root, &["read-tree", "--empty"])?;
     }

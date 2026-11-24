@@ -149,6 +149,7 @@ pub fn restore_file_from(
         root,
         &[
             "restore",
+            super::index::NO_RECURSE_SUBMODULES,
             &source,
             "--staged",
             "--worktree",
@@ -256,6 +257,7 @@ pub fn restore_files_from(
     for batch in command_line_batches(&all) {
         let mut args = vec![
             "restore".to_string(),
+            super::index::NO_RECURSE_SUBMODULES.into(),
             source.clone(),
             "--staged".into(),
             "--worktree".into(),
