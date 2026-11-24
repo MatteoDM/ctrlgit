@@ -472,7 +472,6 @@ fn external_diff_drivers_give_the_same_diff_in_every_view_and_mode() {
 #[test]
 fn a_chosen_git_with_another_system_configuration_is_read_in_process_with_it() {
     use ctrlgit_core::git::exec::{find_system_git, set_git_executable};
-    use std::os::unix::fs::PermissionsExt;
     let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let dir =
         std::env::temp_dir().join(format!("ctrlgit_inproc_system_git_{}", std::process::id()));
@@ -508,16 +507,14 @@ fn a_chosen_git_with_another_system_configuration_is_read_in_process_with_it() {
     fs::write(&system_config, "[diff]\n\tsuppressBlankEmpty = true\n").unwrap();
     let system_git = find_system_git().expect("git on PATH");
     let wrapper = dir.join("other-git");
-    fs::write(
+    common::write_executable(
         &wrapper,
         format!(
             "#!/bin/sh\nGIT_CONFIG_SYSTEM='{}' exec '{}' \"$@\"\n",
             system_config.display(),
             system_git.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let blank_context = |diff: &str| diff.lines().any(|line| line == " ");
     let bare_blank = |diff: &str| diff.lines().any(str::is_empty);
 

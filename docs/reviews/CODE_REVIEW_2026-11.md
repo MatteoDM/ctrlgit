@@ -2363,7 +2363,10 @@ i messaggi restano in inglese (`english_messages`).
 - ***Reveal in folder* apre la cartella del file senza selezionarlo** (VS Code lo seleziona:
   `explorer /select,`, `open -R`). Una proposta di interfaccia, non di piattaforma.
 - `open_in_editor` su Windows ripete l'avvio se l'errore è 26: è `ETXTBSY` di Linux copiato, su
-  Windows è un altro errore (`ERROR_NOT_DOS_DISK`). Innocuo.
+  Windows è un altro errore (`ERROR_NOT_DOS_DISK`). Innocuo. **Tolto il 24/11/2026**: il
+  `Text file busy` era dei test, che scrivevano lo script dell'editor nel proprio processo mentre
+  un altro thread avviava git; ora lo scrive un `sh` separato (`write_executable` in
+  `tests/common` e `src/ops/platform_tests.rs`).
 
 ### Correzioni applicate (fase 7)
 

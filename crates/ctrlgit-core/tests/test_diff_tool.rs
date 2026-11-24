@@ -75,7 +75,7 @@ fn setup(area: &TestArea) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::create_dir_all(&tools).unwrap();
     let script = tools.join("record.sh");
     let calls = tools.join("calls.txt");
-    std::fs::write(
+    common::write_executable(
         &script,
         format!(
             "#!/bin/sh\n\
@@ -86,10 +86,7 @@ fn setup(area: &TestArea) -> (PathBuf, PathBuf, PathBuf) {
              fi\n",
             calls = calls.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (repo, script, calls)
 }
 
@@ -295,16 +292,13 @@ fn the_working_tree_a_rename_and_a_pattern_name_go_to_the_tool_as_git_has_them()
 
     let script = area.0.join("record.sh");
     let calls = area.0.join("calls.txt");
-    std::fs::write(
+    common::write_executable(
         &script,
         format!(
             "#!/bin/sh\necho \"$(cat \"$1\" | tr '\\n' ' ')|$(cat \"$2\" | tr '\\n' ' ')\" >> '{}'\n(sleep 8) &\n",
             calls.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let command = format!("\"{}\" $LOCAL $REMOTE", script.display());
     let root = repo.to_str().unwrap();
     let run = |range: DiffToolRange, paths: &[&str]| {

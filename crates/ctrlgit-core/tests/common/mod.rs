@@ -39,3 +39,33 @@ fn empty_config() -> PathBuf {
     }
     empty
 }
+
+/// Writes `script` to `path` as an executable that a test then starts directly.
+///
+/// A `cat` started by a separate `sh` writes it, never this process: a test binary runs its tests
+/// on several threads, and a process one of them starts holds a copy of every descriptor open at
+/// that moment until its own exec. Linux refuses to start a file open for writing ("Text file
+/// busy"), so a script this process wrote could fail to start while another test was starting
+/// git, for as long as the machine took to schedule that child. Only that `cat` ever opens the
+/// file for writing, and it has exited when this returns. The library's own tests have a copy
+/// (`src/ops/platform_tests.rs`).
+#[cfg(unix)]
+pub fn write_executable(path: &std::path::Path, script: impl AsRef<[u8]>) {
+    use std::io::Write;
+    let mut shell = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start sh to write the script");
+    // Dropped at the end of the statement: `cat` gets its end of file. A shell that could not
+    // create the file stops reading, so its exit status is checked before the write's error.
+    let sent = shell
+        .stdin
+        .take()
+        .expect("the shell's standard input")
+        .write_all(script.as_ref());
+    let status = shell.wait().expect("wait for sh");
+    assert!(status.success(), "write {}: {status}", path.display());
+    sent.expect("send the script");
+}

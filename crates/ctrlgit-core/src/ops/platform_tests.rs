@@ -15,6 +15,35 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Writes `script` to `path` as an executable that a test then starts directly.
+///
+/// A `cat` started by a separate `sh` writes it, never this process: the tests run on several
+/// threads, and a process one of them starts holds a copy of every descriptor open at that moment
+/// until its own exec. Linux refuses to start a file open for writing ("Text file busy"), so a
+/// script this process wrote could fail to start while another test was starting git. Only that
+/// `cat` ever opens the file for writing, and it has exited when this returns. A copy of the
+/// integration tests' helper (`tests/common`): they cannot share code without a feature.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, script: impl AsRef<[u8]>) {
+    use std::io::Write;
+    let mut shell = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start sh to write the script");
+    // Dropped at the end of the statement: `cat` gets its end of file. A shell that could not
+    // create the file stops reading, so its exit status is checked before the write's error.
+    let sent = shell
+        .stdin
+        .take()
+        .expect("the shell's standard input")
+        .write_all(script.as_ref());
+    let status = shell.wait().expect("wait for sh");
+    assert!(status.success(), "write {}: {status}", path.display());
+    sent.expect("send the script");
+}
+
 /// Git for Windows keeps `git-lfs.exe` in `mingw64\bin` (`ucrt64\bin` from 2.56, where it
 /// moved its programs), off `PATH`; `PATH` alone took Git LFS for missing (7.1).
 #[test]
@@ -104,17 +133,14 @@ fn an_editor_command_is_split_as_a_shell_would() {
 #[cfg(unix)]
 #[test]
 fn an_editor_with_spaces_in_its_path_and_arguments_starts() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("editor-run");
     std::fs::create_dir_all(dir.join("My Editor")).expect("folder");
     let program = dir.join("My Editor").join("edit");
     let marker = dir.join("ran");
-    std::fs::write(
+    write_executable(
         &program,
         format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n", marker.display()),
-    )
-    .expect("program");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    );
     let command = format!("'{}' --flag", program.display());
     open_in_editor(dir.to_str().expect("UTF-8"), &command).expect("the editor starts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -226,7 +252,6 @@ fn shims_that_run_through_cmd_are_told_apart() {
 #[cfg(unix)]
 #[test]
 fn an_editor_opens_a_file_from_its_folder() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("editor-file");
     std::fs::create_dir_all(dir.join("tools")).expect("folder");
     std::fs::create_dir_all(dir.join("repo").join("dir")).expect("folder");
@@ -234,15 +259,13 @@ fn an_editor_opens_a_file_from_its_folder() {
     std::fs::write(&file, "bee\n").expect("file");
     let program = dir.join("tools").join("edit");
     let marker = dir.join("ran");
-    std::fs::write(
+    write_executable(
         &program,
         format!(
             "#!/bin/sh\nprintf '%s|%s' \"$PWD\" \"$*\" > '{}'\n",
             marker.display()
         ),
-    )
-    .expect("program");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    );
     open_in_editor(
         file.to_str().expect("UTF-8"),
         program.to_str().expect("UTF-8"),

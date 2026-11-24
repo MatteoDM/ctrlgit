@@ -564,21 +564,14 @@ fn discard_operations_work_before_the_first_commit() {
 #[test]
 fn configured_editor_launches_with_repository_as_argument() {
     use ctrlgit_core::ops::open_in_editor;
-    use std::os::unix::fs::PermissionsExt;
 
     let area = TestArea::new("editor_launch");
     let repo = area.repo("repo");
     let editor = area.path().join("test-editor");
-    fs::write(
+    common::write_executable(
         &editor,
         "#!/bin/sh\nprintf launched > \"$1/editor-launched\"\n",
-    )
-    .expect("write editor launcher");
-    let mut permissions = fs::metadata(&editor)
-        .expect("read script metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&editor, permissions).expect("make editor executable");
+    );
 
     open_in_editor(root(&repo), editor.to_str().expect("UTF-8 editor path"))
         .expect("launch configured editor");
@@ -603,22 +596,14 @@ fn terminal_launcher_receives_the_requested_repository_directory() {
     const TEST_ROOT: &str = "CTRLGIT_TERMINAL_API_E2E_ROOT";
     const MARKER_PATH: &str = "CTRLGIT_TERMINAL_API_E2E_MARKER";
     if std::env::var_os(CHILD_MARKER).is_none() {
-        use std::os::unix::fs::PermissionsExt;
-
         let area = TestArea::new("terminal_launch");
         let repo = area.repo("repo");
         let marker = area.path().join("terminal-launched");
         let launcher = area.path().join("test-terminal");
-        fs::write(
+        common::write_executable(
             &launcher,
             "#!/bin/sh\npwd > \"$CTRLGIT_TERMINAL_API_E2E_MARKER\"\n",
-        )
-        .expect("write terminal launcher");
-        let mut permissions = fs::metadata(&launcher)
-            .expect("read launcher metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&launcher, permissions).expect("make launcher executable");
+        );
         let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",

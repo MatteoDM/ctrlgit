@@ -449,17 +449,9 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
             cmd.arg(a);
         }
         cmd.arg(clean_path);
-        let mut attempts = 0;
-        loop {
-            match cmd.spawn() {
-                Ok(_) => break Ok(()),
-                Err(e) if e.raw_os_error() == Some(26) && attempts < 10 => {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => break Err(format!("Failed to launch '{}': {}", resolved_bin, e)),
-            }
-        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))
     }
 
     #[cfg(target_os = "macos")]
