@@ -514,6 +514,58 @@ fn lease_on_integrated_tip(
 /// How many of the commits only the remote has [`explain_push_refusal`] lists.
 pub const REFUSAL_LIST: usize = 200;
 
+/// How many commits never in the branch [`explain_push_refusal`] walks when the remote has more
+/// than [`REFUSAL_LIST`] of its own: a bound on what it keeps, not on what it lists.
+const NEVER_HAD_SCAN: usize = 10_000;
+
+/// Up to how many commits only the branch has [`explain_push_refusal`] reads for the commits
+/// they re-apply (their `-x` lines, their patch ids): beyond, none is taken as re-applied.
+const REAPPLIED_SCAN: usize = 1_000;
+
+/// The commits `tips` reach and none of `hidden` does (`git rev-list --stdin`, the revisions on
+/// its standard input: a reflog can hold more than a command line), at most `limit` of them.
+fn commits_not_reached(
+    root: &str,
+    tips: &[&str],
+    hidden: &[String],
+    limit: Option<usize>,
+) -> AppResult<std::collections::HashSet<String>> {
+    let mut input = String::new();
+    for tip in tips {
+        input.push_str(tip);
+        input.push('\n');
+    }
+    input.push_str("--not\n");
+    for rev in hidden {
+        input.push_str(rev);
+        input.push('\n');
+    }
+    let max = limit.map(|n| format!("--max-count={n}"));
+    let mut args = vec!["rev-list"];
+    args.extend(max.as_deref());
+    args.push("--stdin");
+    Ok(git_exec_stdin(root, &args, &input)?
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect())
+}
+
+/// The commits `messages` say they were cherry-picked from: the full id of each
+/// `(cherry picked from commit <id>)` line `git cherry-pick -x` writes.
+fn cherry_picked_from(messages: &str) -> std::collections::HashSet<String> {
+    const SAID: &str = "(cherry picked from commit ";
+    messages
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix(SAID)?;
+            let id = rest.strip_suffix(')')?;
+            (matches!(id.len(), 40 | 64) && id.chars().all(|c| c.is_ascii_hexdigit()))
+                .then(|| id.to_ascii_lowercase())
+        })
+        .collect()
+}
+
 /// A commit the remote branch has and the local one hasn't, as a rejected push explains it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteOnlyCommit {
@@ -524,6 +576,26 @@ pub struct RemoteOnlyCommit {
     pub mine: bool,
     /// Part of the branch here at some point: its tip, or a commit its reflog went through.
     pub had: bool,
+    /// Re-applied in the branch: a commit of the branch names it as the one it was cherry-picked
+    /// from (`git cherry-pick -x`, as *Integrate and Replace* does), or makes the same change
+    /// (the same patch id, as `git cherry` finds it).
+    pub reapplied: bool,
+    /// A merge commit (more than one parent).
+    pub merge: bool,
+}
+
+impl RemoteOnlyCommit {
+    /// Whether replacing the remote branch loses nothing of it: an old version of the user's own
+    /// commit, or one already re-applied in the branch.
+    ///
+    /// Someone else's commit the branch had through a merge of the user's, since undone, is not
+    /// counted, even when another remote-tracking branch still has it (second counter-review of
+    /// 24/11/2026): a `git pull` merge puts the colleague's commits pushed onto this very branch
+    /// off its first-parent line too, and a remote-tracking branch may be one the server deleted
+    /// long ago (third counter-review of 24/11/2026, F2 and F3).
+    pub fn replaced_safely(&self) -> bool {
+        (self.had && self.mine) || self.reapplied
+    }
 }
 
 /// What the commits only the remote has are, which decides what a rejected push offers.
@@ -568,16 +640,57 @@ impl PushRefusal {
         if self.remote_only.is_empty() {
             return RefusalKind::Unknown;
         }
-        let all_mine = !self.more && self.remote_only.iter().all(|c| c.mine);
-        if all_mine && self.remote_only.iter().all(|c| c.had) {
+        let rewritten_here = self.remote_only.iter().any(|c| c.had && c.mine);
+        if !self.more
+            && rewritten_here
+            && self
+                .remote_only
+                .iter()
+                .all(RemoteOnlyCommit::replaced_safely)
+        {
             RefusalKind::Rewritten
-        } else if all_mine {
+        } else if !self.more
+            && self
+                .remote_only
+                .iter()
+                .all(|c| c.mine || c.replaced_safely())
+        {
             RefusalKind::OwnUnverified
         } else {
             RefusalKind::Others {
-                rewritten_too: self.remote_only.iter().any(|c| c.had && c.mine),
+                rewritten_too: rewritten_here,
             }
         }
+    }
+
+    /// The commits *Integrate and Replace* re-applies on the new version, oldest first, when it
+    /// can: the branch was rewritten here and someone pushed on top of the old version
+    /// ([`RefusalKind::Others`] with `rewritten_too`), every commit is listed, none of those to
+    /// re-apply is a merge, and every other commit is one replacing loses nothing of
+    /// ([`RemoteOnlyCommit::replaced_safely`]) — a colleague's commit pulled and then dropped
+    /// by a reset would be deleted, so then it is not offered.
+    pub fn to_integrate(&self) -> Option<Vec<&RemoteOnlyCommit>> {
+        // The commits not listed are not known: one of them may be a colleague's pulled and
+        // dropped (third counter-review of 24/11/2026, F1).
+        if self.more
+            || self.kind()
+                != (RefusalKind::Others {
+                    rewritten_too: true,
+                })
+        {
+            return None;
+        }
+        let picked: Vec<&RemoteOnlyCommit> = self
+            .remote_only
+            .iter()
+            .rev()
+            .filter(|c| !c.had && !c.reapplied)
+            .collect();
+        let rest_safe = self
+            .remote_only
+            .iter()
+            .all(|c| c.replaced_safely() || (!c.had && !c.reapplied));
+        (!picked.is_empty() && rest_safe && picked.iter().all(|c| !c.merge)).then_some(picked)
     }
 }
 
@@ -722,6 +835,25 @@ fn push_target(root: &str, branch: &str, config: &[(String, String)]) -> AppResu
     })
 }
 
+/// The branch checked out among `branches`, when it was rewritten here after it was pushed and
+/// its upstream, as last fetched, still has the old version: [`RefusalKind::Rewritten`] known
+/// before any push, so the toolbar offers to replace it (`inproc_push::rewritten_here`, in
+/// process, its reflog read only when the branch is behind its upstream). With in-process reads
+/// off, or anything it can't follow, `None`: a refused push still explains itself.
+pub fn rewritten_here(root: &str, branches: &[Branch]) -> Option<PushRefusal> {
+    let branch = branches.iter().find(|b| b.current)?;
+    let upstream = branch.upstream.as_ref()?;
+    let behind = usize::try_from(upstream.behind).ok()?;
+    if upstream.gone || behind == 0 || behind > REFUSAL_LIST || !crate::git::inproc::enabled() {
+        return None;
+    }
+    let ahead = usize::try_from(upstream.ahead).unwrap_or(0);
+    crate::git::inproc_push::rewritten_here(root, &branch.name, ahead)
+        .inspect_err(|e| log::debug!("whether '{}' was rewritten here: {e}", branch.name))
+        .ok()
+        .flatten()
+}
+
 /// Brings the remote branch `git push` of `branch` updates into its remote-tracking branch
 /// (`git fetch <remote> +<branch>:<tracking>`), after a refused push: the remote may have
 /// commits no fetch brought yet (*fetch first*, or a *non-fast-forward* whose new commits came
@@ -769,35 +901,14 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
         .map(|email| email.trim().to_lowercase())
         .unwrap_or_default();
 
-    // Every state the branch went through: what it "had".
-    let mut history: Vec<String> = git_exec(root, &["log", "-g", "--format=%H", &local])
-        .unwrap_or_default()
-        .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect();
-    history.push(local.clone());
-    history.sort();
-    history.dedup();
-    let mut input = format!("{tip}\n--not\n");
-    for rev in &history {
-        input.push_str(rev);
-        input.push('\n');
-    }
-    let never: std::collections::HashSet<String> =
-        git_exec_stdin(root, &["rev-list", "--stdin"], &input)?
-            .lines()
-            .map(|line| line.trim().to_string())
-            .filter(|line| !line.is_empty())
-            .collect();
-
+    // The commits only the remote has, newest first: what the dialogs list.
     let limit = format!("--max-count={}", REFUSAL_LIST + 1);
     let log = git_exec(
         root,
         &[
             "log",
             &limit,
-            "--format=%H%x1f%an%x1f%ae%x1f%s",
+            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%s",
             &tip,
             "--not",
             &local,
@@ -807,14 +918,17 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
     let mut remote_only: Vec<RemoteOnlyCommit> = log
         .lines()
         .filter_map(|line| {
-            let mut fields = line.splitn(4, '\u{1f}');
+            let mut fields = line.splitn(5, '\u{1f}');
             let id = fields.next()?.trim().to_string();
+            let parents = fields.next()?.split_whitespace().count();
             let author = fields.next()?.to_string();
             let email = fields.next()?.trim().to_lowercase();
             let summary = fields.next().unwrap_or_default().to_string();
             Some(RemoteOnlyCommit {
-                had: !never.contains(&id),
+                had: false,
                 mine: !me.is_empty() && email == me,
+                reapplied: false,
+                merge: parents > 1,
                 id,
                 summary,
                 author,
@@ -823,10 +937,70 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
         .collect();
     let more = remote_only.len() > REFUSAL_LIST;
     remote_only.truncate(REFUSAL_LIST);
+
+    // Which of them the branch had: those a state it went through reaches (its reflog, as
+    // `git log -g` lists it, and its tip). What no state reaches is among the commits only the
+    // remote has, so at most REFUSAL_LIST of them unless there are more; then the walk stops at
+    // NEVER_HAD_SCAN, and a commit listed that it did not reach is taken as never had, which
+    // only makes the dialogs more careful (counter-review of 24/11/2026: a remote branch with a
+    // huge foreign history put it all in memory).
+    let mut history: Vec<String> = git_exec(root, &["log", "-g", "--format=%H", &local])
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    history.push(local.clone());
+    history.sort();
+    history.dedup();
+    let never = commits_not_reached(
+        root,
+        &[tip.as_str()],
+        &history,
+        more.then_some(NEVER_HAD_SCAN),
+    )?;
+    let complete = !more || never.len() < NEVER_HAD_SCAN;
+    for commit in &mut remote_only {
+        commit.had = complete && !never.contains(&commit.id);
+    }
+
     let ahead = git_exec(root, &["rev-list", "--count", &format!("{tip}..{local}")])
         .ok()
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0);
+
+    // Commits the branch never had but already re-applied: a commit of the branch says it was
+    // cherry-picked from it (`-x`, as *Integrate and Replace* does), so after a conflict resolved
+    // there the next push still knows them; or makes the same change (`git cherry`: the same
+    // patch id), so a commit picked by hand is never picked again into an empty cherry-pick
+    // (third counter-review of 24/11/2026, F4). Only when the branch's own commits are few
+    // enough to read.
+    if !more && ahead <= REAPPLIED_SCAN && remote_only.iter().any(|c| !c.had) {
+        let messages = git_exec(
+            root,
+            &[
+                "log",
+                "--fixed-strings",
+                "--grep=(cherry picked from commit ",
+                "--format=%B%x00",
+                &local,
+                "--not",
+                &tip,
+                "--",
+            ],
+        )?;
+        let mut picked = cherry_picked_from(&messages);
+        picked.extend(
+            git_exec(root, &["cherry", &local, &tip])?
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .map(|id| id.trim().to_string()),
+        );
+        for commit in &mut remote_only {
+            commit.reapplied = !commit.had && picked.contains(&commit.id);
+        }
+    }
+
     Ok(PushRefusal {
         branch: branch.to_string(),
         remote_branch: target
@@ -873,6 +1047,59 @@ pub fn push_replacing(root: &str, branch: &str, expected_tip: &str) -> AppResult
     args.extend([target.remote.as_str(), refspec.as_str()]);
     git_exec(root, &args)?;
     Ok(())
+}
+
+/// Why [`integrate_and_replace`] stopped.
+#[derive(Debug)]
+pub enum IntegrateError {
+    /// Before or while re-applying the commits: nothing changed, or a cherry-pick is in
+    /// progress (a conflict), to resolve and continue as any other.
+    Picking(AppError),
+    /// The commits are re-applied on the branch, but the force push failed (the remote moved
+    /// since it was last fetched: *stale info*).
+    Pushing(AppError),
+}
+
+impl std::fmt::Display for IntegrateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IntegrateError::Picking(e) | IntegrateError::Pushing(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// *Integrate and Replace*: someone pushed `commits` on top of the old version of `branch`,
+/// which was rewritten here. They are re-applied on the branch as it is now, oldest first, each
+/// saying which commit it was picked from (`git cherry-pick -x`, so that a conflict resolved
+/// and continued leaves them known as re-applied: [`RemoteOnlyCommit::reapplied`]), then the
+/// remote branch is replaced with a lease on `expected_tip` ([`push_replacing`]). `branch` must
+/// be the one checked out.
+pub fn integrate_and_replace(
+    root: &str,
+    branch: &str,
+    commits: &[String],
+    expected_tip: &str,
+) -> Result<(), IntegrateError> {
+    not_an_option(branch, "branch").map_err(IntegrateError::Picking)?;
+    if commits.is_empty()
+        || commits
+            .iter()
+            .any(|c| c.is_empty() || !c.chars().all(|ch| ch.is_ascii_hexdigit()))
+    {
+        return Err(IntegrateError::Picking(AppError::General(
+            "No commits to integrate.".to_string(),
+        )));
+    }
+    let current = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+    if current != branch {
+        return Err(IntegrateError::Picking(AppError::General(format!(
+            "Nothing integrated: '{branch}' is no longer the branch checked out."
+        ))));
+    }
+    super::cherry_pick_recording_origin(root, commits).map_err(IntegrateError::Picking)?;
+    push_replacing(root, branch, expected_tip).map_err(IntegrateError::Pushing)
 }
 
 /// Adds a new git remote: `git remote add <name> <url>`.

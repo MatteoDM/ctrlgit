@@ -50,22 +50,17 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
 
 ### Media priorità
 
-Force push dopo una riscrittura (24/11/2026): la prima fase è fatta (dialogo *Replace the Remote
+Force push dopo una riscrittura (24/11/2026): fatte la prima fase (dialogo *Replace the Remote
 Branch*, *Push Rejected* con i commit e gli autori, Force Push nella palette e nel menu
-*Repository*; i 16 scenari validati da Matteo sono nell'artifact "Force push in CtrlGit"). Resta
-la seconda fase:
-- [ ] **Bottone della toolbar *Force Push ↑N*** quando il branch è riscritto qui, come GitHub
-  Desktop: richiede di leggere il reflog del branch a ogni refresh in cui è indietro rispetto
-  all'upstream (in process, con gix). Misurare prima su un repository grande e su Windows.
-- [ ] **Integra e sostituisci** (riscritto qui e un collega ha pushato sopra la versione vecchia):
-  cherry-pick dei suoi commit mai avuti sulla versione nuova, poi force push con lease.
-- [ ] **Commit and Push dopo l'amend di un commit pushato**: oggi si ferma e dice di fare il
-  force push; potrebbe offrirlo direttamente.
-- [ ] Punti minori della seconda contro-revisione (24/11/2026, non corretti): in
-  `explain_push_refusal` l'insieme dei commit "mai avuti" non ha limite (un ramo remoto con una
-  storia estranea enorme li mette tutti in memoria, solo dopo un rifiuto); un merge dell'utente
-  annullato con un reset finisce in *Others* per i commit dei colleghi del secondo genitore, che
-  però restano sul loro ramo: prudente, ma potrebbe essere *Rewritten*.
+*Repository*; i 16 scenari validati da Matteo sono nell'artifact "Force push in CtrlGit") e la
+seconda (bottone *Force Push ↑N* della toolbar, *Integrate and Replace*, *Commit and Push* dopo
+l'amend di un commit pushato, il limite dei commit "mai avuti"). Il merge dell'utente annullato con
+un reset resta in *Push Rejected*: la contro-revisione ha mostrato che "i suoi commit sono ancora
+su un altro ramo remoto" non basta (un `git pull` con merge mette nello stesso posto i commit
+pushati su questo stesso ramo; il ramo remoto può essere stato cancellato sul server). Resta:
+- [ ] Provare la seconda fase su Windows e nella finestra vera; il bottone della toolbar non segue
+  un `pushRemote` diverso dall'upstream (fork) né un refspec di push: lì resta *Push* e il rifiuto
+  si spiega come prima.
 
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [x] **Client fsmonitor in process**: chiuso il 21/11/2026. La fase 5 della revisione vista git

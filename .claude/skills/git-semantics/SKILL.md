@@ -154,8 +154,26 @@ in it too, and `--force-if-includes` would let it be deleted. When some were nev
 and all are the user's — another computer of theirs, or a branch deleted and created again — the
 same dialog offers *Pull* first and replacing goes through *Confirm Force Push*. Someone else's
 commits keep **Push Rejected**: *Pull* first, force a second, explicit choice, those commits named
-with their authors. Tests:
+with their authors. A merge of the user's undone by a reset stays *Others*: its commits being on another
+remote-tracking branch proves nothing (a `git pull` merge puts commits pushed onto this branch
+off its first-parent line too; the other branch may be deleted on the server). Before any push, the refresh
+finds the same rewrite in process (`ops::rewritten_here`, only while the branch is behind its
+upstream and pushes there, and only when the upstream's tip itself is in the branch's reflog): the toolbar says *Force Push ↑N* and Push opens *Replace the Remote
+Branch* directly, the dialog being the confirmation (GitHub Desktop's *Force push*); a stale lease
+fetches the remote branch so the next push sees what is new. Rewritten here with a colleague's
+commits on top of the old version: *Push Rejected* offers **Integrate and Replace** first
+(`ops::integrate_and_replace`: `cherry-pick -x` of the commits never had, oldest first, then
+`push_replacing`), never when a commit pulled and dropped would be deleted or one to re-apply is a
+merge; a conflict is resolved as any cherry-pick, and the `-x` lines make the next explanation
+know them as `reapplied` (so does `git cherry`'s patch id for a commit picked by hand), never
+re-applied twice; with more commits than listed it is not offered. Tests:
 `a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
+`the_refresh_knows_a_branch_rewritten_here_as_the_refused_push_explains_it`,
+`the_refresh_never_takes_someone_elses_commits_for_a_rewrite`,
+`integrate_and_replace_stops_on_a_conflict_and_the_next_push_offers_to_replace`,
+`integrate_is_not_offered_when_it_would_delete_a_commit_pulled_and_dropped`,
+`a_merge_of_the_users_undone_with_a_reset_still_names_the_commits_it_brought`,
+`e2e_a_colleagues_commit_on_the_old_version_is_integrated_before_replacing_it`,
 `a_colleagues_commit_pulled_and_then_reset_away_is_never_taken_for_a_rewrite`,
 `a_fork_branch_is_explained_and_replaced_where_git_pushes_it`,
 `a_push_refspec_is_explained_and_replaced_on_the_branch_it_names_never_the_shared_one` and their neighbours in
@@ -207,9 +225,10 @@ as git refuses it (`CommitBlocked::TemplateUntouched`). Tests:
 
 **Commit and Push.** The push after a commit (*Push* beside the commit button, *Commit Staged
 Changes and Push*) runs only once the commit succeeded, through the same "Push" path, so a
-refusal offers Pull first; an amend of a pushed commit is never pushed this way (it needs a
-force push). Tests: `e2e_commit_and_push_pushes_once_the_commit_is_made`,
-`e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit`.
+refusal is explained; an amend of a pushed commit is pushed this way too, never forced: git
+refuses it and *Replace the Remote Branch* asks (the button says *Amend Last Commit and Push…*).
+Tests: `e2e_commit_and_push_pushes_once_the_commit_is_made`,
+`e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit`.
 
 **Signing.** *Sign* in the commit box follows `commit.gpgSign` until ticked by hand, and only
 then passes `-S` / `--no-gpg-sign`. Settings write `gpg.format`, `user.signingKey` and

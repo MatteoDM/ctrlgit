@@ -1794,18 +1794,10 @@ impl CtrlGitApp {
         }
         self.record_commit_message(&message);
         let (summary, description) = crate::inspector::panel_kit::split_message(&message);
-        let mut done = commit_done_message(&summary, amend);
-        // An amended commit that was pushed needs a force push, which is never automatic; and
-        // the Pull a refused push offers first would bring the old commit back.
-        let push = if push && amend && self.inspector_state.amend_published {
-            done.push_str(
-                "\nNot pushed: the amended commit was already on the remote, so the branch \
-                 needs a force push (Push, then Force Push (with lease))",
-            );
-            false
-        } else {
-            push
-        };
+        let done = commit_done_message(&summary, amend);
+        // An amended commit that was pushed needs a force push, which is never automatic: the
+        // push git refuses is explained (`push_refusal`), and *Replace the Remote Branch* asks
+        // before anything replaces the old commit.
         let follow_up = JobFollowUp::Commit {
             summary,
             description,

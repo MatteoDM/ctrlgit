@@ -306,6 +306,16 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   there, 15 s against 54 s for the 1.5 million commits of Linux) are left to git
   (`tests/submodule_push.rs` compares both on every case it builds, and on a real repository with
   `CTRLGIT_COMPARE_REPO` and `--ignored`).
+- Whether the branch checked out was rewritten here after it was pushed (`ops::rewritten_here`,
+  `inproc_push::rewritten_here`), read by the full refresh only while the branch is behind its
+  upstream, for the toolbar's *Force Push ↑N*: the commits only the upstream has (at most 200,
+  each the user's, else it stops), then the branch's reflog, newest first, until it finds the
+  upstream's tip (not there: nothing, rather than a walk from every state of the branch, which
+  gix paints down to the oldest one).
+  It has no `git` counterpart in the refresh: with in-process reads off, or a push that does not
+  go to the upstream (a push remote of its own, a push refspec, a mirror), nothing is read and a
+  refused push explains itself with git (`ops::explain_push_refusal`, the same answer:
+  `tests/test_push_ops.rs` compares them).
 
 Their output matches the `git` commands they replace (`show -s`, `diff-tree -r --name-status`,
 `diff -U5 --no-ext-diff --submodule=short`) in everything the app shows or uses, so parsers and

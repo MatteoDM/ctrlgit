@@ -181,6 +181,12 @@ somebody's repository.
 - Resolve a revision once (`ops::resolve_commit`) and pass the commit id to every later read:
   no `rev-parse` per file, results cacheable by id (`inproc_cache`), and no surprise if the
   branch moves meanwhile.
+- **A gix walk hidden by many tips costs down to the oldest of them**: `rev_walk(..).with_hidden(tips)`
+  paints every commit between the hidden tips and the walk's start before yielding anything
+  (`compute_hidden_frontier`), where git's `rev-list --not` stops once only uninteresting commits
+  are queued. Hiding a reflog of 20 000 states took 90 ms a refresh on 30 000 commits, over a
+  minute on the kernel; look for a cheaper sufficient condition first (`rewritten_here` only
+  checks that the upstream's tip is a state of the reflog).
 - Assert the number of processes in tests: `git_commands_since` (UI e2e) /
   `get_git_command_log` (core) — see `discarding_many_files_runs_a_few_git_commands`.
 
@@ -354,6 +360,7 @@ machine, after the work that introduced this skill:
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | a GitLab group of 5 000 projects (`bench_hosting_pages`, Windows): server at 200 ms a page / instant | 4.2 s / 1.0 s, 11 curl processes (was 12.5 s / 2.3 s, 51: one curl per page, in turn); three pages, instant: 185 ms (was 176 ms: the third page is asked with a fourth, the answers through files) |
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
+| whether the branch was rewritten here, for the toolbar's *Force Push ↑N* (`bench_rewritten`, a reflog of 20 000 entries, Linux): upstream's tip in the reflog / not in it (all its 5 000 newest entries read) | 0.1 ms / 2.8 ms, 0 git processes; the same 0.1 ms on the kernel (1.5 million commits); a full refresh of `big-history` 36-38 ms as before (a first version walked from every reflog state, as `git rev-list <tip> --not <reflog>`: gix painted down to the oldest, 129 ms a refresh, over a minute on the kernel) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |
 | 20 000-line conflict: pick a side and go to the next one / Take all (Windows) | 19 ms / 16 ms (was 141 / 128 ms with the Output's galley memo, 17 / 13 ms before the Output had colours) |

@@ -843,3 +843,55 @@ fn a_submodule_url_that_differs_is_found_alike_with_the_setting_off() {
     assert_eq!(configs, 1, "{:?}", get_git_command_log());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_branch_rewritten_here_is_found_by_the_refresh_only_in_process() {
+    // The toolbar's Force Push comes from an in-process read with no git counterpart: with the
+    // setting off the refresh finds nothing and runs no git for it (a refused push still
+    // explains itself with git).
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let area =
+        std::env::temp_dir().join(format!("ctrlgit_inproc_rewritten_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&area);
+    fs::create_dir_all(&area).expect("create area");
+    git(&area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(
+        &area,
+        &[
+            "clone",
+            "-q",
+            "-c",
+            "core.autocrlf=false",
+            "origin.git",
+            "me",
+        ],
+    );
+    let me = area.join("me");
+    git(&me, &["config", "user.name", "CtrlGit Test"]);
+    git(
+        &me,
+        &["config", "user.email", "ctrlgit-test@example.invalid"],
+    );
+    fs::write(me.join("f.txt"), "one\n").unwrap();
+    git(&me, &["add", "-A"]);
+    git(&me, &["commit", "-qm", "one"]);
+    git(&me, &["push", "-q", "-u", "origin", "main"]);
+    git(&me, &["commit", "-q", "--amend", "-m", "one, reworded"]);
+    let root = me.to_str().unwrap();
+    let state = || assemble_repo_state(root, 50, None, None, &CtrlGitConfig::default()).unwrap();
+
+    inproc::set_enabled(true);
+    assert!(state().rewritten_here.is_some());
+
+    inproc::set_enabled(false);
+    clear_git_command_log();
+    assert!(state().rewritten_here.is_none());
+    assert!(
+        !ran(&["log", "-g"]) && !ran(&["rev-list", "--stdin"]),
+        "{:?}",
+        get_git_command_log()
+    );
+
+    inproc::set_enabled(true);
+    let _ = fs::remove_dir_all(&area);
+}

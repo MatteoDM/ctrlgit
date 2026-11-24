@@ -67,8 +67,9 @@ fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
 }
 
 /// A branch rewritten here after it was pushed (a soft reset and a new commit, as for a squash):
-/// the refused push offers to replace the remote branch, force with lease first, the old
-/// commits listed. A pull would bring them back.
+/// the toolbar's Push says *Force Push ↑1*, and its click opens *Replace the Remote Branch* at
+/// once, without running git: force with lease first, the old commits listed. A pull would
+/// bring them back.
 #[test]
 fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
     run_isolated!(
@@ -103,11 +104,19 @@ fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
             d.settle();
             assert!(d.app.prompt_modal.is_none());
 
-            d.click_label("Push ↑1");
-            d.run_until("the replace question", |app| {
-                matches!(app.prompt_modal, Some(PromptModal::ReplaceRemote { .. }))
-            });
+            assert!(!d.has("Push ↑1"), "{:?}", d.visible_labels());
+            let before = last_git_command_id();
+            d.click_label("Force Push ↑1");
             d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::ReplaceRemote { .. })),
+                "opened by the click itself"
+            );
+            assert_eq!(
+                git_commands_since(&me, before),
+                Vec::<String>::new(),
+                "no git before the choice"
+            );
             let labels = d.visible_labels();
             for wanted in [
                 "Force Push (with lease)",
@@ -147,6 +156,102 @@ fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
                 }),
                 "{:?}",
                 d.app.status_message
+            );
+            d.run_until("the plain Push back", |app| app.rewritten_here().is_none());
+            d.settle();
+            assert!(d.has("Push"), "{:?}", d.visible_labels());
+            assert!(!d.has("Force Push ↑1"));
+        }
+    );
+}
+
+/// Rewritten here, and a colleague pushed on top of the old version after the last fetch (the
+/// scenarios O3 and O4 of 24/11/2026): the toolbar still sees only the old version and offers to
+/// replace it; the lease refuses, the remote branch is fetched, and Push then names the
+/// colleague's commit and offers *Integrate and Replace*, which puts it on top of the new
+/// version before replacing the old one.
+#[test]
+fn e2e_a_colleagues_commit_on_the_old_version_is_integrated_before_replacing_it() {
+    run_isolated!(
+        "e2e_a_colleagues_commit_on_the_old_version_is_integrated_before_replacing_it",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            git(
+                &other,
+                &["config", "user.email", "colleague@example.invalid"],
+            );
+            fs::write(me.join("a.txt"), "amended\n").expect("write");
+            git(&me, &["commit", "-qa", "--amend", "--no-edit"]);
+            fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "colleague work"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+
+            let mut d = Driver::open(&me);
+            d.settle();
+            d.click_label("Force Push ↑1");
+            d.settle();
+            d.click_label("Force Push (with lease)");
+            d.run_until("the stale lease", |app| {
+                app.local_jobs_pending == 0 && status_text(app).contains("It is fetched now")
+            });
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "main"]),
+                "colleague work\nbase\n",
+                "nothing replaced"
+            );
+            d.run_until("the colleague's commit known", |app| {
+                app.rewritten_here().is_none()
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.branches.iter().any(|b| {
+                            b.current && b.upstream.as_ref().is_some_and(|u| u.behind == 2)
+                        })
+                    })
+            });
+            d.settle();
+            d.click_label("Push ↑1");
+            d.run_until("the rejection", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+            });
+            d.settle();
+            let labels = d.visible_labels();
+            for wanted in [
+                "Integrate and Replace",
+                "Pull",
+                "Force Push…",
+                "Cancel (Esc)",
+            ] {
+                assert!(d.has(wanted), "{wanted}: {labels:?}");
+            }
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.contains("re-applies their 1 commit(s) on top of your new version")),
+                "said before it runs: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l.ends_with("colleague work — other")),
+                "{labels:?}"
+            );
+            d.click_label("Integrate and Replace");
+            d.run_until("the integration", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "main"]),
+                "colleague work\nbase\n"
+            );
+            assert_eq!(
+                git_stdout(&origin, &["show", "main~1:a.txt"]),
+                "amended\n",
+                "the colleague's commit sits on the new version"
+            );
+            assert!(
+                status_text(&d.app).starts_with("Re-applied 1 commit(s) on 'main'"),
+                "{}",
+                status_text(&d.app)
             );
         }
     );

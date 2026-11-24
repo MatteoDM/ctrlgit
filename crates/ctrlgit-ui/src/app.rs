@@ -2590,18 +2590,38 @@ impl CtrlGitApp {
                         "Push current branch; first push sets an upstream if needed".to_string(),
                     ),
                 };
-                let push_button = toolbar_button_with(
+                // Rewritten here after it was pushed (found by the refresh, never per frame): the
+                // button replaces the remote branch, through its dialog, as GitHub Desktop's
+                // *Force push* does.
+                let (push_label, push_tooltip, tint) = match self.rewritten_here() {
+                    Some(rewritten) => (
+                        if rewritten.ahead > 0 {
+                            format!("Force Push ↑{}", rewritten.ahead)
+                        } else {
+                            "Force Push".to_string()
+                        },
+                        format!(
+                            "You rewrote '{}' here: '{}' still has its old version ({}). Opens Replace the Remote Branch, which lists them before anything is pushed; right-click for other pushes",
+                            rewritten.branch,
+                            rewritten.remote_branch,
+                            commits(rewritten.remote_only.len() as i32)
+                        ),
+                        Some(warning()),
+                    ),
+                    None => (push_label, push_tooltip, (ahead > 0).then(crate::theme::info)),
+                };
+                let push_button = toolbar_button_tinted(
                     ui,
                     Codicon::RepoPush,
                     &push_label,
                     &push_label,
                     has_repo,
                     compact,
-                    ahead > 0,
+                    tint,
                 )
                 .on_hover_text(&push_tooltip);
                 if push_button.clone().clicked() {
-                    self.start_push(PushRequest::Current, SubmodulesFirst::Check);
+                    self.push_current();
                 }
                 crate::popup::context_menu(&push_button, "toolbar-push", |ui| {
                     if ui.button("Push To…").clicked() {

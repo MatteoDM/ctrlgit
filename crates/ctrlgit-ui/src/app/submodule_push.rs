@@ -25,6 +25,15 @@ pub enum PushRequest {
         remote_branch: String,
         tip: String,
     },
+    /// *Integrate and Replace*: `commits` (someone else's, pushed on top of the old version)
+    /// re-applied on the current branch, then the remote branch replaced, leased on `tip`
+    /// (`ops::integrate_and_replace`).
+    Integrate {
+        branch: String,
+        remote_branch: String,
+        tip: String,
+        commits: Vec<String>,
+    },
     /// *Push To…*: the current branch to `remote`/`target`.
     To {
         remote: String,
@@ -54,9 +63,10 @@ impl PushRequest {
     /// sends it) the check looks at.
     fn branch_and_remote(&self) -> (Option<&str>, Option<&str>) {
         match self {
-            PushRequest::Current | PushRequest::Force { .. } | PushRequest::Replace { .. } => {
-                (None, None)
-            }
+            PushRequest::Current
+            | PushRequest::Force { .. }
+            | PushRequest::Replace { .. }
+            | PushRequest::Integrate { .. } => (None, None),
             PushRequest::To { remote, .. } => (None, Some(remote)),
             PushRequest::Branch { local, remote, .. }
             | PushRequest::PullRequestHead { local, remote, .. } => (Some(local), Some(remote)),
@@ -214,15 +224,25 @@ impl CtrlGitApp {
                             )
                         })
                         .map_err(|e| {
-                            let e = e.to_string();
-                            if e.contains("stale info") {
-                                format!(
-                                    "Nothing pushed: '{remote_branch}' changed since it was last fetched. Push again to see what is new there"
-                                )
-                            } else {
-                                format!("Force push failed: {e}")
-                            }
+                            super::push_refusal::replace_failed(
+                                root,
+                                &branch,
+                                &remote_branch,
+                                &e.to_string(),
+                            )
                         })
+                });
+            }
+            PushRequest::Integrate {
+                branch,
+                remote_branch,
+                tip,
+                commits,
+            } => {
+                self.queue_local_job("Integrating", None, move |root| {
+                    let first_pushed = before_push(root, &request, first)?;
+                    super::push_refusal::integrate(root, &branch, &remote_branch, &tip, &commits)
+                        .map(|done| with_first(first_pushed, done))
                 });
             }
             PushRequest::Force { branch, flag } => {

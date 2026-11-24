@@ -679,6 +679,11 @@ pub struct RepoState {
     pub home: Option<RepoInfo>,
     #[serde(rename = "parentRepo", skip_serializing_if = "Option::is_none")]
     pub parent_repo: Option<RepoInfo>,
+    /// The branch checked out was rewritten here after it was pushed, and its remote branch
+    /// still has the old version: what replacing it removes, as a refused push would explain it
+    /// (`ops::rewritten_here`). The toolbar's Push becomes *Force Push* then.
+    #[serde(skip)]
+    pub rewritten_here: Option<crate::ops::PushRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

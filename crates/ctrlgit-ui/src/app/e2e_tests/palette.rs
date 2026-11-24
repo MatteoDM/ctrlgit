@@ -215,21 +215,19 @@ fn e2e_commit_and_push_pushes_once_the_commit_is_made() {
     );
 }
 
+/// *Amend Last Commit and Push…* of a commit already on the remote: the amend is made, the
+/// push git refuses is explained, and *Replace the Remote Branch* asks before anything is
+/// forced; never a Pull, which would bring the old commit back.
 #[test]
-fn e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit() {
+fn e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit() {
     run_isolated!(
-        "e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit",
+        "e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit",
         |area| {
             let (origin, me) = origin_and_clone(area, "me");
             let pushed = git_stdout(&origin, &["rev-parse", "main"])
                 .trim()
                 .to_string();
-            fs::write(
-                me.join("new.txt"),
-                "new
-",
-            )
-            .expect("write new.txt");
+            fs::write(me.join("new.txt"), "new\n").expect("write new.txt");
             git(&me, &["add", "new.txt"]);
             let mut d = Driver::open(&me);
             d.app.inspector_state.push_after_commit = true;
@@ -240,31 +238,39 @@ fn e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit() {
                     && !app.inspector_state.commit_message.is_empty()
             });
             d.settle();
-            // The button doesn't promise a push it won't make.
-            assert!(d.has("Amend Last Commit"), "{:?}", d.visible_labels());
-            assert!(!d.has("Amend Last Commit and Push"));
+            // The button says a question comes before the push.
+            assert!(
+                d.has("Amend Last Commit and Push…"),
+                "{:?}",
+                d.visible_labels()
+            );
             assert_eq!(d.layout_problems(), Vec::<String>::new());
-            d.click_label("Amend Last Commit");
-            d.run_until("the amend", |app| {
-                app.repo_state
-                    .as_ref()
-                    .is_some_and(|repo| repo.working.staged.is_empty())
+            d.click_label("Amend Last Commit and Push…");
+            d.run_until("the replace question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::ReplaceRemote { .. }))
             });
             d.settle();
             assert_ne!(head_hash(&me), pushed);
             assert_eq!(
                 git_stdout(&origin, &["rev-parse", "main"]).trim(),
                 pushed,
-                "nothing was forced onto the remote"
+                "nothing was forced onto the remote yet"
             );
             assert!(
-                status_text(&d.app).contains("needs a force push") || d.app.prompt_modal.is_none(),
-                "{}",
-                status_text(&d.app)
+                d.visible_labels()
+                    .iter()
+                    .any(|l| l.starts_with("You rewrote 'main' here")),
+                "{:?}",
+                d.visible_labels()
             );
-            assert!(
-                d.app.prompt_modal.is_none(),
-                "no Push Rejected dialog offering Pull"
+            d.click_label("Force Push (with lease)");
+            d.run_until("the force push", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            assert_eq!(
+                git_stdout(&origin, &["rev-parse", "main"]).trim(),
+                head_hash(&me),
+                "the amended commit replaced the old one"
             );
         }
     );

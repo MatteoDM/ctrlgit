@@ -2522,9 +2522,11 @@ pub fn render_inspector(
                 if state.amend && state.amend_published {
                     let top = commit_ui.cursor().top();
                     commit_ui.label(
-                        egui::RichText::new(
-                            "The last commit is already pushed: amending it will need a force push.",
-                        )
+                        egui::RichText::new(if state.push_after_commit {
+                            "The last commit is already pushed: the push will ask to replace it on the remote (force push with lease)."
+                        } else {
+                            "The last commit is already pushed: amending it will need a force push."
+                        })
                         .font(font_small())
                         .color(warning()),
                     );
@@ -2613,7 +2615,10 @@ pub fn render_inspector(
                 let btn_text = if let Some(reason) = blocked {
                     reason.label().to_string()
                 } else if state.amend {
-                    if state.push_after_commit && can_push_now(repo) && !state.amend_published {
+                    if state.push_after_commit && can_push_now(repo) && state.amend_published {
+                        // The push asks to replace the remote's version first.
+                        "Amend Last Commit and Push…".to_string()
+                    } else if state.push_after_commit && can_push_now(repo) {
                         "Amend Last Commit and Push".to_string()
                     } else {
                         "Amend Last Commit".to_string()

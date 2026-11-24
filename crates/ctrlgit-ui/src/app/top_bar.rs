@@ -253,10 +253,7 @@ impl CtrlGitApp {
                                         crate::popup::close(ui);
                                     }
                                     if ui.button("Push").clicked() {
-                                        self.start_push(
-                                            PushRequest::Current,
-                                            SubmodulesFirst::Check,
-                                        );
+                                        self.push_current();
                                         crate::popup::close(ui);
                                     }
                                     if ui

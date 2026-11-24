@@ -855,3 +855,508 @@ fn a_branch_whose_upstream_is_in_this_repository_is_not_explained() {
         "{error}"
     );
 }
+
+/// What the refresh knows of `team`'s clone `me` (in-process reads on, as by default).
+fn rewritten_here(team: &Team) -> Option<ctrlgit_core::ops::PushRefusal> {
+    assemble_repo_state(
+        team.me.to_str().unwrap(),
+        50,
+        None,
+        None,
+        &AppConfig::default(),
+    )
+    .expect("assemble the state")
+    .rewritten_here
+}
+
+#[test]
+fn the_refresh_knows_a_branch_rewritten_here_as_the_refused_push_explains_it() {
+    // The toolbar's *Force Push ↑N*: the same answer as the explanation of the refused push,
+    // read in process before any push (the reset --soft and new commit of Matteo's example).
+    let team = team("rewritten_refresh");
+    for n in 1..=3 {
+        std::fs::write(team.me.join(format!("w{n}.txt")), "wip\n").expect("write");
+        git(&team.me, &["add", "."]);
+        git(&team.me, &["commit", "-qm", &format!("wip {n}")]);
+    }
+    git(&team.me, &["push", "-q"]);
+    assert_eq!(rewritten_here(&team), None, "nothing rewritten yet");
+    git(&team.me, &["reset", "-q", "--soft", "HEAD~3"]);
+    git(&team.me, &["commit", "-qm", "squashed\n\nwith a body"]);
+
+    let found = rewritten_here(&team).expect("rewritten here");
+    assert_eq!(found, refusal(&team), "what explain_push_refusal says");
+    assert_eq!(found.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    assert_eq!(found.ahead, 1);
+    assert_eq!(
+        summaries(&found),
+        vec![
+            ("wip 3".to_string(), true, true),
+            ("wip 2".to_string(), true, true),
+            ("wip 1".to_string(), true, true)
+        ]
+    );
+
+    // Undo of a pushed commit: behind only.
+    git(&team.me, &["reset", "-q", "--hard", "origin/main"]);
+    git(&team.me, &["reset", "-q", "--soft", "HEAD~1"]);
+    let undone = rewritten_here(&team).expect("an undo is a rewrite");
+    assert_eq!(undone.ahead, 0);
+    assert_eq!(undone, refusal(&team));
+}
+
+#[test]
+fn the_refresh_never_takes_someone_elses_commits_for_a_rewrite() {
+    // A colleague's commit, or one pulled and then reset away, or the user's own from another
+    // computer: no Force Push on the toolbar, a refused push explains them.
+    let team = team("rewritten_refresh_not");
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["fetch", "-q"]);
+    assert_eq!(rewritten_here(&team), None, "behind, nothing of the user's");
+    amend_my_commit(&team);
+    assert_eq!(rewritten_here(&team), None, "rewritten, a colleague on top");
+
+    let pulled = self::team("rewritten_refresh_pulled");
+    colleague_with_own_email(&pulled);
+    colleague_pushes(&pulled, "colleague.txt");
+    git(&pulled.me, &["pull", "-q", "--no-rebase"]);
+    git(&pulled.me, &["reset", "-q", "--hard", "HEAD@{1}"]);
+    assert_eq!(rewritten_here(&pulled), None, "pulled, then reset away");
+
+    let laptop = self::team("rewritten_refresh_laptop");
+    colleague_pushes(&laptop, "laptop.txt");
+    git(&laptop.me, &["fetch", "-q"]);
+    assert_eq!(
+        rewritten_here(&laptop),
+        None,
+        "the user's own, never in the branch here"
+    );
+}
+
+#[test]
+fn the_refresh_follows_only_a_push_to_the_upstream() {
+    // A fork's pushRemote, a push refspec: where the push goes is not the upstream, and the
+    // refresh does not guess it (the refused push still explains and replaces it there).
+    let team = team("rewritten_refresh_target");
+    amend_my_commit(&team);
+    assert!(rewritten_here(&team).is_some());
+    git(
+        &team.me,
+        &[
+            "config",
+            "remote.origin.push",
+            "refs/heads/*:refs/heads/users/me/*",
+        ],
+    );
+    assert_eq!(rewritten_here(&team), None, "a push refspec");
+    git(&team.me, &["config", "--unset", "remote.origin.push"]);
+    git(&team.me, &["config", "branch.main.pushRemote", "fork"]);
+    assert_eq!(rewritten_here(&team), None, "a push remote of its own");
+    git(&team.me, &["config", "--unset", "branch.main.pushRemote"]);
+    git(&team.me, &["config", "push.default", "nothing"]);
+    assert_eq!(rewritten_here(&team), None, "push.default=nothing");
+    git(&team.me, &["config", "push.default", "upstream"]);
+    assert!(rewritten_here(&team).is_some(), "push.default=upstream");
+}
+
+#[test]
+fn integrate_and_replace_reapplies_the_colleagues_commits_on_the_new_version() {
+    // Rewritten here, and a colleague pushed on top of the old version: their commit goes onto
+    // the new one, then the old one is replaced (Matteo's scenario O3).
+    let team = team("integrate");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+
+    let refusal = refusal(&team);
+    let picked: Vec<String> = refusal
+        .to_integrate()
+        .expect("offered")
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(picked.len(), 1);
+    ctrlgit_core::ops::integrate_and_replace(me, "main", &picked, &refusal.tip)
+        .expect("integrate and replace");
+    assert_eq!(remote_log(&team), "colleague work\nbase");
+    assert_eq!(
+        git(&team.origin, &["show", "-s", "--format=%an", "main"]),
+        "other",
+        "the colleague is still the author"
+    );
+    assert_eq!(
+        git(&team.origin, &["show", "main~1:f.txt"]),
+        "amended",
+        "on the new version"
+    );
+    assert!(
+        git(&team.origin, &["show", "-s", "--format=%B", "main"])
+            .contains(&format!("(cherry picked from commit {})", picked[0]))
+    );
+}
+
+#[test]
+fn integrate_and_replace_stops_on_a_conflict_and_the_next_push_offers_to_replace() {
+    // Their commit changes the line the amend changed: the cherry-pick stops, nothing is
+    // pushed. Resolved and continued, the commit is known as re-applied: the next refusal is a
+    // rewrite, replaced in one click.
+    let team = team("integrate_conflict");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    git(&team.other, &["pull", "-q"]);
+    std::fs::write(team.other.join("f.txt"), "theirs\n").expect("write");
+    git(&team.other, &["commit", "-qam", "colleague edit"]);
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+
+    let refusal = refusal(&team);
+    let picked: Vec<String> = refusal
+        .to_integrate()
+        .expect("offered")
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    let error = ctrlgit_core::ops::integrate_and_replace(me, "main", &picked, &refusal.tip)
+        .expect_err("a conflict");
+    assert!(
+        matches!(error, ctrlgit_core::ops::IntegrateError::Picking(_)),
+        "{error}"
+    );
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(&team.me).as_deref(),
+        Some("cherry-pick")
+    );
+    assert_eq!(remote_log(&team), "colleague edit\nbase", "nothing pushed");
+
+    std::fs::write(team.me.join("f.txt"), "both\n").expect("write");
+    git(&team.me, &["add", "f.txt"]);
+    git(
+        &team.me,
+        &["-c", "core.editor=true", "cherry-pick", "--continue"],
+    );
+    let again = ctrlgit_core::ops::explain_push_refusal(me, "main").expect("explain");
+    assert_eq!(again.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    let colleague = again
+        .remote_only
+        .iter()
+        .find(|c| c.summary == "colleague edit")
+        .expect("listed");
+    assert!(colleague.reapplied && !colleague.had && !colleague.mine);
+    assert_eq!(again.to_integrate(), None, "never re-applied twice");
+    ctrlgit_core::ops::push_replacing(me, "main", &again.tip).expect("replace");
+    assert_eq!(
+        git(&team.origin, &["show", "main:f.txt"]),
+        "both",
+        "the resolution is on the remote"
+    );
+}
+
+#[test]
+fn integrate_is_not_offered_when_it_would_delete_a_commit_pulled_and_dropped() {
+    // The colleague's first commit was pulled, then reset away; their second came later. A
+    // force push after re-applying the second would delete the first: Push Rejected keeps Pull
+    // and the explicit force only.
+    let team = team("integrate_dropped");
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "one.txt");
+    git(&team.me, &["pull", "-q", "--no-rebase"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD@{1}"]);
+    amend_my_commit(&team);
+    colleague_pushes(&team, "two.txt");
+    git(&team.me, &["fetch", "-q"]);
+    let refusal = refusal(&team);
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+    assert_eq!(refusal.to_integrate(), None);
+}
+
+#[test]
+fn integrate_is_not_offered_for_a_merge_on_the_old_version() {
+    let team = team("integrate_merge");
+    colleague_with_own_email(&team);
+    git(&team.other, &["pull", "-q"]);
+    git(&team.other, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(team.other.join("side.txt"), "side\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "side work"]);
+    git(&team.other, &["checkout", "-q", "main"]);
+    std::fs::write(team.other.join("main.txt"), "main\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "main work"]);
+    git(&team.other, &["merge", "-q", "--no-edit", "side"]);
+    git(&team.other, &["push", "-q", "origin", "main"]);
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+    let refusal = refusal(&team);
+    assert!(refusal.remote_only.iter().any(|c| c.merge));
+    assert_eq!(refusal.to_integrate(), None);
+}
+
+#[test]
+fn a_merge_of_the_users_undone_with_a_reset_still_names_the_commits_it_brought() {
+    // The second counter-review of 24/11/2026 asked whether a merge of the user's, pushed and
+    // undone, could be a rewrite when its commits are still on another remote branch. Not
+    // safely (third counter-review, F2, F3): a `git pull` merge puts a colleague's commits
+    // pushed onto this very branch in the same place, and that other remote branch may be long
+    // deleted on the server. Both stay someone else's: Pull, or a confirmed force.
+    let team = team("undone_merge");
+    colleague_with_own_email(&team);
+    git(&team.other, &["pull", "-q"]);
+    git(&team.other, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(team.other.join("topic.txt"), "topic\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "topic work"]);
+    git(&team.other, &["push", "-q", "origin", "topic"]);
+    git(&team.me, &["fetch", "-q"]);
+    std::fs::write(team.me.join("mine.txt"), "mine\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "mine"]);
+    git(
+        &team.me,
+        &["merge", "-q", "--no-ff", "--no-edit", "origin/topic"],
+    );
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD~1"]);
+    std::fs::write(team.me.join("mine.txt"), "mine, better\n").expect("write");
+    git(&team.me, &["commit", "-qam", "mine, better"]);
+    let refusal = refusal(&team);
+    assert!(
+        summaries(&refusal).contains(&("topic work".to_string(), true, false)),
+        "{:?}",
+        summaries(&refusal)
+    );
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+    assert_eq!(
+        refusal.to_integrate(),
+        None,
+        "it would delete what it can't re-apply"
+    );
+    assert_eq!(rewritten_here(&team), None);
+
+    // The foxtrot: the colleague's commit pushed onto main, merged in by `git pull`, the merge
+    // undone; another branch cut from main since has it too.
+    let foxtrot = self::team("undone_merge_foxtrot");
+    colleague_with_own_email(&foxtrot);
+    std::fs::write(foxtrot.me.join("mine.txt"), "mine\n").expect("write");
+    git(&foxtrot.me, &["add", "."]);
+    git(&foxtrot.me, &["commit", "-qm", "mine"]);
+    colleague_pushes(&foxtrot, "colleague.txt");
+    git(&foxtrot.other, &["push", "-q", "origin", "main:release"]);
+    git(&foxtrot.me, &["pull", "-q", "--no-rebase", "--no-edit"]);
+    git(&foxtrot.me, &["push", "-q"]);
+    git(&foxtrot.me, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(
+        &foxtrot.me,
+        &["commit", "-q", "--amend", "-m", "mine, reworded"],
+    );
+    let refusal = ctrlgit_core::ops::explain_push_refusal(foxtrot.me.to_str().unwrap(), "main")
+        .expect("explain");
+    assert_ne!(refusal.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    assert!(
+        summaries(&refusal).contains(&("colleague work".to_string(), true, false)),
+        "{:?}",
+        summaries(&refusal)
+    );
+}
+
+#[test]
+fn integrate_is_never_offered_when_some_commits_are_not_listed() {
+    // More than REFUSAL_LIST commits only on the remote: the ones not listed may be a
+    // colleague's pulled and dropped, which the force push would delete (third counter-review
+    // of 24/11/2026, F1).
+    let team = team("integrate_more");
+    colleague_with_own_email(&team);
+    let base = git(&team.me, &["rev-parse", "HEAD"]);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["pull", "-q", "--no-rebase"]);
+    let tree = git(&team.me, &["rev-parse", "HEAD^{tree}"]);
+    let mut parent = git(&team.me, &["rev-parse", "HEAD"]);
+    for n in 0..=ctrlgit_core::ops::REFUSAL_LIST + 4 {
+        parent = git(
+            &team.me,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &parent,
+                "-m",
+                &format!("mine {n}"),
+            ],
+        );
+    }
+    git(&team.me, &["reset", "-q", "--hard", &parent]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["reset", "-q", "--hard", &base]);
+    std::fs::write(team.me.join("new.txt"), "new\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "new start"]);
+    colleague_pushes(&team, "late.txt");
+    git(&team.me, &["fetch", "-q"]);
+    let refusal = refusal(&team);
+    assert!(refusal.more);
+    assert_eq!(refusal.to_integrate(), None);
+}
+
+#[test]
+fn a_colleagues_commit_already_picked_by_hand_is_not_picked_again() {
+    // Picked without -x: the same change is in the branch (patch id), so Integrate and Replace
+    // never stops on an empty cherry-pick, and replacing loses nothing (third counter-review of
+    // 24/11/2026, F4).
+    let team = team("integrate_picked_by_hand");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+    git(&team.me, &["cherry-pick", "origin/main"]);
+    let refusal = refusal(&team);
+    let colleague = refusal
+        .remote_only
+        .iter()
+        .find(|c| c.summary == "colleague work")
+        .expect("listed");
+    assert!(colleague.reapplied);
+    assert_eq!(refusal.to_integrate(), None);
+    assert_eq!(refusal.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    ctrlgit_core::ops::push_replacing(me, "main", &refusal.tip).expect("replace");
+    assert_eq!(remote_log(&team), "colleague work\nbase");
+}
+
+#[test]
+fn a_remote_branch_with_a_long_foreign_history_is_listed_up_to_the_bound() {
+    // More commits only on the remote than the dialogs list: the first REFUSAL_LIST, `more`,
+    // and never a rewrite (counter-review of 24/11/2026: what the branch never had is bounded).
+    let team = team("refusal_long_foreign");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    git(&team.other, &["pull", "-q"]);
+    let tree = git(&team.other, &["rev-parse", "HEAD^{tree}"]);
+    let mut parent = git(&team.other, &["rev-parse", "HEAD"]);
+    for n in 0..=ctrlgit_core::ops::REFUSAL_LIST {
+        parent = git(
+            &team.other,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &parent,
+                "-m",
+                &format!("theirs {n}"),
+            ],
+        );
+    }
+    git(
+        &team.other,
+        &["push", "-q", "origin", &format!("{parent}:refs/heads/main")],
+    );
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+    let refusal = ctrlgit_core::ops::explain_push_refusal(me, "main").expect("explain");
+    assert!(refusal.more);
+    assert_eq!(refusal.remote_only.len(), ctrlgit_core::ops::REFUSAL_LIST);
+    assert!(refusal.remote_only.iter().all(|c| !c.had && !c.mine));
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: false
+        }
+    );
+    assert_eq!(rewritten_here(&team), None);
+}
+
+#[test]
+fn the_refresh_reads_what_git_reads_whatever_the_messages_and_the_reflog() {
+    // In process against `git log` and `git log -g`: a subject over two lines, a merge of the
+    // user's among the old commits, a reflog of a few hundred entries.
+    let team = team("rewritten_refresh_vs_git");
+    let me = team.me.to_str().unwrap();
+    for n in 0..150 {
+        std::fs::write(team.me.join("f.txt"), format!("{n}\n")).expect("write");
+        git(&team.me, &["commit", "-qam", &format!("step {n}")]);
+    }
+    git(&team.me, &["checkout", "-q", "-b", "side", "HEAD~3"]);
+    std::fs::write(team.me.join("side.txt"), "side\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "side\nover two lines\n\nbody"]);
+    git(&team.me, &["checkout", "-q", "main"]);
+    git(&team.me, &["merge", "-q", "--no-edit", "side"]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD~5"]);
+    std::fs::write(team.me.join("f.txt"), "again\n").expect("write");
+    git(&team.me, &["commit", "-qam", "  again  "]);
+
+    let found = rewritten_here(&team).expect("rewritten here");
+    let explained = ctrlgit_core::ops::explain_push_refusal(me, "main").expect("explain");
+    let sorted = |refusal: &ctrlgit_core::ops::PushRefusal| {
+        let mut commits = refusal.remote_only.clone();
+        commits.sort_by(|a, b| a.id.cmp(&b.id));
+        commits
+    };
+    assert_eq!(sorted(&found), sorted(&explained));
+    assert_eq!(
+        (found.tip.as_str(), found.ahead, found.more),
+        (explained.tip.as_str(), explained.ahead, explained.more)
+    );
+    assert!(found.remote_only.iter().any(|c| c.merge));
+    assert!(
+        found
+            .remote_only
+            .iter()
+            .any(|c| c.summary == "side over two lines")
+    );
+}
+
+#[test]
+fn the_refresh_needs_the_remote_tip_in_the_reflog_and_leaves_the_rest_to_the_refused_push() {
+    // The remote's tip was never the branch's own tip (pushed as `HEAD~1:main`), only an
+    // ancestor of one: git's walk from every state of the branch says it was had, and the
+    // refused push replaces it; the refresh doesn't walk them all (third counter-review of
+    // 24/11/2026, F5) and leaves the toolbar's Push as it is.
+    let team = team("rewritten_refresh_tip_not_in_reflog");
+    for n in 1..=2 {
+        std::fs::write(team.me.join(format!("w{n}.txt")), "wip\n").expect("write");
+        git(&team.me, &["add", "."]);
+        git(&team.me, &["commit", "-qm", &format!("wip {n}")]);
+    }
+    let first = git(&team.me, &["rev-parse", "HEAD~1"]);
+    // Only the second commit is a state of the branch: as after a rebase that made both.
+    let log = team
+        .me
+        .join(".git")
+        .join("logs")
+        .join("refs")
+        .join("heads")
+        .join("main");
+    let kept: String = std::fs::read_to_string(&log)
+        .expect("reflog")
+        .lines()
+        .filter(|line| !line.split(' ').nth(1).is_some_and(|new| new == first))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&log, kept).expect("write reflog");
+    git(&team.me, &["push", "-q", "origin", "HEAD~1:main"]);
+    git(&team.me, &["fetch", "-q"]);
+    git(&team.me, &["reset", "-q", "--hard", "origin/main~1"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--allow-empty", "-m", "new start"],
+    );
+    assert_eq!(
+        refusal(&team).kind(),
+        ctrlgit_core::ops::RefusalKind::Rewritten
+    );
+    assert_eq!(rewritten_here(&team), None);
+}

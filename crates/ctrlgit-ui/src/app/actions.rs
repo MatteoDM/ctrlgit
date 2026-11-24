@@ -611,7 +611,7 @@ impl CtrlGitApp {
                     pull(&root, mode, options).map_err(|e| e.to_string())
                 });
             }
-            BranchAction::Push => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
+            BranchAction::Push => self.push_current(),
             BranchAction::ForcePushPrompt(branch) => {
                 self.open_force_push(Some(branch));
             }
@@ -1103,7 +1103,7 @@ impl CtrlGitApp {
                     pull(&root, configured, options).map_err(|error| error.to_string())
                 });
             }
-            PaletteCommand::Push => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
+            PaletteCommand::Push => self.push_current(),
             PaletteCommand::PullMerge => self.pull_with(PullMode::Merge),
             PaletteCommand::PullRebase => self.pull_with(PullMode::Rebase),
             PaletteCommand::PullFastForwardOnly => self.pull_with(PullMode::FastForwardOnly),

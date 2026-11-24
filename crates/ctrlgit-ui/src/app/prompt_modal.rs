@@ -2535,12 +2535,15 @@ Commits on your local branches will not be affected."
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
-                        // Someone else's, or never in the branch here: what a pull brings in.
+                        // What a force push would lose: someone else's, or never in the branch here.
                         let theirs: Vec<&ctrlgit_core::ops::RemoteOnlyCommit> = refusal
                             .as_ref()
-                            .map(|r| r.remote_only.iter().filter(|c| !c.had || !c.mine).collect())
+                            .map(|r| r.remote_only.iter().filter(|c| !c.replaced_safely()).collect())
                             .unwrap_or_default();
                         let rewritten_too = refusal.as_ref().is_some_and(|r| r.remote_only.iter().any(|c| c.had && c.mine));
+                        // Rewritten here, and someone pushed on top of the old version: their
+                        // commits can go onto the new one before it replaces the old.
+                        let integrate = refusal.as_ref().and_then(|r| r.to_integrate().map(|picked| (r, picked)));
                         let headline = match refusal {
                             Some(r) if !theirs.is_empty() => format!(
                                 "'{}' has {} commit(s) that '{branch}' doesn't have:",
@@ -2564,10 +2567,15 @@ Commits on your local branches will not be affected."
                             }
                         }
                         ui.add_space(4.0);
-                        let advice = if rewritten_too {
-                            format!("You also rewrote '{branch}' here: Pull brings their commits in, and the old version of yours back with them. Force push only if their commits must be deleted from the remote.")
-                        } else {
-                            "Pull them into your branch, then push again. Force push only if those commits must be deleted from the remote.".to_string()
+                        let advice = match &integrate {
+                            Some((r, picked)) => format!(
+                                "You also rewrote '{branch}' here, and they pushed on top of its old version: Pull would bring your old version back with their commits. Integrate and Replace re-applies their {} commit(s) on top of your new version (git cherry-pick -x), then replaces '{}' with the result (force push with lease on {}): your old version leaves the remote, their work stays, as new commits. A conflict stops it like any cherry-pick: resolve it, continue, then push again.",
+                                picked.len(),
+                                r.remote_branch,
+                                &r.tip[..r.tip.len().min(7)]
+                            ),
+                            None if rewritten_too => format!("You also rewrote '{branch}' here: Pull brings their commits in, and the old version of yours back with them. Force push only if their commits must be deleted from the remote."),
+                            None => "Pull them into your branch, then push again. Force push only if those commits must be deleted from the remote.".to_string(),
                         };
                         ui.label(egui::RichText::new(advice).font(font_small()).color(text_muted()));
                         ui.add_space(14.0);
@@ -2576,7 +2584,37 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(solid_button("Pull", Tone::Accent)).on_hover_text("Bring the remote's commits into your branch").clicked() {
+                                if let Some((r, picked)) = &integrate {
+                                    let integrate_clicked = ui
+                                        .add(solid_button("Integrate and Replace", Tone::Warning))
+                                        .on_hover_text(format!(
+                                            "Cherry-pick their commits onto '{branch}', then replace '{}' with it (git push --force-with-lease)",
+                                            r.remote_branch
+                                        ))
+                                        .clicked();
+                                    if integrate_clicked {
+                                        *run = Some(DialogRun::Push {
+                                            root: Some(repo_root.to_string()),
+                                            request: PushRequest::Integrate {
+                                                branch: branch.clone(),
+                                                remote_branch: r.remote_branch.clone(),
+                                                tip: r.tip.clone(),
+                                                commits: picked.iter().map(|c| c.id.clone()).collect(),
+                                            },
+                                            first: SubmodulesFirst::Check,
+                                        });
+                                        close = true;
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                                let pull_clicked = if integrate.is_some() {
+                                    ui.button("Pull")
+                                } else {
+                                    ui.add(solid_button("Pull", Tone::Accent))
+                                }
+                                .on_hover_text("Bring the remote's commits into your branch")
+                                .clicked();
+                                if pull_clicked {
                                     let (pull_mode, options) = (*pull_mode, *options);
                                     *run = DialogRun::job(queue("Pulling", None, move |root| {
                                         pull(root, pull_mode, options)
@@ -2619,6 +2657,8 @@ Commits on your local branches will not be affected."
                         };
                         let headline = if own_unverified {
                             format!("'{remote_branch}' has {count} commit(s) that '{branch}' never had here, all with your email. Pushed from another computer? Pull them. An older version of the branch, deleted here and created again? Replace it.")
+                        } else if refusal.remote_only.iter().any(|c| c.reapplied) {
+                            format!("You rewrote '{branch}' here (amend, reword, rebase, reset or undo): '{remote_branch}' still has its previous version. The commits others pushed on it are already re-applied in '{branch}'.")
                         } else {
                             format!("You rewrote '{branch}' here (amend, reword, rebase, reset or undo): '{remote_branch}' still has its previous version.")
                         };
@@ -2630,14 +2670,19 @@ Commits on your local branches will not be affected."
                                 .color(text_muted()),
                         );
                         for commit in refusal.remote_only.iter().take(6) {
-                            let mut line = super::push_refusal::commit_line(commit);
-                            if !commit.mine {
-                                line.push_str("  (not yours)");
-                            }
+                            // Someone else's commits listed here lose nothing: re-applied in the
+                            // branch.
+                            let line = if commit.mine {
+                                super::push_refusal::commit_line(commit)
+                            } else if commit.replaced_safely() {
+                                super::push_refusal::annotated_line(commit, &branch)
+                            } else {
+                                format!("{}  (not yours)", super::push_refusal::commit_line(commit))
+                            };
                             ui.label(
                                 egui::RichText::new(line)
                                     .font(font_code())
-                                    .color(if commit.mine { text_primary() } else { warning() }),
+                                    .color(if commit.mine || commit.replaced_safely() { text_primary() } else { warning() }),
                             );
                         }
                         if refusal.remote_only.len() > 6 {

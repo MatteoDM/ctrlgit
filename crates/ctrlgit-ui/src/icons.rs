@@ -386,6 +386,21 @@ pub fn toolbar_button_with(
     compact: bool,
     emphasized: bool,
 ) -> Response {
+    let tint = emphasized.then(crate::theme::info);
+    toolbar_button_tinted(ui, icon, label, name, enabled, compact, tint)
+}
+
+/// [`toolbar_button_with`] whose icon and text take `tint` when it stands out: the accent for
+/// the next step, the warning colour for one that replaces something (*Force Push ↑1*).
+pub fn toolbar_button_tinted(
+    ui: &mut Ui,
+    icon: Codicon,
+    label: &str,
+    name: &str,
+    enabled: bool,
+    compact: bool,
+    tint: Option<Color32>,
+) -> Response {
     let font = crate::theme::font_small();
     let text_w = ui
         .painter()
@@ -431,8 +446,8 @@ pub fn toolbar_button_with(
                 ui.visuals().widgets.hovered.bg_fill,
             );
             ui.visuals().widgets.hovered.fg_stroke.color
-        } else if emphasized {
-            crate::theme::info()
+        } else if let Some(tint) = tint {
+            tint
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
         };

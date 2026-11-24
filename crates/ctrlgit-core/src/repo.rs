@@ -508,7 +508,7 @@ fn assemble_repo_state_with_status(
     let (
         head,
         branch,
-        parsed_refs,
+        (parsed_refs, rewritten_here),
         stashes,
         worktrees,
         (remotes, remote_details),
@@ -542,7 +542,10 @@ fn assemble_repo_state_with_status(
             let format = format!("--format={}", REF_FORMAT);
             let refs_out = read_or_git(root, inproc_state::refs_output, &["for-each-ref", &format])
                 .unwrap_or_default();
-            parse_refs(&refs_out)
+            let refs = parse_refs(&refs_out);
+            // Read only when the branch checked out is behind its upstream.
+            let rewritten = crate::ops::rewritten_here(root, &refs.branches);
+            (refs, rewritten)
         });
         let t_stashes = checks.spawn(s, || {
             let format = format!("--format={}", STASH_FORMAT);
@@ -866,6 +869,7 @@ fn assemble_repo_state_with_status(
         open_branches: config.branches_open_in.clone(),
         home: None,
         parent_repo,
+        rewritten_here,
     };
     Ok((state, status_out))
 }

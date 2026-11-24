@@ -303,3 +303,174 @@ pub fn push_remote(root: &str, branch: &str) -> InprocResult<Option<String>> {
         _ => None,
     })
 }
+
+/// The branch `branch`, checked out, when it was rewritten here after it was pushed (amend,
+/// reword, rebase, squash, reset, undo): every commit only its remote-tracking branch has is the
+/// user's (`user.email`) and was in the branch (its tip or its reflog), what
+/// `ops::explain_push_refusal` calls `RefusalKind::Rewritten` for the same branch, read without
+/// a process so the refresh can turn the toolbar's Push into *Force Push*. `ahead` is how many
+/// commits the branch has that its upstream hasn't (the refresh already counted them).
+///
+/// `None` whenever it isn't so, and also whenever the push goes somewhere this read doesn't
+/// follow, which a refused push still explains with git: a push remote other than the
+/// upstream's, a push refspec (`remote.<name>.push`), a mirror, `push.default` other than
+/// `simple` / `upstream` / `current` (or `simple` / `current` with an upstream of another name),
+/// or more than [`crate::ops::REFUSAL_LIST`] commits only on the remote. The caller reads it
+/// only when the branch is behind its upstream.
+pub fn rewritten_here(
+    root: &str,
+    branch: &str,
+    ahead: usize,
+) -> InprocResult<Option<crate::ops::PushRefusal>> {
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let config = repo.config_snapshot();
+    let value = |key: &str| {
+        config
+            .string(key)
+            .map(|v| super::inproc::lossy(v.as_ref()).trim().to_string())
+    };
+    let (Some(remote), Some(merge)) = (
+        value(&format!("branch.{branch}.remote")),
+        value(&format!("branch.{branch}.merge")),
+    ) else {
+        return Ok(None);
+    };
+    if remote.is_empty() || remote == "." || push_remote(root, branch)?.as_deref() != Some(&remote)
+    {
+        return Ok(None);
+    }
+    let file = config.plumbing();
+    if file
+        .raw_value(format!("remote.{remote}.push").as_str())
+        .is_ok()
+        || file
+            .raw_value(format!("remote.{remote}.mirror").as_str())
+            .is_ok()
+    {
+        return Ok(None);
+    }
+    let merge = if merge.starts_with("refs/") {
+        merge
+    } else {
+        format!("refs/heads/{merge}")
+    };
+    let same_name = merge == format!("refs/heads/{branch}");
+    let push_default = value("push.default")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let pushes_to_upstream = match push_default.as_str() {
+        "upstream" | "tracking" => merge.starts_with("refs/heads/"),
+        "" | "simple" | "current" => same_name,
+        _ => false,
+    };
+    if !pushes_to_upstream {
+        return Ok(None);
+    }
+    let me = value("user.email").unwrap_or_default().to_lowercase();
+    if me.is_empty() {
+        return Ok(None);
+    }
+
+    let local_name = format!("refs/heads/{branch}");
+    let Some(mut local) = repo.try_find_reference(local_name.as_str()).map_err(err)? else {
+        return Ok(None);
+    };
+    let local_tip = local.peel_to_id().map_err(err)?.detach();
+    let full_name: &gix::refs::FullNameRef = local.name();
+    let tracking =
+        match repo.branch_remote_tracking_ref_name(full_name, gix::remote::Direction::Fetch) {
+            Some(name) => name.map_err(err)?.as_bstr().to_string(),
+            None => return Ok(None),
+        };
+    let Some(tracking_tip) = repo
+        .try_find_reference(tracking.as_str())
+        .map_err(err)?
+        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()))
+    else {
+        return Ok(None);
+    };
+    let Some(remote_branch) = tracking.strip_prefix("refs/remotes/") else {
+        return Ok(None);
+    };
+
+    // The commits only the remote-tracking branch has, newest first: all the user's, or no
+    // rewrite to speak of.
+    let mut remote_only = Vec::new();
+    for info in repo
+        .rev_walk([tracking_tip])
+        .with_hidden([local_tip])
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(
+            gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+        ))
+        .all()
+        .map_err(err)?
+    {
+        let info = info.map_err(err)?;
+        if remote_only.len() == crate::ops::REFUSAL_LIST {
+            return Ok(None);
+        }
+        let commit = repo.find_commit(info.id).map_err(err)?;
+        let author = commit.author().map_err(err)?;
+        if super::inproc::lossy(author.email).trim().to_lowercase() != me {
+            return Ok(None);
+        }
+        let message = commit.message_raw().map_err(err)?;
+        remote_only.push(crate::ops::RemoteOnlyCommit {
+            id: info.id.to_string(),
+            summary: git_subject(message.as_ref()),
+            author: super::inproc::lossy(author.name).to_string(),
+            mine: true,
+            had: true,
+            reapplied: false,
+            merge: commit.parent_ids().count() > 1,
+        });
+    }
+    if remote_only.is_empty() {
+        return Ok(None);
+    }
+
+    // Every commit only the remote has is an ancestor of its tip: when that tip was the
+    // branch's own at some point (its reflog, newest first, where a push or a pull put it),
+    // the branch had them all. When it was not, a walk from every state of the branch would
+    // say (`git rev-list <tip> --not <reflog>`), and gix paints down to the oldest of them,
+    // seconds on Linux with a long reflog (third counter-review of 24/11/2026, F5): the
+    // refresh says nothing then, and a refused push explains it with git.
+    // The newest REFLOG_LOOKED entries only: about 0.5 µs each (10 ms for 20 000), and a tip
+    // pushed or pulled further back than that is left to the refused push too.
+    let mut found = false;
+    if let Some(entries) = local.log_iter().rev().map_err(err)? {
+        for entry in entries.take(REFLOG_LOOKED) {
+            if entry.map_err(err)?.new_oid == tracking_tip {
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    Ok(Some(crate::ops::PushRefusal {
+        branch: branch.to_string(),
+        remote_branch: remote_branch.to_string(),
+        tip: tracking_tip.to_string(),
+        remote_only,
+        more: false,
+        ahead,
+    }))
+}
+
+/// How many of the newest entries of the branch's reflog [`rewritten_here`] looks through for
+/// the upstream's tip.
+const REFLOG_LOOKED: usize = 5_000;
+
+/// `%s` of a commit message: its first paragraph, its lines joined with a space.
+fn git_subject(message: &[u8]) -> String {
+    let text = String::from_utf8_lossy(message);
+    text.lines()
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| !line.trim().is_empty())
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join(" ")
+}

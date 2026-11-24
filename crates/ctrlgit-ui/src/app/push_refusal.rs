@@ -81,16 +81,103 @@ pub(crate) fn readable(error: &str) -> &str {
     error.split_once(MARK).map_or(error, |(said, _)| said)
 }
 
+impl CtrlGitApp {
+    /// The push of the branch checked out (the toolbar, the *Repository* and branch menus, the
+    /// palette). When the refresh found it rewritten here ([`Self::rewritten_here`]),
+    /// **Replace the Remote Branch** opens at once and nothing runs: the dialog, which lists
+    /// what leaves the remote, is the confirmation, as GitHub Desktop's *Force push*. Otherwise
+    /// `git push`, whose refusal is explained ([`explain`]).
+    pub(crate) fn push_current(&mut self) {
+        match self.rewritten_here().cloned() {
+            Some(refusal) => {
+                self.prompt_modal = Some(PromptModal::ReplaceRemote {
+                    root: self.repo_root.clone(),
+                    refusal,
+                    pull: self.configured_pull(),
+                });
+            }
+            None => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
+        }
+    }
+
+    /// What the last full refresh found of the branch checked out rewritten here after it was
+    /// pushed (`RepoState::rewritten_here`), while that branch is still checked out.
+    pub(crate) fn rewritten_here(&self) -> Option<&PushRefusal> {
+        let repo = self.repo_state.as_ref()?;
+        repo.rewritten_here
+            .as_ref()
+            .filter(|rewritten| repo.branch.as_deref() == Some(rewritten.branch.as_str()))
+    }
+}
+
+/// What a replacing force push says when git refused it: when the remote branch moved since it
+/// was last fetched (*stale info*), it is fetched now, so that the toolbar and the next push see
+/// what is new there instead of offering the same replacement again.
+pub(crate) fn replace_failed(root: &str, branch: &str, remote_branch: &str, error: &str) -> String {
+    if !error.contains("stale info") {
+        return format!("Force push failed: {error}");
+    }
+    match ctrlgit_core::ops::fetch_push_target(root, branch) {
+        Ok(()) => format!(
+            "Nothing pushed: '{remote_branch}' changed since it was last fetched. It is fetched now: push again to see what is new there"
+        ),
+        Err(fetch_error) => {
+            log::warn!("fetching '{remote_branch}' after a stale lease failed: {fetch_error}");
+            format!(
+                "Nothing pushed: '{remote_branch}' changed since it was last fetched. Fetch, then push again to see what is new there"
+            )
+        }
+    }
+}
+
+/// *Integrate and Replace* on the push's thread: `commits` re-applied on `branch`, then
+/// `remote_branch` replaced, leased on `tip`. A conflict leaves the cherry-pick to resolve and
+/// continue as any other; the next push then offers to replace (the commits are known as
+/// re-applied).
+pub(crate) fn integrate(
+    root: &str,
+    branch: &str,
+    remote_branch: &str,
+    tip: &str,
+    commits: &[String],
+) -> Result<String, String> {
+    use ctrlgit_core::ops::IntegrateError;
+    match ctrlgit_core::ops::integrate_and_replace(root, branch, commits, tip) {
+        Ok(()) => Ok(format!(
+            "Re-applied {} commit(s) on '{branch}' and replaced '{remote_branch}' with it (force push with lease)",
+            commits.len()
+        )),
+        Err(IntegrateError::Picking(error)) => Err(
+            if ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root)).as_deref()
+                == Some("cherry-pick")
+            {
+                format!(
+                    "Integrating stopped on a conflict: resolve it and continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'"
+                )
+            } else {
+                format!("Integrate and Replace failed: {error}")
+            },
+        ),
+        Err(IntegrateError::Pushing(error)) => Err(format!(
+            "Their commits are re-applied on '{branch}', but: {}",
+            replace_failed(root, branch, remote_branch, &error.to_string())
+        )),
+    }
+}
+
 /// "abc1234 wip 3 — Matteo", for the lists of the dialogs.
 pub(crate) fn commit_line(commit: &ctrlgit_core::ops::RemoteOnlyCommit) -> String {
     let short = &commit.id[..commit.id.len().min(7)];
     format!("{short}  {} — {}", commit.summary, commit.author)
 }
 
-/// `commit_line`, with why it is listed: someone else's, the user's own never in `branch` here,
-/// or someone else's the branch had and dropped (pulled, then reset away).
+/// `commit_line`, with why it is listed: already re-applied in `branch`, the user's own never
+/// in `branch` here, or someone else's the branch had and dropped (pulled, then reset away).
 pub(crate) fn annotated_line(commit: &ctrlgit_core::ops::RemoteOnlyCommit, branch: &str) -> String {
     let line = commit_line(commit);
+    if commit.reapplied {
+        return format!("{line}  (already re-applied in '{branch}')");
+    }
     match (commit.mine, commit.had) {
         (true, false) => format!("{line}  (yours, never in '{branch}' here)"),
         (false, true) => format!("{line}  (you had it, then dropped it)"),
@@ -104,7 +191,7 @@ pub(crate) fn force_reason(refusal: &PushRefusal) -> String {
     let listed: Vec<&ctrlgit_core::ops::RemoteOnlyCommit> = refusal
         .remote_only
         .iter()
-        .filter(|c| !c.had || !c.mine)
+        .filter(|c| !c.replaced_safely())
         .collect();
     let named: Vec<String> = listed
         .iter()

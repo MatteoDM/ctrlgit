@@ -69,6 +69,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   which now names them with their authors, and its force push confirmation says which of them it
   would delete. *Force with Lease* of a branch pushed to a fork leases on the fork's branch. **Force Push…** is also in the *Repository* menu and the command palette
   (*Git: Force Push Current Branch…*), and its confirmation says what it replaces.
+- **A branch you rewrote here shows *Force Push ↑N* on the toolbar**, as GitHub Desktop does.
+  When every commit only its upstream has (as last fetched) is yours and was part of the branch
+  here, the Push button turns into *Force Push* in the warning colour, and its click — like
+  *Push* in the menus and the palette — opens **Replace the Remote Branch** at once, the
+  dialog being the confirmation; nothing runs before you choose. The refresh reads the branch's
+  reflog in process, and only while the branch is behind its upstream: nothing per frame, no git
+  process. If someone pushed since the last fetch, the lease refuses, the remote branch is
+  fetched, and the next push shows what is new there.
+- **Integrate and Replace.** When you rewrote a branch and a colleague pushed on top of its old
+  version, **Push Rejected** now offers, first, to re-apply their commits on top of your new
+  version (`git cherry-pick -x`) and then replace the remote branch with a lease — the dialog
+  says what happens before it runs. A conflict stops it like any cherry-pick; once resolved and
+  continued, the next push knows their commits as re-applied and offers to replace the remote
+  branch. It is not offered when it would delete a colleague's commit you pulled and then reset
+  away, or for a merge commit.
+- **Commit and Push after amending a pushed commit asks to replace the remote one** (the
+  button says *Amend Last Commit and Push…*) instead of stopping with "needs a force push":
+  the amend is made, and *Replace the Remote Branch* asks before anything is forced.
+- The commits only the remote has that a refused push's explanation keeps in memory are
+  bounded, even for a remote branch with a huge history foreign to yours. A colleague's commit you
+  already cherry-picked by hand counts as re-applied.
 - **The Markdown preview is easier to read**, set as GitHub and VS Code set Markdown: lines 1.6
   times the text's size apart (they were about 1.25, crowded), the text's size (1em) of space
   between paragraphs, lists, code blocks, quotes and tables, more room above a heading than

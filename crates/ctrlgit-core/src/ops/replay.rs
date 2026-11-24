@@ -217,7 +217,14 @@ pub fn cherry_pick_with_mainline(
     hashes: &[String],
     mainline: Option<u32>,
 ) -> AppResult<()> {
-    replay_commits(root, "cherry-pick", hashes, mainline, true)
+    replay_commits(root, "cherry-pick", hashes, mainline, true, false)
+}
+
+/// Cherry-picks `hashes`, oldest first, each message saying which commit it was picked from
+/// (`git cherry-pick -x`): *Integrate and Replace*, whose next explanation of a refused push
+/// knows them by it. Merges are refused, as by [`cherry_pick_multiple`].
+pub fn cherry_pick_recording_origin(root: &str, hashes: &[String]) -> AppResult<()> {
+    replay_commits(root, "cherry-pick", hashes, None, true, true)
 }
 
 pub fn revert(root: &str, hash: &str) -> AppResult<()> {
@@ -234,7 +241,7 @@ pub fn revert_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
 /// `mainline` (`git revert -m`: 1 is the branch it was merged into, so what the merge brought
 /// goes away); without one a merge is refused with a sentence saying so.
 pub fn revert_with_mainline(root: &str, hashes: &[String], mainline: Option<u32>) -> AppResult<()> {
-    replay_commits(root, "revert", hashes, mainline, false)
+    replay_commits(root, "revert", hashes, mainline, false, false)
 }
 
 /// The merge commits among `hashes`, each with its parents, first parent first.
@@ -264,6 +271,7 @@ fn replay_commits(
     hashes: &[String],
     mainline: Option<u32>,
     oldest_first: bool,
+    record_origin: bool,
 ) -> AppResult<()> {
     if hashes.is_empty() {
         return Ok(());
@@ -298,6 +306,9 @@ fn replay_commits(
     let mut args = vec![command];
     if command == "revert" {
         args.push("--no-edit");
+    }
+    if record_origin {
+        args.push("-x");
     }
     if let Some(parent) = mainline_arg.as_deref() {
         args.extend(["-m", parent]);
