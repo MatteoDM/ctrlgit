@@ -20,6 +20,8 @@ pub(super) struct RepoView {
     graph_path_filter: Option<String>,
     solo_ref: Option<String>,
     graph_scroll_y: f32,
+    /// How far the lanes were scrolled sideways (`GraphCanvasState::graph_scroll_x`).
+    graph_scroll_x: f32,
     /// The commit at the top of the graph and how far into its row (`GraphCanvasState::top_row`).
     graph_top: Option<(String, f32)>,
     /// The commits the graph had loaded: as many are read again on the return.
@@ -61,6 +63,7 @@ impl Default for RepoView {
             graph_path_filter: None,
             solo_ref: None,
             graph_scroll_y: 0.0,
+            graph_scroll_x: 0.0,
             graph_top: None,
             commit_limit: 0,
             selection: HashSet::new(),
@@ -197,6 +200,7 @@ impl CtrlGitApp {
             graph_path_filter: self.graph_path_filter.take(),
             solo_ref: self.solo_ref.take(),
             graph_scroll_y: self.graph_state.current_scroll_y,
+            graph_scroll_x: self.graph_state.graph_scroll_x,
             graph_top: None,
             commit_limit: self.commit_limit,
             selection: std::mem::take(&mut self.selected_hashes),
@@ -248,6 +252,10 @@ impl CtrlGitApp {
         self.graph_state.current_scroll_y = view.graph_scroll_y;
         self.graph_state.pending_scroll_y = Some(view.graph_scroll_y);
         self.graph_state.pending_top = view.graph_top;
+        // Clamped to the lanes of this repository's rows once they are drawn.
+        self.graph_state.graph_scroll_x = view.graph_scroll_x;
+        self.graph_state.lanes_in_view = 0;
+        self.graph_state.reveal_lane_of_row = None;
         self.graph_state.target_scroll_y = None;
         self.graph_state.scroll_to_hash = None;
 

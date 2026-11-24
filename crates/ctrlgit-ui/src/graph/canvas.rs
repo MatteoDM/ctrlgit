@@ -1085,6 +1085,120 @@ fn auto_graph_width(
     )
 }
 
+/// The width the lanes of the rows in view need: past the graph column's width, they scroll
+/// sideways inside it.
+fn lanes_content_width(lanes: usize, lane_width: f32, lane_offset: f32) -> f32 {
+    (lanes.max(1) + 1) as f32 * lane_width + lane_offset
+}
+
+/// The horizontal scroll bar of the lanes, over the bottom of the graph column of `list`, drawn
+/// as the scroll area's own bars are. Returns the new offset and where the bar is.
+fn lane_scroll_bar(
+    ui: &mut Ui,
+    list: Rect,
+    left: f32,
+    right: f32,
+    content_width: f32,
+    offset: f32,
+) -> (f32, Rect) {
+    let style = ui.spacing().scroll;
+    let view_width = right - left;
+    let max_offset = (content_width - view_width).max(0.0);
+    // Clear of the column splitters on either side.
+    let track = Rect::from_min_max(
+        pos2(
+            left + 5.0,
+            list.bottom() - style.bar_width - style.bar_outer_margin,
+        ),
+        pos2(right - 5.0, list.bottom() - style.bar_outer_margin),
+    );
+    if max_offset <= 0.0 || track.width() < 16.0 || track.height() <= 0.0 {
+        return (offset, Rect::NOTHING);
+    }
+    let handle_len = (track.width() * view_width / content_width)
+        .max(style.handle_min_length)
+        .min(track.width());
+    let travel = (track.width() - handle_len).max(1.0);
+    let handle_left = |offset: f32| track.left() + travel * (offset / max_offset);
+
+    let resp = ui.interact(
+        track,
+        ui.make_persistent_id("graph_lane_scroll_bar"),
+        Sense::click_and_drag(),
+    );
+    // As egui's own bars: pressed on the handle, it stays where it was grabbed under the
+    // pointer; pressed on the track, the handle is centred under the pointer at once.
+    let grab_id = resp.id.with("grab");
+    let mut offset = offset;
+    if let Some(x) = resp.interact_pointer_pos().map(|p| p.x)
+        && resp.is_pointer_button_down_on()
+    {
+        let left_x = handle_left(offset);
+        let grab = ui.data_mut(|data| {
+            *data.get_temp_mut_or_insert_with(grab_id, || {
+                if x < left_x || x > left_x + handle_len {
+                    handle_len / 2.0
+                } else {
+                    x - left_x
+                }
+            })
+        });
+        offset = (x - grab - track.left()) / travel * max_offset;
+    } else {
+        ui.data_mut(|data| data.remove::<f32>(grab_id));
+    }
+    let offset = offset.clamp(0.0, max_offset);
+
+    // As egui's floating bars: thin until the pointer is on it, faint until it is on the list.
+    let on_bar = resp.hovered() || resp.dragged();
+    let on_list = ui.rect_contains_pointer(list);
+    let (background_opacity, handle_opacity) = if on_bar {
+        (
+            style.interact_background_opacity,
+            style.interact_handle_opacity,
+        )
+    } else if on_list {
+        (style.active_background_opacity, style.active_handle_opacity)
+    } else {
+        (
+            style.dormant_background_opacity,
+            style.dormant_handle_opacity,
+        )
+    };
+    let thickness = if on_bar || !style.floating {
+        style.bar_width
+    } else {
+        style.floating_width.max(2.0)
+    };
+    let bar = Rect::from_min_max(pos2(track.left(), track.bottom() - thickness), track.max);
+    let handle = Rect::from_min_max(
+        pos2(handle_left(offset), bar.top()),
+        pos2(handle_left(offset) + handle_len, bar.bottom()),
+    );
+    let visuals = ui.visuals();
+    let widget = if resp.is_pointer_button_down_on() {
+        &visuals.widgets.active
+    } else if resp.hovered() && resp.hover_pos().is_some_and(|p| handle.contains(p)) {
+        &visuals.widgets.hovered
+    } else {
+        &visuals.widgets.inactive
+    };
+    let handle_fill = if style.foreground_color {
+        widget.fg_stroke.color
+    } else {
+        widget.bg_fill
+    };
+    let radius = CornerRadius::same((thickness / 2.0) as u8);
+    let painter = ui.painter();
+    painter.rect_filled(
+        bar,
+        radius,
+        visuals.extreme_bg_color.gamma_multiply(background_opacity),
+    );
+    painter.rect_filled(handle, radius, handle_fill.gamma_multiply(handle_opacity));
+    (offset, track)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GraphColumns {
     refs_width: f32,
@@ -1551,6 +1665,17 @@ pub struct GraphCanvasState {
     /// Where Shift+↑/↓ took the other end of the range from `last_clicked_hash`.
     pub range_end_hash: Option<String>,
     pub custom_graph_width: Option<f32>,
+    /// How far the lanes are scrolled sideways inside the graph column, when there are more
+    /// than it is wide for.
+    pub graph_scroll_x: f32,
+    /// The lanes of the rows drawn last frame, what that scroll reaches: the widest row of the
+    /// whole history (`max_lanes`) would scroll the rows in view into empty space.
+    pub lanes_in_view: usize,
+    /// The row (counting the row of the changes) whose lane is scrolled into view once it is
+    /// drawn: the one the keyboard or a jump selected.
+    pub reveal_lane_of_row: Option<usize>,
+    /// Where that sideways scroll bar was drawn last frame; `Rect::NOTHING` when the lanes fit.
+    pub lane_scroll_bar: Rect,
     /// The Branch / Tag column, left of the graph (`ctrlgit.graph.refsWidth`, `.showRefs`).
     pub refs_width: f32,
     pub show_refs: bool,
@@ -1643,6 +1768,10 @@ impl Default for GraphCanvasState {
             last_clicked_hash: None,
             range_end_hash: None,
             custom_graph_width: None,
+            graph_scroll_x: 0.0,
+            lanes_in_view: 0,
+            reveal_lane_of_row: None,
+            lane_scroll_bar: Rect::NOTHING,
             refs_width: DEFAULT_REFS_COLUMN_WIDTH,
             show_refs: true,
             refs_expanded: None,
@@ -2192,6 +2321,18 @@ pub fn render_graph_canvas(
     );
     let graph_col_width = columns.graph_width;
     let refs_col_width = columns.refs_width;
+    // A history with more branches open at once than the column is wide for (the Linux kernel
+    // has hundreds) scrolls its lanes sideways inside the column instead of cutting them off.
+    // How far, from the lanes of the rows in view: last frame's until this frame's rows are
+    // laid out, inside the scroll area below.
+    let max_scroll_x_of = |lanes: usize| {
+        if graph_col_width > 0.0 {
+            (lanes_content_width(lanes, lane_width, lane_offset_x) - graph_col_width).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let max_scroll_x = max_scroll_x_of(state.lanes_in_view);
 
     // Table Header (Strict Pixel-Perfect Layout & Interactive Column Resizing)
     let (h_rect, h_resp) = ui.allocate_exact_size(
@@ -2248,6 +2389,7 @@ pub fn render_graph_canvas(
         ui.separator();
         if ui.button("Reset Column Widths").clicked() {
             state.custom_graph_width = None;
+            state.graph_scroll_x = 0.0;
             state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
             state.show_refs = true;
             state.author_width = 130.0;
@@ -2460,6 +2602,7 @@ pub fn render_graph_canvas(
     if user_scrolled {
         state.target_scroll_y = None;
         state.scroll_anim_start_time = None;
+        state.reveal_lane_of_row = None;
     }
 
     // 2. Start new animated jump when scroll_to_hash is set
@@ -2476,6 +2619,7 @@ pub fn render_graph_canvas(
         };
 
         if let Some(target_idx) = found_pos {
+            state.reveal_lane_of_row = Some(target_idx);
             let target_y = ((target_idx as f32 * ROW_HEIGHT) - (viewport_h * 0.5)
                 + (ROW_HEIGHT * 0.5))
                 .max(0.0);
@@ -2608,6 +2752,7 @@ pub fn render_graph_canvas(
                 let hash = repo.rows[new_end].hash.clone();
                 state.range_end_hash = Some(hash.clone());
                 requested_action = Some(GraphAction::SelectRange(hash));
+                state.reveal_lane_of_row = Some(new_end + extra_wip_rows);
                 let top = (new_end + extra_wip_rows) as f32 * ROW_HEIGHT;
                 let mut offset = scroll_offset_y.unwrap_or(state.current_scroll_y);
                 if top < offset {
@@ -2636,6 +2781,7 @@ pub fn render_graph_canvas(
                     GraphAction::SelectCommit(repo.rows[row_idx].hash.clone())
                 });
             }
+            state.reveal_lane_of_row = Some(target);
             let top = target as f32 * ROW_HEIGHT;
             let mut offset = scroll_offset_y.unwrap_or(state.current_scroll_y);
             if top < offset {
@@ -2650,6 +2796,18 @@ pub fn render_graph_canvas(
         }
     }
 
+    // Shift+wheel and a trackpad's sideways swipe on the list scroll the lanes: the list itself
+    // only scrolls up and down.
+    if max_scroll_x > 0.0 && ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+        let dx = ui.input(|i| i.smooth_scroll_delta.x);
+        if dx != 0.0 {
+            state.graph_scroll_x = (state.graph_scroll_x - dx).clamp(0.0, max_scroll_x);
+            state.reveal_lane_of_row = None;
+            ui.input_mut(|i| i.smooth_scroll_delta.x = 0.0);
+        }
+    }
+    let mut scroll_x = state.graph_scroll_x;
+
     let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if let Some(offset) = scroll_offset_y {
         // An offset set past last frame's end must not spring back towards it, the more the
@@ -2661,6 +2819,7 @@ pub fn render_graph_canvas(
     }
 
     let prev_expanded = state.refs_expanded.take();
+    let mut lanes_in_view = state.lanes_in_view;
     let scroll_out = scroll_area.show_rows(ui, ROW_HEIGHT, num_rows, |ui, row_range| {
             ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -2671,6 +2830,28 @@ pub fn render_graph_canvas(
 
             // The lane layouts of the rows drawn, rebuilt from the compact ones when they change.
             state.layouts.prepare(row_range.clone());
+            lanes_in_view = row_range
+                .clone()
+                .filter_map(|row| state.layouts.get(row))
+                .map(|layout| max_lane_count(std::slice::from_ref(layout)))
+                .max()
+                .unwrap_or(0);
+            // The selected commit's dot inside the column, with a lane of room on either side.
+            if let Some(row) = state.reveal_lane_of_row.filter(|row| row_range.contains(row))
+                && let Some(layout) = state.layouts.get(row)
+            {
+                let dot = lane_offset_x + layout.col as f32 * lane_width;
+                if dot - lane_width < state.graph_scroll_x {
+                    state.graph_scroll_x = dot - lane_width;
+                } else if dot + lane_width > state.graph_scroll_x + graph_col_width {
+                    state.graph_scroll_x = dot + lane_width - graph_col_width;
+                }
+                state.reveal_lane_of_row = None;
+            }
+            // Never past the lanes of the rows drawn now: scrolling down from many lanes to few
+            // shows the few at once rather than an empty column for a frame.
+            state.graph_scroll_x = state.graph_scroll_x.clamp(0.0, max_scroll_x_of(lanes_in_view));
+            scroll_x = state.graph_scroll_x;
             for virtual_row_idx in row_range {
                 // If has_wip and virtual_row_idx == 0 -> Render WIP Uncommitted Changes Row
                 if has_wip && virtual_row_idx == 0 {
@@ -2799,7 +2980,7 @@ pub fn render_graph_canvas(
                         let graph_painter = painter.with_clip_rect(graph_clip);
 
                         let lane_x = |lane: usize| -> f32 {
-                            graph_left + lane_offset_x + lane as f32 * lane_width
+                            graph_left + lane_offset_x + lane as f32 * lane_width - scroll_x
                         };
 
                         // Top lines (pass-throughs)
@@ -3559,7 +3740,7 @@ pub fn render_graph_canvas(
                 let graph_painter = painter.with_clip_rect(graph_clip);
 
                 let lane_x = |lane: usize| -> f32 {
-                    graph_left + lane_offset_x + lane as f32 * lane_width
+                    graph_left + lane_offset_x + lane as f32 * lane_width - scroll_x
                 };
 
                 // 1. Top Lines (incoming curves & pass-throughs)
@@ -3662,7 +3843,7 @@ pub fn render_graph_canvas(
                         if refs_col_width > 0.0 {
                             let line_clip = Rect::from_min_max(rect.min, pos2(graph_left + graph_col_width, rect.bottom()));
                             painter.with_clip_rect(line_clip.intersect(painter.clip_rect())).line_segment(
-                                [pos2(cell_layout.right(), y_mid), pos2(lane_x(layout.col), y_mid)],
+                                [pos2(cell_layout.right(), y_mid), pos2(lane_x(layout.col).max(graph_left), y_mid)],
                                 Stroke::new(1.5, label_color),
                             );
                         } else {
@@ -3702,7 +3883,9 @@ pub fn render_graph_canvas(
                 let dot_color = if is_stash { purple() } else { lane_color(layout.color) };
 
                 let dot_rect = Rect::from_center_size(dot_center, vec2(ROW_HEIGHT, ROW_HEIGHT));
-                let dot_resp = ui.interact(dot_rect, ui.make_persistent_id((row.hash.as_str(), "dot_dnd")), Sense::click_and_drag());
+                // Only where it shows: a dot scrolled out of the column is not clicked over the
+                // labels or the message.
+                let dot_resp = ui.interact(dot_rect.intersect(graph_clip), ui.make_persistent_id((row.hash.as_str(), "dot_dnd")), Sense::click_and_drag());
                 if row.hash != "WORKTREE" {
                     dot_resp.dnd_set_drag_payload(CommitDragPayload {
                         hash: row.hash.clone(),
@@ -3936,6 +4119,20 @@ pub fn render_graph_canvas(
                 }
             }
         });
+
+    state.lanes_in_view = lanes_in_view;
+    let lanes_width = lanes_content_width(lanes_in_view, lane_width, lane_offset_x);
+    state.lane_scroll_bar = Rect::NOTHING;
+    if max_scroll_x_of(lanes_in_view) > 0.0 && graph_col_width >= 24.0 {
+        (state.graph_scroll_x, state.lane_scroll_bar) = lane_scroll_bar(
+            ui,
+            scroll_out.inner_rect,
+            refs_sep_x,
+            graph_sep_x,
+            lanes_width,
+            state.graph_scroll_x,
+        );
+    }
 
     let canvas_top = h_rect.top();
     let canvas_bottom = scroll_out.inner_rect.bottom().max(h_rect.bottom() + 60.0);

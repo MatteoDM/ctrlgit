@@ -111,6 +111,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **The lanes past the Graph column's width can be scrolled to.** In a history with many
+  branches open at once, as the Linux kernel's, the commits whose lane was right of the column
+  showed no dot and their lines were cut off past the width the window allows the column. The
+  lanes now scroll sideways inside the column: `Shift` and the wheel over the list, a trackpad's
+  sideways swipe, or the scroll bar at the bottom of the column. It reaches as far as the rows in
+  view need, a commit selected with the keyboard or jumped to brings its lane into view, and
+  each open repository keeps its own position.
 - **The title bar of a few dialogs covers them whole again.** *Push Rejected*, *Submodule
   Commits Not Pushed*, *Remove Git Lock File* and the dialog asked before leaving a repository
   or quitting were wider than their window: their title bar stopped short of the right edge,

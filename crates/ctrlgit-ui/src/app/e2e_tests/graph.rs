@@ -345,6 +345,11 @@ fn e2e_graph_is_laid_out_again_after_every_history_reload() {
             d.run_until("the reload", solo_loaded);
             d.settle();
             assert_eq!(d.app.graph_state.max_lanes, 2);
+            assert_eq!(
+                d.app.graph_state.lane_scroll_bar,
+                Rect::NOTHING,
+                "two lanes fit: no sideways scroll bar"
+            );
         },
     );
 }
@@ -3234,6 +3239,170 @@ fn e2e_graph_rows_paint_only_the_lanes_inside_the_graph_column() {
             );
         }
     );
+}
+
+/// More lanes than the graph column is wide for (the Linux kernel has hundreds open) scroll
+/// sideways inside it: Shift+wheel on the list and a scroll bar at the bottom of the column,
+/// dragged or clicked, reach the last lane and move what is drawn; a commit selected with the
+/// keyboard has its lane brought into view.
+#[test]
+fn e2e_graph_lanes_past_the_column_scroll_sideways() {
+    run_isolated!("e2e_graph_lanes_past_the_column_scroll_sideways", |area| {
+        let repo = repo_with_many_open_lanes(area, 300, 200);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        d.app.graph_state.pending_scroll_y = Some(380.0 * crate::graph::ROW_HEIGHT);
+        d.step(Vec::new());
+        d.settle();
+        assert!(d.app.graph_state.max_lanes >= 300);
+        let bar = d.app.graph_state.lane_scroll_bar;
+        assert!(bar.is_positive(), "no lane scroll bar: {bar:?}");
+        // The bar spans the graph column, 5 points in from each side.
+        let column = Rect::from_x_y_ranges(bar.left() - 5.0..=bar.right() + 5.0, 0.0..=1.0);
+        let graph_header = text_rect(&d, "GRAPH");
+        assert!(
+            column.x_range().contains(graph_header.left()),
+            "the bar is under the GRAPH header: {bar:?}, header {graph_header:?}"
+        );
+        assert_eq!(d.app.graph_state.graph_scroll_x, 0.0);
+        let list_y = d.app.graph_state.current_scroll_y;
+        let dots_at_start = graph_dots(&mut d, column);
+        assert!(dots_at_start.len() > 5, "{dots_at_start:?}");
+
+        // Shift+wheel over the list.
+        let over_list = pos2(bar.center().x, bar.top() - 120.0);
+        d.step(vec![
+            Event::PointerMoved(over_list),
+            Event::ModifiersChanged(Modifiers::SHIFT),
+        ]);
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::SHIFT,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        for _ in 0..30 {
+            d.step(Vec::new());
+        }
+        d.step(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        let wheeled = d.app.graph_state.graph_scroll_x;
+        assert!(wheeled > 0.0, "Shift+wheel scrolled the lanes: {wheeled}");
+        assert_eq!(d.app.graph_state.current_scroll_y, list_y);
+
+        // The handle dragged to the right end: every dot drawn moves left by the offset.
+        let start = pos2(bar.left() + 4.0, bar.center().y);
+        d.drag(start, pos2(bar.right() + 200.0, bar.center().y));
+        let max = d.app.graph_state.graph_scroll_x;
+        let lanes = d.app.graph_state.lanes_in_view as f32;
+        let lane_width = d.app.graph_state.lane_width();
+        assert!(lanes >= 300.0, "{lanes} lanes in view");
+        assert!(
+            max > lanes * lane_width - column.width(),
+            "the last lanes are reachable: {max} for {lanes} lanes in {}",
+            column.width()
+        );
+        let dots_at_end = graph_dots(&mut d, column);
+        for dot in &dots_at_start {
+            assert!(
+                dots_at_end
+                    .iter()
+                    .any(|end| (end.y - dot.y).abs() < 0.5 && (end.x - (dot.x - max)).abs() < 0.5),
+                "the dot at {dot:?} is not drawn {max} to the left: {dots_at_end:?}"
+            );
+        }
+        assert_eq!(d.app.graph_state.current_scroll_y, list_y);
+
+        // A press at the track's start goes back to the first lanes.
+        pause_clicks(&mut d);
+        d.click(pos2(bar.left() + 1.0, bar.center().y));
+        assert!(
+            d.app.graph_state.graph_scroll_x < max / 4.0,
+            "a click at the track's start went back: {}",
+            d.app.graph_state.graph_scroll_x
+        );
+        d.drag(
+            pos2(bar.left() + 4.0, bar.center().y),
+            pos2(bar.right() + 200.0, bar.center().y),
+        );
+        assert_eq!(d.app.graph_state.graph_scroll_x, max, "back at the end");
+
+        // A commit whose dot is off the column, the row below one clicked, selected with ↓:
+        // its lane comes into view.
+        let row_h = crate::graph::ROW_HEIGHT;
+        let first_row = dots_at_end
+            .iter()
+            .map(|dot| dot.y)
+            .fold(f32::INFINITY, f32::min);
+        let clicked = dots_at_end
+            .iter()
+            .filter(|dot| dot.x < column.left() && dot.y > first_row + 2.0 * row_h)
+            .filter(|dot| dot.y < bar.top() - 3.0 * row_h)
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .copied()
+            .expect("a dot scrolled out to the left");
+        let below = clicked.y + row_h;
+        assert!(
+            dots_at_end
+                .iter()
+                .any(|dot| (dot.y - below).abs() < 0.5 && dot.x < column.left()),
+            "the next row's dot is off the column before ↓: {dots_at_end:?}"
+        );
+        pause_clicks(&mut d);
+        d.click(pos2(column.right() + 60.0, clicked.y));
+        assert_eq!(
+            d.app.graph_state.graph_scroll_x, max,
+            "a row click keeps the lanes"
+        );
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.settle();
+        let revealed = graph_dots(&mut d, column);
+        assert!(
+            revealed.iter().any(|dot| (dot.y - below).abs() < 0.5
+                && dot.x > column.left() + 1.0
+                && dot.x < column.right()),
+            "the selected commit's dot (at y {below}) is in the column {:?} after ↓: {revealed:?}",
+            column.x_range()
+        );
+        assert_eq!(
+            d.app.graph_state.current_scroll_y, list_y,
+            "↓ kept the rows in place"
+        );
+    });
+}
+
+/// The centres of the circles drawn clipped to the graph column (`column`'s left and right):
+/// the commits' dots and avatars, wherever their lane is.
+fn graph_dots(d: &mut Driver, column: Rect) -> Vec<Pos2> {
+    fn circles(shape: &Shape, out: &mut Vec<Pos2>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| circles(shape, out)),
+            Shape::Circle(circle) => out.push(circle.center),
+            _ => {}
+        }
+    }
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, d.viewport)),
+        focused: true,
+        time: Some(d.clock),
+        ..Default::default()
+    };
+    d.clock += 1.0 / 60.0;
+    let app = &mut d.app;
+    let frame = &mut d.frame;
+    let output = d.ctx.run_ui(input, |ui| {
+        eframe::App::logic(app, ui.ctx(), frame);
+        eframe::App::ui(app, ui, frame);
+    });
+    let mut dots = Vec::new();
+    for clipped in &output.shapes {
+        if (clipped.clip_rect.left() - column.left()).abs() < 1.0
+            && (clipped.clip_rect.right() - column.right()).abs() < 1.0
+        {
+            circles(&clipped.shape, &mut dots);
+        }
+    }
+    dots
 }
 
 /// `main` commits in a line, and `side` commits on its tip dated after all of them (the first
