@@ -718,9 +718,10 @@ pub fn superproject_output(root: &str) -> InprocResult<String> {
     Ok(String::new())
 }
 
-/// `git config --file .gitmodules --get-regexp ^submodule\.`: every `submodule.*` entry of the
-/// working tree's `.gitmodules`, in file order, section and key names in lower case.
-/// Entries without a value are left out; [`crate::git::parse`] ignores them anyway.
+/// `git config -z --file .gitmodules --get-regexp ^submodule\.`: every `submodule.*` entry of
+/// the working tree's `.gitmodules`, in file order, section and key names in lower case, each
+/// `key\nvalue\0`. Entries without a value are left out; [`crate::git::parse`] ignores them
+/// anyway.
 pub fn gitmodules_output(root: &str) -> InprocResult<String> {
     require_enabled()?;
     let path = std::path::Path::new(root).join(".gitmodules");
@@ -735,10 +736,6 @@ pub fn gitmodules_output(root: &str) -> InprocResult<String> {
         let prefix = match header.subsection_name() {
             Some(name) => {
                 let name = name.to_str().map_err(|_| "submodule name is not UTF-8")?;
-                if name.contains(char::is_whitespace) {
-                    // git prints the name before the first space of a line: leave it to git.
-                    return Err("submodule name with whitespace".into());
-                }
                 format!("submodule.{name}.")
             }
             None => "submodule.".to_string(),
@@ -756,10 +753,7 @@ pub fn gitmodules_output(root: &str) -> InprocResult<String> {
                 }
             }
             let value = value.to_str().map_err(|_| "value is not UTF-8")?;
-            if value.contains('\n') {
-                return Err("multi-line value".into());
-            }
-            out.push_str(&format!("{prefix}{} {value}\n", key.to_ascii_lowercase()));
+            out.push_str(&format!("{prefix}{}\n{value}\0", key.to_ascii_lowercase()));
         }
     }
     Ok(out)

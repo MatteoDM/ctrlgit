@@ -1728,6 +1728,12 @@ fn submodule_config_and_gitlinks_match_git() {
             "\tignorecase = true\n",
             "[submodule \"lib/core\"]\n",
             "\tbranch = next\n",
+            // A name and a path with spaces, as `git submodule add <url> \"Third Party/x\"`
+            // writes them, and a value on two lines.
+            "[submodule \"Third Party/x\"]\n",
+            "\tpath = Third Party/x\n",
+            "\turl = \"https://example.invalid/x.git\"\n",
+            "\tbranch = \"a\\nb\"\n",
         ),
     );
     fx.write("plain.txt", "not a submodule\n");
@@ -1742,19 +1748,25 @@ fn submodule_config_and_gitlinks_match_git() {
     ]);
     fx.git(&["commit", "-q", "-m", "record lib/core"]);
 
-    // Valueless keys (`shallow`) are left out: the parser drops lines without a value.
+    // Valueless keys (`shallow`, printed alone) are left out: the parser drops them anyway.
     let git_config = fx.git(&[
         "config",
+        "-z",
         "--file",
         ".gitmodules",
         "--get-regexp",
         "^submodule\\.",
     ]);
     let with_values: String = git_config
-        .lines()
-        .filter(|line| line.contains(' '))
-        .map(|line| format!("{line}\n"))
+        .split('\0')
+        .filter(|entry| entry.contains('\n'))
+        .map(|entry| format!("{entry}\0"))
         .collect();
+    assert!(
+        with_values.contains("submodule.Third Party/x.path\nThird Party/x\0")
+            && with_values.contains("submodule.Third Party/x.branch\na\nb\0"),
+        "{with_values:?}"
+    );
     assert_eq!(
         gitmodules_output(fx.root()).expect("in-process .gitmodules"),
         with_values

@@ -1043,24 +1043,7 @@ pub(crate) fn declared_submodules(
     in_process_only: bool,
 ) -> Option<Vec<(String, Option<String>)>> {
     let in_process = crate::git::inproc::enabled();
-    let output = match in_process
-        .then(|| crate::git::inproc_state::gitmodules_output(root).ok())
-        .flatten()
-    {
-        Some(output) => output,
-        None if in_process_only => return None,
-        None => crate::git::exec::git_exec(
-            root,
-            &[
-                "config",
-                "--file",
-                ".gitmodules",
-                "--get-regexp",
-                "^submodule\\.",
-            ],
-        )
-        .ok()?,
-    };
+    let output = gitmodules_listing(root, in_process_only)?;
     let mut declared = parse_gitmodules_output(&output);
     declared.retain(|_, d| is_path_inside(&d.path));
     if declared.is_empty() {
@@ -1130,28 +1113,63 @@ fn apply_submodule_config(
     }
 }
 
-/// `git config --file .gitmodules --get-regexp ^submodule\.` output, by submodule name; the
-/// ones without a path are left out.
+/// `git config -z --file .gitmodules --get-regexp ^submodule\.`: every `submodule.*` entry of
+/// the working tree's `.gitmodules`, in process when it can
+/// ([`crate::git::inproc_state::gitmodules_output`]), else with git; `None` when it can't be
+/// read (without a git process, for `in_process_only`). `-z`: a key and its value split by a
+/// newline, so a name with a space (`git submodule add <url> "Third Party/x"`) stays whole.
+pub(crate) fn gitmodules_listing(root: &str, in_process_only: bool) -> Option<String> {
+    let in_process = crate::git::inproc::enabled()
+        .then(|| {
+            crate::git::inproc_state::gitmodules_output(root)
+                .inspect_err(|e| log::debug!("in-process .gitmodules read fell back to git: {e}"))
+                .ok()
+        })
+        .flatten();
+    if in_process.is_some() || in_process_only {
+        return in_process;
+    }
+    crate::git::exec::git_exec(
+        root,
+        &[
+            "config",
+            "-z",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            "^submodule\\.",
+        ],
+    )
+    .ok()
+}
+
+/// The `(key, value)` entries of a `git config -z --get-regexp` listing; a key set without a
+/// value (git prints it alone) is left out.
+pub(crate) fn config_z_entries(output: &str) -> impl Iterator<Item = (&str, &str)> {
+    output
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+}
+
+/// [`gitmodules_listing`] by submodule name; the ones without a path are left out.
 fn parse_gitmodules_output(output: &str) -> HashMap<String, Declared> {
     let mut declared: HashMap<String, Declared> = HashMap::new();
-    for line in output.lines() {
-        let line = line.trim();
-        if let Some(space_idx) = line.find(' ') {
-            let key = &line[..space_idx];
-            let val = line[space_idx + 1..].trim();
-            let key_parts: Vec<&str> = key.split('.').collect();
-            if key_parts.len() >= 3 && key_parts[0] == "submodule" {
-                let prop = key_parts[key_parts.len() - 1];
-                let name = key_parts[1..key_parts.len() - 1].join(".");
-                let entry = declared.entry(name).or_default();
-                match prop {
-                    "path" => entry.path = val.to_string(),
-                    "url" => entry.url = val.to_string(),
-                    "branch" => entry.branch = Some(val.to_string()),
-                    "ignore" => entry.ignore = Some(val.to_string()),
-                    _ => {}
-                }
-            }
+    for (key, val) in config_z_entries(output) {
+        // The name is everything between `submodule.` and the last dot: dots and spaces of
+        // its own included.
+        let Some((name, prop)) = key
+            .strip_prefix("submodule.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let entry = declared.entry(name.to_string()).or_default();
+        match prop {
+            "path" => entry.path = val.to_string(),
+            "url" => entry.url = val.to_string(),
+            "branch" => entry.branch = Some(val.to_string()),
+            "ignore" => entry.ignore = Some(val.to_string()),
+            _ => {}
         }
     }
     declared.retain(|_, d| is_path_inside(&d.path));
@@ -1346,26 +1364,7 @@ pub fn read_submodules(
     // Every full refresh reads these: in process when possible, a `git` process costs a
     // second on some Windows machines.
     let in_process = crate::git::inproc::enabled();
-    let config_out = in_process
-        .then(|| {
-            crate::git::inproc_state::gitmodules_output(root)
-                .inspect_err(|e| log::debug!("in-process .gitmodules read fell back to git: {e}"))
-                .ok()
-        })
-        .flatten()
-        .unwrap_or_else(|| {
-            crate::git::exec::git_exec(
-                root,
-                &[
-                    "config",
-                    "--file",
-                    ".gitmodules",
-                    "--get-regexp",
-                    "^submodule\\.",
-                ],
-            )
-            .unwrap_or_default()
-        });
+    let config_out = gitmodules_listing(root, false).unwrap_or_default();
 
     let mut declared = parse_gitmodules_output(&config_out);
     if declared.is_empty() {

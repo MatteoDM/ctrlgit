@@ -1901,3 +1901,60 @@ fn a_relative_url_is_resolved_as_git_submodule_sync_resolves_it() {
         }
     }
 }
+
+/// `git submodule add <url> "Third Party/x"` names the submodule after its path, space included:
+/// it is listed, with its work inside, and its URL compared, as any other.
+#[test]
+fn a_submodule_named_with_a_space_is_listed_as_any_other() {
+    let f = Fixture::new("spaced_name");
+    git(
+        &f.parent,
+        &["submodule", "add", "-q", root(&f.source), "Third Party/x"],
+    );
+    git(&f.parent, &["commit", "-qm", "add Third Party/x"]);
+    let spaced = |submodules: Vec<Submodule>| {
+        submodules
+            .into_iter()
+            .find(|s| s.path == "Third Party/x")
+            .unwrap_or_else(|| panic!("Third Party/x not listed"))
+    };
+    let s = spaced(detect_submodules(root(&f.parent)));
+    assert_eq!(s.name, "Third Party/x");
+    assert_eq!(s.url, root(&f.source));
+    assert!(s.initialized && s.url_drift.is_none());
+
+    std::fs::write(f.parent.join("Third Party/x/lib.txt"), "edited\n").unwrap();
+    let (state, _) = full_state(&f.parent);
+    assert!(
+        state
+            .working
+            .work_inside_submodules
+            .contains(&"Third Party/x".to_string()),
+        "{:?}",
+        state.working
+    );
+    git(
+        &f.parent,
+        &[
+            "config",
+            "submodule.Third Party/x.url",
+            "https://example.invalid/old.git",
+        ],
+    );
+    let drift = spaced(detect_submodules(root(&f.parent)))
+        .url_drift
+        .expect("its URL differs");
+    assert_eq!(
+        drift.configured.as_deref(),
+        Some("https://example.invalid/old.git")
+    );
+
+    // Its changes are discarded as any other's.
+    let preview = submodule_discard_preview(root(&f.parent), "Third Party/x").expect("preview");
+    assert_eq!(preview.changed, vec!["lib.txt".to_string()], "{preview:?}");
+    discard_submodule_changes(root(&f.parent), "Third Party/x", false).expect("discard");
+    assert_eq!(
+        std::fs::read_to_string(f.parent.join("Third Party/x/lib.txt")).unwrap(),
+        "v2\n"
+    );
+}

@@ -625,32 +625,18 @@ fn changed_submodules(root: &str, under: &[String]) -> AppResult<Vec<String>> {
         .collect())
 }
 
-/// The `path` of every submodule `.gitmodules` declares, read in process when it can.
+/// The `path` of every submodule `.gitmodules` declares, read in process when it can: only
+/// named ones (`[submodule "x"]`) inside the repository, as git takes them.
 fn declared_submodule_paths(root: &str) -> Vec<String> {
-    let output = crate::git::inproc::enabled()
-        .then(|| crate::git::inproc_state::gitmodules_output(root).ok())
-        .flatten()
-        .unwrap_or_else(|| {
-            git_exec(
-                root,
-                &[
-                    "config",
-                    "--file",
-                    ".gitmodules",
-                    "--get-regexp",
-                    "^submodule\\..*\\.path$",
-                ],
-            )
-            .unwrap_or_default()
-        });
-    output
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once(' ')?;
-            (key.starts_with("submodule.") && key.ends_with(".path"))
-                .then(|| value.trim().to_string())
+    let output = crate::git::parse::gitmodules_listing(root, false).unwrap_or_default();
+    crate::git::parse::config_z_entries(&output)
+        .filter(|(key, _)| {
+            key.strip_prefix("submodule.")
+                .and_then(|rest| rest.rsplit_once('.'))
+                .is_some_and(|(_, prop)| prop == "path")
         })
-        .filter(|path| !path.is_empty())
+        .map(|(_, path)| path.to_string())
+        .filter(|path| !path.is_empty() && crate::git::parse::is_path_inside(path))
         .collect()
 }
 

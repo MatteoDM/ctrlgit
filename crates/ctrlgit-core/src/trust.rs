@@ -188,10 +188,7 @@ fn submodule_paths(dir: &Path) -> Vec<String> {
     .unwrap_or_default();
     String::from_utf8_lossy(&listing)
         .split('\0')
-        .filter_map(|item| {
-            item.split_once('\n')
-                .map(|(_, path)| path.trim().to_string())
-        })
+        .filter_map(|item| item.split_once('\n').map(|(_, path)| path.to_string()))
         .filter(|path| !path.is_empty())
         .collect()
 }

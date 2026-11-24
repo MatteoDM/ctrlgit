@@ -75,6 +75,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **A submodule whose name has a space is no longer missing.** `git submodule add <url>
+  "Third Party/x"` names it after its path, and `.gitmodules` was read up to the first space of
+  that name: the submodule was left out of the sidebar, of the list of changes, of *Discard* and
+  *Delete Submodule*, and of the check before a push of submodule commits no remote has (which
+  `git push --recurse-submodules=check` would then refuse). `.gitmodules` is now read with each
+  name whole (`git config -z`, and the same in process).
 - **Staging a folder that is a Git repository of its own asks first**: `git add` records only
   its checked-out commit (an *embedded repository*, as git warns), not its files, and clones get
   an empty folder. *Stage*, *Stage all* and staging a folder holding one now say so and offer

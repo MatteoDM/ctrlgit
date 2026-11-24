@@ -601,3 +601,44 @@ fn every_commit_is_checked_on_its_own_where_git_passes_the_whole_submodule() {
     f.reads_agree("refs/heads/main", "origin");
     assert_eq!(f.check()[0].commits, vec![kept]);
 }
+
+/// A submodule whose name has a space (`git submodule add <url> "Third Party/x"` names it after
+/// its path) is checked too: `.gitmodules` is read with its name whole.
+#[test]
+fn a_submodule_named_with_a_space_is_checked_too() {
+    let f = Fixture::new("spaced_name");
+    git(
+        &f.parent,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            root(&f.lib_remote),
+            "Third Party/x",
+        ],
+    );
+    let sub = f.parent.join("Third Party/x");
+    configure(&sub);
+    git(&f.parent, &["commit", "-qm", "add Third Party/x"]);
+    git(&f.parent, &["push", "-q", "origin", "main"]);
+    assert!(
+        git(&f.parent, &["config", "-f", ".gitmodules", "--list"])
+            .contains("submodule.Third Party/x.path=Third Party/x"),
+        "git names it after its path"
+    );
+    assert!(f.check().is_empty());
+
+    let commit = commit_file(&sub, "lib.txt", "spaced\n", "spaced");
+    git(&f.parent, &["add", "Third Party/x"]);
+    git(&f.parent, &["commit", "-qm", "Third Party/x moved"]);
+    assert!(f.git_check_refuses());
+    assert_eq!(
+        f.check(),
+        vec![UnpushedSubmodule {
+            path: "Third Party/x".into(),
+            commits: vec![commit],
+            branch: Some("main".into()),
+            remote: Some("origin".into()),
+        }]
+    );
+}

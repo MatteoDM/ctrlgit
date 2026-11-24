@@ -785,6 +785,21 @@ fn a_submodule_url_that_differs_is_found_alike_with_the_setting_off() {
         git(&dir, &["config", key, value]);
     }
     let root = dir.to_str().unwrap();
+    // A name with a space (`git submodule add <url> "Third Party/x"`): read whole both ways.
+    fs::write(
+        dir.join(".gitmodules"),
+        "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n\
+         [submodule \"Third Party/x\"]\n\tpath = Third Party/x\n\turl = https://host.invalid/x.git\n",
+    )
+    .unwrap();
+    git(
+        &dir,
+        &[
+            "config",
+            "submodule.Third Party/x.url",
+            "https://host.invalid/old.git",
+        ],
+    );
     let drift = || {
         let mut submodules = detect_submodules(root);
         submodules.sort_by(|a, b| a.name.cmp(&b.name));
@@ -812,7 +827,18 @@ fn a_submodule_url_that_differs_is_found_alike_with_the_setting_off() {
         configured: Some("https://host.invalid/o/lib.git".into()),
         remote: None,
     };
-    assert_eq!(in_process, vec![("lib".to_string(), Some(expected))]);
+    let spaced = ctrlgit_core::types::SubmoduleUrlDrift {
+        declared: "https://host.invalid/x.git".into(),
+        configured: Some("https://host.invalid/old.git".into()),
+        remote: None,
+    };
+    assert_eq!(
+        in_process,
+        vec![
+            ("Third Party/x".to_string(), Some(spaced)),
+            ("lib".to_string(), Some(expected)),
+        ]
+    );
     assert_eq!(with_git, in_process);
     assert_eq!(configs, 1, "{:?}", get_git_command_log());
     let _ = fs::remove_dir_all(&dir);
