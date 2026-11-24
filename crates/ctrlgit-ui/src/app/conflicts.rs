@@ -788,6 +788,9 @@ impl CtrlGitApp {
             return None;
         }
         let count = conflicts?.len();
+        if count > 0 && error.starts_with(super::push_refusal::INTEGRATE_STOPPED) {
+            return Some(error.to_string());
+        }
         (count > 0).then(|| {
             let files = if count == 1 {
                 "1 conflicted file".to_string()

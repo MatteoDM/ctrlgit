@@ -130,6 +130,10 @@ pub(crate) fn replace_failed(root: &str, branch: &str, remote_branch: &str, erro
     }
 }
 
+/// How the message of *Integrate and Replace* stopped on a conflict starts: said as it is, not as
+/// the generic "Stopped on N conflicted files", which would leave out the push that follows.
+pub(crate) const INTEGRATE_STOPPED: &str = "Integrating stopped on a conflict";
+
 /// *Integrate and Replace* on the push's thread: `commits` re-applied on `branch`, then
 /// `remote_branch` replaced, leased on `tip`. A conflict leaves the cherry-pick to resolve and
 /// continue as any other; the next push then offers to replace (the commits are known as
@@ -152,7 +156,7 @@ pub(crate) fn integrate(
                 == Some("cherry-pick")
             {
                 format!(
-                    "Integrating stopped on a conflict: resolve it and continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'"
+                    "{INTEGRATE_STOPPED}: resolve it (Resolve Conflicts) and continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'"
                 )
             } else {
                 format!("Integrate and Replace failed: {error}")

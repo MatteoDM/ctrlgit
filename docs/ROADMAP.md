@@ -58,9 +58,10 @@ l'amend di un commit pushato, il limite dei commit "mai avuti"). Il merge dell'u
 un reset resta in *Push Rejected*: la contro-revisione ha mostrato che "i suoi commit sono ancora
 su un altro ramo remoto" non basta (un `git pull` con merge mette nello stesso posto i commit
 pushati su questo stesso ramo; il ramo remoto può essere stato cancellato sul server). Resta:
-- [ ] Provare la seconda fase su Windows e nella finestra vera; il bottone della toolbar non segue
-  un `pushRemote` diverso dall'upstream (fork) né un refspec di push: lì resta *Push* e il rifiuto
-  si spiega come prima.
+- [ ] Provare la seconda fase su Windows (nella finestra vera su Linux è provata il 24/11/2026:
+  Force Push ↑1, Integrate and Replace con e senza conflitto, amend con Commit and Push); il
+  bottone della toolbar non segue un `pushRemote` diverso dall'upstream (fork) né un refspec di
+  push: lì resta *Push* e il rifiuto si spiega come prima.
 
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [x] **Client fsmonitor in process**: chiuso il 21/11/2026. La fase 5 della revisione vista git

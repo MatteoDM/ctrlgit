@@ -257,6 +257,90 @@ fn e2e_a_colleagues_commit_on_the_old_version_is_integrated_before_replacing_it(
     );
 }
 
+/// *Integrate and Replace* stopped by a conflict (the colleague changed the line the amend
+/// changed): the status says to push again once it is resolved, the conflict is open, nothing
+/// is pushed; resolved and continued, Push offers to replace the remote branch, the colleague's
+/// commit named as already re-applied (found in the real window, 24/11/2026: the generic
+/// "Stopped on 1 conflicted file" left out the push).
+#[test]
+fn e2e_integrate_stopped_by_a_conflict_says_to_push_again_and_then_replaces() {
+    run_isolated!(
+        "e2e_integrate_stopped_by_a_conflict_says_to_push_again_and_then_replaces",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            git(
+                &other,
+                &["config", "user.email", "colleague@example.invalid"],
+            );
+            fs::write(other.join("a.txt"), "theirs\n").expect("write");
+            git(&other, &["commit", "-qam", "colleague edit"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            git(&me, &["fetch", "-q"]);
+            fs::write(me.join("a.txt"), "amended\n").expect("write");
+            git(&me, &["commit", "-qa", "--amend", "--no-edit"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+
+            let mut d = Driver::open(&me);
+            d.settle();
+            d.click_label("Push ↑1");
+            d.run_until("the rejection", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+            });
+            d.settle();
+            d.click_label("Integrate and Replace");
+            d.run_until("the conflict", |app| {
+                app.local_jobs_pending == 0
+                    && status_text(app).starts_with("Integrating stopped on a conflict")
+            });
+            assert!(
+                status_text(&d.app).ends_with("then push 'main' again to replace 'origin/main'"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "main"]),
+                "colleague edit\nbase\n",
+                "nothing pushed"
+            );
+
+            fs::write(me.join("a.txt"), "both\n").expect("write");
+            git(&me, &["add", "a.txt"]);
+            git(
+                &me,
+                &["-c", "core.editor=true", "cherry-pick", "--continue"],
+            );
+            d.run_until("the cherry-pick done", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.operation.is_none() && r.working.conflicts.is_empty())
+            });
+            d.settle();
+            d.click_label("Push ↑2");
+            d.run_until("the replace question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::ReplaceRemote { .. }))
+            });
+            d.settle();
+            let labels = d.visible_labels();
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.contains("already re-applied in 'main'")),
+                "{labels:?}"
+            );
+            d.click_label("Force Push (with lease)");
+            d.run_until("the force push", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            assert_eq!(
+                git_stdout(&origin, &["show", "main:a.txt"]),
+                "both\n",
+                "the resolution replaced the old version"
+            );
+        }
+    );
+}
+
 /// Commits the branch never had, all with the user's email — pushed from their other computer:
 /// Pull is the main button, and replacing them takes a second confirmation (counter-review of
 /// 24/11/2026, 2).
