@@ -1891,24 +1891,31 @@ fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
             let mut d = Driver::open(&repo);
             d.app.active_tab = AppTab::Settings;
             d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            // The keychain is read off the window's thread: under load the first frames still
+            // say "Reading the system keychain…" (the full suite failed on it, 24/11/2026).
+            d.run_until("the keychain to be read", |_| {
+                ctrlgit_core::secrets::status() != ctrlgit_core::secrets::SecretsStatus::Loading
+            });
             d.settle();
             assert!(
-            d.has("The system keychain can't be used (locked): kept in memory for this session only"),
-            "{:?}",
-            d.visible_labels()
-        );
+                d.has("The system keychain can't be used (locked): kept in memory for this session only"),
+                "{:?}",
+                d.visible_labels()
+            );
 
             // Kept for the session: the forge requests still get it, the file still doesn't.
             d.app.config.integrations.github.token = "gh-session-only".to_string();
             d.click_label("SSH (with keys)");
-            d.settle();
-            assert_eq!(
+            // Saved off the window's thread: under load it lands after a frame or two (the
+            // counter-review saw this assert fail 6 times in 32 parallel runs, 24/11/2026).
+            d.run_until("the token to be kept for the session", |_| {
                 ctrlgit_core::forge::get_saved_forge_token(
                     ctrlgit_core::ForgeProvider::GitHub,
-                    "github.com"
-                ),
-                Some("gh-session-only".to_string())
-            );
+                    "github.com",
+                )
+                .as_deref()
+                    == Some("gh-session-only")
+            });
             assert!(!config_file().contains("gh-session-only"));
         },
     );

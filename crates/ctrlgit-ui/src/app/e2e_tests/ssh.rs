@@ -29,7 +29,7 @@ fn scroll_settings(d: &mut Driver, notches: i32) {
     d.settle();
 }
 
-const GITHUB_KEY: &str =
+pub(super) const GITHUB_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 const GITLAB_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf";

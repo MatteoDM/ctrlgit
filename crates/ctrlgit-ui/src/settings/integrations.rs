@@ -595,20 +595,15 @@ pub(crate) fn receive_sign_in(config: &mut CtrlGitConfig, state: &mut SettingsSt
 
 fn protocol_row(ui: &mut Ui, account: &mut ForgeAccountConfig) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new("Preferred Remote Protocol")
-                    .font(font_body())
-                    .color(text_primary()),
-            );
-            ui.label(
-                egui::RichText::new("Protocol used when cloning or setting up new remotes")
-                    .font(font_small())
-                    .color(text_dim()),
-            );
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // Measured, and below the text when it would squeeze it: with a fixed layout the choices
+    // ran over the description in a narrow window.
+    let control_w = choices_width(ui, &["HTTPS (with token)", "SSH (with keys)"]);
+    labeled_row(
+        ui,
+        "Preferred Remote Protocol",
+        "Protocol used when cloning or setting up new remotes",
+        control_w,
+        |ui| {
             let is_ssh = account.preferred_protocol == "ssh";
             if ui.selectable_label(!is_ssh, "HTTPS (with token)").clicked() && is_ssh {
                 account.preferred_protocol = "https".to_string();
@@ -618,9 +613,9 @@ fn protocol_row(ui: &mut Ui, account: &mut ForgeAccountConfig) -> bool {
                 account.preferred_protocol = "ssh".to_string();
                 changed = true;
             }
-        });
-    });
-    ui.add_space(10.0);
+        },
+    );
+    ui.add_space(4.0);
     changed
 }
 
@@ -846,7 +841,10 @@ fn render_autolinks(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
         |ui| {
             let mut remove = None;
             for (index, rule) in config.forge_autolinks.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
+                // Wrapped, the address no wider than the row: in one row of fixed widths,
+                // *Remove* went past a narrow window (counter-review of 24/11/2026).
+                let row_w = ui.available_width();
+                ui.horizontal_wrapped(|ui| {
                     let prefix = ui.add(
                         egui::TextEdit::singleline(&mut rule.prefix)
                             .hint_text("ABC-")
@@ -856,7 +854,7 @@ fn render_autolinks(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                     let url = ui.add(
                         egui::TextEdit::singleline(&mut rule.url)
                             .hint_text("https://jira.example.com/browse/ABC-<num>")
-                            .desired_width(ui_px(320.0)),
+                            .desired_width(ui_px(320.0).min(row_w - 8.0)),
                     );
                     crate::icons::name_field(ui, &url, "Link address");
                     changed |= prefix.changed() || url.changed();
@@ -924,73 +922,57 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
             ui.add_space(8.0);
 
             // Default Status Filter
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new("Default Status Filter")
-                            .font(font_body())
-                            .color(text_primary()),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "Default state shown in the sidebar PULL REQUESTS section on startup",
-                        )
-                        .font(font_small())
-                        .color(text_dim()),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (val, label) in [
-                        ("closed", "Closed"),
-                        ("merged", "Merged"),
-                        ("all", "All"),
-                        ("open", "Open (Active)"),
-                    ] {
+            let states = [
+                ("closed", "Closed"),
+                ("merged", "Merged"),
+                ("all", "All"),
+                ("open", "Open (Active)"),
+            ];
+            let control_w = choices_width(ui, &states.map(|(_, label)| label));
+            labeled_row(
+                ui,
+                "Default Status Filter",
+                "Default state shown in the sidebar PULL REQUESTS section on startup",
+                control_w,
+                |ui| {
+                    for (val, label) in states {
                         let is_active = config.integrations.pr_state_filter.to_lowercase() == val;
                         if ui.selectable_label(is_active, label).clicked() && !is_active {
                             config.integrations.pr_state_filter = val.to_string();
                             changed = true;
                         }
                     }
-                });
-            });
+                },
+            );
 
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
 
             // Sidebar Display Limit
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new("Sidebar Display Limit")
-                            .font(font_body())
-                            .color(text_primary()),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "Maximum number of pull requests displayed before showing 'Show more'",
-                        )
-                        .font(font_small())
-                        .color(text_dim()),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (lim, label) in [
-                        (0, "All (No limit)"),
-                        (100, "100"),
-                        (50, "50"),
-                        (25, "25"),
-                        (10, "10"),
-                    ] {
+            let limits = [
+                (0, "All (No limit)"),
+                (100, "100"),
+                (50, "50"),
+                (25, "25"),
+                (10, "10"),
+            ];
+            let control_w = choices_width(ui, &limits.map(|(_, label)| label));
+            labeled_row(
+                ui,
+                "Sidebar Display Limit",
+                "Maximum number of pull requests displayed before showing 'Show more'",
+                control_w,
+                |ui| {
+                    for (lim, label) in limits {
                         let is_active = config.integrations.pr_sidebar_limit == lim;
                         if ui.selectable_label(is_active, label).clicked() && !is_active {
                             config.integrations.pr_sidebar_limit = lim;
                             changed = true;
                         }
                     }
-                });
-            });
+                },
+            );
 
             ui.add_space(8.0);
             ui.separator();

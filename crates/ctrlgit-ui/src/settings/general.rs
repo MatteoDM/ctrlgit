@@ -516,7 +516,7 @@ pub(super) fn render_general_section(
                     .color(text_muted()),
                 );
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("\u{EE52} Export Settings to File…")
                         .on_hover_text("Save all settings and custom themes to a JSON file")
@@ -549,7 +549,7 @@ fn render_git_backend_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
          CtrlGit instead of starting git for each: same results, much faster where every git command \
          is slow (e.g. Windows with antivirus). Writes always run git.",
     );
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (value, label, hover) in [
             (
                 true,

@@ -297,61 +297,39 @@ pub(super) fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
         "Keyboard & Navigation Shortcuts",
         "Quick reference cheatsheet for productivity shortcuts",
         |ui| {
-            egui::Grid::new("settings_shortcuts_grid")
-                .num_columns(3)
-                .spacing(vec2(16.0, 8.0))
-                .striped(false)
-                .show(ui, |ui| {
-                    // Header row
-                    ui.label(
-                        egui::RichText::new("SHORTCUT KEY")
-                            .font(font_small())
-                            .strong()
-                            .color(text_muted()),
-                    );
-                    ui.label(
-                        egui::RichText::new("SCOPE")
-                            .font(font_small())
-                            .strong()
-                            .color(text_muted()),
-                    );
-                    ui.label(
-                        egui::RichText::new("ACTION & DESCRIPTION")
-                            .font(font_small())
-                            .strong()
-                            .color(text_muted()),
-                    );
-                    ui.end_row();
-
-                    // Rows
-                    for sc in SHORTCUTS {
-                        if !shows(sc) {
-                            continue;
-                        }
-
-                        // Column 1: Key chips
-                        render_key_chips(ui, &sc.keys.display());
-
-                        // Column 2: Scope badge (properly sized to text)
-                        render_scope_badge(ui, sc.context);
-
-                        // Column 3: Action + description
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(sc.action)
-                                    .font(font_body())
-                                    .strong()
-                                    .color(text_primary()),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("— {}", sc.description))
-                                    .font(font_small())
-                                    .color(text_muted()),
-                            );
-                        });
-                        ui.end_row();
-                    }
+            // One entry per shortcut: its keys and where it works on a line (wrapping when
+            // they are many), then what it does, wrapped. The three-column table never wrapped
+            // its last column and ran past the window at any font size (24/11/2026).
+            for (i, sc) in SHORTCUTS.iter().filter(|sc| shows(sc)).enumerate() {
+                if i > 0 {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    render_key_chips(ui, &sc.keys.display());
+                    ui.add_space(6.0);
+                    render_scope_badge(ui, sc.context);
                 });
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(sc.action)
+                            .font(font_body())
+                            .strong()
+                            .color(text_primary()),
+                    )
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(sc.description)
+                            .font(font_small())
+                            .color(text_muted()),
+                    )
+                    .wrap(),
+                );
+            }
         },
     );
 }
@@ -364,7 +342,9 @@ fn render_scope_badge(ui: &mut Ui, context: &str) {
         .size()
         .x;
     let badge_w = (text_w + 14.0).max(56.0);
-    let (badge_rect, _) = ui.allocate_exact_size(vec2(badge_w, 18.0), Sense::hover());
+    // As tall as its text, with a little room: 18 px held the default font only.
+    let badge_h = (font.size * 1.3 + 4.0).max(18.0);
+    let (badge_rect, _) = ui.allocate_exact_size(vec2(badge_w, badge_h), Sense::hover());
     ui.painter().rect_filled(
         badge_rect,
         CornerRadius::same(crate::theme::RADIUS_ROW),
@@ -386,7 +366,8 @@ fn render_scope_badge(ui: &mut Ui, context: &str) {
 }
 
 fn render_key_chips(ui: &mut Ui, keys_str: &str) {
-    ui.horizontal(|ui| {
+    // Wrapped: a shortcut of many keys ran past a narrow window.
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
         let tokens: Vec<&str> = keys_str.split_whitespace().collect();
         for tok in tokens {
@@ -402,7 +383,9 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
                     .layout_no_wrap(tok.to_string(), font_small(), Color32::WHITE)
                     .size()
                     .x;
-                let (rect, _) = ui.allocate_exact_size(vec2(text_w + 10.0, 18.0), Sense::hover());
+                // As tall as its key's name, as the scope badge.
+                let chip_h = (font_small().size * 1.3 + 4.0).max(18.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(text_w + 10.0, chip_h), Sense::hover());
                 ui.painter().rect_filled(
                     rect,
                     CornerRadius::same(crate::theme::RADIUS_ROW),

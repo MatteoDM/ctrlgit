@@ -524,7 +524,10 @@ impl Driver {
                 .filter(|(_, node)| {
                     matches!(
                         node.role(),
-                        Role::TextInput | Role::MultilineTextInput | Role::SearchInput
+                        Role::TextInput
+                            | Role::MultilineTextInput
+                            | Role::SearchInput
+                            | Role::PasswordInput
                     )
                 })
                 .filter_map(|(_, node)| node.bounds())

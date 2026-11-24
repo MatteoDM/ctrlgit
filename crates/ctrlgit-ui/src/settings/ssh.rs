@@ -700,7 +700,21 @@ fn path_row(
             .add(
                 egui::TextEdit::singleline(input)
                     .hint_text(hint)
-                    .desired_width((ui.available_width() - 90.0).clamp(160.0, 760.0)),
+                    // The room *Browse…* leaves, measured: 90 px did not hold it at a large
+                    // font, and the row ran past a narrow window.
+                    .desired_width(
+                        (ui.available_width()
+                            - crate::fit::button_width(
+                                ui,
+                                crate::fit::text_width(
+                                    ui,
+                                    "Browse…",
+                                    egui::TextStyle::Button.resolve(ui.style()),
+                                ),
+                            )
+                            - 2.0 * ui.spacing().item_spacing.x)
+                            .clamp(120.0, 760.0),
+                    ),
             )
             .on_hover_text(value.as_str());
         crate::icons::name_field(ui, &response, title);
@@ -1112,7 +1126,9 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
         );
     }
     let mut remove: Option<String> = None;
-    let row_height = 22.0;
+    // A row as tall as its text: 22 px held the default font only, and with a large one the
+    // list's height was reckoned short, its last hosts hard to reach.
+    let row_height = (ui.text_style_height(&egui::TextStyle::Body) + 6.0).max(22.0);
     egui::ScrollArea::vertical()
         .id_salt("known-hosts")
         .max_height(260.0)
@@ -1150,11 +1166,16 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
                     if let Some(marker) = &host.marker {
                         text = format!("{marker} {text}");
                     }
-                    ui.label(egui::RichText::new(text).strong());
-                    ui.label(
-                        egui::RichText::new(format!("{}  {}", host.key_type, host.fingerprint))
-                            .font(font_code())
-                            .color(text_dim()),
+                    // One row each (the list is virtualized): shortened with "…", whole on
+                    // hover, instead of running past a narrow window.
+                    ui.add(egui::Label::new(egui::RichText::new(text).strong()).truncate());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{}  {}", host.key_type, host.fingerprint))
+                                .font(font_code())
+                                .color(text_dim()),
+                        )
+                        .truncate(),
                     );
                 });
             }
@@ -1180,7 +1201,7 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
             .add(
                 egui::TextEdit::singleline(&mut ssh.remove_input)
                     .hint_text("host or [host]:port")
-                    .desired_width(220.0),
+                    .desired_width(field_width_beside(ui, 220.0, "Forget Host")),
             )
             .on_hover_text("Also a host whose line is hashed, which the list can't name");
         crate::icons::name_field(ui, &named_field, "Host to forget");

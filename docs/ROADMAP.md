@@ -63,6 +63,21 @@ pushati su questo stesso ramo; il ramo remoto può essere stato cancellato sul s
   bottone della toolbar non segue un `pushRemote` diverso dall'upstream (fork) né un refspec di
   push: lì resta *Push* e il rifiuto si spiega come prima.
 
+Finestre strette e font grandi (24/11/2026): i dialoghi con nomi lunghi, i colori del tema e tutte
+le pagine delle Impostazioni stanno nella finestra minima (800 px, zoom 100%) a ogni dimensione del
+font, con i test `e2e_wide_dialogs_keep_their_title_bar_over_their_content`,
+`e2e_custom_theme_hex_fields_show_their_whole_value` e
+`e2e_every_settings_page_fits_the_narrowest_window`. Resta, trovato dalle contro-revisioni:
+- [ ] **Finestra minima con lo zoom sopra il 100%**: a 120% (606 punti) e font 22 la card
+  dell'account GitHub in *Cloud & Forge Integrations* esce a destra; a 150% (485 punti) accanto
+  alle categorie restano circa 220 punti e quasi ogni pagina esce. Servirebbe stringere o
+  nascondere la colonna delle categorie sotto una certa larghezza.
+- [ ] **Barra del titolo e barra di stato strette**: a 727 punti e font 22 il menu *Repository*
+  è tagliato; a 606 punti lo "100%" dello zoom nella barra di stato.
+- [ ] **Sovrapposizioni con le icone**: il controllo dei test confronta solo testo con testo; la
+  versione nel piede delle Impostazioni coperta dal bottone della cartella e il nome di una scheda
+  tema sotto i pallini sono stati visti solo negli screenshot.
+
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [x] **Client fsmonitor in process**: chiuso il 21/11/2026. La fase 5 della revisione vista git
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3) ha misurato su Windows che il monitor non

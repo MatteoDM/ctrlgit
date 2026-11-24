@@ -298,7 +298,8 @@ pub(super) fn render_git_lfs_section(
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    // Wrapped: the label, the field and the button ran past a narrow window.
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new("Track pattern:")
                                 .font(font_body())
@@ -342,7 +343,7 @@ pub(super) fn render_git_lfs_section(
                     );
                     return;
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if reading {
                         ui.spinner();
                         ui.label(

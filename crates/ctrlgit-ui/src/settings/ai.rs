@@ -194,41 +194,36 @@ fn render_ai_provider_cards(
 
             // API Key
             if config.ai.provider.requires_api_key() {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("API Key / Secret Token")
-                                .font(font_body())
-                                .color(text_primary()),
+                let env_note = config
+                    .ai
+                    .provider
+                    .env_var_key()
+                    .map(|k| format!(" (or via {k} env var)"))
+                    .unwrap_or_default();
+                // The field beside the text when there is room, below it otherwise: a fixed
+                // 280 px field in one row ran past a narrow window.
+                let field_w = 280.0_f32.min(ui.available_width());
+                labeled_row(
+                    ui,
+                    "API Key / Secret Token",
+                    &format!("Authentication key for API access{env_note}"),
+                    field_w + 20.0,
+                    |ui| {
+                        let mut key_input = config.ai.api_key.clone();
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut key_input)
+                                .password(true)
+                                .hint_text("sk-...")
+                                .desired_width(field_w),
                         );
-                        let env_note = config
-                            .ai
-                            .provider
-                            .env_var_key()
-                            .map(|k| format!(" (or via {k} env var)"))
-                            .unwrap_or_default();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Authentication key for API access{env_note}"
-                            ))
-                            .font(font_small())
-                            .color(text_dim()),
-                        );
-                    });
-                    let mut key_input = config.ai.api_key.clone();
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut key_input)
-                            .password(true)
-                            .hint_text("sk-...")
-                            .desired_width(280.0),
-                    );
-                    crate::icons::name_field(ui, &response, "API Key");
-                    if response.changed() {
-                        config.ai.api_key = key_input;
-                        state.ai_test_status = None;
-                        changed = true;
-                    }
-                });
+                        crate::icons::name_field(ui, &response, "API Key");
+                        if response.changed() {
+                            config.ai.api_key = key_input;
+                            state.ai_test_status = None;
+                            changed = true;
+                        }
+                    },
+                );
                 if !config.ai.effective_api_key().is_empty()
                     && config.ai.api_key.is_empty()
                     && let Some(var) = config.ai.provider.env_var_key()

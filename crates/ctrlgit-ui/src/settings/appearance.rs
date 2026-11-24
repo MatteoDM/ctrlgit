@@ -92,7 +92,9 @@ pub(super) fn render_appearance_section(
                     &mut config.material_file_icons,
                 );
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                // Wrapped: sixteen swatches on one line, at a large font in a narrow window,
+                // made the page wider than the window and cut the cards below at its right edge.
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new("Graph lanes")
                             .font(font_small())
@@ -139,36 +141,26 @@ pub(super) fn render_appearance_section(
                     .clamp(*zoom_range.start(), *zoom_range.end())
                     * 100.0)
                     .round();
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2((ui.available_width() - 220.0).max(120.0), 24.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Interface Zoom")
-                                        .font(font_body())
-                                        .strong()
-                                        .color(text_primary()),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Scale of the whole window at startup; each Ctrl+ / Ctrl- step is 10%",
-                                    )
-                                    .font(font_small())
-                                    .color(text_muted()),
-                                );
-                            });
-                        },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let zoom_percent_range = *zoom_range.start() * 100.0..=*zoom_range.end() * 100.0;
+                let control_w = slider_width(
+                    ui,
+                    // Whole percents, as the slider steps them.
+                    [
+                        format!("{:.0}", zoom_percent_range.start()),
+                        format!("{:.0}", zoom_percent_range.end()),
+                    ],
+                    "%",
+                );
+                labeled_row(
+                    ui,
+                    "Interface Zoom",
+                    "Scale of the whole window at startup; each Ctrl+ / Ctrl- step is 10%",
+                    control_w,
+                    |ui| {
                         let response = ui.add(
-                            egui::Slider::new(
-                                &mut zoom_percent,
-                                *zoom_range.start() * 100.0..=*zoom_range.end() * 100.0,
-                            )
-                            .step_by(10.0)
-                            .suffix("%"),
+                            egui::Slider::new(&mut zoom_percent, zoom_percent_range)
+                                .step_by(10.0)
+                                .suffix("%"),
                         );
                         if response.changed() {
                             let rounded = (zoom_percent / 10.0).round() / 10.0;
@@ -176,8 +168,8 @@ pub(super) fn render_appearance_section(
                             crate::theme::apply_zoom(ui.ctx(), rounded);
                             changed = true;
                         }
-                    });
-                });
+                    },
+                );
                 ui.add_space(6.0);
                 // The zoom scales everything; this balances the interface's text against the
                 // code's (Editor → Font size).
@@ -472,7 +464,7 @@ pub(super) fn render_diff_blame_section(
             "Diff Viewer Defaults",
             "Presentation style for file changes and commit comparisons",
             |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new("Default Diff Presentation:")
                             .strong()
@@ -495,7 +487,7 @@ pub(super) fn render_diff_blame_section(
                         changed = true;
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new("Default File List:")
                             .strong()

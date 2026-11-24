@@ -88,7 +88,7 @@ impl<'a> Switch<'a> {
 
 /// The track's size: a pill a little taller than the interface text, in the proportions of
 /// an iOS switch (51 by 31 points).
-fn track_size() -> Vec2 {
+pub(crate) fn track_size() -> Vec2 {
     let h = ui_px(20.0).round();
     vec2((h * 51.0 / 31.0).round(), h)
 }

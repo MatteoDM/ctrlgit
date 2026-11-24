@@ -115,6 +115,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Commits Not Pushed*, *Remove Git Lock File* and the dialog asked before leaving a repository
   or quitting were wider than their window: their title bar stopped short of the right edge,
   off-centre above the text. The window is now made as wide as their lines need.
+- **Every page of Settings fits a narrow window, at any interface font size.** In a window
+  near its 800 px minimum, or with a large font, a row could be wider than the page: the whole
+  page then grew past the window, and text, values and buttons were cut at its right edge
+  (*Panel Sizing & Dimensions*, the *Apply … Globally* buttons, the SSH key paths), or choices
+  ran over their description (*Cloud & Forge Integrations*). A setting's control now goes
+  below its text when there is no room beside it, rows of buttons and choices wrap, and the
+  *Shortcuts* cheat sheet is a list whose descriptions wrap instead of a table that never did.
 - **Dialogs with a long branch name fit their window.** In *Conflict Preview*, *Push To* and
   *Pull From* a branch named like a fork's (`feature/JIRA-1234-refactor-authentication-flow`)
   pushed the buttons past the dialog's left edge: *Cancel* or *Close* cut, the title bar

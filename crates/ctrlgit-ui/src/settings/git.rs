@@ -16,7 +16,7 @@ fn render_commit_signing_card(
         "Sign commits with a GPG, SSH or X.509 key, so services show them as verified",
         |ui| {
             setting_label(ui, "Format", "What git signs with (gpg.format)");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (value, label) in [
                     ("openpgp", "GPG (OpenPGP)"),
                     ("ssh", "SSH"),
@@ -50,7 +50,7 @@ fn render_commit_signing_card(
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut state.signing_key_input)
                         .hint_text(key_hint)
-                        .desired_width(360.0),
+                        .desired_width(field_width_beside(ui, 360.0, "Browse…")),
                 );
                 crate::icons::name_field(ui, &field, "Signing key");
                 if state.signing_format_input == "ssh" {
@@ -96,7 +96,7 @@ fn render_commit_signing_card(
                 state.request_sign_commits = Some(state.sign_commits_input);
             }
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !repo_root.is_empty()
                     && ui
                         .button("Apply Signing to Current Repository")
@@ -139,7 +139,7 @@ fn render_update_refs_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &s
         |ui| {
             let mut apply = |ui: &mut Ui, global_scope: bool, current: Option<bool>| {
                 let mut selected = current;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new(if global_scope {
                             "All repositories (--global):"
@@ -315,7 +315,7 @@ fn render_commit_template_card(ui: &mut Ui, state: &mut SettingsState, repo_root
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut state.commit_template_input)
                         .hint_text("~/.gitmessage")
-                        .desired_width(360.0),
+                        .desired_width(field_width_beside(ui, 360.0, "Browse…")),
                 );
                 crate::icons::name_field(ui, &field, "Template file");
                 if ui
@@ -330,7 +330,7 @@ fn render_commit_template_card(ui: &mut Ui, state: &mut SettingsState, repo_root
                 setting_status(ui, *read, text);
             }
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !repo_root.is_empty()
                     && ui
                         .button("Apply Template to Current Repository")
@@ -401,7 +401,7 @@ pub(super) fn render_git_identity_section(
                 });
                 ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if !repo_root.is_empty()
                         && ui
                             .button("Apply to Current Repository")
@@ -736,7 +736,7 @@ pub(super) fn render_editor_section(
                 ui.add_space(6.0);
                 let mut apply = |ui: &mut Ui, global_scope: bool, current: &Option<String>| {
                     let mut selected = current.clone();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new(if global_scope {
                                 "All repositories (--global):"

@@ -1139,3 +1139,165 @@ fn e2e_custom_theme_hex_fields_show_their_whole_value() {
         }
     );
 }
+
+/// Every page of Settings fits the narrowest window at every interface font size: nothing past
+/// the right edge (text or control), no text over other text, and no control dropped far below
+/// its row. The rows with a slider kept 220 px for the slider and its value, too little at 22 px:
+/// the page grew past the window and *Panel Sizing & Dimensions*' subtitle and values were cut
+/// (24/11/2026); a control put below its text was then centred in the whole height left,
+/// a screen below (counter-review of the same day).
+#[test]
+fn e2e_every_settings_page_fits_the_narrowest_window() {
+    run_isolated!(
+        "e2e_every_settings_page_fits_the_narrowest_window",
+        |area| {
+            // Rows drawn only with some state: a server ssh trusts (a long name), a link rule,
+            // an AI provider that asks for a key.
+            let ssh_dir = area.join(".ssh");
+            fs::create_dir_all(&ssh_dir).unwrap();
+            fs::write(
+                ssh_dir.join("known_hosts"),
+                format!(
+                    "git.platform-team.internal.example.com,10.120.33.4 {}\n",
+                    super::ssh::GITHUB_KEY
+                ),
+            )
+            .unwrap();
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app
+                .config
+                .forge_autolinks
+                .push(ctrlgit_core::autolinks::AutolinkRule {
+                    prefix: "PLATFORM-".into(),
+                    url: "https://jira.platform-team.example.com/browse/PLATFORM-<num>".into(),
+                });
+            d.app.config.ai.provider = ctrlgit_core::ai::AiProvider::OpenAi;
+            d.key(Key::Comma, Modifiers::CTRL);
+            let low = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.start();
+            let high = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            // The window's minimum, 800 px, in points at the default zoom (100% is
+            // `UI_ZOOM_BASE` points per pixel). Zoomed in as well, the narrowest window leaves the
+            // pages too little room beside the categories: in docs/ROADMAP.md.
+            let widths = [800.0 / ctrlgit_core::config::UI_ZOOM_BASE];
+            // Below the title bar and its menus, which are not part of Settings.
+            let top = 40.0;
+            // Above what is pinned to the bottom of the window: the status bar, and the
+            // Export / Import buttons under the categories.
+            let bottom_bar = 6000.0 - 260.0;
+            let mut found = Vec::new();
+            for &page in crate::settings::SettingsCategory::all() {
+                for (width, size) in widths
+                    .into_iter()
+                    .flat_map(|width| [low, 16.0, high].map(|size| (width, size)))
+                {
+                    // Tall enough to show every row of the longest page.
+                    d.viewport = vec2(width, 6000.0);
+                    d.app.config.ui_font_size = size;
+                    crate::theme::set_ui_font_size(&d.ctx, size);
+                    d.app.settings_state.active_category = page;
+                    d.settle();
+                    if page == crate::settings::SettingsCategory::Ssh {
+                        d.run_until("the known hosts to be read", |app| {
+                            app.settings_state.ssh.known_hosts.is_some()
+                        });
+                    }
+                    let at = format!("{} {width:.0} wide at {size} px", page.title());
+                    let past: Vec<&str> = d
+                        .texts
+                        .iter()
+                        // A value scrolled inside its field is cut by the field, whose clip
+                        // ends before the window's edge: not a page wider than the window.
+                        .filter(|t| {
+                            t.center.y > top
+                                && t.clip.intersects(t.rect)
+                                && t.rect.right() > width + 0.5
+                                && t.clip.right() >= width - 2.0
+                        })
+                        .map(|t| t.text.as_str())
+                        .collect();
+                    if !past.is_empty() {
+                        found.push(format!("{at}, text past the right edge: {past:?}"));
+                    }
+                    // A control pushed wholly past the edge draws no text there; its
+                    // accessibility node still says where it is. (Containers span the window.)
+                    let controls_past: Vec<String> = d
+                        .widgets
+                        .iter()
+                        .filter(|w| {
+                            w.center.y > top
+                                && w.rect.width() < width * 0.9
+                                && w.rect.right() > width + 0.5
+                        })
+                        .map(|w| format!("{} {:?}", w.label, w.rect.x_range()))
+                        .collect();
+                    if !controls_past.is_empty() {
+                        found.push(format!(
+                            "{at}, controls past the right edge: {controls_past:?}"
+                        ));
+                    }
+                    // Nor a field squeezed by what is beside it (the API key's field was 32 px
+                    // wide, its text unreadable).
+                    let squeezed: Vec<String> = d
+                        .widgets
+                        .iter()
+                        .filter(|w| {
+                            matches!(w.role, Role::TextInput | Role::PasswordInput)
+                                && w.center.y > top
+                                && w.rect.width() < 60.0
+                        })
+                        .map(|w| format!("{} {:.0} px", w.label, w.rect.width()))
+                        .collect();
+                    if !squeezed.is_empty() {
+                        found.push(format!("{at}, fields too narrow: {squeezed:?}"));
+                    }
+                    let problems: Vec<String> = d
+                        .layout_problems()
+                        .into_iter()
+                        .filter(|p| {
+                            // The title bar's menus are not Settings (checked elsewhere).
+                            !p.starts_with("`File`")
+                                && !p.starts_with("`Repository`")
+                                && !p.starts_with("`View`")
+                        })
+                        .collect();
+                    if !problems.is_empty() {
+                        found.push(format!("{at}: {problems:#?}"));
+                    }
+                    // Rows follow each other: a gap of a screen means something was laid out
+                    // in all the height left instead of its own row.
+                    let mut rects: Vec<Rect> = d
+                        .texts
+                        .iter()
+                        .filter(|t| {
+                            (top..bottom_bar).contains(&t.center.y) && t.clip.intersects(t.rect)
+                        })
+                        .map(|t| t.rect)
+                        .chain(
+                            d.widgets
+                                .iter()
+                                .filter(|w| {
+                                    (top..bottom_bar).contains(&w.center.y)
+                                        && w.rect.height() < 300.0
+                                })
+                                .map(|w| w.rect),
+                        )
+                        .collect();
+                    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                    let mut bottom = f32::MIN;
+                    for rect in rects {
+                        if bottom > f32::MIN && rect.top() - bottom > 120.0 {
+                            found.push(format!(
+                                "{at}: {:.0} px of nothing above y = {:.0}",
+                                rect.top() - bottom,
+                                rect.top()
+                            ));
+                        }
+                        bottom = bottom.max(rect.bottom());
+                    }
+                }
+            }
+            assert!(found.is_empty(), "{}", found.join("\n"));
+        }
+    );
+}

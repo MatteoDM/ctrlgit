@@ -800,20 +800,13 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
     ui.separator();
     ui.add_space(8.0);
 
-    ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!(
-                    "CtrlGit v{} · Schema v{}",
-                    APP_VERSION, CONFIG_SCHEMA_VERSION
-                ))
-                .font(font_small())
-                .color(text_muted()),
-            )
-            .truncate(),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // The folder button first, the version in what it leaves, shortened with "…": laid out
+    // first, the version took the whole row and the button was drawn over it (a large font).
+    crate::fit::row_with_trailing(
+        ui,
+        "settings_footer_version",
+        40.0,
+        |ui| {
             ui.add_space(8.0);
             if ui
                 .small_button("\u{E24A}")
@@ -827,8 +820,22 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
                     });
                 }
             }
-        });
-    });
+        },
+        |ui| {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "CtrlGit v{} · Schema v{}",
+                        APP_VERSION, CONFIG_SCHEMA_VERSION
+                    ))
+                    .font(font_small())
+                    .color(text_muted()),
+                )
+                .truncate(),
+            );
+        },
+    );
     ui.add_space(4.0);
 
     // Short labels, two to a row: the footer stays in view under the categories, and leaves

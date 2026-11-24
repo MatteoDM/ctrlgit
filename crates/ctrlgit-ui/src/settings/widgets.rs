@@ -25,14 +25,16 @@ pub(super) fn card_frame<R>(
 
     frame
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
+            // Wrapped: a long title on one line widened the page past a narrow window.
+            ui.add(
+                egui::Label::new(
                     egui::RichText::new(title)
                         .font(font_heading())
                         .strong()
                         .color(text_bright()),
-                );
-            });
+                )
+                .wrap(),
+            );
             if !subtitle.is_empty() {
                 ui.label(
                     egui::RichText::new(subtitle)
@@ -48,46 +50,121 @@ pub(super) fn card_frame<R>(
         .inner
 }
 
+/// A setting's title and description on the left, its control (`control_w` wide) at the right.
+/// When the text would get less than [`ROW_TEXT_MIN`] beside it (a narrow window, a large
+/// font), the control goes on the line below, at the right: a row wider than the page made the
+/// whole page wider than the window, its text and values cut at the right edge (24/11/2026).
+pub(super) fn labeled_row(
+    ui: &mut Ui,
+    title: &str,
+    desc: &str,
+    control_w: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    let labels = |ui: &mut Ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .font(font_body())
+                    .strong()
+                    .color(text_primary()),
+            );
+            if !desc.is_empty() {
+                ui.label(
+                    egui::RichText::new(desc)
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+            }
+        });
+    };
+    let gap = 2.0 * ui.spacing().item_spacing.x;
+    let text_w = ui.available_width() - control_w - gap;
+    if text_w >= ROW_TEXT_MIN {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(text_w, 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                labels,
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+        });
+    } else {
+        labels(ui);
+        // Only the height the control needs: a layout of the whole height left centred it a
+        // screen below its text (counter-review of 24/11/2026).
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 0.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            control,
+        );
+    }
+    ui.add_space(6.0);
+}
+
+/// How wide a row of selectable labels is (a setting picked among a few words).
+pub(super) fn choices_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let words: f32 = labels
+        .iter()
+        .map(|label| {
+            crate::fit::text_width(ui, label, font.clone()) + 2.0 * ui.spacing().button_padding.x
+        })
+        .sum();
+    words + labels.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x + 4.0
+}
+
+/// The width of a field followed by a `button` on its row: at most `max`, and never more than
+/// the row leaves once the button (measured) is placed, so the button stays in the window.
+pub(super) fn field_width_beside(ui: &Ui, max: f32, button: &str) -> f32 {
+    let button_w = crate::fit::button_width(
+        ui,
+        crate::fit::text_width(ui, button, egui::TextStyle::Button.resolve(ui.style())),
+    );
+    (ui.available_width() - button_w - 2.0 * ui.spacing().item_spacing.x).clamp(120.0, max)
+}
+
+/// The narrowest a setting's title and description get beside its control.
+const ROW_TEXT_MIN: f32 = 180.0;
+
+/// How wide a slider with its value is: the slider's track and the value field, as wide as the
+/// longer of `ends` written as the slider writes its value (with `suffix`), and never narrower
+/// than egui's smallest value field.
+pub(super) fn slider_width(ui: &Ui, ends: [String; 2], suffix: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let value_w = ends
+        .iter()
+        .map(|end| crate::fit::text_width(ui, &format!("{end}{suffix}"), font.clone()))
+        .fold(0.0, f32::max);
+    ui.spacing().slider_width
+        + ui.spacing().item_spacing.x
+        + crate::fit::button_width(ui, value_w).max(ui.spacing().interact_size.x)
+        + 4.0
+}
+
+/// The ends of a fractional range as a slider writes them: up to two decimals ("0.70").
+fn fractional_ends(range: &std::ops::RangeInclusive<f32>) -> [String; 2] {
+    [
+        format!("{:.2}", range.start()),
+        format!("{:.2}", range.end()),
+    ]
+}
+
 pub(super) fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
     if !row_shown(title, desc) {
         return false;
     }
     let mut changed = false;
-    let total_w = ui.available_width();
-    let left_w = (total_w - 70.0).max(120.0);
-
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(left_w, 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(title)
-                            .font(font_body())
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    if !desc.is_empty() {
-                        ui.label(
-                            egui::RichText::new(desc)
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-                    }
-                });
-            },
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(crate::toggles::Switch::named(value, title))
-                .changed()
-            {
-                changed = true;
-            }
-        });
+    // The switch's track, and a little room around it.
+    let control_w = crate::toggles::track_size().x + 2.0 * ui.spacing().item_spacing.x + 4.0;
+    labeled_row(ui, title, desc, control_w, |ui| {
+        if ui
+            .add(crate::toggles::Switch::named(value, title))
+            .changed()
+        {
+            changed = true;
+        }
     });
-    ui.add_space(6.0);
     changed
 }
 
@@ -103,39 +180,13 @@ pub(super) fn setting_slider_row(
         return false;
     }
     let mut changed = false;
-    let total_w = ui.available_width();
-    let left_w = (total_w - 220.0).max(120.0);
-
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(left_w, 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(title)
-                            .font(font_body())
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    if !desc.is_empty() {
-                        ui.label(
-                            egui::RichText::new(desc)
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-                    }
-                });
-            },
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let slider = egui::Slider::new(value, range).suffix(suffix);
-            if ui.add(slider).changed() {
-                changed = true;
-            }
-        });
+    let control_w = slider_width(ui, fractional_ends(&range), suffix);
+    labeled_row(ui, title, desc, control_w, |ui| {
+        let slider = egui::Slider::new(value, range).suffix(suffix);
+        if ui.add(slider).changed() {
+            changed = true;
+        }
     });
-    ui.add_space(6.0);
     changed
 }
 
@@ -165,41 +216,19 @@ pub(super) fn setting_u32_slider_row_scaled(
         return false;
     }
     let mut changed = false;
-    let total_w = ui.available_width();
-    let left_w = (total_w - 220.0).max(120.0);
-
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(left_w, 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(title)
-                            .font(font_body())
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    if !desc.is_empty() {
-                        ui.label(
-                            egui::RichText::new(desc)
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-                    }
-                });
-            },
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let slider = egui::Slider::new(value, range)
-                .suffix(suffix)
-                .logarithmic(logarithmic);
-            if ui.add(slider).changed() {
-                changed = true;
-            }
-        });
+    let control_w = slider_width(
+        ui,
+        [range.start().to_string(), range.end().to_string()],
+        suffix,
+    );
+    labeled_row(ui, title, desc, control_w, |ui| {
+        let slider = egui::Slider::new(value, range)
+            .suffix(suffix)
+            .logarithmic(logarithmic);
+        if ui.add(slider).changed() {
+            changed = true;
+        }
     });
-    ui.add_space(6.0);
     changed
 }
 
@@ -214,43 +243,17 @@ pub(super) fn setting_text_row(
         return false;
     }
     let mut changed = false;
-    let total_w = ui.available_width();
-    let left_w = (total_w - 280.0).max(120.0);
-
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(left_w, 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(title)
-                            .font(font_body())
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    if !desc.is_empty() {
-                        ui.label(
-                            egui::RichText::new(desc)
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-                    }
-                });
-            },
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let edit = egui::TextEdit::singleline(value)
-                .hint_text(placeholder)
-                .desired_width(260.0);
-            let field = ui.add(edit);
-            crate::icons::name_field(ui, &field, title);
-            if field.changed() {
-                changed = true;
-            }
-        });
+    let field_w = 260.0_f32.min(ui.available_width());
+    labeled_row(ui, title, desc, field_w + 20.0, |ui| {
+        let edit = egui::TextEdit::singleline(value)
+            .hint_text(placeholder)
+            .desired_width(field_w);
+        let field = ui.add(edit);
+        crate::icons::name_field(ui, &field, title);
+        if field.changed() {
+            changed = true;
+        }
     });
-    ui.add_space(6.0);
     changed
 }
 
