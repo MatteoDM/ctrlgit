@@ -50,6 +50,33 @@ pub fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
         .x
 }
 
+/// `text` cut with "…" at its end to fit `max_width` in `font`, for a widget that takes a string
+/// (a button naming a branch): unchanged when it fits. A few layouts of short strings, which
+/// egui's galley cache keeps from one frame to the next.
+pub fn shortened(ui: &Ui, text: &str, font: FontId, max_width: f32) -> String {
+    if text_width(ui, text, font.clone()) <= max_width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |n: usize| chars[..n].iter().collect::<String>() + "…";
+    // The longest start of `text` that fits with "…" after it.
+    let (mut fits, mut too_long) = (0, chars.len());
+    while too_long - fits > 1 {
+        let mid = (fits + too_long) / 2;
+        if text_width(ui, &cut(mid), font.clone()) <= max_width {
+            fits = mid;
+        } else {
+            too_long = mid;
+        }
+    }
+    cut(fits)
+}
+
+/// The width a button needs around a label `label_width` wide: its padding and its outline.
+pub fn button_width(ui: &Ui, label_width: f32) -> f32 {
+    label_width + 2.0 * ui.spacing().button_padding.x + 2.0
+}
+
 /// Paints `text` on one line within `max_width`, shortened with "…" when longer. `anchor` is the
 /// left edge (`align` [`egui::Align::Min`]) or the right edge ([`egui::Align::Max`]), and the
 /// vertical centre. Columns of painted rows (the graph) use it instead of clipping, which cuts

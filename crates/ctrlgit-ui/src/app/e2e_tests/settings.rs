@@ -1068,3 +1068,74 @@ fn flowc_the_sign_every_commit_switch_takes_effect_like_the_other_switches() {
         }
     );
 }
+
+/// The hex fields of a custom theme show their whole value at every interface font size and
+/// window width: a fixed width cut the last digit with a larger font ("#cca70", seen in the real
+/// window, 24/11/2026), and the colors' names, never shortened, ran under the next column.
+#[test]
+fn e2e_custom_theme_hex_fields_show_their_whole_value() {
+    run_isolated!(
+        "e2e_custom_theme_hex_fields_show_their_whole_value",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+            d.click_label("Dracula");
+            d.click_label("Customize Dracula");
+            let low = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.start();
+            let high = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            for (width, size) in [800.0, 1024.0, 1280.0, 1440.0]
+                .into_iter()
+                .flat_map(|w| [low, 16.0, high].map(|s| (w, s)))
+            {
+                d.viewport = vec2(width, 2400.0);
+                d.app.config.ui_font_size = size;
+                crate::theme::set_ui_font_size(&d.ctx, size);
+                d.settle();
+                let hex: Vec<&TextHit> = d
+                    .texts
+                    .iter()
+                    .filter(|t| {
+                        t.text.len() == 7
+                            && t.text.starts_with('#')
+                            && t.text[1..].chars().all(|c| c.is_ascii_hexdigit())
+                            && t.clip.intersects(t.rect)
+                    })
+                    .collect();
+                assert!(
+                    hex.len() >= 5,
+                    "hex fields shown {width} wide at {size} px: {}",
+                    hex.len()
+                );
+                // Nor does a color's name run under the next column's swatch, or the last
+                // column widen the page past the window ("Title bar, status bar anc", the
+                // values of the sliders below cut at the right, seen 24/11/2026).
+                let problems = d.layout_problems();
+                assert!(
+                    problems.is_empty(),
+                    "{width} wide, at {size} px: {problems:#?}"
+                );
+                let past: Vec<&str> = d
+                    .texts
+                    .iter()
+                    .filter(|t| t.clip.intersects(t.rect) && t.rect.right() > width + 0.5)
+                    .map(|t| t.text.as_str())
+                    .collect();
+                assert!(
+                    past.is_empty(),
+                    "{width} wide, at {size} px, past the window's right edge: {past:?}"
+                );
+                for t in hex {
+                    assert!(
+                        t.rect.right() <= t.clip.right() + 0.5,
+                        "{width} wide, at {size} px `{}` is cut: text ends at {}, its field at {}",
+                        t.text,
+                        t.rect.right(),
+                        t.clip.right()
+                    );
+                }
+            }
+        }
+    );
+}

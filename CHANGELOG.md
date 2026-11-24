@@ -115,6 +115,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Commits Not Pushed*, *Remove Git Lock File* and the dialog asked before leaving a repository
   or quitting were wider than their window: their title bar stopped short of the right edge,
   off-centre above the text. The window is now made as wide as their lines need.
+- **Dialogs with a long branch name fit their window.** In *Conflict Preview*, *Push To* and
+  *Pull From* a branch named like a fork's (`feature/JIRA-1234-refactor-authentication-flow`)
+  pushed the buttons past the dialog's left edge: *Cancel* or *Close* cut, the title bar
+  off-centre above the text. *Push To* and *Pull From* (and *Remove Remote*, for a long remote name) now shorten
+  the name in their button with "…", and *Conflict Preview*'s buttons read *Merge* and *Rebase* (the headings above name both
+  branches), the full label on hover. The heading of *Delete Remote Branch* and *Delete Remote
+  Tag* wraps instead of widening the dialog.
+- **Settings → Appearance: the custom theme's colors read whole.** The hex fields cut the last
+  digit (`#cca70`), the colors' names ran under the next column's swatch and widened the page,
+  cutting the values of the sliders below at the right, and a theme card's name could run under
+  its color dots. The fields fit their value at every interface font size, the names are
+  shortened with "…" (the full name on hover), and in a narrow window or with a large font the
+  three groups of colors are shown one below the other.
 - **A discard no longer throws away the work inside submodules when `submodule.recurse` is
   on.** With `submodule.recurse=true` (often advised), the `git restore` and `git checkout --
   .` behind *Discard*, *Discard All*, the graph's *Discard all changes*, *Discard Submodule

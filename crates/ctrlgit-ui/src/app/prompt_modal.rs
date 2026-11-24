@@ -2346,11 +2346,22 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // A long remote name is shortened to the room left by
+                                // *Cancel*, as *Push To*'s.
+                                let label = format!("Remove '{name}'");
+                                let shown = crate::fit::shortened(
+                                    ui,
+                                    &label,
+                                    egui::TextStyle::Button.resolve(ui.style()),
+                                    ui.available_width() - crate::fit::button_width(ui, 0.0),
+                                );
                                 let btn = egui::Button::new(
-                                    egui::RichText::new(format!("Remove '{name}'"))
+                                    egui::RichText::new(shown.clone())
                                         .color(egui::Color32::WHITE),
                                 ).fill(danger());
-                                if ui.add(btn).clicked() {
+                                let button = ui.add(btn);
+                                let button = if shown == label { button } else { button.on_hover_text(&label) };
+                                if button.clicked() {
                                     let name = name.clone();
                                     *run = DialogRun::job(queue(format!("Removing remote '{name}'"), None, move |root| {
                                         ctrlgit_core::ops::remove_remote(root, &name)
@@ -2900,7 +2911,12 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let push_label = format!("Push to {}/{}", remote, target.trim());
-                                if ui.add_enabled(ready, solid_button(push_label.clone(), Tone::Accent)).clicked() || enter {
+                                // A long branch name is shortened to the room left by *Cancel*:
+                                // whole, it pushed the row past the dialog's left edge.
+                                let shown = crate::fit::shortened(ui, &push_label, font_body(), ui.available_width() - crate::fit::button_width(ui, 0.0));
+                                let button = ui.add_enabled(ready, solid_button(shown.clone(), Tone::Accent));
+                                let button = if shown == push_label { button } else { button.on_hover_text(&push_label) };
+                                if button.clicked() || enter {
                                     let request = PushRequest::To { remote: remote.clone(), target: target.trim().to_string(), set_upstream: *set_upstream };
                                     *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
                                     close = true;
@@ -2958,7 +2974,11 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let pull_label = format!("Pull from {}/{}", remote, branch.trim());
-                                if ui.add_enabled(ready, solid_button(pull_label.clone(), Tone::Accent)).clicked() || enter {
+                                // Shortened to the room left by *Cancel*, as *Push To*'s.
+                                let shown = crate::fit::shortened(ui, &pull_label, font_body(), ui.available_width() - crate::fit::button_width(ui, 0.0));
+                                let button = ui.add_enabled(ready, solid_button(shown.clone(), Tone::Accent));
+                                let button = if shown == pull_label { button } else { button.on_hover_text(&pull_label) };
+                                if button.clicked() || enter {
                                     let (remote, branch, mode, options) = (remote.clone(), branch.trim().to_string(), *pull_mode, *options);
                                     *run = DialogRun::job(queue(pull_label, None, move |root| {
                                         pull_from(root, mode, options, &remote, &branch)
@@ -3220,11 +3240,16 @@ Commits on your local branches will not be affected."
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                             paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                            ui.label(
-                                egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
-                                    .font(font_heading())
-                                    .strong()
-                                    .color(warning()),
+                            // Wrapped: on one line, a long name widened the dialog past its
+                            // title bar.
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
+                                        .font(font_heading())
+                                        .strong()
+                                        .color(warning()),
+                                )
+                                .wrap(),
                             );
                         });
                         ui.add_space(8.0);
@@ -3270,11 +3295,15 @@ Commits on your local branches will not be affected."
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                             paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                            ui.label(
-                                egui::RichText::new(format!("Delete Remote Tag '{}'?", tag))
-                                    .font(font_heading())
-                                    .strong()
-                                    .color(warning()),
+                            // Wrapped, as *Delete Remote Branch*'s.
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("Delete Remote Tag '{}'?", tag))
+                                        .font(font_heading())
+                                        .strong()
+                                        .color(warning()),
+                                )
+                                .wrap(),
                             );
                         });
                         ui.add_space(8.0);

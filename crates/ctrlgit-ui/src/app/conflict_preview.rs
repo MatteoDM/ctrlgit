@@ -148,6 +148,36 @@ pub(super) fn render_conflict_preview(
         .wrap(),
     );
     ui.add_space(12.0);
+    // The buttons name the branch when the row has room for it. A long name (a remote branch of
+    // a fork) would push the row past the dialog's edge, its first button cut and the title bar
+    // off-centre above the content: they are then *Merge* and *Rebase*, the headings above
+    // naming both branches, the full label on hover.
+    let full_merge = format!("Merge '{branch}'");
+    let full_rebase = format!("Rebase onto '{branch}'");
+    // `ui.button` lays its label out in egui's button text style (12.5 px scaled, as the Button
+    // style), *Merge* (`solid_button`) in `font_body()`; two gaps between the three buttons.
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let button_w = |label: &str, font: egui::FontId| {
+        crate::fit::button_width(ui, crate::fit::text_width(ui, label, font))
+    };
+    let needed = button_w("Close (Esc)", button_font.clone())
+        + button_w(&full_rebase, button_font)
+        + button_w(&full_merge, font_body())
+        + 2.0 * ui.spacing().item_spacing.x;
+    let short = needed > ui.available_width();
+    let (merge_label, rebase_label) = if short {
+        ("Merge".to_string(), "Rebase".to_string())
+    } else {
+        (full_merge.clone(), full_rebase.clone())
+    };
+    // The full label on hover, only when the button shows the short one.
+    let full = |response: egui::Response, label: &str| {
+        if short {
+            response.on_hover_text(label)
+        } else {
+            response
+        }
+    };
     ui.horizontal(|ui| {
         if super::prompt_modal::safe_choice(ui, "Close (Esc)", focus_now) {
             answer = Some(PreviewAnswer::Close);
@@ -160,11 +190,11 @@ pub(super) fn render_conflict_preview(
                 .as_ref()
                 .map(|op| format!("Finish or abort the {op} in progress first"));
             ui.add_enabled_ui(blocked.is_none(), |ui| {
-                if ui
-                    .add(crate::buttons::solid_button(
-                        format!("Merge '{branch}'"),
-                        crate::buttons::Tone::Accent,
-                    ))
+                let merge = ui.add(crate::buttons::solid_button(
+                    merge_label.as_str(),
+                    crate::buttons::Tone::Accent,
+                ));
+                if full(merge, &full_merge)
                     .on_disabled_hover_text(blocked.clone().unwrap_or_default())
                     .clicked()
                 {
@@ -172,8 +202,8 @@ pub(super) fn render_conflict_preview(
                         branch.clone(),
                     )));
                 }
-                if ui
-                    .button(format!("Rebase onto '{branch}'"))
+                let rebase = ui.button(rebase_label.as_str());
+                if full(rebase, &full_rebase)
                     .on_disabled_hover_text(blocked.clone().unwrap_or_default())
                     .clicked()
                 {

@@ -81,6 +81,7 @@ pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
 /// a selected row, a diff and the accents.
 fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(CARD_SIZE, Sense::click());
+    let mut shortened = false;
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let radius = CornerRadius::same(WINDOW_RADIUS);
@@ -192,13 +193,19 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
             );
         }
 
-        // Name and swatches on the theme's own background.
-        p.text(
+        // Name and swatches on the theme's own background. The name ends before the swatches,
+        // shortened with "…" when it is longer ("Catppuccin Mocha" ran under them at 16 px).
+        let swatches_left = inner.right() - 9.0 - 4.0 * 10.0 - 3.5;
+        let name_room = swatches_left - 6.0 - (inner.left() + 8.0);
+        shortened = crate::fit::text_width(ui, name, font_small()) > name_room;
+        crate::fit::paint_elided(
+            p,
             pos2(inner.left() + 8.0, inner.bottom() - 15.0),
-            Align2::LEFT_CENTER,
+            egui::Align::Min,
             name,
             font_small(),
             colors.text_primary,
+            name_room,
         );
         let swatches = [
             colors.accent,
@@ -241,6 +248,12 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    // The full name on hover, when the card shortened it.
+    let resp = if shortened {
+        resp.on_hover_text(name)
+    } else {
+        resp
+    };
     accessible(resp, egui::Role::RadioButton, Some(selected), name)
 }
 
@@ -360,31 +373,54 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig, slot: usize) -> 
                     }
                 }
             });
-        ui.label(
+    });
+    // On a line of its own, wrapped: after the preset on one line, with a large font in a narrow
+    // window, it widened the page past the window and pushed the colors' third column out of it.
+    ui.add(
+        egui::Label::new(
             egui::RichText::new("Click a color to pick it, or type its #rrggbb.")
                 .font(font_small())
                 .color(text_muted()),
-        );
-    });
+        )
+        .wrap(),
+    );
     ui.add_space(6.0);
 
     let groups = ["Surfaces", "Text", "Accents"];
-    ui.columns(groups.len(), |columns| {
-        for (ui, group) in columns.iter_mut().zip(groups) {
-            ui.label(
-                egui::RichText::new(group)
-                    .font(font_small())
-                    .strong()
-                    .color(text_muted()),
-            );
-            ui.add_space(2.0);
-            for (key, _, label) in ThemeColors::FIELDS.iter().filter(|(_, g, _)| *g == group) {
-                if let Some(color) = colors.get_mut(key) {
-                    colors_changed |= color_row(ui, slot, key, label, color);
-                }
+    let mut group = |ui: &mut Ui, group: &str| {
+        ui.label(
+            egui::RichText::new(group)
+                .font(font_small())
+                .strong()
+                .color(text_muted()),
+        );
+        ui.add_space(2.0);
+        for (key, _, label) in ThemeColors::FIELDS.iter().filter(|(_, g, _)| *g == group) {
+            if let Some(color) = colors.get_mut(key) {
+                colors_changed |= color_row(ui, slot, key, label, color);
             }
         }
-    });
+    };
+    // Three columns when each has room for a swatch, a hex field and some of a name; one below
+    // the other otherwise (a narrow window, a large font), where three columns ran past the
+    // window's right edge.
+    let column_w = ui.spacing().interact_size.x
+        + hex_field_width(ui)
+        + 2.0 * ui.spacing().item_spacing.x
+        + crate::fit::text_width(ui, "Headings and", font_small());
+    let spacing = ui.spacing().item_spacing.x;
+    if ui.available_width() >= groups.len() as f32 * (column_w + spacing) {
+        ui.columns(groups.len(), |columns| {
+            for (ui, name) in columns.iter_mut().zip(groups) {
+                group(ui, name);
+            }
+        });
+    } else {
+        for name in groups {
+            group(ui, name);
+            ui.add_space(6.0);
+        }
+    }
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -409,6 +445,13 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig, slot: usize) -> 
     changed
 }
 
+/// The width of a color's hex field: "#rrggbb" in the code font, plus a character for the cursor
+/// and the field's margins. A fixed width cut the last digit with a larger font (seen in the real
+/// window, 24/11/2026).
+fn hex_field_width(ui: &Ui) -> f32 {
+    crate::fit::text_width(ui, "#ffffff0", font_code()) + 2.0 * ui.spacing().button_padding.x + 4.0
+}
+
 /// One custom color: the swatch opens egui's color picker, the field takes a typed hex value.
 fn color_row(ui: &mut Ui, slot: usize, key: &str, label: &str, color: &mut Color32) -> bool {
     let mut changed = false;
@@ -427,16 +470,19 @@ fn color_row(ui: &mut Ui, slot: usize, key: &str, label: &str, color: &mut Color
         );
         changed |= accessible(swatch, egui::Role::Button, None, label).changed();
 
-        let id = ui.make_persistent_id(("custom_theme_hex", slot, key));
+        // Not derived from the parent: the field keeps its focus and draft when the groups
+        // switch between columns and one below the other (a window resized while typing).
+        let id = egui::Id::unique(("custom_theme_hex", slot, key));
         let draft_id = id.with("draft");
         let mut text = ui
             .data(|d| d.get_temp::<String>(draft_id))
             .unwrap_or_else(|| color_to_hex(*color));
+        let hex_w = hex_field_width(ui);
         let field = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .id(id)
                 .font(font_code())
-                .desired_width(74.0),
+                .desired_width(hex_w),
         );
         let field = accessible(field, egui::Role::TextInput, None, &format!("{label} hex"));
         if field.changed()
@@ -452,10 +498,16 @@ fn color_row(ui: &mut Ui, slot: usize, key: &str, label: &str, color: &mut Color
         } else {
             ui.data_mut(|d| d.remove::<String>(draft_id));
         }
-        ui.label(
-            egui::RichText::new(label)
-                .font(font_small())
-                .color(text_primary()),
+        // Shortened with "…" to its column (the full name on hover): left whole, a long name
+        // ran under the next column's swatch, and the last column's widened the page past the
+        // window (seen in the real window, 24/11/2026).
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(label)
+                    .font(font_small())
+                    .color(text_primary()),
+            )
+            .truncate(),
         );
     });
     changed

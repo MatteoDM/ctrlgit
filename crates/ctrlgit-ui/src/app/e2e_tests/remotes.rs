@@ -2923,8 +2923,84 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                         minutes: 12,
                     },
                 ),
+                // A fork's remote branch with a long name: its buttons once pushed the row past
+                // the dialog's left edge, *Close* cut (seen in the real window, 24/11/2026).
+                (
+                    "Conflict Preview",
+                    PromptModal::ConflictPreview(Box::new(
+                        crate::app::conflict_preview::ConflictPreviewForm {
+                            branch: "origin/alxsa-tiff-sub-8-bit-fix".into(),
+                            current: "gimp-3-2".into(),
+                            merge: Ok(ctrlgit_core::ops::MergePreview {
+                                conflicts: vec![".gitlab-ci.yml".into(), "INSTALL.in".into()],
+                            }),
+                            rebase: Ok(ctrlgit_core::ops::RebasePreview {
+                                commits: 274,
+                                checked: 1,
+                                stop: Some(ctrlgit_core::ops::RebaseStop {
+                                    index: 1,
+                                    hash: "99528ee".repeat(6),
+                                    subject: "Update Spanish translation".into(),
+                                    conflicts: vec!["po-windows-installer/es.po".into()],
+                                }),
+                                not_replayed: false,
+                            }),
+                            in_progress: None,
+                        },
+                    )),
+                ),
+                // Names of the same length in the button (*Push to …*, *Pull from …*) and in the
+                // heading (*Delete Remote Branch '…'?*), found by the counter-review of 24/11/2026.
+                (
+                    "Push To",
+                    PromptModal::PushTo {
+                        branch: "main".into(),
+                        remotes: vec!["upstream".into()],
+                        remote: "upstream".into(),
+                        target: "feature/JIRA-1234-refactor-authentication-flow".into(),
+                        set_upstream: false,
+                        upstream: None,
+                    },
+                ),
+                (
+                    "Pull From",
+                    PromptModal::PullFrom {
+                        remotes: vec!["upstream".into()],
+                        branches: Vec::new(),
+                        remote: "upstream".into(),
+                        branch: "feature/JIRA-1234-refactor-authentication-flow".into(),
+                        pull,
+                    },
+                ),
+                (
+                    "Confirm Delete Remote Branch",
+                    PromptModal::DeleteRemoteBranchConfirm {
+                        name: "origin/alxsa-tiff-sub-8-bit-fix".into(),
+                    },
+                ),
+                (
+                    "Confirm Delete Remote Tag",
+                    PromptModal::DeleteRemoteTagConfirm {
+                        tag: "release-candidate-2026-11-24-hotfix".into(),
+                        remote: "origin".into(),
+                    },
+                ),
+                (
+                    "Remove Remote",
+                    PromptModal::RemoveRemoteConfirm {
+                        name: "github-mycompany-platform-team-fork".into(),
+                    },
+                ),
             ];
-            for (title, modal) in dialogs {
+            // The default interface font, and the largest (Remove Remote's button overflowed
+            // only there).
+            let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            for (size, (title, modal)) in [16.0, largest]
+                .into_iter()
+                .flat_map(|size| dialogs.clone().map(|dialog| (size, dialog)))
+            {
+                d.app.config.ui_font_size = size;
+                crate::theme::set_ui_font_size(&d.ctx, size);
                 d.app.prompt_modal = None;
                 d.settle();
                 let before = d.texts.clone();
@@ -2943,16 +3019,55 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                     .iter()
                     .find(|t| t.text == title)
                     .unwrap_or_else(|| panic!("{title} shown"));
-                let content = shown.iter().filter(|t| t.text != title);
+                // The title bar spans the window, so its title is centred on it; the content
+                // stays inside it (a solid main button at the right makes the content itself
+                // a few pixels lopsided, which is fine).
+                let window = d
+                    .ctx
+                    // egui names a window after its title: `Id::unique(title.text())`.
+                    .memory(|m| {
+                        m.area_rect(egui::Id::unique(Some(std::borrow::Cow::Borrowed(title))))
+                    })
+                    .unwrap_or_else(|| panic!("{title}: its window"));
+                // Where each text is laid out. A value scrolled inside its field is cut by the
+                // field (a clip narrower than the window): only what the field shows counts. Any
+                // other text is clipped by the window itself, so its clipped part would always
+                // look inside (second counter-review of 24/11/2026).
+                let content = shown.iter().filter(|t| t.text != title).map(|t| {
+                    let in_field = t.clip.width() < window.width() - 4.0;
+                    (
+                        t,
+                        if in_field {
+                            t.rect.intersect(t.clip)
+                        } else {
+                            t.rect
+                        },
+                    )
+                });
                 let left = content
                     .clone()
-                    .map(|t| t.rect.left())
+                    .map(|(_, seen)| seen.left())
                     .fold(f32::MAX, f32::min);
-                let right = content.map(|t| t.rect.right()).fold(f32::MIN, f32::max);
+                let right = content
+                    .clone()
+                    .map(|(_, seen)| seen.right())
+                    .fold(f32::MIN, f32::max);
                 assert!(
-                    ((left + right) / 2.0 - heading.center.x).abs() < 3.0,
-                    "{title}: title centred at {} over content {left}..{right}",
-                    heading.center.x
+                    (window.center().x - heading.center.x).abs() < 3.0,
+                    "{title} at {size} px: title centred at {} over the window {:?}",
+                    heading.center.x,
+                    window.x_range()
+                );
+                let outside: Vec<String> = content
+                    .filter(|(_, seen)| {
+                        seen.left() < window.left() || seen.right() > window.right()
+                    })
+                    .map(|(t, seen)| format!("`{}` {:?}", t.text, seen.x_range()))
+                    .collect();
+                assert!(
+                    left >= window.left() && right <= window.right(),
+                    "{title} at {size} px: content {left}..{right} past the window {:?}: {outside:?}",
+                    window.x_range()
                 );
             }
         }
