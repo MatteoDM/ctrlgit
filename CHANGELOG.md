@@ -13,6 +13,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
+  its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
+  lanes (fixed, whatever lanes the theme uses); no text. It replaces the branch icon on Windows, macOS and Linux.
+- **An animation as the window opens.** The window opens playing, in its middle, one of four
+  geometric seals (*Resonance Wave*, *Control Astrolabe*, *Portal Engraving*, *Flamel
+  Convergence*), one per start in turn, on the theme's background and in its graph's lane colors.
+  Each ends with its outer circle tilting into the logo's ring around the planet, then fades into
+  the window. It covers the start without delaying it: the repository loads underneath. Any key or click skips
+  it, and that key runs no shortcut. **Settings → Appearance → Startup Animation** chooses
+  *Cinematic* (2.4 s, the default), *Quick* (1.3 s) or *Off* (`ctrlgit.ui.startupAnimation`);
+  *Play*, *View → Play Startup Animation* and the palette's *View: Play Startup Animation* play
+  it now.
 - **A push asks first when it would record submodule commits no remote has.** Whoever cloned or
   pulled such a push could not check the submodule out; CtrlGit used to push without a word.
   Every push of the parent (the toolbar's *Push*, its menu and the branch's, the palette,

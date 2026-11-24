@@ -123,6 +123,12 @@ take newer ones, clone [github/gitignore](https://github.com/github/gitignore) a
 `python scripts/update_templates.py <gitignore> <choosealicense>`: it rewrites the folder and
 `crates/ctrlgit-core/src/templates/index.rs`, with the commits it took them from.
 
+**Logo and app icons.** `apps/ctrlgit/assets/logo.svg` and the app icons beside it (`icon.svg`,
+`icon-small.svg` for 16-32 px, the PNGs, `icon.ico`, `icon.icns`) are all made from one geometry by
+`python3 scripts/app_icons.py` (needs `rsvg-convert`). Change the
+geometry there and run it; the startup animation draws the same mark
+(`crates/ctrlgit-ui/src/splash/emblem.rs`), so change it there too.
+
 **Benchmarks** run on large throwaway repositories built by `scripts/bench_repos.py` (Python 3
 and git), in release mode, and are skipped by the normal test run:
 

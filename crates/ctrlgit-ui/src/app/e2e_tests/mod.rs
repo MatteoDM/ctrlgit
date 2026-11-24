@@ -500,6 +500,8 @@ impl Driver {
         self.clock += 1.0 / 60.0;
         let app = &mut self.app;
         let frame = &mut self.frame;
+        // As eframe does before each frame.
+        eframe::App::raw_input_hook(app, &self.ctx, &mut input);
         let mut output = self.ctx.run_ui(input, |ui| {
             eframe::App::logic(app, ui.ctx(), frame);
             eframe::App::ui(app, ui, frame);

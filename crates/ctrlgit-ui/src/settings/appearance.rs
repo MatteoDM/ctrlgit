@@ -250,6 +250,20 @@ pub(super) fn render_appearance_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &["startup animation", "splash", "intro", "logo", "motion"],
+    ) {
+        card_frame(
+            ui,
+            "Startup",
+            "What the window shows while CtrlGit starts",
+            |ui| {
+                changed |= render_startup_animation_row(ui, config);
+            },
+        );
+    }
+
     changed
 }
 
@@ -599,5 +613,38 @@ pub(super) fn render_diff_blame_section(
         );
     }
 
+    changed
+}
+
+/// `ctrlgit.ui.startupAnimation`: its pace, or off, and *Play* to see it now.
+fn render_startup_animation_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    use crate::splash::Pace;
+    let mut changed = false;
+    let current = Pace::from_setting(&config.startup_animation);
+    let mut labels: Vec<&str> = Pace::ALL.iter().map(|pace| pace.label()).collect();
+    labels.push("Play");
+    let control_w = choices_width(ui, &labels);
+    let title = "Startup Animation";
+    let desc = "Played over the window as it opens, one of four seals in turn; any key or click skips it. Quick takes 1.3 s, Cinematic 2.4 s";
+    if !row_shown(title, desc) {
+        return false;
+    }
+    labeled_row(ui, title, desc, control_w, |ui| {
+        // Right to left: the last one added is the leftmost.
+        if ui
+            .button("Play")
+            .on_hover_text("Play the next seal now")
+            .clicked()
+        {
+            crate::splash::request_play(ui.ctx());
+        }
+        for pace in Pace::ALL.iter().rev() {
+            let active = *pace == current;
+            if ui.selectable_label(active, pace.label()).clicked() && !active {
+                config.startup_animation = pace.setting().to_string();
+                changed = true;
+            }
+        }
+    });
     changed
 }

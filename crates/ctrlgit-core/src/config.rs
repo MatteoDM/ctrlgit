@@ -820,6 +820,18 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.ui.zoomFactor", default = "default_ui_zoom_factor")]
     pub ui_zoom_factor: f32,
 
+    /// The animation the window opens with: `cinematic` (2.4 s), `quick` (1.3 s) or `off`. Any
+    /// key or click skips it. An unknown value is `cinematic`.
+    #[serde(
+        rename = "ctrlgit.ui.startupAnimation",
+        default = "default_startup_animation"
+    )]
+    pub startup_animation: String,
+
+    /// Which of the startup animation's seals the next start shows: they take turns.
+    #[serde(rename = "ctrlgit.ui.startupAnimationNext", default)]
+    pub startup_animation_next: u32,
+
     /// Size of the interface's text (toolbars, lists, panels, menus) before the zoom, apart from
     /// the code's (`editor_font_size`), so the two can be balanced.
     #[serde(rename = "ctrlgit.ui.fontSize", default = "default_ui_font_size")]
@@ -1440,6 +1452,9 @@ fn default_ui_zoom_factor() -> f32 {
 pub fn default_ui_font_size() -> f32 {
     16.0
 }
+pub fn default_startup_animation() -> String {
+    "cinematic".to_string()
+}
 fn default_ui_theme() -> String {
     "dark-plus".to_string()
 }
@@ -1607,6 +1622,8 @@ impl Default for AppConfig {
             ui_zoom_factor: default_ui_zoom_factor(),
             ui_font_size: default_ui_font_size(),
             ui_theme: default_ui_theme(),
+            startup_animation: default_startup_animation(),
+            startup_animation_next: 0,
             custom_theme_colors: Default::default(),
             custom_theme_2: Default::default(),
             custom_theme_3: Default::default(),
@@ -2253,6 +2270,26 @@ mod tests {
         let saved = serde_json::to_string(&off).unwrap();
         assert!(
             saved.contains(r#""ctrlgit.ui.materialFileIcons":false"#),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn older_config_files_get_the_cinematic_startup_animation_from_the_first_seal() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
+        assert_eq!(config.startup_animation, "cinematic");
+        assert_eq!(config.startup_animation_next, 0);
+        assert_eq!(AppConfig::default().startup_animation, "cinematic");
+        let off: AppConfig = serde_json::from_str(
+            r#"{"ctrlgit.ui.startupAnimation":"off","ctrlgit.ui.startupAnimationNext":2}"#,
+        )
+        .unwrap();
+        assert_eq!(off.startup_animation, "off");
+        assert_eq!(off.startup_animation_next, 2);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(
+            saved.contains(r#""ctrlgit.ui.startupAnimation":"off""#),
             "{saved}"
         );
     }

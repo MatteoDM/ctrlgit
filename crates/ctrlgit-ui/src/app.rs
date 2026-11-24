@@ -1069,6 +1069,8 @@ pub struct CtrlGitApp {
     pub(crate) reads_pending: usize,
     /// The latest release of CtrlGit, looked for once a day (`app/update_check.rs`).
     pub(crate) update_check: update_check::UpdateCheck,
+    /// The animation over the window while it starts, or played again (`crate::splash`).
+    pub(crate) splash: Option<crate::splash::Splash>,
 }
 
 type SignatureAnswer = (
@@ -1097,7 +1099,21 @@ impl CtrlGitApp {
         ctrlgit_core::difftool::set_tool_launcher(std::env::current_exe().ok());
         // Only the window looks for new versions by itself: tests never reach GitHub.
         app.update_check.automatic = true;
+        // Only the window opens with the animation: a test's first frames are the interface.
+        let pace = crate::splash::Pace::from_setting(&app.config.startup_animation);
+        app.play_startup_animation(pace);
         app
+    }
+
+    /// Plays the next of the startup animation's seals at `pace` over the window, and makes
+    /// the one after it the next. Kept in memory: the config is saved on the way out, so the
+    /// start writes no file.
+    pub(crate) fn play_startup_animation(&mut self, pace: crate::splash::Pace) {
+        let variant = crate::splash::variant_for(self.config.startup_animation_next);
+        self.splash = crate::splash::Splash::start(pace, variant);
+        if self.splash.is_some() {
+            self.config.startup_animation_next = crate::splash::next_after(variant);
+        }
     }
 
     fn from_context(
@@ -1536,6 +1552,7 @@ impl CtrlGitApp {
             read_answers_rx,
             reads_pending: 0,
             update_check,
+            splash: None,
         };
         app.inspector_state.push_after_commit = app.config.commit_push_after;
         if let Some(message) = not_reopened {
@@ -4433,6 +4450,13 @@ impl eframe::App for CtrlGitApp {
         self.run_logic(ctx);
     }
 
+    /// While the startup animation plays, its keys and clicks skip it and reach nothing else.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(splash) = self.splash.as_mut() {
+            splash.take_input(raw_input);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shown_editor = crate::inspector::code_editor::shown_editor(&ctx);
@@ -5271,6 +5295,21 @@ impl eframe::App for CtrlGitApp {
         if self.graph_columns_unsaved && !ui.input(|i| i.pointer.any_down()) {
             self.graph_columns_unsaved = false;
             let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+
+        // Last, over everything else the frame drew.
+        if crate::splash::take_play_request(&ctx) {
+            self.execute_palette_command(PaletteCommand::PlayStartupAnimation);
+        }
+        if let Some(splash) = self.splash.as_mut() {
+            // A question asked while it plays (a passphrase for the first fetch, a dialog the
+            // first frames opened) is not left waiting under it.
+            if self.askpass_dialog.is_some() || self.prompt_modal.is_some() {
+                splash.skip();
+            }
+            if !splash.show(&ctx) {
+                self.splash = None;
+            }
         }
     }
 

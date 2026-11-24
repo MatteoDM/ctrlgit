@@ -384,6 +384,8 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.diff.style": "unified",
   "ctrlgit.files.treeView": true,
   "ctrlgit.ui.materialFileIcons": true,
+  "ctrlgit.ui.startupAnimation": "cinematic",
+  "ctrlgit.ui.startupAnimationNext": 0,
   "ctrlgit.diff.wordWrap": false,
   "ctrlgit.markdown.mermaidDiagrams": true,
   "ctrlgit.diff.ignoreTrimWhitespace": false,

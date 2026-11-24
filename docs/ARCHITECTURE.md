@@ -21,7 +21,7 @@ ctrlgit/
 ├── Cargo.toml                    # Root workspace manifest
 ├── apps/
 │   └── ctrlgit/                  # Desktop executable
-│       ├── assets/               # Application icons
+│       ├── assets/               # The logo (logo.svg) and the app icons, all made by scripts/app_icons.py
 │       ├── build.rs              # Windows: the icon and version information embedded in ctrlgit.exe
 │       ├── src/main.rs           # Native window, or the askpass / credential helper when git starts CtrlGit
 │       └── tests/askpass.rs      # The executable answering git as askpass and credential helper
@@ -203,6 +203,7 @@ ctrlgit/
         │   │                     # general, appearance, git, large_repos, lfs, shortcuts, ai, integrations, ssh, tools (External Tools) sections
         │   ├── popup.rs          # Closing the menu or popup the code is in (Ui::close is disallowed); context menus kept by what they act on (Response::context_menu is disallowed)
         │   ├── sidebar/          # Sidebar (Git refs & file explorer); branch_tree.rs: branches as folders; keys.rs: its arrow keys
+        │   ├── splash/           # Startup animation over the window: 4 seals (variants.rs), the emblem, glow meshes (paint.rs)
         │   ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
         │   ├── terminal.rs       # Integrated terminal: shells in pseudo-terminals, in a drawer
         │   ├── theme.rs          # Theme presets, derived palette, egui visuals, fonts

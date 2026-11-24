@@ -1301,3 +1301,77 @@ fn e2e_every_settings_page_fits_the_narrowest_window() {
         }
     );
 }
+
+/// Settings → Appearance sets the startup animation's pace or turns it off, and plays it now;
+/// while it plays, a key skips it and does nothing else, and the seals take turns.
+#[test]
+fn e2e_the_startup_animation_is_set_in_appearance_and_a_key_only_skips_it() {
+    run_isolated!(
+        "e2e_the_startup_animation_is_set_in_appearance_and_a_key_only_skips_it",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert!(d.app.splash.is_none(), "a test's window opens without it");
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("\u{E30C} Filter settings...");
+            d.type_text("startup animation");
+            d.settle();
+            d.click_label("Quick");
+            assert_eq!(d.app.config.startup_animation, "quick");
+            d.click_label("Off");
+            assert_eq!(d.app.config.startup_animation, "off");
+
+            let next = d.app.config.startup_animation_next;
+            d.click_label("Play");
+            d.settle();
+            let splash = d.app.splash.as_ref().expect("Play shows it, even when off");
+            assert_eq!(splash.variant(), crate::splash::variant_for(next));
+            assert_eq!(
+                d.app.config.startup_animation_next,
+                crate::splash::next_after(splash.variant()),
+                "the next start shows the next seal"
+            );
+            assert!(
+                d.has("Skip the startup animation"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // Esc leaves Settings, but not while it is what skips the animation.
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.splash.as_ref().is_some_and(|s| s.is_leaving()));
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            d.run_until("the animation faded out", |app| app.splash.is_none());
+            assert_eq!(
+                d.app.config.startup_animation, "off",
+                "Play changes nothing"
+            );
+        },
+    );
+}
+
+/// *View: Play Startup Animation* plays the next seal over the window; it ends by itself.
+#[test]
+fn e2e_the_palette_plays_the_startup_animation() {
+    run_isolated!("e2e_the_palette_plays_the_startup_animation", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app
+            .execute_palette_command(crate::modals::PaletteCommand::PlayStartupAnimation);
+        d.settle();
+        assert_eq!(d.app.splash.as_ref().map(|s| s.variant()), Some(0));
+        d.run_until("the animation ended", |app| app.splash.is_none());
+        d.app
+            .execute_palette_command(crate::modals::PaletteCommand::PlayStartupAnimation);
+        assert_eq!(d.app.splash.as_ref().map(|s| s.variant()), Some(1));
+
+        // A dialog opened while it plays is not left under it.
+        d.app
+            .execute_palette_command(crate::modals::PaletteCommand::CreateBranch);
+        d.step(Vec::new());
+        assert!(d.app.splash.as_ref().is_none_or(|s| s.is_leaving()));
+        d.run_until("the animation gone", |app| app.splash.is_none());
+        assert!(d.has("Branch name"), "{:?}", d.visible_labels());
+    });
+}

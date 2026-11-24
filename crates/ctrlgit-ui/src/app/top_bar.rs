@@ -812,6 +812,9 @@ impl CtrlGitApp {
         if entry(ui, "Actual Size", Some(crate::keys::Shortcut::ActualSize)) {
             self.set_zoom_factor(ctx, UI_ZOOM_DEFAULT);
         }
+        if entry(ui, "Play Startup Animation", None) {
+            self.execute_palette_command(PaletteCommand::PlayStartupAnimation);
+        }
         ui.separator();
         if entry(ui, "Keyboard Shortcuts", None) {
             self.settings_state.active_category = crate::settings::SettingsCategory::Shortcuts;

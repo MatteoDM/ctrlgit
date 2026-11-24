@@ -21,6 +21,7 @@ pub mod popup;
 pub mod rebase_editor;
 pub mod settings;
 pub mod sidebar;
+pub mod splash;
 pub mod syntax;
 pub mod terminal;
 pub mod theme;

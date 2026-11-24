@@ -1397,6 +1397,14 @@ impl CtrlGitApp {
                     "CtrlGit sends to the AI without asking, unless a secret may be in it"
                 });
             }
+            PaletteCommand::PlayStartupAnimation => {
+                // Off only at startup: asked for by name, it plays at the cinematic pace.
+                let pace = match crate::splash::Pace::from_setting(&self.config.startup_animation) {
+                    crate::splash::Pace::Off => crate::splash::Pace::Cinematic,
+                    pace => pace,
+                };
+                self.play_startup_animation(pace);
+            }
             PaletteCommand::ToggleMaterialFileIcons => {
                 self.config.material_file_icons = !self.config.material_file_icons;
                 let _ = ctrlgit_core::config::save_config(&self.config);

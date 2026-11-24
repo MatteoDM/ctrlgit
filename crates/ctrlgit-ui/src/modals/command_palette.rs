@@ -244,6 +244,7 @@ pub enum PaletteCommand {
     ZoomIn,
     ZoomOut,
     ActualSize,
+    PlayStartupAnimation,
     Undo,
     FindInFile,
     Redo,
@@ -467,6 +468,7 @@ impl PaletteCommand {
         PaletteCommand::ToggleAi,
         PaletteCommand::ToggleAiAskBeforeSending,
         PaletteCommand::ToggleMaterialFileIcons,
+        PaletteCommand::PlayStartupAnimation,
         PaletteCommand::OpenExternalToolsSettings,
         PaletteCommand::OpenDiffSettings,
         PaletteCommand::TogglePullRequests,
@@ -593,6 +595,7 @@ impl PaletteCommand {
             PaletteCommand::ZoomIn => "View: Zoom In",
             PaletteCommand::ZoomOut => "View: Zoom Out",
             PaletteCommand::ActualSize => "View: Actual Size",
+            PaletteCommand::PlayStartupAnimation => "View: Play Startup Animation",
             PaletteCommand::Undo => "Edit: Undo Git Action",
             PaletteCommand::Redo => "Edit: Redo Git Action",
             PaletteCommand::FindInFile => "Edit: Find in the File Shown",
@@ -804,6 +807,7 @@ impl PaletteCommand {
                 | ToggleAi
                 | ToggleAiAskBeforeSending
                 | ToggleMaterialFileIcons
+                | PlayStartupAnimation
                 | OpenExternalToolsSettings
                 | OpenDiffSettings
                 | TogglePullRequests
@@ -1086,6 +1090,7 @@ impl PaletteCommand {
             ZoomIn => Codicon::Plus,
             ZoomOut => Codicon::Minus,
             ActualSize => Codicon::Search,
+            PlayStartupAnimation => Codicon::Eye,
             Undo => Codicon::Undo,
             Redo => Codicon::Redo,
             OpenRepo | OpenRecent | OpenRecentHere | RevealInFileManager => Codicon::FolderOpen,
