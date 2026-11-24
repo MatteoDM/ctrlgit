@@ -5,9 +5,9 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-18 (le verifiche della review
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-24 (le verifiche della review
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
-2026-11-18, con la sua fase 13).
+2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11).
 
 Piano chiuso il 21/11/2026: sedici voci piccole delle sezioni 1 e 4 (più i testi con spazi in mezzo) in
 [`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md). Restano qui
@@ -84,14 +84,29 @@ Azioni che dicono "fatto" senza averlo fatto (code review 2026-11-21, prima dell
   percorsi non tracciati esistono ancora (uno `stat` ciascuno, sul thread del job) e dire quali
   repository sono rimasti e perché, come fa già il rifiuto; per *Discard all*, `git clean -nd`
   prima (dice `Would skip repository …`) per nominarli nella conferma.
-- [ ] **Sottomoduli con spazi nel nome** (`ops/submodule.rs`, `declared_submodule_paths`; lo
-  stesso parser in `git/parse.rs`, `read_submodules` e `submodule_ignore_overrides`): la lettura
-  in-process di `.gitmodules` rifiuta i nomi con spazi e il ripiego `git config --get-regexp`
-  taglia la riga al primo spazio, quindi un sottomodulo aggiunto con `git submodule add <url>
-  "my lib"` non è mai rimesso al commit registrato dopo un Discard (caso 42), senza dirlo, e
-  manca nella sidebar. Correzione proposta: `git config -z --file .gitmodules --get-regexp`
-  (chiave e valore separati da un a capo, record da NUL) nei tre punti, e la lettura in-process che
-  accetta i nomi con spazi producendo lo stesso formato.
+
+Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
+passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
+corretti in `e0bbb40`):
+- [ ] ***Push Submodules First* non controlla il livello sotto** (`ops/submodule_push.rs`,
+  `push_submodules`): pusha il branch del submodulo con `push`/`push_branch_to` senza
+  `unpushed_submodules` su di lui. Se il submodulo registra un commit di un suo submodulo che
+  nessun remote ha, parte senza chiedere: è proprio ciò che la regola di git-semantics vieta (git
+  con `on-demand` scende di livello). Correzione proposta: `unpushed_submodules(sub, …)` prima di
+  ogni push di submodulo, e chiedere o scendere.
+- [ ] ***Stage all* con molti repository annidati oltre la riga di comando di Windows**
+  (`ops/index.rs`, `stage_all_keeping`; anche `stage_files_keeping`, dove le esclusioni non sono
+  contate da `command_line_batches`): un `:(exclude,literal)…` per ogni submodulo nascosto e
+  repository lasciato fuori, senza lotti. Con circa 600 repository (o percorsi lunghi) si superano
+  i 32 767 caratteri, CreateProcess fallisce e *Stage all* fallisce. Stesso rischio nei ripieghi
+  con git del controllo prima del push (`pushed_gitlinks_cli`, oltre i 20 000 commit) e nel
+  `ls-files` di `parse::declared_submodules`: lì il push partirebbe senza controllo.
+  Correzione proposta: `--pathspec-from-file -` quando le esclusioni sono tante.
+- [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
+  `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
+  submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
+  300 submoduli e 200 000 modifiche sono circa 60 milioni di confronti per tick. Da misurare;
+  correzione proposta: un `HashSet<&str>` dei percorsi.
 
 Sicurezza e flusso:
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
@@ -109,6 +124,18 @@ Sicurezza e flusso:
   la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
   dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
   un'azione chiesta dall'utente.
+- [ ] Punti minori della contro-revisione del 24/11/2026 (sottomoduli; plausibili, non riprodotti):
+  `read_submodules` rilegge a ogni lettura il `.git` e la `config` di ogni submodulo inizializzato
+  e fa un `stat` di `.gitmodules` per ciascuno (con la lettura in-process spenta, un `git config` in
+  più per refresh): una cache per data e dimensione del file; `collect_uncommitted`
+  (`ops/submodule.rs`) mette tra i `nested_moved` anche un submodulo annidato cancellato (` D`) o
+  cambiato di tipo, che il discard invece rimette, e conta come cancellato un repository non
+  tracciato dentro il submodulo, che `git clean -fd` lascia; `with_nested_work` ignora lo
+  `status.showUntrackedFiles=no` del submodulo stesso, quindi può dire "untracked content" dove git
+  non dice nulla.
+- [ ] Corsivo nell'anteprima Markdown (passata Windows del 24/11/2026): l'inclinazione sintetica di
+  egui fa sembrare la parola in corsivo attaccata alla successiva ("*throwaway* repo"). Servirebbe
+  un font corsivo vero.
 - [ ] File scritti dentro un sottomodulo da un `submodule update` annullato (fase 6, caso 46): la
   lista del repository non li vede (`--ignore-submodules=dirty`), quindi il messaggio resta
   "cancelled"; li segnala solo l'icona del sottomodulo al refresh dopo.

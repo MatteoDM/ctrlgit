@@ -582,6 +582,23 @@ Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò 
 | W22 | 7 | *Preview Conflicts* di un rebase con il git di Windows installato (versione ≥ 2.44): passo per passo | OK con git 2.56: il test del core (3 commit, fermo al secondo) passa; nella finestra, merge con 1 conflitto e rebase fermo al commit 1 di 1 su `a.txt` |
 | W23 | 7 | Due schede su GitHub senza token: cambiare scheda non riapre le letture della CI | Non riproducibile senza token: CtrlGit legge la password di github.com dal portachiavi. Con il token, tornando sulla prima scheda la CI dello stesso commit viene riletta dopo 9 s (tornando sulla seconda no). Causa: alla prima apertura di una scheda, per un frame il repository non è caricato, la CI risulta spenta e `cache.clear()` cancellava anche gli stati delle altre schede. **Corretto**: si cancella solo con l'impostazione spenta, altrimenti si ferma solo la lettura in corso; test e2e nuovo. Nella finestra vera, 3 cambi di scheda: nessuna rilettura della CI, solo delle pull request |
 
+**Passata su Windows del 24/11/2026** (main `9208f8b`, correzioni in `e0bbb40`; Windows 11, git
+2.56.0.windows.4, Defender, senza l'antivirus aziendale). Ripresi:
+
+- **W1**: OK. Prima suite 1951 passati, 1 fallito, 24 ignorati: `a_submodule_named_with_a_space_is_listed_as_any_other`
+  riceveva `v2\r\n` perché il clone di `Third Party/x` prendeva il `core.autocrlf=true` di sistema di Git for
+  Windows (difetto del test, corretto). Suite finale dopo le correzioni: **1956 passati, 0 falliti, 24 ignorati**
+  (83 binari); fmt e clippy `-D warnings` puliti.
+- **W2**: ancora parziale. La scala di Windows non è stata cambiata (impostazione di sistema); con lo zoom
+  dell'app a 110, 120, 140 e 150% l'anteprima Markdown resta leggibile e intera. Il layout a 800 px resta
+  nella roadmap.
+
+Non ripresi, esito invariato: W3, W5, W6, W13, W14, W16, W17, W20, W22, W23 (OK come sopra); W12 e W21
+(parziali come sopra); W8 e W9 rimandano a W17 e W16. Ancora non provati, con il motivo sopra e la voce
+nella sezione 2 della roadmap: W4 (serve Windows 10 con OpenSSH 8.1), W7 (trascinamento da Explorer), W10 e
+W18 (aggiornamento dell'installer, non su quella vera di Matteo), W11 (nessun Azure DevOps Server), W15
+(registra attività nell'Utilità di pianificazione), W19 (nessun Mac).
+
 ## 14. Baseline finale su Linux
 
 Su Linux nativo (Rust 1.99.1 di Arch), 16/11/2026, al commit `54dc1db` (fine delle fasi 0–8 e dei

@@ -1265,3 +1265,20 @@ Linux la suite di `b06cab1` è 1720 passati, 0 falliti, 18 ignorati.
 | W16 | 10 | Il portachiavi: con Gestione credenziali di Windows *Create Pull Request* e la sezione PULL REQUESTS rispondono (su Linux un Secret Service che non risponde le blocca per sempre: punto aperto della fase 10). Se si riesce, con il portachiavi lento o bloccato | Credential Manager | Non provato: richiede un account vero e scrive nella Gestione credenziali di Windows di Matteo (`CTRLGIT_CONFIG_DIR` non isola il portachiavi) (fase 13) |
 | W17 | 11 | Test isolati: con `gh.exe` e `glab.exe` installati la suite non li lancia (`CTRLGIT_CLI_PATH`); dopo la suite nessuna `cg_e2e_*`, `ctrlgit-trash-*` o cartella dei test del core in `%TEMP%` (contare prima e dopo: su Windows un file aperto impedisce di cancellare); la storia di un file con un nome non ASCII (B2, `core.quotePath`) | lock dei file, `%TEMP%` | OK per le CLI: con `gh.cmd`, `glab.cmd`, `az.cmd` e `claude.cmd` finti primi nel PATH la suite non ne lancia nessuno. Storia di `città è.txt` nella finestra vera: due commit e la diff giusta. `%TEMP%`: ogni suite lasciava una `ctrlgit_tabs_stable_*` vuota (il test cancellava la cartella mentre un git dell'app era ancora lì): ora riprova fino a 10 s; restano due `ctrlgit-no-hooks-*` vuote per suite, che anche l'app lascia, una per sessione (punto aperto, fase 13) |
 | W18 | — | Il clic su una repository della vista *Repositories* la apre in una nuova scheda, il clic centrale in una scheda dietro, *Open* del menu nella scheda attuale (`95032c9`) | tasto centrale del mouse | OK: clic su una repository della vista *Repositories* la apre in una scheda nuova, il clic centrale in una scheda dietro (quella attiva resta), *Open* del menu nella scheda attuale |
+
+**Passata su Windows del 24/11/2026** (main `9208f8b`, correzioni in `e0bbb40`; Windows 11, git
+2.56.0.windows.4, Defender, senza l'antivirus aziendale). Ripresi:
+
+- **W8**: OK. Prima suite 1951 passati, 1 fallito, 24 ignorati (un test dei sottomoduli che non fissava
+  `core.autocrlf` sul clone: corretto); suite finale **1956 passati, 0 falliti, 24 ignorati** (83 binari); fmt
+  e clippy `-D warnings` puliti.
+- **W14**: ancora parziale. Con lo zoom dell'app a 110, 120, 140 e 150% l'anteprima Markdown è nitida, con
+  interlinea e spazi tra i blocchi che scalano insieme; la scala di Windows non è stata cambiata
+  (impostazione di sistema) e `Shift`+rotella con un mouse vero resta da fare.
+- **W17**: OK per `%TEMP%`. Dopo due suite complete nessuna cartella `cg_e2e_*`, `ctrlgit-trash-*`,
+  `ctrlgit_*` né `ctrlgit-no-hooks-*`.
+
+Non ripresi, esito invariato: W1, W2, W3, W4, W5, W9, W10, W11, W13, W18 (OK come sopra); W7 (`diff.guitool`
+con `--gui` non provato: WinMerge e Beyond Compare non installati). Ancora non provati, con la voce nella
+sezione 2 della roadmap: W6 e W12 (serve la macchina con l'antivirus aziendale), W15 (la scala di Windows e un
+rifiuto vero del server), W16 (un account vero e la Gestione credenziali di Windows).
