@@ -171,10 +171,18 @@ impl Splash {
         } else if self.elapsed >= self.duration + HOLD {
             self.leaving = Some((0.0, FADE));
         }
-        let opacity = match self.leaving {
+        // The fade in two steps: the drawing fades into its background, opaque all the while,
+        // then the empty background fades into the window.
+        let (dim, opacity) = match self.leaving {
             Some((fade, length)) if fade >= length => return false,
-            Some((fade, length)) => 1.0 - paint::ease_in_out_cubic(fade / length),
-            None => 1.0,
+            Some((fade, length)) => {
+                let t = fade / length;
+                (
+                    paint::ease_in_out_cubic(paint::sub(t, 0.0, 0.55)),
+                    1.0 - paint::ease_in_out_cubic(paint::sub(t, 0.55, 1.0)),
+                )
+            }
+            None => (0.0, 1.0),
         };
         let zoom = match self.leaving {
             Some((fade, length)) => 1.0 + 0.06 * paint::ease_out_cubic(fade / length),
@@ -202,7 +210,16 @@ impl Splash {
                 }
                 let p = (self.elapsed / self.duration).min(1.0);
                 let after = (self.elapsed - self.duration).max(0.0);
-                variants::draw(ui.painter(), screen, self.variant, p, opacity, zoom, after);
+                variants::draw(
+                    ui.painter(),
+                    screen,
+                    self.variant,
+                    p,
+                    opacity,
+                    dim,
+                    zoom,
+                    after,
+                );
             });
         ctx.request_repaint();
         true
@@ -268,7 +285,11 @@ mod tests {
     #[test]
     fn every_seal_paints_finite_shapes_through_its_whole_time() {
         let ctx = egui::Context::default();
-        for size in [egui::vec2(320.0, 200.0), egui::vec2(1440.0, 900.0)] {
+        for size in [
+            egui::vec2(320.0, 200.0),
+            egui::vec2(1440.0, 900.0),
+            egui::vec2(3840.0, 2160.0),
+        ] {
             for variant in 0..VARIANTS {
                 for frame in 0..=60 {
                     let p = frame as f32 / 60.0;
@@ -280,7 +301,10 @@ mod tests {
                         },
                         |ui| {
                             let rect = ui.ctx().content_rect();
-                            variants::draw(ui.painter(), rect, variant, p, 1.0, 1.0, 0.3);
+                            // Drawn, then half faded into the background.
+                            for dim in [0.0, 0.5] {
+                                variants::draw(ui.painter(), rect, variant, p, 1.0, dim, 1.0, 0.3);
+                            }
                         },
                     );
                     let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);

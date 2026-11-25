@@ -211,6 +211,10 @@ pub(super) struct Canvas<'a> {
     pub opacity: f32,
     pub k: f32,
     pub pal: Palette,
+    /// How far the drawing has faded into the background, 0 to 1: colors move towards it and
+    /// stay opaque, so no shape shows the ones under it as a whole fades (a planet going
+    /// see-through showed where the ring behind it stopped).
+    pub dim: f32,
     /// The seal's radius before the fade's zoom: what text is sized from, so a text keeps one
     /// size for the whole animation (each size is rasterized into the font atlas, which keeps
     /// it).
@@ -218,6 +222,14 @@ pub(super) struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    /// `color` at `alpha`, faded into the background as far as the drawing is.
+    pub fn ink(&self, color: Color32, alpha: f32) -> Color32 {
+        faded(
+            mix(color, self.pal.bg_center, self.dim),
+            alpha * self.opacity,
+        )
+    }
+
     /// A font size of `factor` times the seal's radius, at least `min`, in whole points.
     pub fn font_size(&self, factor: f32, min: f32) -> f32 {
         (self.font_base * factor).max(min).round()
@@ -254,6 +266,7 @@ impl Canvas<'_> {
             (0.4, 0.34),
             (1.0, 0.0),
         ];
+        let intensity = intensity * (1.0 - self.dim);
         let pts = without_repeats(pts);
         let n = pts.len();
         if n < 2 || intensity * self.opacity <= 0.003 {
@@ -306,7 +319,7 @@ impl Canvas<'_> {
         } else {
             (color, w)
         };
-        let stroke = Stroke::new(core_w, faded(core, alpha * self.opacity));
+        let stroke = Stroke::new(core_w, self.ink(core, alpha));
         let path = if closed {
             PathShape::closed_line(pts.to_vec(), stroke)
         } else {
@@ -336,9 +349,66 @@ impl Canvas<'_> {
     /// A line without its glow, `width` in points.
     pub fn line(&self, pts: &[Pos2], color: Color32, width: f32, alpha: f32) {
         if alpha > 0.005 && pts.len() > 1 {
-            let stroke = Stroke::new(width, faded(color, alpha * self.opacity));
+            let stroke = Stroke::new(width, self.ink(color, alpha));
             self.painter.add(PathShape::line(pts.to_vec(), stroke));
         }
+    }
+
+    /// A band of `color` along `pts`, `half` either side, kept between the circles of radius
+    /// `min_r` and `max_r` around `center`: what reaches past them is pressed onto them, so the
+    /// band is cut along the circles. Its long edges are softened over a pixel, as egui's own
+    /// lines are.
+    pub fn band_between(
+        &self,
+        pts: &[Pos2],
+        half: f32,
+        color: Color32,
+        alpha: f32,
+        center: Pos2,
+        min_r: f32,
+        max_r: f32,
+    ) {
+        let pts = without_repeats(pts);
+        let n = pts.len();
+        if n < 2 || alpha <= 0.005 || max_r <= min_r {
+            return;
+        }
+        let keep = |at: Pos2| {
+            let d = at - center;
+            let len = d.length();
+            if len < 1e-3 {
+                return center + vec2(min_r, 0.0);
+            }
+            center + d * (len.clamp(min_r, max_r) / len)
+        };
+        let feather = 0.5 / self.painter.pixels_per_point();
+        let solid = self.ink(color, alpha);
+        let clear = Color32::TRANSPARENT;
+        // Several columns across: where the band is pressed onto a circle, its triangles' chords
+        // stay short and barely cut inside the circle.
+        const INNER: usize = 6;
+        let mut columns = vec![(-half - feather, clear)];
+        for k in 0..INNER {
+            let t = k as f32 / (INNER - 1) as f32;
+            columns.push((lerp(-half + feather, half - feather, t), solid));
+        }
+        columns.push((half + feather, clear));
+        let width = columns.len() as u32;
+        let mut mesh = Mesh::default();
+        for i in 0..n {
+            let normal = miter(&pts, i, false);
+            for &(offset, shade) in &columns {
+                mesh.colored_vertex(keep(pts[i] + normal * offset), shade);
+            }
+        }
+        for i in 0..n as u32 - 1 {
+            let (a, b) = (width * i, width * (i + 1));
+            for j in 0..width - 1 {
+                mesh.add_triangle(a + j, a + j + 1, b + j);
+                mesh.add_triangle(a + j + 1, b + j + 1, b + j);
+            }
+        }
+        self.painter.add(Shape::mesh(mesh));
     }
 
     /// A circle with its glow.
@@ -386,34 +456,40 @@ impl Canvas<'_> {
         );
     }
 
-    /// A soft disc of light, brightest in the middle.
+    /// A soft disc of light, brightest in the middle and fading as a bell curve: smooth all the
+    /// way out (a falloff in straight pieces showed a circle where its slope changed).
     pub fn radial(&self, center: Pos2, radius: f32, color: Color32, intensity: f32) {
+        let intensity = intensity * (1.0 - self.dim);
         if intensity * self.opacity <= 0.003 || radius <= 0.5 {
             return;
         }
-        const RINGS: [(f32, f32); 3] = [(0.0, 1.0), (0.38, 0.42), (1.0, 0.0)];
-        let steps = 40u32;
+        const RINGS: u32 = 8;
+        const STEPS: u32 = 48;
+        // exp(-5 r²), lowered and stretched to end at exactly 0 on the rim.
+        let falloff = |r: f32| ((-5.0 * r * r).exp() - (-5.0f32).exp()) / (1.0 - (-5.0f32).exp());
         let mut mesh = Mesh::default();
+        mesh.reserve_vertices((1 + RINGS * STEPS) as usize);
         mesh.colored_vertex(
             center,
             glow_color(color, intensity * self.opacity, self.pal.light),
         );
-        for &(r, w) in &RINGS[1..] {
-            for i in 0..steps {
-                let a = TAU * i as f32 / steps as f32;
-                mesh.colored_vertex(
-                    on_circle(center, radius * r, a),
-                    glow_color(color, intensity * w * self.opacity, self.pal.light),
-                );
+        for ring in 1..=RINGS {
+            let r = ring as f32 / RINGS as f32;
+            let shade = glow_color(color, intensity * falloff(r) * self.opacity, self.pal.light);
+            for i in 0..STEPS {
+                let a = TAU * i as f32 / STEPS as f32;
+                mesh.colored_vertex(on_circle(center, radius * r, a), shade);
             }
         }
-        for i in 0..steps {
-            let j = (i + 1) % steps;
+        for i in 0..STEPS {
+            let j = (i + 1) % STEPS;
             mesh.add_triangle(0, 1 + i, 1 + j);
-            let (a, b) = (1 + i, 1 + j);
-            let (c, d) = (1 + steps + i, 1 + steps + j);
-            mesh.add_triangle(a, c, b);
-            mesh.add_triangle(b, c, d);
+            for ring in 1..RINGS {
+                let inner = 1 + (ring - 1) * STEPS;
+                let outer = 1 + ring * STEPS;
+                mesh.add_triangle(inner + i, outer + i, inner + j);
+                mesh.add_triangle(inner + j, outer + i, outer + j);
+            }
         }
         self.painter.add(Shape::mesh(mesh));
     }
@@ -421,18 +497,24 @@ impl Canvas<'_> {
     pub fn disc(&self, center: Pos2, radius: f32, color: Color32, alpha: f32) {
         if alpha > 0.005 && radius > 0.1 {
             self.painter
-                .circle_filled(center, radius, faded(color, alpha * self.opacity));
+                .circle_filled(center, radius, self.ink(color, alpha));
         }
     }
 
+    /// A circle's outline, `width` centered on `radius` (egui strokes a circle outside its radius:
+    /// a wide ring came out larger than drawn and left a band of its hole uncovered).
     pub fn ring(&self, center: Pos2, radius: f32, width: f32, color: Color32, alpha: f32) {
-        if alpha > 0.005 && radius > 0.1 {
-            self.painter.circle_stroke(
-                center,
-                radius,
-                Stroke::new(width, faded(color, alpha * self.opacity)),
-            );
+        if alpha <= 0.005 || radius <= 0.1 {
+            return;
         }
+        let inner = radius - width / 2.0;
+        if inner <= 0.05 {
+            // Thicker than its hole: a disc (egui draws no outline around a radius of 0).
+            self.disc(center, radius + width / 2.0, color, alpha);
+            return;
+        }
+        self.painter
+            .circle_stroke(center, inner, Stroke::new(width, self.ink(color, alpha)));
     }
 
     /// The point of light that engraves the lines.
@@ -630,7 +712,7 @@ impl Canvas<'_> {
         alpha: f32,
         angle: f32,
     ) {
-        let color = faded(color, alpha * self.opacity);
+        let color = self.ink(color, alpha);
         let galley = self.painter.layout_no_wrap(text, font, color);
         let pos = at - galley.size() * 0.5;
         let shape = egui::epaint::TextShape::new(pos, galley, color)
@@ -643,7 +725,7 @@ impl Canvas<'_> {
         if alpha <= 0.01 {
             return;
         }
-        let color = faded(color, alpha * self.opacity);
+        let color = self.ink(color, alpha);
         let offsets: &[f32] = if bold { &[-0.35, 0.35] } else { &[0.0] };
         for dx in offsets {
             self.painter.text(
@@ -731,9 +813,10 @@ fn miter(pts: &[Pos2], i: usize, closed: bool) -> Vec2 {
     }
 }
 
-/// The center of a seal in `rect` and its radius: the same proportions at any window size.
+/// The center of a seal in `rect` and its radius: the same proportions at any window size, up
+/// to a window a 4K screen at 100% fills (2160 points high).
 pub(super) fn stage(rect: egui::Rect, zoom: f32) -> (Pos2, f32) {
-    let base = (rect.width().min(rect.height()) * 0.3).clamp(70.0, 300.0) * zoom;
+    let base = (rect.width().min(rect.height()) * 0.3).clamp(70.0, 600.0) * zoom;
     (
         pos2(rect.center().x, rect.top() + rect.height() * 0.46),
         base,

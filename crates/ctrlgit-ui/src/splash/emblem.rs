@@ -86,6 +86,20 @@ pub(super) fn draw(c: &Canvas<'_>, center: Pos2, scale: f32, seal_r: f32, p: f32
         .map(|i| ring_point(center, u, ring, TAU * i as f32 / steps as f32))
         .collect();
     let (front_half, back_half) = (&pts[..=steps / 2], &pts[steps / 2..]);
+    let hole = (PLANET_R - PLANET_W / 2.0) * u * grown;
+    let hidden = planet + GAP * u;
+
+    // As the logo draws it (scripts/app_icons.py): the back half stops on a circle a gap away
+    // from the planet, the front half passes over the planet with a gap of background either
+    // side of it.
+    c.line(back_half, ring_color, ring_points_w, ring_alpha);
+    // Only once the ring comes near the planet: earlier it would cut a flat disc out of what
+    // is left of the seal.
+    let near = ease_in_out_cubic(sub(m, 0.5, 0.8));
+    if planet > 0.5 && near > 0.0 {
+        c.disc(center, hidden, c.pal.bg_center, alpha * near);
+    }
+    // The glow over the whole ring (glows add up, they need no hiding), over the gap too.
     c.glow(
         &pts[..steps],
         true,
@@ -95,21 +109,9 @@ pub(super) fn draw(c: &Canvas<'_>, center: Pos2, scale: f32, seal_r: f32, p: f32
         lerp(0.9, 0.7, m),
     );
 
-    // Behind the planet the ring stops short of it: a gap, not a disc of background (which
-    // would ring the planet's glow with a dark halo).
-    let hidden = planet + GAP * u;
-    for visible in back_half.split(|at| at.distance(center) < hidden) {
-        c.line(visible, ring_color, ring_points_w, ring_alpha);
-    }
-
     if planet > 0.5 {
         // The glow of the ring behind does not show through the planet's hole.
-        c.disc(
-            center,
-            (PLANET_R - PLANET_W / 2.0) * u * grown + 1.0,
-            c.pal.bg_center,
-            alpha,
-        );
+        c.disc(center, hole + 1.0, c.pal.bg_center, alpha);
         c.radial(center, planet * 1.9, blue, 0.3 * alpha);
         c.ring(
             center,
@@ -119,9 +121,21 @@ pub(super) fn draw(c: &Canvas<'_>, center: Pos2, scale: f32, seal_r: f32, p: f32
             alpha,
         );
         c.disc(center, HEAD_R * u * grown, blue, alpha);
+        // The gap along the front half: only over the planet's ring, its hole being background
+        // already.
+        // The background as the planet's glow lights it there (about a tenth of its blue), so
+        // the gap reads as background, not as a black stripe.
+        let lit = mix(c.pal.bg_center, blue, if c.pal.light { 0.05 } else { 0.11 });
+        c.band_between(
+            front_half,
+            ring_points_w / 2.0 + GAP * u,
+            lit,
+            alpha,
+            center,
+            hole,
+            planet + 0.5,
+        );
     }
-
-    // The front of the ring passes straight over the planet.
     c.line(front_half, ring_color, ring_points_w, ring_alpha);
 
     // The commits land once the ring has passed them.

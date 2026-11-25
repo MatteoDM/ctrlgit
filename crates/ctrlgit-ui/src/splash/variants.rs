@@ -23,6 +23,7 @@ pub(super) fn draw(
     variant: usize,
     p: f32,
     opacity: f32,
+    dim: f32,
     zoom: f32,
     after: f32,
 ) {
@@ -33,8 +34,12 @@ pub(super) fn draw(
         k: (base / 175.0).max(0.6),
         font_base: base / zoom,
         pal: Palette::from_theme(),
+        dim: clamp01(dim),
     };
     c.background(rect);
+    if c.dim >= 0.999 {
+        return;
+    }
     let phases = Phases::at(p);
     match variant % NAMES.len() {
         0 => resonance_wave(&c, center, base, p, &phases),
@@ -307,10 +312,7 @@ fn control_astrolabe(c: &Canvas<'_>, center: Pos2, base: f32, p: f32, ph: &Phase
                     } else {
                         c.painter.line_segment(
                             [from, to],
-                            egui::Stroke::new(
-                                w * c.k,
-                                tick_color.gamma_multiply(tick_alpha * tick_a * c.opacity),
-                            ),
+                            egui::Stroke::new(w * c.k, c.ink(tick_color, tick_alpha * tick_a)),
                         );
                     }
                 }
