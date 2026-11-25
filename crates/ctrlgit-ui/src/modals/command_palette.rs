@@ -557,7 +557,15 @@ impl PaletteCommand {
             Some("am") => "Patch",
             _ => return self.title().into(),
         };
+        // A merge is finished by a commit, as the operation panel's "Commit and Merge" says,
+        // and has no commit to skip: Skip keeps its general title, dimmed with its reason.
+        let merging = operation == "Merge";
         match self {
+            PaletteCommand::ContinueOperation if merging => "Git: Commit and Merge".into(),
+            PaletteCommand::ContinueWithoutHooks if merging => {
+                "Git: Commit and Merge Without Hooks".into()
+            }
+            PaletteCommand::SkipCommit if merging => self.title().into(),
             PaletteCommand::ContinueOperation => format!("Git: Continue {operation}").into(),
             PaletteCommand::ContinueWithoutHooks => {
                 format!("Git: Continue {operation} Without Hooks").into()
@@ -2033,6 +2041,25 @@ mod tests {
         assert_eq!(
             PaletteCommand::ContinueWithoutHooks.title_in(&context),
             "Git: Continue Patch Without Hooks"
+        );
+        // A merge is finished by a commit, as its panel says, and has no commit to skip.
+        context.operation = Some("merge".into());
+        context.dropping = false;
+        assert_eq!(
+            PaletteCommand::ContinueOperation.title_in(&context),
+            "Git: Commit and Merge"
+        );
+        assert_eq!(
+            PaletteCommand::ContinueWithoutHooks.title_in(&context),
+            "Git: Commit and Merge Without Hooks"
+        );
+        assert_eq!(
+            PaletteCommand::SkipCommit.title_in(&context),
+            PaletteCommand::SkipCommit.title()
+        );
+        assert_eq!(
+            PaletteCommand::AbortOperation.title_in(&context),
+            "Git: Abort Merge…"
         );
         context.operation = None;
         assert_eq!(

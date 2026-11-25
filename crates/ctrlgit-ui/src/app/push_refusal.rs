@@ -170,6 +170,12 @@ pub(crate) fn integrate(
                 format!(
                     "{INTEGRATE_STOPPED}: resolve it (Resolve Conflicts) and continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'"
                 )
+            } else if picking && error.to_string().contains("is now empty") {
+                // Their commit changes nothing here (its change is already in the branch):
+                // `--continue` would refuse it, Skip drops it.
+                format!(
+                    "Integrate and Replace stopped: one of their commits changes nothing on '{branch}', its changes are already there. Skip it (Skip commit), then push '{branch}' again to replace '{remote_branch}'"
+                )
             } else if picking {
                 // Stopped with nothing in conflict (a `prepare-commit-msg` hook): git's words,
                 // for the hook note.

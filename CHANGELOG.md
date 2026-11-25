@@ -57,8 +57,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   cause: git's own refusals (unstaged changes, a pull that can't fast-forward) keep their words.
   Before anything runs, the operation panel, the *Drop Commits* question and the rebase editor
   say discreetly which hooks run there; a checkout whose `post-checkout` hook failed gets a note
-  saying the checkout is done. The palette has **Git: Continue Without Hooks** and
-  **Git: Open Hooks Folder** (`.husky` for husky). CtrlGit never removes or changes a hook.
+  saying the checkout is done. The palette has **Git: Continue Rebase Without Hooks**, named for
+  the operation in progress (*Drop*, *Cherry-pick*, …; a merge is *Git: Commit and Merge Without
+  Hooks*, as its panel's button), and **Git: Open Hooks Folder** (`.husky` for husky). CtrlGit
+  never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
   lanes (fixed, whatever lanes the theme uses); no text. It replaces the branch icon on Windows, macOS and Linux.
@@ -140,8 +142,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   version (`git cherry-pick -x`) and then replace the remote branch with a lease — the dialog
   says what happens before it runs. A conflict stops it like any cherry-pick; once resolved and
   continued, the next push knows their commits as re-applied and offers to replace the remote
-  branch. It is not offered when it would delete a colleague's commit you pulled and then reset
-  away, or for a merge commit.
+  branch. A commit of theirs whose change your branch already has stops it too, and the status
+  says to skip it (*Continue* would refuse an empty commit); files someone else locked in Git LFS
+  are named as for any push. It is not offered when it would delete a colleague's commit you
+  pulled and then reset away, or for a merge commit.
 - **Commit and Push after amending a pushed commit asks to replace the remote one** (the
   button says *Amend Last Commit and Push…*) instead of stopping with "needs a force push":
   the amend is made, and *Replace the Remote Branch* asks before anything is forced.

@@ -342,13 +342,21 @@ impl CtrlGitApp {
                 (Err(message), _) if ctrlgit_core::ops::is_submodule_push_failure(&message) => {
                     self.set_status(message)
                 }
-                // Files someone else locked (Git LFS), for every push: the lock, not a hook.
-                (Err(message), _)
-                    if hooks::hooked_operation_of(&label)
-                        == Some(ctrlgit_core::hooks::HookedOperation::Push)
-                        && lfs_locked_push_message(&message).is_some() =>
-                {
-                    self.set_status(lfs_locked_push_message(&message).unwrap_or(message))
+                // Files someone else locked (Git LFS), for every push and the force push of
+                // *Integrate and Replace* (still saying their commits are re-applied): the
+                // lock, not a hook. Only Git LFS says these words (its `pre-push`, `git lfs push`).
+                (Err(message), _) if lfs_locked_push_message(&message).is_some() => {
+                    let locks = lfs_locked_push_message(&message).unwrap_or_default();
+                    let status =
+                        match message.strip_prefix(super::push_refusal::INTEGRATED_NOT_PUSHED) {
+                            Some(rest) => format!(
+                                "{}{}', but: {locks}",
+                                super::push_refusal::INTEGRATED_NOT_PUSHED,
+                                rest.split('\'').next().unwrap_or_default()
+                            ),
+                            None => locks,
+                        };
+                    self.set_status(status)
                 }
                 (Err(message), _)
                     if !hooks_off

@@ -1411,6 +1411,87 @@ fn e2e_integrate_and_replace_refused_by_pre_push_is_pushed_without_hooks() {
     );
 }
 
+/// *Integrate and Replace* where one of their commits changes nothing on the amended branch
+/// (its change is already there): the cherry-pick stops empty, and the status says to skip it,
+/// which `--continue` would refuse.
+#[test]
+fn e2e_integrate_and_replace_stopped_on_an_empty_pick_says_to_skip_it() {
+    run_isolated!(
+        "e2e_integrate_and_replace_stopped_on_an_empty_pick_says_to_skip_it",
+        |area| {
+            let (repo, _remote, tip, theirs) = someone_elses_commit_on_top(area);
+            fs::write(repo.join("their.txt"), "theirs\n").expect("write their.txt");
+            git(&repo, &["add", "their.txt"]);
+            git(&repo, &["commit", "-qm", "the same change, made here"]);
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app
+                .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
+            d.run_until("the cherry-pick to stop", |app| {
+                idle(app) && status_text(app).starts_with("Integrate and Replace stopped")
+            });
+            d.settle();
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("changes nothing on 'main'") && status.contains("Skip it"),
+                "{status}"
+            );
+            assert!(d.app.hook_notice.is_none(), "{status}");
+            assert_eq!(
+                ctrlgit_core::git::gitdir::detect_operation(&repo).as_deref(),
+                Some("cherry-pick")
+            );
+        }
+    );
+}
+
+/// *Integrate and Replace* whose force push Git LFS refused for files someone else locked: the
+/// locks are said, as for any push, never a hook with *Force push without hooks*.
+#[test]
+fn e2e_integrate_and_replace_refused_by_lfs_locks_says_the_locks() {
+    run_isolated!(
+        "e2e_integrate_and_replace_refused_by_lfs_locks_says_the_locks",
+        |area| {
+            let (repo, _remote, tip, theirs) = someone_elses_commit_on_top(area);
+            hook(
+                &repo,
+                "pre-push",
+                "echo 'Unable to push locked files:' >&2\n\
+                 echo '* assets/logo.psd - Ann' >&2\n\
+                 echo 'ERROR: Cannot update locked files.' >&2\n\
+                 exit 1",
+            );
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app
+                .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
+            d.run_until("the push to be refused", |app| {
+                idle(app) && status_text(app).contains("Push stopped by Git LFS locks")
+            });
+            // Their commits are re-applied all the same: the status still says so.
+            assert!(
+                status_text(&d.app).starts_with(
+                    "Their commits are re-applied on 'main', but: Push stopped by Git LFS locks"
+                ),
+                "{}",
+                status_text(&d.app)
+            );
+            d.settle();
+            assert!(d.app.hook_notice.is_none(), "{:?}", status_text(&d.app));
+            assert!(
+                status_text(&d.app).contains("assets/logo.psd - Ann"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(
+                !d.has("Force push without hooks"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
 /// *Integrate and Replace* whose cherry-pick `prepare-commit-msg` stopped: the panel names the
 /// hook (not a conflict), and the status says to push again once it is continued.
 #[test]
