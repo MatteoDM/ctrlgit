@@ -1169,3 +1169,122 @@ fn e2e_the_editor_says_no_hooks_run_when_they_are_skipped() {
         }
     );
 }
+
+/// *Replace the Remote Branch* refused by `pre-push`: *Force push without hooks* keeps the exact
+/// lease the user saw, so a remote branch moved meanwhile is never overwritten.
+#[test]
+fn e2e_a_replace_refused_by_pre_push_keeps_its_lease_without_hooks() {
+    run_isolated!(
+        "e2e_a_replace_refused_by_pre_push_keeps_its_lease_without_hooks",
+        |area| {
+            let (repo, remote) = pushed_and_amended(area);
+            let seen = git_stdout(&remote, &["rev-parse", "main"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            let replace = PushRequest::Replace {
+                branch: "main".into(),
+                remote_branch: "origin/main".into(),
+                tip: seen.clone(),
+            };
+            d.app.start_push(replace.clone(), SubmodulesFirst::Skip);
+            d.run_until("the replace to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-push' hook stopped the force push"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // Someone else pushes meanwhile.
+            git(
+                &repo,
+                &[
+                    "push",
+                    "-q",
+                    "--no-verify",
+                    "--force",
+                    "origin",
+                    "HEAD~1:refs/heads/main",
+                ],
+            );
+            let moved = git_stdout(&remote, &["rev-parse", "main"]);
+            d.click_label("Force push without hooks");
+            d.run_until("the retry", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&remote, &["rev-parse", "main"]),
+                moved,
+                "the lease refused it: {}",
+                status_text(&d.app)
+            );
+            assert!(
+                status_text(&d.app).contains("changed since"),
+                "{}",
+                status_text(&d.app)
+            );
+
+            // With the lease on what the remote has now, it replaces it.
+            d.app.start_push(
+                PushRequest::Replace {
+                    branch: "main".into(),
+                    remote_branch: "origin/main".into(),
+                    tip: moved.trim().to_string(),
+                },
+                SubmodulesFirst::Skip,
+            );
+            d.run_until("refused again", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            d.click_label("Force push without hooks");
+            d.run_until("the replace", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&remote, &["rev-parse", "main"]),
+                git_stdout(&repo, &["rev-parse", "main"])
+            );
+        }
+    );
+}
+
+/// A branch dropped on a remote one, refused by `pre-push`: *Push without hooks* pushes that
+/// branch, whatever is checked out.
+#[test]
+fn e2e_a_branch_dropped_on_a_remote_refused_by_pre_push_is_pushed_without_hooks() {
+    run_isolated!(
+        "e2e_a_branch_dropped_on_a_remote_refused_by_pre_push_is_pushed_without_hooks",
+        |area| {
+            let (repo, remote) = pushed_and_amended(area);
+            git(&repo, &["branch", "feature", "HEAD~1"]);
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app.start_push(
+                PushRequest::Branch {
+                    label: "\u{E4C0} Push 'feature' to 'origin/feature'".into(),
+                    local: "feature".into(),
+                    remote: "origin".into(),
+                    target: "feature".into(),
+                    set_upstream: false,
+                    force: false,
+                },
+                SubmodulesFirst::Skip,
+            );
+            d.run_until("the push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-push' hook stopped the push"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Push without hooks");
+            d.run_until("the push", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&remote, &["rev-parse", "feature"]),
+                git_stdout(&repo, &["rev-parse", "feature"])
+            );
+        }
+    );
+}

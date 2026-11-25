@@ -247,25 +247,30 @@ fn hooks_as_asked<T>(
     refs: &[String],
     push: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let Some(off) = off else {
+    if off.is_none() {
         return push();
-    };
-    // Run again from the branch that was refused, never from one checked out since.
-    if let Some(branch) = &off.on_branch {
-        let now = ctrlgit_core::git::exec::git_exec(
-            root,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        )
-        .map(|name| name.trim().to_string())
-        .unwrap_or_default();
-        if now != *branch {
-            return Err(format!(
-                "Nothing was pushed: '{branch}' is no longer checked out. Check it out and push again."
-            ));
-        }
     }
     ctrlgit_core::ops::upload_lfs_before_push(root, remote, refs).map_err(|e| e.to_string())?;
     ctrlgit_core::git::exec::without_hooks(push)
+}
+
+/// A push run again without hooks goes on only from the branch that was refused, never from one
+/// checked out since: checked first, before the submodules' check or push.
+fn still_on_branch(off: &Option<super::hooks::HooklessPush>, root: &str) -> Result<(), String> {
+    let Some(branch) = off.as_ref().and_then(|off| off.on_branch.as_ref()) else {
+        return Ok(());
+    };
+    let now =
+        ctrlgit_core::git::exec::git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .map(|name| name.trim().to_string())
+            .unwrap_or_default();
+    if now == *branch {
+        Ok(())
+    } else {
+        Err(format!(
+            "Nothing was pushed: '{branch}' is no longer checked out. Check it out and push again."
+        ))
+    }
 }
 
 impl CtrlGitApp {
@@ -273,7 +278,8 @@ impl CtrlGitApp {
     /// the parent comes here, with the label, thread and messages it always had. Kept, to push it
     /// again without hooks when `pre-push` refuses it (`app/hooks.rs`); without them when
     /// `push_without_hooks_next` says so (taken here).
-    pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) {
+    /// Returns whether it started (a job refused by the queue did not).
+    pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) -> bool {
         let off = self.push_without_hooks_next.take();
         self.last_push = Some(super::hooks::LastPush {
             root: self.repo_root.clone(),
@@ -287,9 +293,11 @@ impl CtrlGitApp {
                     .and_then(|repo| repo.branch.clone()),
             },
         });
+        let mut started = true;
         match request.clone() {
             PushRequest::Current => {
                 self.run_git_action_async("Push", move |root| {
+                    still_on_branch(&off, &root)?;
                     before_push(&root, &request, first)?;
                     // A rejection is explained here, on the push's thread: the answer picks the
                     // dialog (`push_refusal`).
@@ -304,7 +312,8 @@ impl CtrlGitApp {
                 remote_branch,
                 tip,
             } => {
-                self.queue_local_job("Force pushing", None, move |root| {
+                started = self.queue_local_job("Force pushing", None, move |root| {
+                    still_on_branch(&off, root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [branch.clone()];
                     hooks_as_asked(&off, root, None, &refs, || {
@@ -330,14 +339,16 @@ impl CtrlGitApp {
                 tip,
                 commits,
             } => {
-                self.queue_local_job("Integrating", None, move |root| {
+                started = self.queue_local_job("Integrating", None, move |root| {
+                    still_on_branch(&off, root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     super::push_refusal::integrate(root, &branch, &remote_branch, &tip, &commits)
                         .map(|done| with_first(first_pushed, done))
                 });
             }
             PushRequest::Force { branch, flag } => {
-                self.queue_local_job("Force pushing", None, move |root| {
+                started = self.queue_local_job("Force pushing", None, move |root| {
+                    still_on_branch(&off, root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [branch.clone()];
                     hooks_as_asked(&off, root, None, &refs, || {
@@ -358,7 +369,8 @@ impl CtrlGitApp {
                 set_upstream,
             } => {
                 let label = format!("Push to {remote}/{target}");
-                self.queue_local_job(&label, None, move |root| {
+                started = self.queue_local_job(&label, None, move |root| {
+                    still_on_branch(&off, root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     hooks_as_asked(&off, root, Some(&remote), &[], || {
                         push_to(root, &remote, &target, set_upstream).map_err(|e| e.to_string())
@@ -376,7 +388,8 @@ impl CtrlGitApp {
                 force,
             } => {
                 let force = force.then_some("forceWithLease");
-                self.queue_local_job(&label, None, move |root| {
+                started = self.queue_local_job(&label, None, move |root| {
+                    still_on_branch(&off, root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [local.clone()];
                     hooks_as_asked(&off, root, Some(&remote), &refs, || {
@@ -418,6 +431,7 @@ impl CtrlGitApp {
                 );
             }
         }
+        started
     }
 
     /// A push job ended with the question: asks it, over whatever is on screen once that closes.

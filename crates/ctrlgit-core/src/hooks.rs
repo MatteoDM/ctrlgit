@@ -271,6 +271,11 @@ const OTHER_CAUSES: &[&str] = &[
     // A push of a ref that isn't there (a tag deleted meanwhile): refused before `pre-push`.
     "does not match any",
     "src refspec",
+    // A submodule's own push failed first: its hook, never this repository's.
+    crate::ops::SUBMODULE_PUSH_FAILED,
+    // Git LFS refused files someone else locked (`git lfs pre-push` passing judgement on locks
+    // is the lock's doing, said as such).
+    "Cannot update locked files",
     HEAD_MOVED_BEFORE_REWORD,
 ];
 
@@ -814,6 +819,17 @@ mod tests {
             (
                 HookedOperation::Commit,
                 &format!("Reword failed: {HEAD_MOVED_BEFORE_REWORD}"),
+            ),
+            (
+                HookedOperation::Push,
+                &format!(
+                    "{} ('main' of 'lib'), so this repository was not pushed: error: failed to push some refs",
+                    crate::ops::SUBMODULE_PUSH_FAILED
+                ),
+            ),
+            (
+                HookedOperation::Push,
+                "Remote \"origin\" does not support the Git LFS locking API.\nCannot update locked files.\nerror: failed to push some refs to 'origin'",
             ),
             (
                 HookedOperation::Push,

@@ -96,7 +96,9 @@ impl CtrlGitApp {
                     pull: self.configured_pull(),
                 });
             }
-            None => self.start_push(PushRequest::Current, SubmodulesFirst::Check),
+            None => {
+                self.start_push(PushRequest::Current, SubmodulesFirst::Check);
+            }
         }
     }
 

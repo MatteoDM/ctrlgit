@@ -504,7 +504,11 @@ impl CtrlGitApp {
                 self.push_without_hooks_next = Some(HooklessPush {
                     on_branch: request.pushes_head().then_some(checked_out).flatten(),
                 });
-                self.start_push(request, first);
+                let label = request.label();
+                if !self.start_push(request, first) {
+                    // Never queued: nothing will end to take the mark away.
+                    self.ran_without_hooks(&self.repo_root.clone(), &label);
+                }
             }
             HookRetry::Push(PushAgain::Tags(names)) => self.push_tags(names, true),
             HookRetry::Again(Retryable::Async { label, action, .. }) => {

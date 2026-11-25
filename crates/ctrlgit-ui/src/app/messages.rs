@@ -337,6 +337,19 @@ impl CtrlGitApp {
                     self.note_post_checkout_failure(&root, &message);
                     self.set_status(message)
                 }
+                // A submodule's push failed before this one: said as it is, never this
+                // repository's hook (as for the toolbar's Push).
+                (Err(message), _) if ctrlgit_core::ops::is_submodule_push_failure(&message) => {
+                    self.set_status(message)
+                }
+                // Files someone else locked (Git LFS), for every push: the lock, not a hook.
+                (Err(message), _)
+                    if hooks::hooked_operation_of(&label)
+                        == Some(ctrlgit_core::hooks::HookedOperation::Push)
+                        && lfs_locked_push_message(&message).is_some() =>
+                {
+                    self.set_status(lfs_locked_push_message(&message).unwrap_or(message))
+                }
                 (Err(message), _)
                     if !hooks_off
                         && self
@@ -834,6 +847,8 @@ impl CtrlGitApp {
 
         while let Ok((root, label, result, conflicts)) = self.git_action_rx.try_recv() {
             self.git_actions.remove(&root);
+            // Forgotten however it ended (cancelled, in a repository no longer shown).
+            let hooks_off = self.ran_without_hooks(&root, &label);
             self.writes_ended(
                 &root,
                 result.as_ref().err().map(String::as_str),
@@ -892,7 +907,6 @@ impl CtrlGitApp {
                 self.graph_state.scroll_to_hash = None;
             }
             // A repository hook that stopped it is said where the user looks, with the way on.
-            let hooks_off = self.ran_without_hooks(&root, &label);
             let mut hook_stop = result
                 .as_ref()
                 .err()
