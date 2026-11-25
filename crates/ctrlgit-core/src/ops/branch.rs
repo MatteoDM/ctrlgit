@@ -364,12 +364,14 @@ pub fn checkout_with_autostash<T>(
 
 /// `git stash pop --index`, or without `--index` when the staged changes cannot be staged again
 /// (git then applies nothing and says so).
+/// A conflict is remembered for *Undo Stash Apply* ([`super::applying_stash`]).
 fn pop_autostash(root: &str) -> Result<(), String> {
-    match git_exec(root, &["stash", "pop", "--index"]) {
-        Ok(_) => Ok(()),
+    match super::applying_stash(root, "stash@{0}", || {
+        git_exec(root, &["stash", "pop", "--index"])
+    }) {
+        Ok(()) => Ok(()),
         Err(e) if e.to_string().contains("Try without --index") => {
-            git_exec(root, &["stash", "pop"])
-                .map(|_| ())
+            super::applying_stash(root, "stash@{0}", || git_exec(root, &["stash", "pop"]))
                 .map_err(|e| e.to_string())
         }
         Err(e) => Err(e.to_string()),

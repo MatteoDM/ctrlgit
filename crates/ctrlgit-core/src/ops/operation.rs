@@ -83,8 +83,26 @@ fn comment_string(root: &str) -> String {
 /// block goes: lines of the message itself that start with the comment character, such as a
 /// `## Summary` heading or `#123`, stay. `comment` is [`comment_string`]; with `auto`, the
 /// character in front of `Conflicts:` is taken.
+///
+/// With `commit.cleanup=scissors` (CtrlGit's own continue, when a message was typed, and so
+/// the next step that stops on a conflict), git puts its cut line above that block: `#
+/// ------------------------ >8 ------------------------`, everything below which git ignores. It
+/// and what follows go too.
 pub fn without_conflicts_comment(text: &str, comment: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
+    const CUT: &str = " ------------------------ >8 ------------------------";
+    let all: Vec<&str> = text.lines().collect();
+    let cut = all.iter().position(|line| {
+        line.strip_suffix(CUT).is_some_and(|prefix| {
+            // With `auto`, git's comment character: one that is not a letter or a digit.
+            let auto = comment == "auto"
+                && prefix.chars().count() == 1
+                && prefix
+                    .chars()
+                    .all(|c| !c.is_alphanumeric() && !c.is_whitespace());
+            auto || (!prefix.is_empty() && prefix == comment)
+        })
+    });
+    let lines = &all[..cut.unwrap_or(all.len())];
     let block = (0..lines.len()).rev().find(|&index| {
         lines[index]
             .strip_suffix(" Conflicts:")
@@ -226,9 +244,11 @@ pub fn operation_detail_with(
 }
 
 /// Whether the index holds conflicts resolved since the step began: git's resolve-undo records
-/// (`git ls-files --resolve-undo`), written when a conflicted file is staged and dropped when
-/// the step is committed (checked with git 2.56: a rebase stopped by a hook at a step resolved
-/// keeps them, at the next step they are gone, and a step that never conflicted has none). Read
+/// (`git ls-files --resolve-undo`), written when a conflicted file is staged. A commit keeps
+/// them; the next checkout or merge of the index drops them, so each step of a rebase,
+/// cherry-pick or revert starts with none (checked with git 2.56: a rebase stopped by a hook at
+/// a step resolved keeps them, at the next step they are gone, and a step that never conflicted
+/// has none, even after a conflicted merge committed before the operation began). Read
 /// in process when that is on; when it can't be read, `true`: the files are then shown as
 /// resolutions, as before this was read.
 pub fn has_resolutions(root: &str) -> bool {

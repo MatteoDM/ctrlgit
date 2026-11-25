@@ -965,6 +965,9 @@ pub struct CtrlGitApp {
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
     /// reopen the conflict editor after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
+    /// The repository where a stash applied in conflict is remembered (`ops::StashApplied`):
+    /// forgotten there once nothing is in conflict (`forget_resolved_stash_apply`).
+    stash_apply_root: Option<String>,
     /// Manual sidebar visibility override while the conflict merge editor is open.
     conflict_sidebar_override: Option<bool>,
     /// The sidebar shown or hidden by hand while a file's diff or contents are open.
@@ -1512,6 +1515,7 @@ impl CtrlGitApp {
             trust_check: None,
             trust_at_startup: false,
             last_auto_opened_conflict_key: None,
+            stash_apply_root: None,
             conflict_sidebar_override: None,
             code_sidebar_override: None,
             code_view_settled: false,

@@ -391,6 +391,7 @@ impl CtrlGitApp {
                     stash_apply(&root, &r).map_err(|e| e.to_string())
                 });
             }
+            SidebarAction::UndoStashApply => self.request_undo_stash_apply(),
             SidebarAction::PopStash(r) => {
                 self.run_git_action_async("Pop stash", move |root| {
                     stash_pop(&root, &r).map_err(|e| e.to_string())
@@ -821,6 +822,7 @@ impl CtrlGitApp {
             dropping: self.drop_in_progress(),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
+            stash_apply_undoable: self.undoable_stash_apply().is_some(),
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
             bisecting: repo.is_some_and(|r| r.bisect.is_some()),
             redo_available: self.redo_available,
@@ -1234,6 +1236,7 @@ impl CtrlGitApp {
                     });
                 }
             }
+            PaletteCommand::UndoStashApply => self.request_undo_stash_apply(),
             PaletteCommand::AbortOperation => {
                 if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
                 {
@@ -1916,9 +1919,10 @@ mod check_out_first_tests {
     }
 
     /// The checkout before a merge or a rebase dropped on a branch: a `post-checkout` hook that
-    /// alone failed lets it run (git switched); git refusing the checkout stops it.
+    /// alone failed lets what follows run (`Ok`, git switched); a checkout that left something
+    /// else undone, or that git refused, stops it.
     #[test]
-    fn a_checkout_whose_post_checkout_hook_alone_failed_lets_the_merge_run() {
+    fn a_checkout_whose_post_checkout_hook_alone_failed_lets_what_follows_run() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
@@ -1954,6 +1958,43 @@ mod check_out_first_tests {
             refused.starts_with("Could not check out 'nope'"),
             "{refused}"
         );
+
+        // 'main' behind 'origin/main', which it tracks: the hook's failure skips the
+        // fast-forward, so the merge would start from the old commit. Not started, said so.
+        // The fixture's own checkouts run no hook.
+        let no_hooks = area.join("no-hooks");
+        std::fs::create_dir_all(&no_hooks).expect("create the empty hooks folder");
+        let no_hooks = format!("core.hooksPath={}", no_hooks.display());
+        std::fs::write(repo.join("b.txt"), "b\n").expect("write b.txt");
+        git(&repo, &["-c", &no_hooks, "checkout", "-q", "main"]);
+        git(&repo, &["add", "b.txt"]);
+        git(&repo, &["commit", "-qm", "theirs"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        git(&repo, &["config", "remote.origin.url", "."]);
+        git(
+            &repo,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        );
+        git(&repo, &["config", "branch.main.remote", "origin"]);
+        git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+        git(&repo, &["-c", &no_hooks, "checkout", "-q", "other"]);
+        let stopped =
+            check_out_first(root, "origin/main", "merge").expect_err("not brought up to date");
+        assert!(
+            stopped.contains("was not brought up to date with 'origin/main'")
+                && stopped.contains("The merge was not started."),
+            "{stopped}"
+        );
+        assert!(
+            !stopped.starts_with("Could not check out"),
+            "switched: {stopped}"
+        );
+        assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
         let _ = std::fs::remove_dir_all(&area);
     }
 }

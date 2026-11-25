@@ -470,6 +470,32 @@ fn a_rebase_refused_by_pre_rebase_can_be_retried_without_hooks() {
     ctrlgit_core::ops::rebase(root(&repo), "main", None).expect_err("the hook runs again");
 }
 
+/// `git bisect reset` checks the branch out, then ends the bisect: when `post-checkout` fails,
+/// git stops in between, and the bisect is still running. Said as a failure that says so, never
+/// as "Ended the bisect" done in part (a warning).
+#[test]
+fn a_bisect_reset_whose_post_checkout_hook_failed_says_the_bisect_still_runs() {
+    use ctrlgit_core::bisect::{bisect_reset, bisect_start};
+    let area = TestArea::new("bisect_post_checkout");
+    let repo = area.repo();
+    bisect_start(root(&repo), "HEAD", Some("HEAD~1")).expect("start");
+    hook(&repo, "post-checkout", 1);
+    let message = bisect_reset(root(&repo))
+        .expect_err("git exits with the hook's code")
+        .to_string();
+    assert!(repo.join(".git/BISECT_START").is_file(), "still bisecting");
+    assert!(message.contains("the bisect is still running"), "{message}");
+    assert!(!message.contains("Ended the bisect"), "{message}");
+    assert!(message.contains("says no"), "the hook's words: {message}");
+    assert!(!ctrlgit_core::ops::is_partly_done(&message), "{message}");
+    assert!(!ctrlgit_core::ops::only_post_checkout_hook_failed(&message));
+    // Once the hook is fixed, finishing again ends it.
+    hook(&repo, "post-checkout", 0);
+    bisect_reset(root(&repo)).expect("ended");
+    assert!(!repo.join(".git/BISECT_START").exists());
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+}
+
 #[test]
 fn a_checkout_whose_post_checkout_hook_failed_is_done_and_says_so() {
     let area = TestArea::new("post_checkout");

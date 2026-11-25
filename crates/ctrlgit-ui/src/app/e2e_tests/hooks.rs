@@ -1651,3 +1651,172 @@ fn e2e_integrate_and_replace_stopped_by_prepare_commit_msg_is_said_in_the_panel(
         }
     );
 }
+
+/// `topic` rebased onto `main` and stopped at the conflict of its first commit, with a
+/// `prepare-commit-msg` hook that needs a branch name. Its three commits: `f.txt`'s first line,
+/// its second line (both in conflict with `main`'s), and `h.txt` (in conflict with `main`'s
+/// whatever the first two became).
+fn rebase_with_conflicts_after_a_hook(area: &Path) -> PathBuf {
+    let repo = area.join("steps");
+    fs::create_dir_all(&repo).expect("create the repository folder");
+    let commit = |message: &str, files: &[(&str, &str)]| {
+        for (name, content) in files {
+            fs::write(repo.join(name), content).expect("write a file");
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", message]);
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    commit("base", &[("f.txt", "one\ntwo\n"), ("h.txt", "h\n")]);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    commit("topic: first line", &[("f.txt", "ONE\ntwo\n")]);
+    commit("topic: second line", &[("f.txt", "ONE\nTWO\n")]);
+    commit("topic: h", &[("h.txt", "h topic\n")]);
+    git(&repo, &["checkout", "-q", "main"]);
+    commit(
+        "main: both",
+        &[("f.txt", "one main\ntwo main\n"), ("h.txt", "h main\n")],
+    );
+    git(&repo, &["checkout", "-q", "topic"]);
+    hook(
+        &repo,
+        "prepare-commit-msg",
+        "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name' >&2; exit 1; }",
+    );
+    let out = Command::new("git")
+        .args(["-c", "rerere.enabled=false", "rebase", "main"])
+        .current_dir(&repo)
+        .output()
+        .expect("run git rebase");
+    assert!(!out.status.success(), "a conflict stops the rebase");
+    repo
+}
+
+/// The commit the operation in progress stopped at, as last read.
+fn stopped_at(app: &CtrlGitApp) -> Option<String> {
+    app.repo_state
+        .as_ref()
+        .and_then(|r| r.operation_detail.as_ref())
+        .and_then(|o| o.commit.clone())
+}
+
+/// A commit skipped at a conflict, the next one stopping on the same file in conflict: the merge
+/// tool shows the new conflict, not the one of the commit skipped (manual check 2026-11-25: it
+/// kept the old one, its picks with it).
+#[test]
+fn e2e_a_skip_that_stops_on_the_same_file_shows_its_new_conflict() {
+    run_isolated!(
+        "e2e_a_skip_that_stops_on_the_same_file_shows_its_new_conflict",
+        |area| {
+            let repo = rebase_with_conflicts_after_a_hook(area);
+            let mut d = open(&repo);
+            d.run_until("the conflict to be read", |app| {
+                idle(app) && stopped_at(app).is_some()
+            });
+            d.settle();
+            let first = stopped_at(&d.app).expect("the stopped commit");
+            d.click_label("f.txt");
+            d.settle();
+            let incoming = |app: &CtrlGitApp| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .and_then(|editor| editor.versions.incoming.clone())
+            };
+            assert!(
+                incoming(&d.app).is_some_and(|text| text.contains("ONE") && !text.contains("TWO")),
+                "{:?}",
+                incoming(&d.app)
+            );
+
+            // A fetch that moves the branch the rebase goes onto is the same step: the
+            // editor and its picks stay.
+            let mut moved = d.app.repo_state.clone().expect("the state");
+            let step = super::super::conflicts::operation_step_of(&moved);
+            if let Some(detail) = moved.operation_detail.as_mut() {
+                detail.target = "1234567".to_string();
+                detail.source = "elsewhere".to_string();
+            }
+            assert_eq!(super::super::conflicts::operation_step_of(&moved), step);
+
+            d.click_label(&format!("Skip commit {first}"));
+            d.settle();
+            d.click_label("Skip commit");
+            d.run_until("the next commit stopped", |app| {
+                idle(app) && stopped_at(app).is_some_and(|commit| commit != first)
+            });
+            d.settle();
+            assert!(
+                incoming(&d.app).is_some_and(|text| text.contains("TWO")),
+                "the second commit's conflict: {:?}",
+                incoming(&d.app)
+            );
+        }
+    );
+}
+
+/// Continue without hooks after a conflict resolved, and the commit after it stops on another
+/// conflict: its message is git's without the cut line git writes above the conflicts with
+/// `commit.cleanup=scissors` (it was in the Description), and the panel gives back the room of
+/// the hook's note (its message and buttons stayed halfway up).
+#[test]
+fn e2e_continue_without_hooks_that_stops_on_a_conflict_shows_a_clean_panel() {
+    run_isolated!(
+        "e2e_continue_without_hooks_that_stops_on_a_conflict_shows_a_clean_panel",
+        |area| {
+            let repo = rebase_with_conflicts_after_a_hook(area);
+            let mut d = open(&repo);
+            d.run_until("the conflict to be read", |app| {
+                idle(app) && stopped_at(app).is_some()
+            });
+            d.settle();
+            let abort_at = d.target("Abort Rebase").expect("Abort Rebase").y;
+
+            // The first commit's conflict resolved with its side, then continued: the hook stops it.
+            git(&repo, &["checkout", "--theirs", "f.txt"]);
+            git(&repo, &["add", "f.txt"]);
+            d.app.refresh_state();
+            d.run_until("the conflict resolved", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+            });
+            d.settle();
+            d.click_label("Continue Rebase");
+            d.run_until("the hook to stop it", |app| {
+                idle(app) && app.inspector_state.hook_stop.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("Rebase Stopped by a Hook"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            d.click_label("Continue without hooks");
+            d.run_until("the conflict of 'topic: h'", |app| {
+                idle(app)
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.working.conflicts.iter().any(|file| file.path == "h.txt")
+                    })
+            });
+            d.settle();
+            assert_eq!(d.app.inspector_state.operation_summary, "topic: h");
+            assert_eq!(
+                d.app.inspector_state.operation_description, "",
+                "git's cut line and conflicts are not the message"
+            );
+            assert!(d.app.inspector_state.hook_stop.is_none());
+            let now = d.target("Abort Rebase").expect("Abort Rebase").y;
+            assert!(
+                (now - abort_at).abs() < 2.0,
+                "the buttons are back at the bottom: {abort_at} then {now}"
+            );
+        }
+    );
+}

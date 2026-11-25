@@ -441,15 +441,50 @@ impl CtrlGitApp {
         // The open file is no longer conflicted (operation aborted or skipped, here or from a
         // terminal): there is nothing left to merge, so the editor closes back to the graph.
         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
-            if !repo
-                .working
-                .conflicts
-                .iter()
-                .any(|file| file.path == editor.path)
-            {
+            let path = editor.path.clone();
+            // Read while a skip or a continue runs, between its reset and its next stop: the
+            // file may be in conflict again in a moment. Decided once the action is done.
+            if self.git_action_running() || self.local_jobs_pending > 0 {
+                return None;
+            }
+            if !repo.working.conflicts.iter().any(|file| file.path == path) {
                 self.inspector_state.conflict_editor = None;
+                self.inspector_state.conflict_editor_step = None;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
+                return None;
+            }
+            // Still in conflict, at another step (a commit skipped, or continued, that stops on
+            // this file again): the conflict shown was the step before's, its picks with it.
+            let step = super::conflicts::operation_step_of(repo);
+            match &self.inspector_state.conflict_editor_step {
+                None => self.inspector_state.conflict_editor_step = step,
+                Some(shown) if step.as_ref() != Some(shown) => {
+                    self.inspector_state.conflict_editor_step = step;
+                    match new_conflict_editor(
+                        &self.repo_root,
+                        &path,
+                        self.config.conflicts_auto_resolve,
+                    ) {
+                        Ok(mut fresh) => {
+                            let editor = self
+                                .inspector_state
+                                .conflict_editor
+                                .as_ref()
+                                .expect("checked above");
+                            fresh.external_tool = editor.external_tool.clone();
+                            fresh.file_position = editor.file_position;
+                            self.inspector_state.conflict_editor = Some(fresh);
+                        }
+                        Err(error) => {
+                            self.inspector_state.conflict_editor = None;
+                            self.inspector_state.conflict_editor_step = None;
+                            self.inspector_state.selected_file = None;
+                            return Some(format!("Could not open conflict: {error}"));
+                        }
+                    }
+                }
+                Some(_) => {}
             }
             return None;
         }

@@ -328,6 +328,12 @@ pub enum PromptModal {
     RestartConflictsConfirm {
         paths: Option<Vec<String>>,
     },
+    /// Take back a stash CtrlGit applied that git left in conflict (`ops::undo_stash_apply`)?
+    /// `subject` is the stash's, `files` how many files go back as in HEAD.
+    UndoStashApplyConfirm {
+        subject: String,
+        files: usize,
+    },
     SkipCommitConfirm {
         operation: String,
         /// The commit being skipped (short hash), when known.
@@ -1374,6 +1380,7 @@ pub(super) fn render_prompt_modal(
             },
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
             PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
+            PromptModal::UndoStashApplyConfirm { .. } => "Undo Stash Apply",
             PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
             PromptModal::StageNestedRepositories { repositories, .. } => {
                 if repositories.len() == 1 {
@@ -2141,6 +2148,38 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Put markers back", Tone::Warning)).clicked() {
                                     *run = Some(DialogRun::RestartConflicts(paths.clone()));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::UndoStashApplyConfirm { subject, files } => {
+                        let what = if *files == 1 { "Its file goes".to_string() } else { format!("Its {files} files go") };
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Undo the apply of stash '{subject}'? {what} back as in HEAD, and what you resolved of its conflicts is lost. The stash stays in the list, to apply again; your other changes are kept."
+                            ))
+                            .color(text_secondary()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Keep changes", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Undo Apply", Tone::Danger)).clicked() {
+                                    *run = DialogRun::job(queue("Undoing the stash apply".to_string(), None, move |root| {
+                                        ctrlgit_core::ops::undo_stash_apply(root)
+                                            .map(|undone| {
+                                                let subject = undone.subject;
+                                                match undone.kept.as_slice() {
+                                                    [] => format!("Undid the apply of stash '{subject}': it is still in the stash list"),
+                                                    [file] => format!("Undid the apply of stash '{subject}', which is still in the stash list; '{file}', which it added, was changed since and is kept"),
+                                                    kept => format!("Undid the apply of stash '{subject}', which is still in the stash list; {} files it added were changed since and are kept", kept.len()),
+                                                }
+                                            })
+                                            .map_err(|error| format!("Could not undo the stash apply: {error}"))
+                                    }));
                                     close = true;
                                 }
                             });

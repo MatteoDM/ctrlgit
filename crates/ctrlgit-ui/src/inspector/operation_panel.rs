@@ -262,11 +262,22 @@ pub fn render_operation_panel(
     ui.separator();
 
     // The finishing area sits in its own bottom panel, so it always gets its height and the
-    // file lists take what is left.
-    egui::Panel::bottom("operation_panel_actions")
-        .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 6, bottom: 4, ..Default::default() }))
-        .show_separator_line(true)
-        .show(ui, |ui| {
+    // file lists take what is left. A panel keeps the size it had and only grows (egui), so it
+    // is given the height its content took the frame before: a hook note gone (a skip, a
+    // continue) gives the room back instead of leaving the message and the buttons halfway up.
+    let actions_height_id = ui.scope_id().with("operation_panel_actions_height");
+    let mut actions = egui::Panel::bottom("operation_panel_actions")
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            top: 6,
+            bottom: 4,
+            ..Default::default()
+        }))
+        .show_separator_line(true);
+    if let Some(height) = ui.ctx().data(|d| d.get_temp::<f32>(actions_height_id)) {
+        actions = actions.exact_size(height);
+    }
+    let shown = actions.show(ui, |ui| {
+        let content = ui.vertical(|ui| {
             let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
             // A hook stopped the last Continue: said first, where the user looks, with the
             // way on. A conflict is never a hook's doing.
@@ -450,12 +461,11 @@ pub fn render_operation_panel(
                 .max(crate::fit::text_width(ui, &abort_label, font_body()))
                 + 24.0;
             let half = (ui.available_width() - spacing) / 2.0;
-            let (width, layout) = if half >= widest {
-                (half, egui::Layout::left_to_right(egui::Align::Center))
-            } else {
-                (ui.available_width(), egui::Layout::top_down(egui::Align::Min))
-            };
-            ui.with_layout(layout, |ui| {
+            let side_by_side = half >= widest;
+            let width = if side_by_side { half } else { ui.available_width() };
+            // `horizontal`, as tall as its buttons: a `left_to_right` layout would take the
+            // whole height left and keep the panel as tall as it ever was.
+            let buttons = |ui: &mut egui::Ui| {
                 let can_finish = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
                 let finish = primary_button(ui, &finish_label, can_finish, width).on_disabled_hover_text(
                     if conflicts.is_empty() {
@@ -478,8 +488,24 @@ pub fn render_operation_panel(
                 {
                     action = Some(InspectorAction::AbortOperation(kind.to_string()));
                 }
-            });
+            };
+            if side_by_side {
+                ui.horizontal(buttons);
+            } else {
+                ui.vertical(buttons);
+            }
         });
+        // The panel's frame holds what was drawn (`min_rect`, at least the size given): its
+        // margins are what the frame adds to it.
+        (ui.min_rect().height(), content.response.rect.height())
+    });
+    let (drawn, content) = shown.inner;
+    let needed = (shown.response.rect.height() - drawn + content).ceil();
+    if ui.ctx().data(|d| d.get_temp::<f32>(actions_height_id)) != Some(needed) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(actions_height_id, needed));
+        ui.ctx().request_repaint();
+    }
 
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)

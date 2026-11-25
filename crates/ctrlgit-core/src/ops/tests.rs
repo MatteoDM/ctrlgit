@@ -135,6 +135,31 @@ fn only_the_conflicts_block_git_appends_is_cut_from_the_message() {
         without_conflicts_comment("Merge x\n\n#7\n", "#"),
         "Merge x\n\n#7"
     );
+    // With `commit.cleanup=scissors` (a rebase continued by CtrlGit stopping again on a
+    // conflict): git's cut line and everything under it go.
+    let scissors = "topic: h\n\n#123 kept\n\n# ------------------------ >8 ------------------------\n\
+                    # Do not modify or remove the line above.\n\
+                    # Everything below it will be ignored.\n#\n# Conflicts:\n#\th.txt\n";
+    assert_eq!(
+        without_conflicts_comment(scissors, "#"),
+        "topic: h\n\n#123 kept"
+    );
+    assert_eq!(
+        without_conflicts_comment(scissors, "auto"),
+        "topic: h\n\n#123 kept"
+    );
+    let own = "Cut here\n\nsee ------------------------ >8 ------------------------\n";
+    assert_eq!(
+        without_conflicts_comment(own, "auto"),
+        own.trim(),
+        "a line of the message that only ends like it stays"
+    );
+    assert_eq!(
+        without_conflicts_comment(&scissors.replace("# -", "; -"), "#"),
+        "topic: h\n\n#123 kept\n\n; ------------------------ >8 ------------------------\n\
+         # Do not modify or remove the line above.\n# Everything below it will be ignored.\n#",
+        "another character's cut line is text; the conflicts block under it still goes"
+    );
 }
 
 #[test]

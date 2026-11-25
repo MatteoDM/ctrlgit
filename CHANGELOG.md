@@ -13,6 +13,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Undo Stash Apply… for a stash that git left in conflict.** Applying or popping a stash (or
+  the changes put back after a checkout with autostash) that conflicts leaves no operation to
+  abort, so the bar above the graph had only *Resolve Conflicts*. It now also offers *Undo Stash
+  Apply…* (and the stash's menu in the sidebar, and *Git: Undo Stash Apply…* in the palette):
+  after asking, the stash's files go back as in `HEAD`, the stash stays in the list, and every
+  other change is kept. Offered while those conflicts are there and `HEAD` has not moved, and
+  only when none of the stash's files had changes of yours before the apply.
 - **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
   in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
@@ -185,10 +192,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **A commit skipped at a conflict, or continued without hooks, leaves a clean conflicts
+  panel.** When the next commit stopped on the same file in conflict, the merge tool kept the
+  conflict of the commit before (and its picks); it now shows the new one. When it stopped on a
+  conflict after *Continue without hooks* (or a Continue with the message edited), the
+  Description showed git's cut line, *Do not modify or remove the line above*, which is not
+  part of the message. And once a hook's note went away, the commit message and the *Continue*
+  and *Abort* buttons stayed halfway up the panel instead of going back to the bottom.
 - **The window opens in the middle of the screen on Windows**, and the startup animation with it:
   Windows put it at a cascading spot near the top left corner. It is centered on the work area of
   its monitor (the screen without the taskbar), and on a screen too small for it, it fits the
-  screen instead of going under the taskbar.
+  screen instead of going under the taskbar. Its size is fitted to the primary monitor, where
+  Windows opens a new window: started from a taskbar on a larger second monitor, it opens no
+  larger than the primary one allows.
 - **One Discard Submodule Changes… for a submodule with changes inside, and it works.** The bar
   above the diff of such a submodule had its own *Discard Submodule Changes…*, which did nothing:
   the panel below undid its click in the same frame. The panel's button, beside *Open Submodule*
@@ -207,6 +223,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   tracks (said only when it was behind and had not diverged), files left behind (now said even
   when the hook failed too), changes kept in the stash, a submodule update that failed; a merge
   or rebase dropped on a branch then stops after its checkout, saying it was not started.
+  *Finish bisect* is the exception: git checks the branch out and ends the bisect after, so when
+  the hook fails the bisect is still running, and the status bar says so in red.
 - **The lanes past the Graph column's width can be scrolled to.** In a history with many
   branches open at once, as the Linux kernel's, the commits whose lane was right of the column
   showed no dot and their lines were cut off past the width the window allows the column. The

@@ -88,6 +88,8 @@ pub enum SidebarAction {
     TerminalPath(String),
     EditorPath(String),
     ApplyStash(String),
+    /// Take back the apply of this stash, which git left in conflict (`ops::undo_stash_apply`).
+    UndoStashApply,
     PopStash(String),
     DropStash(String),
     BranchFromStashPrompt(String),
@@ -4090,6 +4092,17 @@ Right-click for options",
                         }
                         if ui.button("\u{EE54} Pop Stash (apply & delete)").clicked() {
                             requested_action = Some(SidebarAction::PopStash(s.r#ref.clone()));
+                            crate::popup::close(ui);
+                        }
+                        // Applied here and left in conflict: its apply can be taken back.
+                        if repo.stash_applied.as_ref().is_some_and(|applied| {
+                            applied.stash == s.hash && repo.head.as_deref() == Some(applied.head.as_str())
+                        }) && ui
+                            .button(egui::RichText::new("\u{E4A6} Undo Stash Apply…").color(danger()))
+                            .on_hover_text("Put its files back as in HEAD, dropping what you resolved of its conflicts; the stash stays in the list")
+                            .clicked()
+                        {
+                            requested_action = Some(SidebarAction::UndoStashApply);
                             crate::popup::close(ui);
                         }
                         if ui.button("\u{E278} Branch from Stash...").clicked() {

@@ -287,6 +287,15 @@ impl CtrlGitApp {
                                 self.show_operation_panel();
                             }
                         }
+                        if operation.is_none()
+                            && self.undoable_stash_apply().is_some()
+                            && ui
+                                .add(tinted_button("Undo Stash Apply…", danger()))
+                                .on_hover_text("Put the stash's files back as in HEAD; the stash stays in the list and your other changes are kept")
+                                .clicked()
+                        {
+                            self.request_undo_stash_apply();
+                        }
                         if can_restart
                             && ui
                                 .add(tinted_button("Restart Conflicts", warning()))
@@ -646,6 +655,7 @@ impl CtrlGitApp {
         {
             editor.external_tool = Some(outcome.tool);
             self.inspector_state.conflict_editor = Some(editor);
+            self.inspector_state.conflict_editor_step = self.operation_step();
         }
     }
 
@@ -771,6 +781,45 @@ impl CtrlGitApp {
         }
     }
 
+    /// The stash CtrlGit applied that git left in conflict, while it can be undone: no operation
+    /// in progress, its conflicts still there and `HEAD` where it was.
+    pub(crate) fn undoable_stash_apply(&self) -> Option<&ctrlgit_core::ops::StashApplied> {
+        let repo = self.repo_state.as_ref()?;
+        repo.stash_applied
+            .as_ref()
+            .filter(|applied| repo.head.as_deref() == Some(applied.head.as_str()))
+    }
+
+    /// Asks before taking back the stash applied in conflict (`undoable_stash_apply`).
+    pub(crate) fn request_undo_stash_apply(&mut self) {
+        if let Some(applied) = self.undoable_stash_apply() {
+            self.prompt_modal = Some(PromptModal::UndoStashApplyConfirm {
+                subject: applied.subject.clone(),
+                files: applied.paths.len(),
+            });
+        }
+    }
+
+    /// Forgets a stash applied in conflict once nothing is in conflict there any more: its
+    /// conflicts are resolved, and *Undo Stash Apply* would take back the resolution. A file
+    /// removed once, when the conflicts go.
+    pub(super) fn forget_resolved_stash_apply(&mut self, repo: &RepoState) {
+        if repo.stash_applied.is_some() {
+            self.stash_apply_root = Some(repo.root.clone());
+        } else if repo.conflict_files.is_empty()
+            && self.stash_apply_root.as_deref() == Some(repo.root.as_str())
+        {
+            self.stash_apply_root = None;
+            ctrlgit_core::ops::forget_stash_apply(&repo.root);
+        }
+    }
+
+    /// The step of the operation in progress as last read (`operation_message_key`): what the
+    /// conflict editor's file was read at.
+    pub(super) fn operation_step(&self) -> Option<String> {
+        operation_step_of(self.repo_state.as_ref()?)
+    }
+
     pub(super) fn open_conflict_file(&mut self, mut file: FileChange) {
         match new_conflict_editor(
             &self.repo_root,
@@ -787,6 +836,7 @@ impl CtrlGitApp {
                 self.inspector_state.diff_content = None;
                 self.inspector_state.diff_selection.clear();
                 self.inspector_state.conflict_editor = Some(editor);
+                self.inspector_state.conflict_editor_step = self.operation_step();
                 self.inspector_state.clear_file_selection();
                 self.inspector_state.selected_files.insert(file.path);
                 self.selected_hashes.clear();
@@ -890,4 +940,18 @@ impl CtrlGitApp {
                 state.operation_description.clone(),
             )
     }
+}
+
+/// The step of the operation in progress in `repo`, if one is: its kind, the commit it stopped
+/// at and its step number, as for opening the panel at each new stop. Never the branches it
+/// names (`operation_message_key`): a fetch that moves `origin/main` mid-resolution is the same
+/// step, and the editor's picks stay.
+pub(super) fn operation_step_of(repo: &RepoState) -> Option<String> {
+    let kind = repo.operation.as_deref()?;
+    let detail = repo.operation_detail.as_ref();
+    Some(format!(
+        "{kind}:{}:{:?}",
+        detail.and_then(|d| d.commit.as_deref()).unwrap_or(""),
+        detail.and_then(|d| d.current_step),
+    ))
 }

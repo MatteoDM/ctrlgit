@@ -358,14 +358,16 @@ fn own_output<'a>(error: &'a str, hooks: &[String]) -> &'a str {
 }
 
 /// The hook a line says failed, only as husky and git say it: `husky - post-checkout script
-/// failed (code 1)` (husky 9), `husky > pre-commit hook failed (add --no-verify to bypass)`
-/// (husky 4), `error: 'prepare-commit-msg' hook failed`. A hook's own words ("the lockfile
+/// failed (code 1)` (husky 9), `husky - post-checkout hook exited with code 1 (error)` (husky 8),
+/// `husky > pre-commit hook failed (add --no-verify to bypass)` (husky 4), `error:
+/// 'prepare-commit-msg' hook failed`. A hook's own words ("the lockfile
 /// update script failed") are never taken for another hook's failure.
 fn failed_hook_named(line: &str) -> Option<String> {
     let line = strip_ansi(line);
     let line = line.trim();
     let (name, _) = [
         ("husky - ", " script failed"),
+        ("husky - ", " hook exited with code "),
         ("husky > ", " hook failed"),
         ("error: '", "' hook failed"),
     ]
@@ -977,6 +979,22 @@ mod tests {
         assert_eq!(
             failed_hook_named("husky - post-checkout script failed (code 1)").as_deref(),
             Some("post-checkout")
+        );
+        assert_eq!(
+            failed_hook_named("husky - post-checkout hook exited with code 1 (error)").as_deref(),
+            Some("post-checkout"),
+            "husky 8"
+        );
+        let husky8 = "npm ERR! missing script: postinstall\n\
+                      husky - post-checkout hook exited with code 1 (error)\n\
+                      no JIRA key in the branch name\n\
+                      husky - prepare-commit-msg hook exited with code 1 (error)";
+        assert_eq!(
+            output_tail(own_output(husky8, &["prepare-commit-msg".into()]), 3),
+            [
+                "no JIRA key in the branch name",
+                "husky - prepare-commit-msg hook exited with code 1 (error)"
+            ]
         );
         assert_eq!(
             failed_hook_named("error: 'prepare-commit-msg' hook failed").as_deref(),

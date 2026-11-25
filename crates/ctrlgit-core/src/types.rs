@@ -697,6 +697,11 @@ pub struct RepoState {
     /// (`ops::rewritten_here`). The toolbar's Push becomes *Force Push* then.
     #[serde(skip)]
     pub rewritten_here: Option<crate::ops::PushRefusal>,
+    /// A stash CtrlGit applied whose files git left in conflict, which *Undo Stash Apply* takes
+    /// back (`ops::stash_applied_with`). Read only while files are in conflict and no operation
+    /// is in progress.
+    #[serde(skip)]
+    pub stash_applied: Option<crate::ops::StashApplied>,
     /// The hooks git runs here, read with the state (`hooks::active_hooks_with`).
     #[serde(default)]
     pub hooks: crate::hooks::RepoHooks,

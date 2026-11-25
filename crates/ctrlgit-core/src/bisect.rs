@@ -120,8 +120,12 @@ pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> Ap
 }
 
 /// Ends the bisect and checks out the branch it started from.
+///
+/// `git bisect reset` checks the branch out first and ends the bisect after: when the checkout
+/// fails, its `post-checkout` hook alone included, git returns before ending it. The bisect is
+/// then still running, and said so as a failure, never as the checkout done.
 pub fn bisect_reset(root: &str) -> AppResult<()> {
-    crate::ops::checkout_step(
+    let result = crate::ops::checkout_step(
         root,
         &["bisect", "reset"],
         &[],
@@ -134,8 +138,35 @@ pub fn bisect_reset(root: &str) -> AppResult<()> {
         },
         "branch's",
         None,
-    )?;
-    Ok(())
+    );
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) if still_bisecting(root) => Err(not_ended(error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a bisect is in progress in `root`'s worktree (git's `BISECT_START`).
+fn still_bisecting(root: &str) -> bool {
+    crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))
+        .is_some_and(|dirs| dirs.git_dir.join("BISECT_START").is_file())
+}
+
+/// A `git bisect reset` that stopped before ending the bisect: said as still running, with the
+/// `post-checkout` hook's words when it was the hook that failed.
+fn not_ended(error: crate::error::AppError) -> crate::error::AppError {
+    let message = error.to_string();
+    let message = message.strip_prefix("Git error: ").unwrap_or(&message);
+    if message.contains(crate::ops::POST_CHECKOUT_FAILED) {
+        let said = message
+            .split_once(crate::ops::POST_CHECKOUT_HOOK_SAID)
+            .map(|(_, said)| format!(" It said: {said}"))
+            .unwrap_or_default();
+        return crate::error::AppError::GitError(format!(
+            "the bisect is still running: git checked the branch out again, but its post-checkout hook failed and git stopped before ending the bisect. Fix the hook, then finish the bisect again.{said}"
+        ));
+    }
+    crate::error::AppError::GitError(format!("the bisect is still running: {message}"))
 }
 
 fn summary_line(out: &str) -> String {

@@ -104,6 +104,9 @@ pub struct PaletteContext {
     /// The rebase in progress is a drop of commits from the graph: the commands say "Drop".
     pub dropping: bool,
     pub has_conflicts: bool,
+    /// A stash CtrlGit applied that git left in conflict can be taken back
+    /// (`CtrlGitApp::undoable_stash_apply`).
+    pub stash_apply_undoable: bool,
     /// The repository has hooks git runs (`RepoState::hooks`).
     pub has_hooks: bool,
     pub bisecting: bool,
@@ -237,6 +240,7 @@ pub enum PaletteCommand {
     ContinueWithoutHooks,
     SkipCommit,
     AbortOperation,
+    UndoStashApply,
     OpenHooksFolder,
     BisectStart,
     BisectGood,
@@ -410,6 +414,7 @@ impl PaletteCommand {
         PaletteCommand::ContinueWithoutHooks,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
+        PaletteCommand::UndoStashApply,
         PaletteCommand::OpenHooksFolder,
         PaletteCommand::PullMerge,
         PaletteCommand::PullRebase,
@@ -628,6 +633,7 @@ impl PaletteCommand {
             PaletteCommand::OpenHooksFolder => "Git: Open Hooks Folder",
             PaletteCommand::SkipCommit => "Git: Skip the Commit the Operation Stopped At…",
             PaletteCommand::AbortOperation => "Git: Abort Merge / Rebase / Cherry-pick / Revert…",
+            PaletteCommand::UndoStashApply => "Git: Undo Stash Apply…",
             PaletteCommand::BisectStart => "Bisect: Start (the current commit is broken)",
             PaletteCommand::BisectGood => "Bisect: Mark the Commit Checked Out Good",
             PaletteCommand::BisectBad => "Bisect: Mark the Commit Checked Out Bad",
@@ -968,6 +974,9 @@ impl PaletteCommand {
             ContinueWithoutHooks | OpenHooksFolder if !c.has_hooks => {
                 Some("This repository runs no hooks")
             }
+            UndoStashApply if !c.stash_apply_undoable => {
+                Some("No stash applied by CtrlGit has its files in conflict")
+            }
             SkipCommit
                 if !matches!(
                     c.operation.as_deref(),
@@ -1148,6 +1157,7 @@ impl PaletteCommand {
             UnstageAll | DiscardAll | LfsPrune => Codicon::Discard,
             SkipCommit => Codicon::ArrowDown,
             AbortOperation => Codicon::Close,
+            UndoStashApply => Codicon::Discard,
             BisectStart | BisectGood | BisectBad | BisectSkip | BisectStop | BisectShow => {
                 Codicon::Search
             }
@@ -1969,6 +1979,7 @@ mod tests {
             operation: Some("rebase".to_string()),
             dropping: false,
             has_conflicts: false,
+            stash_apply_undoable: false,
             has_hooks: true,
             bisecting: false,
             redo_available: true,
@@ -2205,12 +2216,17 @@ mod tests {
         conflicted.has_conflicts = true;
         let mut idle = everything();
         idle.operation = None;
+        // A stash applied here that git left in conflict, no operation in progress.
+        let mut stash_conflict = idle.clone();
+        stash_conflict.has_conflicts = true;
+        stash_conflict.stash_apply_undoable = true;
         for command in PaletteCommand::ALL {
             let runs_somewhere = [
                 everything(),
                 bisecting.clone(),
                 conflicted.clone(),
                 idle.clone(),
+                stash_conflict.clone(),
             ]
             .iter()
             .any(|context| command.unavailable(context).is_none());
@@ -2220,6 +2236,12 @@ mod tests {
             PaletteCommand::ContinueOperation
                 .unavailable(&conflicted)
                 .is_some()
+        );
+        assert!(
+            PaletteCommand::UndoStashApply
+                .unavailable(&conflicted)
+                .is_some(),
+            "conflicts that are no stash's of CtrlGit"
         );
         // Without a repository, only what opens one, the window and the settings.
         for command in PaletteCommand::ALL {

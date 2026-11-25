@@ -217,6 +217,10 @@ pub struct InspectorState {
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
+    /// The step of the operation the conflict editor's file was read at
+    /// (`operation_panel::operation_message_key`): a skip or a continue that stops on the same
+    /// file in conflict again is another step, whose conflict the editor reads anew.
+    pub conflict_editor_step: Option<String>,
     pub diff_selection: DiffSelectionState,
     pub scroll_to_selected: bool,
     pub cached_commit_hash: Option<String>,
@@ -326,6 +330,7 @@ impl Default for InspectorState {
             is_working_tree: false,
             is_staged: false,
             conflict_editor: None,
+            conflict_editor_step: None,
             diff_selection: DiffSelectionState::default(),
             scroll_to_selected: false,
             cached_commit_hash: None,

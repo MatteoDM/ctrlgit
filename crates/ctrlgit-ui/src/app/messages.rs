@@ -728,6 +728,7 @@ impl CtrlGitApp {
                         // An operation aborted in a terminal moves no ref: only this read says
                         // it is over, and what stopped it goes with it.
                         self.forget_hook_stop_when_over(&repo);
+                        self.forget_resolved_stash_apply(&repo);
                         self.refresh_cursor = Some(cursor);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         self.repo_state = Some(natural_order(repo));
@@ -790,6 +791,7 @@ impl CtrlGitApp {
                     None
                 };
                 self.follow_vanished_selection(&new_state);
+                self.forget_resolved_stash_apply(&new_state);
                 self.forget_vanished_mutes(&new_state);
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
                 let detected_forge =

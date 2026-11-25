@@ -1120,3 +1120,117 @@ fn e2e_the_working_changes_export_says_and_lets_untracked_files_out() {
         }
     );
 }
+
+/// A stash applied in conflict has no operation to abort: the bar above the graph offers
+/// *Undo Stash Apply…* (and the palette and the stash's menu), which asks first — *Keep changes*
+/// changes nothing — then puts its files back as in HEAD, keeps the stash in the list and leaves
+/// the change it never touched.
+#[test]
+fn e2e_a_stash_applied_in_conflict_is_undone_from_the_bar() {
+    run_isolated!(
+        "e2e_a_stash_applied_in_conflict_is_undone_from_the_bar",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+            git(&repo, &["commit", "-qam", "clash"]);
+            fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+            let mut d = Driver::open(&repo);
+            assert!(
+                crate::modals::command_palette::PaletteCommand::UndoStashApply
+                    .unavailable(&d.app.palette_context())
+                    .is_some(),
+                "nothing applied yet"
+            );
+
+            d.app.run_git_action_async("Apply stash", |root| {
+                ctrlgit_core::stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+            });
+            d.run_until("the apply to stop at its conflict", |app| {
+                app.git_actions.is_empty()
+                    && !app.is_refreshing
+                    && app.undoable_stash_apply().is_some()
+            });
+            d.settle();
+            assert!(has_unmerged_files(&repo), "git stopped at the conflict");
+            assert_eq!(
+                crate::modals::command_palette::PaletteCommand::UndoStashApply
+                    .unavailable(&d.app.palette_context()),
+                None
+            );
+
+            d.click_label("Undo Stash Apply…");
+            d.settle();
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::UndoStashApplyConfirm { .. })
+            ));
+            d.click_label("Keep changes");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(has_unmerged_files(&repo), "kept");
+
+            // The palette's command asks the same question.
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::UndoStashApply,
+            );
+            d.settle();
+            d.click_label("Undo Apply");
+            d.run_until("the apply to be undone", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.conflict_files.is_empty())
+            });
+            d.settle();
+            assert!(!has_unmerged_files(&repo));
+            assert_eq!(
+                git_stdout(&repo, &["status", "--porcelain"]),
+                "?? notes.txt\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+                "bee committed\n"
+            );
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+            assert!(!d.has("Undo Stash Apply…"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// Once its conflicts are resolved, the stash applied is forgotten: *Undo Stash Apply* would
+/// take back the resolution, and must not come back with later conflicts.
+#[test]
+fn e2e_a_stash_apply_resolved_is_no_longer_undone() {
+    run_isolated!("e2e_a_stash_apply_resolved_is_no_longer_undone", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+        fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+        git(&repo, &["commit", "-qam", "clash"]);
+        fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.app.run_git_action_async("Apply stash", |root| {
+            ctrlgit_core::stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+        });
+        d.run_until("the apply to stop at its conflict", |app| {
+            app.git_actions.is_empty() && !app.is_refreshing && app.undoable_stash_apply().is_some()
+        });
+        let record = repo.join(".git/ctrlgit-stash-applied");
+        assert!(record.is_file());
+
+        fs::write(repo.join("dir/b.txt"), "resolved\n").expect("write");
+        git(&repo, &["add", "dir/b.txt"]);
+        d.app.refresh_state();
+        d.run_until("the conflict to be resolved", |app| {
+            !app.is_refreshing
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.conflict_files.is_empty())
+        });
+        assert!(!record.exists(), "forgotten");
+        assert!(d.app.undoable_stash_apply().is_none());
+    });
+}

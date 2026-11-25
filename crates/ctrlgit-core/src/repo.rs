@@ -69,6 +69,7 @@ pub struct WorkingSnapshot {
     pub conflict_files: Vec<ConflictFile>,
     pub operation: Option<String>,
     pub operation_detail: Option<OperationDetail>,
+    pub stash_applied: Option<crate::ops::StashApplied>,
     /// `None` when no submodule moved, so the previous list is still valid.
     pub submodules: Option<Vec<Submodule>>,
 }
@@ -102,6 +103,7 @@ impl RepoState {
         self.conflict_files = snapshot.conflict_files;
         self.operation = snapshot.operation;
         self.operation_detail = snapshot.operation_detail;
+        self.stash_applied = snapshot.stash_applied;
         if let Some(submodules) = snapshot.submodules {
             self.submodules = submodules;
         }
@@ -262,9 +264,12 @@ fn refresh(
     );
     mark_nested_repositories(root_path, &mut working);
     let operation_detail = crate::ops::operation_detail_with(root, operation.as_deref(), &working);
+    let conflict_files = conflict_files_from(&working);
+    let stash_applied = stash_applied_of(root, operation.as_deref(), &conflict_files);
     let snapshot = WorkingSnapshot {
         changes: change_count(&working),
-        conflict_files: conflict_files_from(&working),
+        stash_applied,
+        conflict_files,
         working,
         operation,
         operation_detail,
@@ -832,6 +837,7 @@ fn assemble_repo_state_with_status(
 
     let changes_count = change_count(&working);
     let operation_detail = crate::ops::operation_detail_with(root, op.as_deref(), &working);
+    let stash_applied = stash_applied_of(root, op.as_deref(), &conflict_files);
 
     let state = RepoState {
         root: root.to_string(),
@@ -869,9 +875,24 @@ fn assemble_repo_state_with_status(
         home: None,
         parent_repo,
         rewritten_here,
+        stash_applied,
         hooks,
     };
     Ok((state, status_out))
+}
+
+/// The stash CtrlGit applied that git left in conflict (`ops::stash_applied_with`): read only
+/// with files in conflict and no operation in progress.
+fn stash_applied_of(
+    root: &str,
+    operation: Option<&str>,
+    conflicts: &[ConflictFile],
+) -> Option<crate::ops::StashApplied> {
+    if operation.is_some() || conflicts.is_empty() {
+        return None;
+    }
+    let paths: Vec<String> = conflicts.iter().map(|file| file.path.clone()).collect();
+    crate::ops::stash_applied_with(root, &paths)
 }
 
 /// A graph row of `commit`, its lanes not laid out yet.
