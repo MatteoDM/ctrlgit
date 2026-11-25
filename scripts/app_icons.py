@@ -6,9 +6,11 @@ lane with commits in orbit. This script writes, in apps/ctrlgit/assets/:
 
 - logo.svg        the mark alone, on a transparent background (README, website, the splash's
                   reference: crates/ctrlgit-ui/src/splash/emblem.rs draws the same geometry);
-- icon.svg        the mark on the app's rounded tile;
+- icon.svg        the mark on the app's rounded tile (Windows and Linux: it fills its square);
 - icon-small.svg  the tile for 16-32 px: a solid planet and a thicker ring, no commits;
-- icon.png (256), 32x32.png, 128x128.png, 128x128@2x.png, icon.ico, icon.icns.
+- icon.png (256), 32x32.png, 128x128.png, 128x128@2x.png, icon.ico from those two;
+- icon.icns and icon-macos.png (256, the Dock icon of a running CtrlGit) from the same tiles
+  on Apple's grid: inset in their square, the mark smaller.
 
 Needs rsvg-convert (librsvg). Run from anywhere:
     python3 scripts/app_icons.py
@@ -111,14 +113,28 @@ def svg(body, size=100):
     )
 
 
-def tile(small=False):
-    """The app icon: the mark on a rounded tile."""
-    scale = 0.86 if small else 0.78
-    inset = 6.0
+def tile(small=False, mac=False):
+    """The app icon: the mark on a rounded tile.
+
+    Windows and Linux: the tile fills its square and the mark fills the tile, as the icons beside
+    it on a taskbar or a dock do (a 6% inset and a mark at 78-86% read as a small planet on the
+    dark taskbar, where the dark tile disappears). macOS: Apple's grid, a tile inset in its square
+    and the mark smaller, as the Dock's other icons."""
+    if mac:
+        scale = 0.86 if small else 0.78
+        inset = 6.0
+    else:
+        scale = 1.0 if small else 0.94
+        inset = 2.0
+    shape = f'x="{inset}" y="{inset}" width="{100 - 2 * inset}" height="{100 - 2 * inset}" rx="21"'
+    mark_g = f'<g transform="translate(50 50) scale({scale}) translate(-50 -50)">{mark(TILE, small)}</g>'
+    if not mac:
+        # The ring's knock-out around the planet reaches past a tile this full: kept inside it.
+        mark_g = f'<clipPath id="ctrlgit-tile"><rect {shape}/></clipPath><g clip-path="url(#ctrlgit-tile)">{mark_g}</g>'
     body = (
-        f'<rect x="{inset}" y="{inset}" width="{100 - 2 * inset}" height="{100 - 2 * inset}" rx="21" fill="{TILE}"/>'
+        f'<rect {shape} fill="{TILE}"/>'
         f'<rect x="{inset + 0.5}" y="{inset + 0.5}" width="{99 - 2 * inset}" height="{99 - 2 * inset}" rx="20.5" fill="none" stroke="{TILE_EDGE}" stroke-width="1"/>'
-        f'<g transform="translate(50 50) scale({scale}) translate(-50 -50)">{mark(TILE, small)}</g>'
+        f"{mark_g}"
     )
     return svg(body)
 
@@ -157,20 +173,30 @@ def main():
     (ASSETS / "logo.svg").write_text(svg(mark(None), 512))
     (ASSETS / "icon.svg").write_text(tile())
     (ASSETS / "icon-small.svg").write_text(tile(small=True))
-    big, small = ASSETS / "icon.svg", ASSETS / "icon-small.svg"
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        sizes = {}
-        for size in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
-            path = tmp / f"{size}.png"
-            render(small if size <= 32 else big, size, path)
-            sizes[size] = path
+        (tmp / "mac.svg").write_text(tile(mac=True))
+        (tmp / "mac-small.svg").write_text(tile(small=True, mac=True))
+
+        def sizes(big, small, prefix):
+            out = {}
+            for size in (16, 20, 24, 32, 40, 48, 64, 128, 256, 512, 1024):
+                path = tmp / f"{prefix}{size}.png"
+                render(small if size <= 32 else big, size, path)
+                out[size] = path
+            return out
+
+        app = sizes(ASSETS / "icon.svg", ASSETS / "icon-small.svg", "")
+        mac = sizes(tmp / "mac.svg", tmp / "mac-small.svg", "mac")
         for name, size in (("icon.png", 256), ("128x128@2x.png", 256), ("128x128.png", 128), ("32x32.png", 32)):
-            (ASSETS / name).write_bytes(sizes[size].read_bytes())
-        ico([sizes[s] for s in (16, 24, 32, 48, 64, 128, 256)], ASSETS / "icon.ico")
+            (ASSETS / name).write_bytes(app[size].read_bytes())
+        # The Dock icon of a running CtrlGit (apps/ctrlgit/src/main.rs): the .icns' own geometry.
+        (ASSETS / "icon-macos.png").write_bytes(mac[256].read_bytes())
+        # 20 and 40: the title bar's and the taskbar's icons at 125%.
+        ico([app[s] for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)], ASSETS / "icon.ico")
         icns(
-            [("icp4", sizes[16]), ("icp5", sizes[32]), ("icp6", sizes[64]), ("ic07", sizes[128]),
-             ("ic08", sizes[256]), ("ic09", sizes[512]), ("ic10", sizes[1024])],
+            [("icp4", mac[16]), ("icp5", mac[32]), ("icp6", mac[64]), ("ic07", mac[128]),
+             ("ic08", mac[256]), ("ic09", mac[512]), ("ic10", mac[1024])],
             ASSETS / "icon.icns",
         )
 

@@ -1151,6 +1151,8 @@ dependencies = [
  "egui",
  "env_logger",
  "mimalloc",
+ "raw-window-handle",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 

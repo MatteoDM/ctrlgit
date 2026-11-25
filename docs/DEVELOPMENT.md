@@ -125,7 +125,8 @@ take newer ones, clone [github/gitignore](https://github.com/github/gitignore) a
 
 **Logo and app icons.** `apps/ctrlgit/assets/logo.svg` and the app icons beside it (`icon.svg`,
 `icon-small.svg` for 16-32 px, the PNGs, `icon.ico`, `icon.icns`) are all made from one geometry by
-`python3 scripts/app_icons.py` (needs `rsvg-convert`). Change the
+`python3 scripts/app_icons.py` (needs `rsvg-convert`). The Windows and Linux icons fill their square;
+`icon.icns` and `icon-macos.png` (the Dock icon of a running CtrlGit) keep Apple's grid. Change the
 geometry there and run it; the startup animation draws the same mark
 (`crates/ctrlgit-ui/src/splash/emblem.rs`), so change it there too.
 

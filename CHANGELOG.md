@@ -120,6 +120,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the submodules' other settings, in process, with no git process of their own.
 
 ### Changed
+- **A bigger app icon on Windows and Linux.** The planet and its ring fill the icon's tile, and the
+  tile fills its square, as the other icons on the taskbar and in a dock do: on a dark taskbar,
+  where the dark tile disappears, the old one read as a small planet. On Windows the title bar and
+  the taskbar take their icon from `ctrlgit.exe` at the size Windows asks (drawn for 100%, 125% and
+  150% scaling), instead of a 256-pixel picture scaled down. The macOS icon, on Apple's grid, is
+  unchanged.
 - **A push refused after you rewrote the branch offers to replace the remote one.** After an
   amend, a reword of an older commit, an interactive rebase, a rebase onto another branch, a
   reset or *Undo* of a pushed commit, the refused push used to say *probably pushed by someone
@@ -179,6 +185,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **The window opens in the middle of the screen on Windows**, and the startup animation with it:
+  Windows put it at a cascading spot near the top left corner. It is centered on the work area of
+  its monitor (the screen without the taskbar), and on a screen too small for it, it fits the
+  screen instead of going under the taskbar.
 - **One Discard Submodule Changes… for a submodule with changes inside, and it works.** The bar
   above the diff of such a submodule had its own *Discard Submodule Changes…*, which did nothing:
   the panel below undid its click in the same frame. The panel's button, beside *Open Submodule*

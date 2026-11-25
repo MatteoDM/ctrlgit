@@ -18,9 +18,26 @@ const HELP: &str = concat!(
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn load_app_icon() -> Option<egui::IconData> {
-    let png_bytes = include_bytes!("../assets/icon.png");
-    eframe::icon_data::from_png_bytes(png_bytes).ok()
+#[cfg(any(windows, test))]
+mod placement;
+#[cfg(windows)]
+mod windows_window;
+
+/// The window's client size when it opens, and its smallest, in points.
+const INITIAL_SIZE: egui::Vec2 = vec2(1280.0, 820.0);
+const MIN_SIZE: egui::Vec2 = vec2(800.0, 500.0);
+
+/// The icon eframe gives the window: the title bar's and the taskbar's on Linux, the Dock's
+/// while CtrlGit runs on macOS (the `.icns`' geometry). On Windows an empty one, which eframe and
+/// winit skip: `windows_window` sets the `.exe`'s icons, at the sizes Windows asks.
+fn app_icon() -> egui::IconData {
+    #[cfg(target_os = "macos")]
+    let png: &[u8] = include_bytes!("../assets/icon-macos.png");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let png: &[u8] = include_bytes!("../assets/icon.png");
+    #[cfg(windows)]
+    let png: &[u8] = &[];
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
 fn main() -> eframe::Result {
@@ -83,16 +100,18 @@ fn main() -> eframe::Result {
     // their own (ctrlgit_core::trash).
     ctrlgit_core::trash::use_system_trash();
 
-    let mut viewport = ViewportBuilder::default()
+    // On Windows shrunk to fit the screen before the window exists (windows_window).
+    #[cfg(windows)]
+    let initial_size = windows_window::fitted_size(INITIAL_SIZE, MIN_SIZE);
+    #[cfg(not(windows))]
+    let initial_size = INITIAL_SIZE;
+    let viewport = ViewportBuilder::default()
         .with_title("CtrlGit")
         // Matches ctrlgit.desktop, so Wayland/X11 docks show the installed icon for the window.
         .with_app_id("ctrlgit")
-        .with_inner_size(vec2(1280.0, 820.0))
-        .with_min_inner_size(vec2(800.0, 500.0));
-
-    if let Some(icon) = load_app_icon() {
-        viewport = viewport.with_icon(icon);
-    }
+        .with_inner_size(initial_size)
+        .with_min_inner_size(MIN_SIZE)
+        .with_icon(app_icon());
 
     let mut native_options = eframe::NativeOptions {
         viewport,
@@ -121,7 +140,12 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "CtrlGit",
         native_options,
-        Box::new(move |cc| Ok(Box::new(CtrlGitApp::new(cc, repo_arg)))),
+        Box::new(move |cc| {
+            // Before the first frame, while the window is still hidden.
+            #[cfg(windows)]
+            windows_window::prepare(cc, MIN_SIZE);
+            Ok(Box::new(CtrlGitApp::new(cc, repo_arg)))
+        }),
     )
 }
 
@@ -163,10 +187,28 @@ mod tests {
 
     #[test]
     fn embedded_application_icon_decodes() {
-        let icon = load_app_icon().expect("embedded application icon is valid");
+        let icon = app_icon();
+        if cfg!(windows) {
+            assert!(
+                icon.is_empty(),
+                "eframe must not set its own icon on Windows"
+            );
+            return;
+        }
         assert!(icon.width > 0);
         assert!(icon.height > 0);
         assert!(!icon.rgba.is_empty());
+    }
+
+    #[test]
+    fn both_window_icons_decode() {
+        for png in [
+            &include_bytes!("../assets/icon.png")[..],
+            &include_bytes!("../assets/icon-macos.png")[..],
+        ] {
+            let icon = eframe::icon_data::from_png_bytes(png).expect("a valid PNG");
+            assert_eq!((icon.width, icon.height), (256, 256));
+        }
     }
 }
 

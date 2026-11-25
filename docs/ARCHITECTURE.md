@@ -24,6 +24,8 @@ ctrlgit/
 │       ├── assets/               # The logo (logo.svg) and the app icons, all made by scripts/app_icons.py
 │       ├── build.rs              # Windows: the icon and version information embedded in ctrlgit.exe
 │       ├── src/main.rs           # Native window, or the askpass / credential helper when git starts CtrlGit
+│       ├── src/windows_window.rs # Windows: the window fitted to the screen, centered and given the .exe's icons
+│       ├── src/placement.rs      # The arithmetic of where it opens on Windows
 │       └── tests/askpass.rs      # The executable answering git as askpass and credential helper
 └── crates/
     ├── ctrlgit-core/             # Headless domain engine
