@@ -301,7 +301,28 @@ pub fn push_branch_to(
 }
 
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
-    push_with(root, force, false)
+    push_with(root, force, false, None)
+}
+
+/// Pushes `branch` as [`push`] does, only while it is still the branch checked out: a push asked
+/// for one branch (*Force Push…* for 'main', *Push Anyway* after the submodules' question) never
+/// pushes another one checked out since, behind a slow push or from a terminal (code review of
+/// 2026-11-25, C2). A force push names the branch in its refspec
+/// (`<remote> refs/heads/<branch>:<remote ref>`) wherever git's own `git push` would update that
+/// remote branch (`%(push)`), so a checkout made after the check changes nothing; where git would
+/// refuse a plain push (`push.default=nothing`, `simple` with an upstream of another name), the
+/// push stays plain and git says why.
+pub fn push_checked_out(root: &str, branch: &str, force: Option<&str>) -> AppResult<()> {
+    not_an_option(branch, "branch")?;
+    push_with(root, force, false, Some(branch))
+}
+
+/// The sentence of a push refused because `branch` is no longer the branch checked out: the
+/// one every such refusal says, the retry without hooks and the submodules' question included.
+pub fn no_longer_checked_out(branch: &str) -> AppError {
+    AppError::Refused(format!(
+        "Nothing was pushed: '{branch}' is no longer checked out. Check it out and push again."
+    ))
 }
 
 /// Pushes the current branch as [`push`] does after its `pre-push` hook refused, this once
@@ -310,7 +331,7 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
 /// gets pointers to files it doesn't have.
 pub fn push_without_hooks(root: &str) -> AppResult<()> {
     upload_lfs_before_push(root, None, &[])?;
-    push_with(root, None, true)
+    push_with(root, None, true, None)
 }
 
 /// Before a push made without hooks: when the repository's `pre-push` hook uploads Git LFS
@@ -347,7 +368,12 @@ pub fn upload_lfs_before_push(root: &str, remote: Option<&str>, refs: &[String])
     Ok(())
 }
 
-fn push_with(root: &str, force: Option<&str>, no_verify: bool) -> AppResult<()> {
+fn push_with(
+    root: &str,
+    force: Option<&str>,
+    no_verify: bool,
+    expected: Option<&str>,
+) -> AppResult<()> {
     let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
     let mut force_args: Vec<String> = Vec::new();
     match force {
@@ -364,6 +390,9 @@ fn push_with(root: &str, force: Option<&str>, no_verify: bool) -> AppResult<()> 
         })?
         .trim()
         .to_string();
+    if expected.is_some_and(|expected| expected != branch) {
+        return Err(no_longer_checked_out(expected.unwrap_or_default()));
+    }
 
     let upstream_ref = git_exec(
         root,
@@ -375,21 +404,24 @@ fn push_with(root: &str, force: Option<&str>, no_verify: bool) -> AppResult<()> 
     )?;
     let upstream_ref = upstream_ref.trim();
     if !upstream_ref.is_empty() {
+        // On where the push really goes: a fork's pushRemote, or `push.default=current`, is not
+        // the upstream. Read only for a force push.
+        let target = if force.is_some() {
+            Some(config_entries(root).and_then(|config| push_target(root, &branch, &config)))
+        } else {
+            None
+        };
         if with_lease {
-            // On where the push really goes: a fork's pushRemote, or `push.default=current`,
-            // is not the upstream.
             // Where git can't name it (an upstream in this repository, a mirror): on the
             // upstream, as before.
-            let target =
-                config_entries(root).and_then(|config| push_target(root, &branch, &config));
-            force_args = vec![match target {
-                Ok(target) => lease_on_integrated_tip(
+            force_args = vec![match &target {
+                Some(Ok(target)) => lease_on_integrated_tip(
                     root,
                     &branch,
                     &target.tracking,
                     Some(&target.remote_ref),
                 )?,
-                Err(_) => lease_on_integrated_tip(root, &branch, upstream_ref, None)?,
+                _ => lease_on_integrated_tip(root, &branch, upstream_ref, None)?,
             }];
         }
         let mut args = vec!["push"];
@@ -397,6 +429,15 @@ fn push_with(root: &str, force: Option<&str>, no_verify: bool) -> AppResult<()> 
             args.push("--no-verify");
         }
         args.extend(force_args.iter().map(String::as_str));
+        // A force push of a branch named by the question: that branch, where git pushes it.
+        let refspec;
+        if expected.is_some()
+            && let Some(Ok(target)) = &target
+            && target.git_pushes_here
+        {
+            refspec = format!("refs/heads/{branch}:{}", target.remote_ref);
+            args.extend([target.remote.as_str(), refspec.as_str()]);
+        }
         git_exec(root, &args)?;
         return Ok(());
     }
@@ -552,7 +593,9 @@ fn lease_on_integrated_tip(
         let remote_branch = upstream_ref
             .strip_prefix("refs/remotes/")
             .unwrap_or(upstream_ref);
-        let unseen = git_exec(root, &["rev-list", "--count", &tip, "--not", &local])
+        // The commits no state of the branch had: an old version of one of its own commits (an
+        // amend, a rebase) is not one of them (code review of 2026-11-25, B1).
+        let unseen = git_exec_stdin(root, &["rev-list", "--count", "--stdin"], &input)
             .map(|count| count.trim().to_string())
             .unwrap_or_else(|_| "some".to_string());
         return Err(AppError::GitError(format!(
@@ -617,6 +660,30 @@ fn cherry_picked_from(messages: &str) -> std::collections::HashSet<String> {
                 .then(|| id.to_ascii_lowercase())
         })
         .collect()
+}
+
+/// Those of `commits` that change something (`git diff-tree --stdin`, which prints a commit only
+/// when it has changes; a merge prints nothing). `git cherry` gives every empty commit the same
+/// patch id, so an empty commit of the branch would stand for any empty commit of a colleague,
+/// one pulled and dropped included, and replacing the remote would delete it (counter-review of
+/// 2026-11-25): an empty commit is known as re-applied by its `-x` line only, which *Integrate
+/// and Replace* writes.
+fn changing_something(root: &str, commits: Vec<String>) -> AppResult<Vec<String>> {
+    if commits.is_empty() {
+        return Ok(commits);
+    }
+    let mut input = commits.join("\n");
+    input.push('\n');
+    let printed = git_exec_stdin(
+        root,
+        &["diff-tree", "--stdin", "-r", "--root", "--name-only"],
+        &input,
+    )?;
+    let printed: std::collections::HashSet<&str> = printed.lines().map(str::trim).collect();
+    Ok(commits
+        .into_iter()
+        .filter(|id| printed.contains(id.as_str()))
+        .collect())
 }
 
 /// A commit the remote branch has and the local one hasn't, as a rejected push explains it.
@@ -780,6 +847,12 @@ struct PushTarget {
     tracking: String,
     /// Whether the branch has an upstream (`branch.<name>.remote` and `.merge`).
     has_upstream: bool,
+    /// Whether a plain `git push` of the branch updates `remote_ref` on `remote`: git's own
+    /// `%(push)` names `tracking`, or the push goes to another remote than the upstream's with
+    /// `push.default=simple`, which git then does as `current` while `%(push)` stays empty (a
+    /// fork's `pushRemote`; counter-review of 2026-11-25). Not where git refuses a plain push
+    /// (`push.default=nothing`, `simple` with an upstream of another name).
+    git_pushes_here: bool,
 }
 
 /// [`PushTarget`] of `branch`, as `git push` without arguments decides it. The remote is git's
@@ -805,6 +878,7 @@ fn push_target(root: &str, branch: &str, config: &[(String, String)]) -> AppResu
     let git_remote = fields.next().unwrap_or_default().to_string();
     let push_ref = fields.next().unwrap_or_default().to_string();
     let push_tracking = fields.next().unwrap_or_default().to_string();
+    let git_push = push_tracking.clone();
 
     let up_remote = config_value(config, &format!("branch.{branch}.remote"))
         .filter(|remote| !remote.is_empty());
@@ -854,6 +928,7 @@ fn push_target(root: &str, branch: &str, config: &[(String, String)]) -> AppResu
     let push_default = config_value(config, "push.default")
         .unwrap_or("simple")
         .to_ascii_lowercase();
+    let push_refspec = !push_ref.is_empty();
     let (remote_ref, tracking) = if !push_ref.is_empty() {
         (push_ref, push_tracking)
     } else if let (Some(up_remote), Some(merge)) = (up_remote, merge)
@@ -880,11 +955,56 @@ fn push_target(root: &str, branch: &str, config: &[(String, String)]) -> AppResu
             "'{branch}' pushes to '{remote_ref}', which no remote-tracking branch shows here."
         )));
     }
+    let triangular_simple = !push_refspec
+        && push_default == "simple"
+        && up_remote.is_some_and(|up| up != remote)
+        && remote_ref == format!("refs/heads/{branch}");
+    let git_pushes_here = (!git_push.is_empty() && git_push == tracking) || triangular_simple;
     Ok(PushTarget {
         remote,
         remote_ref,
         tracking,
         has_upstream,
+        git_pushes_here,
+    })
+}
+
+/// Where a push of `branch` goes, as a refused push explains it ([`explain_push_refusal`]):
+/// what *Confirm Force Push* names (code review of 2026-11-25, M3: a fork's `pushRemote` was
+/// confirmed as the upstream).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushDestination {
+    /// The remote it pushes to.
+    pub remote: String,
+    /// The branch it updates there, `main`.
+    pub remote_branch: String,
+    /// Its remote-tracking branch, `fork/main`.
+    pub tracking: String,
+    /// Whether the remote-tracking branch exists here: what the remote branch had when last
+    /// fetched is known.
+    pub known: bool,
+}
+
+/// [`PushDestination`] of `branch`: git's `%(push:remotename)` and `%(push:remoteref)`, then
+/// `push.default`, as [`explain_push_refusal`] reads them. Run on a thread, never per frame.
+pub fn push_destination(root: &str, branch: &str) -> AppResult<PushDestination> {
+    not_an_option(branch, "branch")?;
+    let config = config_entries(root)?;
+    let target = push_target(root, branch, &config)?;
+    let known = super::branch::reference_exists(root, &target.tracking);
+    Ok(PushDestination {
+        remote_branch: target
+            .remote_ref
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&target.remote_ref)
+            .to_string(),
+        tracking: target
+            .tracking
+            .strip_prefix("refs/remotes/")
+            .unwrap_or(&target.tracking)
+            .to_string(),
+        remote: target.remote,
+        known,
     })
 }
 
@@ -1022,13 +1142,15 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0);
 
-    // Commits the branch never had but already re-applied: a commit of the branch says it was
-    // cherry-picked from it (`-x`, as *Integrate and Replace* does), so after a conflict resolved
-    // there the next push still knows them; or makes the same change (`git cherry`: the same
-    // patch id), so a commit picked by hand is never picked again into an empty cherry-pick
-    // (third counter-review of 24/11/2026, F4). Only when the branch's own commits are few
-    // enough to read.
-    if !more && ahead <= REAPPLIED_SCAN && remote_only.iter().any(|c| !c.had) {
+    // Commits re-applied in the branch: a commit of the branch says it was cherry-picked from it
+    // (`-x`, as *Integrate and Replace* does), so after a conflict resolved there the next push
+    // still knows them; or makes the same change (`git cherry`: the same patch id), so a commit
+    // picked by hand is never picked again into an empty cherry-pick (third counter-review of
+    // 24/11/2026, F4). Someone else's commit the branch had counts too: pulled, then rewritten by
+    // a reword or a rebase below it, it is in the branch again under a new id, and replacing the
+    // remote loses nothing of it (code review of 2026-11-25, M2). Only when the branch's own
+    // commits are few enough to read.
+    if !more && ahead <= REAPPLIED_SCAN && remote_only.iter().any(|c| !(c.had && c.mine)) {
         let messages = git_exec(
             root,
             &[
@@ -1043,14 +1165,14 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
             ],
         )?;
         let mut picked = cherry_picked_from(&messages);
-        picked.extend(
-            git_exec(root, &["cherry", &local, &tip])?
-                .lines()
-                .filter_map(|line| line.strip_prefix("- "))
-                .map(|id| id.trim().to_string()),
-        );
+        let same_change: Vec<String> = git_exec(root, &["cherry", &local, &tip])?
+            .lines()
+            .filter_map(|line| line.strip_prefix("- "))
+            .map(|id| id.trim().to_string())
+            .collect();
+        picked.extend(changing_something(root, same_change)?);
         for commit in &mut remote_only {
-            commit.reapplied = !commit.had && picked.contains(&commit.id);
+            commit.reapplied = !(commit.had && commit.mine) && picked.contains(&commit.id);
         }
     }
 
@@ -1085,9 +1207,7 @@ pub fn push_replacing(root: &str, branch: &str, expected_tip: &str) -> AppResult
         .map(|name| name.trim().to_string())
         .unwrap_or_default();
     if current != branch {
-        return Err(AppError::General(format!(
-            "Nothing pushed: '{branch}' is no longer the branch checked out."
-        )));
+        return Err(no_longer_checked_out(branch));
     }
     let config = config_entries(root)?;
     let target = push_target(root, branch, &config)?;
@@ -1148,11 +1268,44 @@ pub fn integrate_and_replace(
         .unwrap_or_default();
     if current != branch {
         return Err(IntegrateError::Picking(AppError::General(format!(
-            "Nothing integrated: '{branch}' is no longer the branch checked out."
+            "Nothing was integrated: '{branch}' is no longer checked out. Check it out and push again."
         ))));
     }
+    // Kept until the picks are done: a pick stopped at a conflict and resolved to nothing is
+    // kept empty when continued, as the picks that did not stop ([`INTEGRATE_MARKER`]).
+    let marker = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))
+        .map(|dirs| dirs.git_dir.join(INTEGRATE_MARKER));
+    if let Some(marker) = &marker {
+        let _ = std::fs::write(marker, format!("{}\n", commits.join("\n")));
+    }
     super::cherry_pick_recording_origin(root, commits).map_err(IntegrateError::Picking)?;
+    if let Some(marker) = &marker {
+        let _ = std::fs::remove_file(marker);
+    }
     push_replacing(root, branch, expected_tip).map_err(IntegrateError::Pushing)
+}
+
+/// In the Git directory while *Integrate and Replace* re-applies commits: their ids, one a line.
+/// A pick of theirs stopped at a conflict and resolved to nothing is then kept as an empty
+/// commit when continued ([`crate::ops::continue_operation`]), with its `-x` line, as the picks
+/// that did not stop are: skipped, it would be offered again at every push (counter-review of
+/// 2026-11-25). A cherry-pick of anything else continues as git's does.
+pub const INTEGRATE_MARKER: &str = "ctrlgit-integrate";
+
+/// Whether the cherry-pick stopped in `root` is one of *Integrate and Replace*'s whose result is
+/// empty: kept as such when continued.
+pub(super) fn integrate_pick_left_empty(root: &str) -> bool {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root)) else {
+        return false;
+    };
+    let read = |name: &str| std::fs::read_to_string(dirs.git_dir.join(name)).ok();
+    let (Some(marker), Some(picking)) = (read(INTEGRATE_MARKER), read("CHERRY_PICK_HEAD")) else {
+        return false;
+    };
+    let picking = picking.trim();
+    marker.lines().any(|id| id.trim() == picking)
+        && git_exec(root, &["diff", "--cached", "--name-only", "HEAD", "--"])
+            .is_ok_and(|staged| staged.trim().is_empty())
 }
 
 /// Adds a new git remote: `git remote add <name> <url>`.

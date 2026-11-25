@@ -5,6 +5,7 @@
 //! `ops::submodule_push` gives, or an error so the caller runs `git`.
 
 use super::inproc::{InprocResult, err, open};
+use super::inproc_walk::{Walked, rev_list};
 use gix::bstr::ByteSlice;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,19 +37,16 @@ pub fn pushed_gitlinks(
             out.at_tip.insert(path.to_string(), id);
         }
     }
-    let walk = repo
-        .rev_walk([tip_id])
-        .with_hidden(hidden)
-        .all()
-        .map_err(err)?;
-    for (walked, info) in walk.enumerate() {
-        if walked == MAX_WALKED {
+    let pushed = match rev_list(&repo, &[tip_id], &hidden, Some(MAX_WALKED))? {
+        Walked::Commits(commits) => commits,
+        Walked::MoreThan(_) => {
             return Err(format!(
                 "more than {MAX_WALKED} commits to push: git's path-limited log is faster"
             ));
         }
-        let info = info.map_err(err)?;
-        let commit = repo.find_commit(info.id).map_err(err)?;
+    };
+    for id in pushed {
+        let commit = repo.find_commit(id).map_err(err)?;
         let tree = commit.tree().map_err(err)?;
         let parents = commit
             .parent_ids()
@@ -130,19 +128,19 @@ pub fn submodule_commits(root: &str, commits: &[String]) -> InprocResult<Submodu
     if !out.has_remote_branches {
         return Ok(out);
     }
+    // `--all` as git gives it, every reference in name order then `HEAD` (the remote ones too,
+    // hidden again by `--not --remotes`): with dates out of order, which commits git's walk
+    // gives depends on that order (counter-review of 2026-11-25).
     let mut local_tips = Vec::new();
-    if let Ok(id) = repo.head_id() {
-        local_tips.push(id.detach());
-    }
     let platform = repo.references().map_err(err)?;
     for reference in platform.all().map_err(err)? {
         let mut reference = reference.map_err(err)?;
-        if reference.name().as_bstr().starts_with(b"refs/remotes/") {
-            continue;
-        }
         if let Some(id) = peeled_commit(&repo, &mut reference)? {
             local_tips.push(id);
         }
+    }
+    if let Ok(id) = repo.head_id() {
+        local_tips.push(id.detach());
     }
     let wanted: BTreeSet<gix::ObjectId> = commits
         .iter()
@@ -153,13 +151,10 @@ pub fn submodule_commits(root: &str, commits: &[String]) -> InprocResult<Submodu
         if tips.is_empty() {
             return Ok(found);
         }
-        for info in repo
-            .rev_walk(tips)
-            .with_hidden(remote_tips.iter().copied())
-            .all()
-            .map_err(err)?
-        {
-            let id = info.map_err(err)?.id;
+        let Walked::Commits(commits) = rev_list(&repo, &tips, &remote_tips, None)? else {
+            return Err("a walk without a cap stopped".into());
+        };
+        for id in commits {
             if wanted.contains(&id) {
                 found.insert(id);
             }
@@ -396,28 +391,25 @@ pub fn rewritten_here(
 
     // The commits only the remote-tracking branch has, newest first: all the user's, or no
     // rewrite to speak of.
+    let only_remote = match rev_list(
+        &repo,
+        &[tracking_tip],
+        &[local_tip],
+        Some(crate::ops::REFUSAL_LIST),
+    )? {
+        Walked::Commits(commits) => commits,
+        Walked::MoreThan(_) => return Ok(None),
+    };
     let mut remote_only = Vec::new();
-    for info in repo
-        .rev_walk([tracking_tip])
-        .with_hidden([local_tip])
-        .sorting(gix::revision::walk::Sorting::ByCommitTime(
-            gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
-        ))
-        .all()
-        .map_err(err)?
-    {
-        let info = info.map_err(err)?;
-        if remote_only.len() == crate::ops::REFUSAL_LIST {
-            return Ok(None);
-        }
-        let commit = repo.find_commit(info.id).map_err(err)?;
+    for id in only_remote {
+        let commit = repo.find_commit(id).map_err(err)?;
         let author = commit.author().map_err(err)?;
         if super::inproc::lossy(author.email).trim().to_lowercase() != me {
             return Ok(None);
         }
         let message = commit.message_raw().map_err(err)?;
         remote_only.push(crate::ops::RemoteOnlyCommit {
-            id: info.id.to_string(),
+            id: id.to_string(),
             summary: git_subject(message.as_ref()),
             author: super::inproc::lossy(author.name).to_string(),
             mine: true,

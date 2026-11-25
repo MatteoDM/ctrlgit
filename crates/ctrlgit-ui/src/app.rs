@@ -2244,9 +2244,12 @@ impl CtrlGitApp {
         });
     }
 
-    /// *Confirm Force Push* for `branch` (`None`: the one checked out), saying what it replaces.
-    /// From the Push button's menu, the branch's menu, *Repository → Force Push…* and the palette;
-    /// a refused push explains itself instead (`push_refusal`).
+    /// *Confirm Force Push* for `branch` (`None`: the one checked out), saying what it replaces:
+    /// the remote branch `git push` updates (a fork's `pushRemote`, a push refspec), read on a
+    /// thread as a refused push reads it (`ops::push_destination`; code review of 2026-11-25, M3:
+    /// the upstream was named while the fork's branch was replaced). From the Push button's menu,
+    /// the branch's menu, *Repository → Force Push…* and the palette; a refused push explains
+    /// itself instead (`push_refusal`).
     fn open_force_push(&mut self, branch: Option<String>) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
@@ -2255,26 +2258,24 @@ impl CtrlGitApp {
             self.set_status("Check out a branch to push it");
             return;
         };
-        let upstream = repo
-            .branches
-            .iter()
-            .find(|b| b.name == branch)
-            .and_then(|b| b.upstream.as_ref())
-            .filter(|u| !u.gone);
-        let reason = match upstream {
-            Some(upstream) => format!(
-                "Replaces '{}' with '{branch}': the commits only '{}' has are deleted from it. Force with Lease refuses when one of them was never in '{branch}' (someone else's), or when the remote changed since it was last fetched.",
-                upstream.name, upstream.name
-            ),
-            None => format!(
-                "'{branch}' is pushed under its own name and replaces a branch of that name on the remote, if there is one."
-            ),
-        };
-        self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-            branch,
-            reason,
-            replace: None,
-        });
+        let named = branch.clone();
+        self.read_then(
+            "force push destination",
+            move |root| ctrlgit_core::ops::push_destination(root, &named),
+            move |app, destination| {
+                if app.prompt_modal.is_some() {
+                    app.set_status(
+                        "Nothing was pushed: answer the dialog open first, then force push again",
+                    );
+                    return;
+                }
+                app.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                    reason: force_push_reason(&branch, destination),
+                    branch,
+                    replace: None,
+                });
+            },
+        );
     }
 
     /// Opens Pull From, starting from the upstream of the current branch.
@@ -4992,9 +4993,10 @@ impl eframe::App for CtrlGitApp {
                 root,
                 request,
                 first,
+                on_branch,
             }) => {
                 if root.as_ref().is_none_or(|root| *root == self.repo_root) {
-                    self.start_push(request, first);
+                    self.start_push_on(request, first, on_branch);
                 } else {
                     self.set_status(format!(
                         "Nothing was pushed: the question was about {}, which is no longer shown; push again there",
@@ -5424,6 +5426,32 @@ impl eframe::App for CtrlGitApp {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = self.clone_res_rx.recv_timeout(Duration::from_secs(2));
         }
+    }
+}
+
+/// What *Confirm Force Push* says a force push of `branch` replaces, from where git pushes it.
+fn force_push_reason(
+    branch: &str,
+    destination: Result<ctrlgit_core::ops::PushDestination, ctrlgit_core::AppError>,
+) -> String {
+    match destination {
+        Ok(to) if to.known => format!(
+            "Replaces '{0}' with '{branch}': the commits only '{0}' has are deleted from it. Force with Lease refuses when one of them was never in '{branch}' (someone else's), or when the remote changed since it was last fetched.",
+            to.tracking
+        ),
+        Ok(to) if to.remote_branch == branch => format!(
+            "'{branch}' is pushed under its own name and replaces a branch of that name on the remote, if there is one."
+        ),
+        Ok(to) => format!(
+            "'{branch}' is pushed to '{}' as '{}' and replaces a branch of that name there, if there is one.",
+            to.remote, to.remote_branch
+        ),
+        Err(
+            ctrlgit_core::AppError::General(said)
+            | ctrlgit_core::AppError::Refused(said)
+            | ctrlgit_core::AppError::GitError(said),
+        ) => format!("Where a push of '{branch}' goes could not be read: {said}"),
+        Err(error) => format!("Where a push of '{branch}' goes could not be read: {error}"),
     }
 }
 

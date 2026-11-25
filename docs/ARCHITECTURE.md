@@ -311,6 +311,20 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   there, 15 s against 54 s for the 1.5 million commits of Linux) are left to git
   (`tests/submodule_push.rs` compares both on every case it builds, and on a real repository with
   `CTRLGIT_COMPARE_REPO` and `--ignored`).
+- Every walk of these reads that hides commits (`<tips> --not <hidden>`: ahead/behind, the
+  commits a push sends and those a submodule's remotes lack, the commits only the upstream has,
+  a pull request's range) goes through `git/inproc_walk.rs`, which walks as `git rev-list` does
+  (`limit_list`: newest first by committer date, ties in arrival order, uninteresting marked
+  through every commit already read, five commits more once only uninteresting ones are
+  queued), so it gives git's commits, in git's order, when dates are out of order (a clock behind;
+  code review of 2026-11-25, M27), and stops where git stops instead of reaching the oldest
+  hidden tip. Ahead/behind is git's `%(upstream:track)`, one walk `tip...upstream` hidden by
+  their merge bases (gix's `merge_bases_many`) with the left side marked
+  (`inproc_walk::ahead_behind`, as `stat_branch_pair`): two walks `tip --not upstream` and back
+  differ from it on skewed histories. gix's `rev_walk(..).with_hidden(..)` is not used: its frontier paint
+  (`compute_hidden_frontier` in `gix-traverse` 0.64) counts as the visible side's a commit dated
+  after the hidden commits above it. `the_commits_and_their_order_are_git_revlists_whatever_the_dates`
+  compares both on random histories with dates out of order, with and without a commit-graph.
 - Whether the branch checked out was rewritten here after it was pushed (`ops::rewritten_here`,
   `inproc_push::rewritten_here`), read by the full refresh only while the branch is behind its
   upstream, for the toolbar's *Force Push ↑N*: the commits only the upstream has (at most 200,

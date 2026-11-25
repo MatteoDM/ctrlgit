@@ -195,18 +195,17 @@ pub fn range_commits(
     walk_supported(&repo)?;
     let head = gix::ObjectId::from_hex(head.as_bytes()).map_err(err)?;
     let base = gix::ObjectId::from_hex(base.as_bytes()).map_err(err)?;
-    let walk = repo
-        .rev_walk([head])
-        .with_hidden([base])
-        .all()
-        .map_err(err)?;
+    let super::inproc_walk::Walked::Commits(commits) =
+        super::inproc_walk::rev_list(&repo, &[head], &[base], None)?
+    else {
+        return Err("a walk without a cap stopped".into());
+    };
     let mut out = Vec::new();
-    for info in walk {
+    for id in commits {
         if out.len() > max {
             break;
         }
-        let info = info.map_err(err)?;
-        let commit = repo.find_commit(info.id).map_err(err)?;
+        let commit = repo.find_commit(id).map_err(err)?;
         let decoded = commit.decode().map_err(err)?;
         if decoded
             .encoding
@@ -215,7 +214,7 @@ pub fn range_commits(
             return Err("commit message is not UTF-8; git re-encodes it".into());
         }
         out.push(RangeCommit {
-            id: info.id.to_string(),
+            id: id.to_string(),
             parents: decoded.parents().map(|id| id.to_string()).collect(),
             subject: subject(decoded.message),
             body: lossy(body_without_leading_blank_lines(decoded.message)),
@@ -488,15 +487,10 @@ fn upstream_of(
         None => "[gone]".to_string(),
         Some(mut upstream) => {
             let upstream = upstream.peel_to_id().map_err(err)?.detach();
-            let count = |from: gix::ObjectId, hidden: gix::ObjectId| -> InprocResult<usize> {
-                Ok(repo
-                    .rev_walk([from])
-                    .with_hidden([hidden])
-                    .all()
-                    .map_err(err)?
-                    .count())
-            };
-            let (ahead, behind) = (count(tip, upstream)?, count(upstream, tip)?);
+            // As git counts them (`git rev-list --left-right tip...upstream`), walked as git
+            // walks it: gix's walk with hidden tips counted commits the other side has when dates
+            // are out of order (code review of 2026-11-25, M27).
+            let (ahead, behind) = super::inproc_walk::ahead_behind(repo, tip, upstream)?;
             match (ahead, behind) {
                 (0, 0) => String::new(),
                 (a, 0) => format!("[ahead {a}]"),
