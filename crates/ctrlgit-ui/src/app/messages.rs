@@ -227,7 +227,14 @@ impl CtrlGitApp {
 
         while let Ok((root, result, follow_up, conflicts)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
-            self.repo_work.answered(&root);
+            let label = self.repo_work.answered(&root).unwrap_or_default();
+            let hooks_off = self.ran_without_hooks(&root, &label);
+            if result.is_ok()
+                && root == self.repo_root
+                && hooks::hooked_operation_of(&label).is_some()
+            {
+                self.hook_notice = None;
+            }
             let stopped = result.as_ref().err().cloned();
             let result = result.map_err(cancelled_message);
             let cancelled = result.as_ref().err().cloned().unwrap_or_default();
@@ -304,9 +311,25 @@ impl CtrlGitApp {
                 ) => {
                     self.restore_commit_message(summary, description);
                     // Told where the commit was asked for, whole: the status bar shows its
-                    // first words for a few seconds.
+                    // first words for a few seconds. A hook that refused it is named there,
+                    // with *Commit without hooks*.
+                    self.inspector_state.commit_hook_stop = (!hooks_off)
+                        .then(|| self.hook_stop_for("Committing", &message, conflicts.as_deref()))
+                        .flatten();
                     self.inspector_state.commit_error = Some(message.clone());
                     self.set_status(message)
+                }
+                (Err(message), _)
+                    if !hooks_off
+                        && self
+                            .hook_stop_for(&label, &message, conflicts.as_deref())
+                            .is_some() =>
+                {
+                    let stop = self
+                        .hook_stop_for(&label, &message, conflicts.as_deref())
+                        .expect("checked by the guard");
+                    let status = self.show_hook_stop(&label, stop);
+                    self.set_status(status)
                 }
                 (Err(message), _) => {
                     if is_lock_file_error(&message) {
@@ -843,6 +866,17 @@ impl CtrlGitApp {
                 self.show_working_changes();
                 self.graph_state.scroll_to_hash = None;
             }
+            // A repository hook that stopped it is said where the user looks, with the way on.
+            let hooks_off = self.ran_without_hooks(&root, &label);
+            let mut hook_stop = result
+                .as_ref()
+                .err()
+                .filter(|_| !hooks_off)
+                .and_then(|error| self.hook_stop_for(&label, error, conflicts.as_deref()));
+            if hook_stop.is_some() || result.is_ok() && hooks::hooked_operation_of(&label).is_some()
+            {
+                self.hook_notice = None;
+            }
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
             let status = match result {
@@ -930,14 +964,9 @@ impl CtrlGitApp {
                     "Nothing is left to commit once the conflicts were resolved: skip this commit, or abort"
                         .to_string(),
                 ),
-                Err(error)
-                    if label.starts_with("Continue ")
-                        && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
-                        && conflicts.as_ref().is_some_and(Vec::is_empty) =>
-                {
-                    Some(format!(
-                        "{label} failed: {error} — if a repository hook stopped it, use Continue without hooks"
-                    ))
+                Err(_) if hook_stop.is_some() => {
+                    let stop = hook_stop.take().expect("checked by the guard");
+                    Some(self.show_hook_stop(&label, stop))
                 }
                 Err(error) => {
                     let stopped = self.conflict_stop_message(&error, conflicts.as_deref());

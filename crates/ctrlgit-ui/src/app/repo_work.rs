@@ -152,11 +152,10 @@ impl RepoWork {
             .map(|_| tx)
     }
 
-    /// One job of `root` answered: the oldest queued there.
-    pub(super) fn answered(&mut self, root: &str) {
-        if let Some(at) = self.queued.iter().position(|(queued, _)| queued == root) {
-            self.queued.remove(at);
-        }
+    /// One job of `root` answered: the oldest queued there. Returns its label.
+    pub(super) fn answered(&mut self, root: &str) -> Option<String> {
+        let at = self.queued.iter().position(|(queued, _)| queued == root)?;
+        Some(self.queued.remove(at).1)
     }
 
     /// How many local jobs of `root` wait or run.

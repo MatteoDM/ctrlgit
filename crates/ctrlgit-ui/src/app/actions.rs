@@ -384,7 +384,7 @@ impl CtrlGitApp {
                 });
             }
             SidebarAction::RebaseOnto(branch) => {
-                self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
+                self.queue_retryable_job(&format!("Rebasing onto '{branch}'"), move |root| {
                     rebase(root, &branch, None)
                         .map(|moved| {
                             format!(
@@ -607,9 +607,7 @@ impl CtrlGitApp {
             BranchAction::Checkout(name) => self.checkout_branch(&name),
             BranchAction::Pull => {
                 let (mode, options) = self.configured_pull();
-                self.run_git_action_async(mode.label(), move |root| {
-                    pull(&root, mode, options).map_err(|e| e.to_string())
-                });
+                self.start_pull(mode, options);
             }
             BranchAction::Push => self.push_current(),
             BranchAction::ForcePushPrompt(branch) => {
@@ -630,7 +628,7 @@ impl CtrlGitApp {
                 });
             }
             BranchAction::RebaseCurrentOnto(name) => {
-                self.queue_local_job(&format!("Rebasing onto '{name}'"), None, move |root| {
+                self.queue_retryable_job(&format!("Rebasing onto '{name}'"), move |root| {
                     rebase(root, &name, None)
                         .map(|moved| {
                             format!(
@@ -751,8 +749,7 @@ impl CtrlGitApp {
             DropAction::Merge { source, into } => {
                 self.queue_local_job(&label, None, move |root| {
                     if current.as_deref() != Some(into.as_str()) {
-                        checkout(root, &into)
-                            .map_err(|e| format!("Could not check out '{into}': {e}"))?;
+                        check_out_first(root, &into)?;
                     }
                     merge(root, &source)
                         .map(|_| format!("Merged '{source}' into '{into}'"))
@@ -760,10 +757,9 @@ impl CtrlGitApp {
                 });
             }
             DropAction::Rebase { branch, onto } => {
-                self.queue_local_job(&label, None, move |root| {
+                self.queue_retryable_job(&label, move |root| {
                     if current.as_deref() != Some(branch.as_str()) {
-                        checkout(root, &branch)
-                            .map_err(|e| format!("Could not check out '{branch}': {e}"))?;
+                        check_out_first(root, &branch)?;
                     }
                     rebase(root, &onto, None)
                         .map(|moved| {
@@ -852,6 +848,7 @@ impl CtrlGitApp {
             operation: repo.and_then(|r| r.operation.clone()),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
+            has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
             bisecting: repo.is_some_and(|r| r.bisect.is_some()),
             redo_available: self.redo_available,
             repo_tabs: self.open_repo_tabs.len(),
@@ -1021,9 +1018,7 @@ impl CtrlGitApp {
     /// A pull in `mode`, whatever Settings → Pull mode says.
     fn pull_with(&mut self, mode: PullMode) {
         let (_, options) = self.configured_pull();
-        self.run_git_action_async(mode.label(), move |root| {
-            pull(&root, mode, options).map_err(|e| e.to_string())
-        });
+        self.start_pull(mode, options);
     }
 
     /// Commit (and push) from the palette: what the commit box would commit, or, when it
@@ -1121,9 +1116,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::Pull => {
                 let (configured, options) = self.configured_pull();
-                self.run_git_action_async(configured.label(), move |root| {
-                    pull(&root, configured, options).map_err(|error| error.to_string())
-                });
+                self.start_pull(configured, options);
             }
             PaletteCommand::Push => self.push_current(),
             PaletteCommand::PullMerge => self.pull_with(PullMode::Merge),
@@ -1252,6 +1245,8 @@ impl CtrlGitApp {
                     self.continue_operation(kind, message, false);
                 }
             }
+            PaletteCommand::ContinueWithoutHooks => self.continue_without_hooks(),
+            PaletteCommand::OpenHooksFolder => self.open_hooks_folder(),
             PaletteCommand::SkipCommit => {
                 let repo = self.repo_state.as_ref();
                 if let Some(operation) = repo.and_then(|r| r.operation.clone()) {
@@ -1894,5 +1889,21 @@ impl CtrlGitApp {
                 );
             }
         }
+    }
+}
+
+/// Checks out `name` before a merge or a rebase there. A checkout whose `post-checkout` hook
+/// failed is done (git switched first): what follows it still runs.
+fn check_out_first(root: &str, name: &str) -> Result<(), String> {
+    match checkout(root, name) {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error
+                .to_string()
+                .contains(ctrlgit_core::ops::POST_CHECKOUT_FAILED) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(format!("Could not check out '{name}': {error}")),
     }
 }

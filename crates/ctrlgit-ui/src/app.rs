@@ -1000,6 +1000,15 @@ pub struct CtrlGitApp {
     /// A command of the repository shown stopped while it was updating the files, waiting for
     /// the state read once nothing runs there; `half_done_due` once that refresh started.
     half_done: Option<action_check::HalfDone>,
+    /// A repository hook stopped an action with nothing left in progress (`pre-push`,
+    /// `pre-rebase`): the note above the graph, with the way on (`app/hooks.rs`).
+    hook_notice: Option<hooks::HookNotice>,
+    /// The last action a hook may refuse before anything is in progress, kept to run it again
+    /// without hooks.
+    retryable: Option<hooks::Retryable>,
+    /// The actions running without hooks, by repository and label: a failure of theirs is
+    /// never put on a hook.
+    hooks_off: Vec<(String, String)>,
     half_done_due: bool,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
@@ -1511,6 +1520,9 @@ impl CtrlGitApp {
             expectations_due: false,
             before_writes: HashMap::new(),
             half_done: None,
+            hook_notice: None,
+            retryable: None,
+            hooks_off: Vec::new(),
             half_done_due: false,
 
             folder_pick_tx,
@@ -2855,9 +2867,7 @@ impl CtrlGitApp {
             ToolbarFetchMode::PullFfOnly => PullMode::FastForwardOnly,
             ToolbarFetchMode::PullRebase => PullMode::Rebase,
         };
-        self.run_git_action_async(pull_mode.label(), move |root| {
-            pull(&root, pull_mode, options).map_err(|error| error.to_string())
-        });
+        self.start_pull(pull_mode, options);
     }
 
     /// Opens the reword dialog with the commit's full message and, for an older commit, what
@@ -3185,7 +3195,7 @@ impl CtrlGitApp {
             RebaseEditorKind::CherryPick { .. } => "Interactive cherry-pick",
             RebaseEditorKind::Branch { .. } => "Interactive rebase",
         };
-        self.queue_local_job(label, None, move |root| match run_interactive_rebase(root, &target, &steps) {
+        self.queue_retryable_job(label, move |root| match run_interactive_rebase(root, &target, &steps) {
             Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
                 "{label} completed.{}",
                 branch_tools::stacked_note(&moved)
@@ -6572,6 +6582,7 @@ mod git_view;
 mod graph_search;
 mod graph_tab;
 mod half_done;
+mod hooks;
 mod large_repo;
 mod latest;
 mod message_history;

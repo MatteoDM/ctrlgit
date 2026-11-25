@@ -718,6 +718,8 @@ pub fn parse_identity(output: &str) -> Identity {
             comment_string = Some(rest.to_string());
         } else if let Some(rest) = line.strip_prefix("core.commentchar ") {
             comment_char = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix("core.hookspath ") {
+            identity.hooks_path = rest.trim().to_string();
         }
     }
     // `core.commentString` wins over `core.commentChar`, as `ops::comment_string` reads them.
@@ -726,8 +728,9 @@ pub fn parse_identity(output: &str) -> Identity {
 }
 
 /// The keys `git config --get-regexp` reads for [`parse_identity`]: who commits, how the
-/// commits are signed, and the template their message starts from.
-pub const IDENTITY_CONFIG_PATTERN: &str = "^(user\\.(name|email|signingkey)|gpg\\.format|commit\\.(gpgsign|template)|core\\.comment(char|string))$";
+/// commits are signed, the template their message starts from, and where the hooks that run
+/// around a commit are (`core.hooksPath`).
+pub const IDENTITY_CONFIG_PATTERN: &str = "^(user\\.(name|email|signingkey)|gpg\\.format|commit\\.(gpgsign|template)|core\\.(comment(char|string)|hookspath))$";
 
 /// A boolean of git's configuration as git reads it: `true`, `yes`, `on` or a number other
 /// than 0; anything else (`false`, `no`, `off`, `0`, empty) is false.

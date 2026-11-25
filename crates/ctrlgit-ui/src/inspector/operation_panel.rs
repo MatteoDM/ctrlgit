@@ -3,6 +3,7 @@
 //! buttons that finish or abort the operation.
 
 use crate::icons::*;
+use crate::inspector::hook_note::{self, HookNoteClick, WithoutHooks};
 use crate::inspector::panel_kit::*;
 use crate::inspector::{InspectorAction, InspectorState};
 use crate::theme::*;
@@ -46,6 +47,17 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
             format!("Picking {source} onto {target}"),
             "Continue Cherry-pick".to_string(),
         ),
+    }
+}
+
+/// What the operation `kind` is called in a sentence: "stopped the rebase".
+pub fn operation_noun(kind: &str) -> &'static str {
+    match kind {
+        "merge" => "merge",
+        "rebase" => "rebase",
+        "am" => "patch",
+        "revert" => "revert",
+        _ => "cherry-pick",
     }
 }
 
@@ -223,6 +235,46 @@ pub fn render_operation_panel(
         .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 6, bottom: 4, ..Default::default() }))
         .show_separator_line(true)
         .show(ui, |ui| {
+            let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
+            // A hook stopped the last Continue: said first, where the user looks, with the
+            // way on. A conflict is never a hook's doing.
+            if let Some(stop) = state.hook_stop.clone().filter(|_| conflicts.is_empty()) {
+                let title = format!("{} stopped the {}", stop.who(), operation_noun(kind));
+                let settings = kind != "merge" && !ctrlgit_core::git::exec::skip_hooks_when_replaying();
+                let clicked = hook_note::hook_note(
+                    ui,
+                    &title,
+                    &stop,
+                    Some(WithoutHooks {
+                        label: "Continue without hooks",
+                        tooltip: if can_continue {
+                            "Continue this once without the repository's hooks (all of them, \
+                             prepare-commit-msg too). The hooks stay in the repository."
+                        } else {
+                            "Write a commit summary first"
+                        },
+                        enabled: can_continue,
+                    }),
+                    settings,
+                    true,
+                );
+                match clicked {
+                    Some(HookNoteClick::WithoutHooks) => {
+                        let message = Some(full_message(&state.operation_summary, &state.operation_description));
+                        action = Some(InspectorAction::ContinueOperation {
+                            kind: kind.to_string(),
+                            message,
+                            skip_hooks: true,
+                        });
+                    }
+                    Some(HookNoteClick::OpenFolder) => action = Some(InspectorAction::OpenHooksFolder),
+                    Some(HookNoteClick::ShowOutput) => action = Some(InspectorAction::ShowGitConsole),
+                    Some(HookNoteClick::Settings) => action = Some(InspectorAction::OpenHookSettings),
+                    Some(HookNoteClick::Dismiss) => state.hook_stop = None,
+                    None => {}
+                }
+                ui.add_space(6.0);
+            }
             if let Some(step_text) = operation_step_label(repo) {
                 ui.horizontal(|ui| {
                     let (current, total) = repo
@@ -285,6 +337,12 @@ pub fn render_operation_panel(
                 false,
             );
             ui.add_space(6.0);
+            let continuing = ctrlgit_core::hooks::HookedOperation::continuing(kind);
+            if state.hook_stop.is_none()
+                && let Some(operation) = continuing
+            {
+                hook_note::hooks_run_here(ui, &repo.hooks, operation);
+            }
             // A replayed commit can be dropped: the only way on when resolving left it empty.
             if kind != "merge" {
                 let label = match (kind, &replayed) {
@@ -300,9 +358,9 @@ pub fn render_operation_panel(
                 }
                 // A repository hook (prepare-commit-msg on the detached HEAD, commit-msg on
                 // another branch's issue id) can stop the replay: git leaves no conflict, and
-                // Continue would stop the same way.
-                if !ctrlgit_core::git::exec::skip_hooks_when_replaying() {
-                    let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
+                // Continue would stop the same way. Discreet until a hook did; then it is the
+                // warning's first button.
+                if !ctrlgit_core::git::exec::skip_hooks_when_replaying() && state.hook_stop.is_none() {
                     let without = ui
                         .add_enabled(
                             can_continue,
@@ -323,6 +381,28 @@ pub fn render_operation_panel(
                             skip_hooks: true,
                         });
                     }
+                }
+                ui.add_space(4.0);
+            } else if state.hook_stop.is_none()
+                && continuing.is_some_and(|operation| !repo.hooks.run_by(operation).is_empty())
+            {
+                // `git commit` finishes a merge: its hooks can refuse it.
+                let without = ui
+                    .add_enabled(
+                        can_continue,
+                        egui::Button::new(
+                            egui::RichText::new("Commit merge without hooks").font(font_small()).color(text_dim()),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("Commit the merge this once without the repository's hooks, when a hook refused it");
+                if without.clicked() {
+                    let message = Some(full_message(&state.operation_summary, &state.operation_description));
+                    action = Some(InspectorAction::ContinueOperation {
+                        kind: kind.to_string(),
+                        message,
+                        skip_hooks: true,
+                    });
                 }
                 ui.add_space(4.0);
             }

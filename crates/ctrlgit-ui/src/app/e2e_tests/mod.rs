@@ -2074,6 +2074,7 @@ mod dialogs;
 mod diffs;
 mod external_tools;
 mod graph;
+mod hooks;
 mod jobs;
 mod large_repos;
 mod layout;

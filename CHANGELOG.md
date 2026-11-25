@@ -30,6 +30,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `Shift`+`↑`/`↓` select several rows; the action keys (`P R E S F C D`), the action menu of a
   selected row and `Delete`/`Backspace` (Drop) set all of them, and the header says how many
   commits will be dropped.
+- **A hook that stops an operation is said where you look, with the way on.** When a repository
+  hook (husky, lefthook, commitlint, a JIRA `commit-msg`...) stops a Continue, a commit, a push
+  or a rebase, a warning-coloured note in line (never a dialog) names it — *The 'commit-msg'
+  hook (husky) stopped the rebase* — with the last lines it printed, *Open Hooks Folder* and
+  *Show Output*. The operation panel's **Continue without hooks** is a real button there (it was
+  a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
+  commit gets **Commit without hooks** (`git commit --no-verify`), a push refused by `pre-push`
+  **Push without hooks** (`git push --no-verify`, Git LFS files uploaded first), a rebase or pull
+  refused by `pre-rebase` **Retry without hooks**. A hook is named only when it exists, nothing
+  is in conflict, git or the hook left a trace of it, and git's message has no other known
+  cause: git's own refusals (unstaged changes, a pull that can't fast-forward) keep their words. Before anything fails, the operation
+  panel says discreetly which hooks run there. The palette has **Git: Continue Without Hooks** and
+  **Git: Open Hooks Folder** (`.husky` for husky). CtrlGit never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
   lanes (fixed, whatever lanes the theme uses); no text. It replaces the branch icon on Windows, macOS and Linux.
@@ -149,6 +162,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   changes in the stash, saying so only in its output; the interactive rebase editor said
   *Interactive rebase completed*. It now says which files are in conflict and that the changes
   are also in the stash's *autostash* entry.
+- **A checkout whose `post-checkout` hook failed is no longer reported as failed.** Git switches,
+  then exits with the hook's code: the status bar now says *Switched to 'x', but the
+  post-checkout hook failed* with the hook's words, and the submodules follow the commit checked
+  out as after any checkout.
 - **The lanes past the Graph column's width can be scrolled to.** In a history with many
   branches open at once, as the Linux kernel's, the commits whose lane was right of the column
   showed no dot and their lines were cut off past the width the window allows the column. The

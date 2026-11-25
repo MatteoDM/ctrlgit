@@ -224,6 +224,8 @@ fn left_behind(
 /// only in part: [`is_partly_done`].
 const CHECKOUT_LEFT_FILES: &str = " could not be updated: another program may have ";
 const STASH_SAVED: &str = "The stash was saved, but git could not clean ";
+/// A checkout done, whose `post-checkout` hook then failed: git exits with the hook's code.
+pub const POST_CHECKOUT_FAILED: &str = ", but the post-checkout hook failed";
 
 /// Whether `message` (an error turned into text, maybe after a prefix) says git did an action
 /// only in part (a checkout that left files behind, a stash that could not clean them): it is
@@ -232,6 +234,7 @@ pub fn is_partly_done(message: &str) -> bool {
     message.contains(CHECKOUT_LEFT_FILES)
         || message.contains(STASH_SAVED)
         || message.contains(AUTOSTASH_CONFLICTED)
+        || message.contains(POST_CHECKOUT_FAILED)
 }
 
 /// A rebase that finished but whose `--autostash` conflicted putting the changes back
@@ -252,7 +255,10 @@ pub(crate) fn checkout_step(
     whose: &str,
     after: Option<&str>,
 ) -> AppResult<String> {
-    let (stdout, stderr) = crate::git::exec::git_exec_env_with_stderr(root, args, envs)?;
+    let (stdout, stderr) = match crate::git::exec::git_exec_env_with_stderr(root, args, envs) {
+        Ok(output) => output,
+        Err(error) => return Err(post_checkout_failed(root, error, done, after)),
+    };
     let files = files_git_could_not_update(&stderr);
     if files.is_empty() {
         Ok(stdout)
@@ -260,6 +266,49 @@ pub(crate) fn checkout_step(
         let submodules = submodules_git_could_not_update(&stderr);
         Err(not_updated(&done(), &files, &submodules, whose, after))
     }
+}
+
+/// A checkout that failed only because its `post-checkout` hook did, after git had switched (git
+/// exits with the hook's code): done, said so with the hook's last words, and the follow-up of a
+/// checkout still runs ([`is_partly_done`]). Any other failure is `error` as it was.
+fn post_checkout_failed(
+    root: &str,
+    error: AppError,
+    done: impl FnOnce() -> String,
+    after: Option<&str>,
+) -> AppError {
+    let said = git_message(&error);
+    if !crate::hooks::checked_out(&said) || !crate::hooks::active_hooks(root).has("post-checkout") {
+        return error;
+    }
+    // What the hook printed comes after git's last line about the checkout (its advice on a
+    // detached HEAD included).
+    let lines: Vec<&str> = said.lines().collect();
+    let hook_from = lines
+        .iter()
+        .rposition(|line| crate::hooks::checked_out(line))
+        .map_or(0, |at| at + 1);
+    let tail = crate::hooks::output_tail(&lines[hook_from..].join("\n"), 2);
+    // Already there: nothing was switched.
+    let what = lines
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| line.starts_with("Already on '"))
+        .map(|line| line.trim_end_matches('.').to_string())
+        .unwrap_or_else(done);
+    let mut message = format!("{what}{POST_CHECKOUT_FAILED}");
+    if !tail.is_empty() {
+        message.push_str(": ");
+        message.push_str(&tail.join(" "));
+    }
+    if !message.ends_with('.') {
+        message.push('.');
+    }
+    if let Some(after) = after {
+        message.push(' ');
+        message.push_str(after);
+    }
+    AppError::PartlyDone(message)
 }
 
 /// Runs a `git submodule update` and returns its output. It checks each submodule out as
