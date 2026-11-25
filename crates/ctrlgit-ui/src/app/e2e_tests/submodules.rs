@@ -913,7 +913,10 @@ fn e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do() {
             );
 
             // Its panel: the work inside, and the ways on. The row, in the tree of the
-            // changes, is its name under `deps` (the sidebar's `deps/lib` opens it).
+            // changes, is its name under `deps` (the sidebar's `deps/lib` opens it). The file view
+            // and blame left on from a file selected before don't hide it.
+            d.app.diff_file_mode = true;
+            d.app.diff_blame_active = true;
             d.click_label("lib");
             d.settle();
             assert!(
@@ -924,6 +927,31 @@ fn e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do() {
                 d.visible_labels()
             );
             assert!(d.has(&format!("{} Open Submodule", Codicon::Folder.glyph())));
+
+            // One Discard Submodule Changes… in the diff, the panel's, and it opens the dialog. The
+            // header had a second one whose click the panel undid the same frame (user report
+            // 2026-11-25: "the button up there does nothing").
+            let discard = format!(
+                "{} Discard Submodule Changes\u{2026}",
+                Codicon::Discard.glyph()
+            );
+            assert_eq!(
+                d.widget_matches(&discard).len(),
+                1,
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label(&discard);
+            d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_))),
+                "the panel's button opens the submodule's dialog"
+            );
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
 
             // Discard from the row: the submodule's own dialog, which shows what goes.
             d.click_label("Discard changes… deps/lib");

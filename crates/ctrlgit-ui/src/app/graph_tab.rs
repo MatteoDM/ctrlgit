@@ -625,6 +625,14 @@ impl CtrlGitApp {
                         self.diff_blame_active = false;
                         self.diff_history_active = false;
                     }
+                    if inside_only {
+                        // Its panel is all there is (and its Edit and Blame toggles are hidden):
+                        // a file view or blame left on from the row before would hide the panel
+                        // and its buttons, and the file view would open a folder every frame.
+                        // History stays: its toggle shows here, and the submodule has one.
+                        self.diff_file_mode = false;
+                        self.diff_blame_active = false;
+                    }
                     // What the actions would change: the selected added and removed lines.
                     let is_hex = self.is_hex_diff_active(diff, &file.path);
                     let sel_count = self.inspector_state.diff_selection.selected_changes;
@@ -838,18 +846,9 @@ impl CtrlGitApp {
                                     }
                                 }
                             } else if inside_only {
-                                ui.separator();
-                                let discard_btn = tinted_button(
-                                    format!("{} Discard Submodule Changes…", Codicon::Discard.glyph()),
-                                    danger(),
-                                );
-                                if ui
-                                    .add(discard_btn)
-                                    .on_hover_text("Show the changes inside the submodule, then throw them away")
-                                    .clicked()
-                                {
-                                    submodule_action = Some(crate::sidebar::SidebarAction::DiscardSubmodulePrompt(file.path.clone()));
-                                }
+                                // No file buttons, and no copy of the panel's: *Open Submodule* and
+                                // *Discard Submodule Changes…* stand right below, beside what they
+                                // do (a copy here was a second button users took for a broken one).
                             } else if is_working_tree
                                 && !editing
                                 && whole_file_buttons
@@ -987,7 +986,11 @@ impl CtrlGitApp {
                     } else if self.is_hex_diff_active(diff, &file.path) {
                         self.render_hex_diff(ui, file);
                     } else if let Some(sub) = work_inside.as_ref().filter(|_| inside_only) {
-                        submodule_action = super::submodules::render_work_inside_submodule(ui, sub, true, &self.repo_root);
+                        // Only a click sets it: an action decided elsewhere in this frame is never
+                        // undone by a panel nobody clicked.
+                        if let Some(action) = super::submodules::render_work_inside_submodule(ui, sub, true, &self.repo_root) {
+                            submodule_action = Some(action);
+                        }
                     } else if self.diff_loading {
                         ui.centered_and_justified(|ui| {
                             ui.spinner();
@@ -1021,7 +1024,9 @@ impl CtrlGitApp {
                             && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
                         if let Some(sub) = &work_inside {
                             // At another commit too: the work inside above the commit's diff.
-                            submodule_action = super::submodules::render_work_inside_submodule(ui, sub, false, &self.repo_root);
+                            if let Some(action) = super::submodules::render_work_inside_submodule(ui, sub, false, &self.repo_root) {
+                                submodule_action = Some(action);
+                            }
                         }
                         if let Some(act) = render_diff_viewer(
                             ui,

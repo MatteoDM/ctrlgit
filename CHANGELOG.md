@@ -123,6 +123,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **One Discard Submodule Changes… for a submodule with changes inside, and it works.** The bar
+  above the diff of such a submodule had its own *Discard Submodule Changes…*, which did nothing:
+  the panel below undid its click in the same frame. The panel's button, beside *Open Submodule*
+  and what they do, is now the only one.
 - **The lanes past the Graph column's width can be scrolled to.** In a history with many
   branches open at once, as the Linux kernel's, the commits whose lane was right of the column
   showed no dot and their lines were cut off past the width the window allows the column. The
