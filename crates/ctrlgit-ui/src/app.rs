@@ -2351,7 +2351,12 @@ impl CtrlGitApp {
     fn discard_all_action(&self) -> DestructiveAction {
         let repo = self.repo_state.as_ref();
         DestructiveAction::DiscardAll {
-            operation: repo.and_then(|repo| repo.operation.clone()),
+            // A drop of commits is a rebase, said as a drop.
+            operation: if self.drop_in_progress() {
+                Some("drop".to_string())
+            } else {
+                repo.and_then(|repo| repo.operation.clone())
+            },
             repositories: repo.map_or_else(Vec::new, |repo| {
                 repo.working
                     .unstaged

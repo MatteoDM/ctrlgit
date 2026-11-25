@@ -149,10 +149,12 @@ impl CtrlGitApp {
                                         .as_ref()
                                         .and_then(|repo| repo.operation_detail.as_ref())
                                         .and_then(|detail| detail.commit.clone());
-                                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm { operation, commit });
+                                    let dropping = self.drop_in_progress();
+                                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm { operation, commit, dropping });
                                 }
                                 InspectorAction::AbortOperation(operation) => {
-                                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation });
+                                    let dropping = self.drop_in_progress();
+                                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation, dropping });
                                 }
                                 InspectorAction::MarkResolved(paths) => {
                                     self.mark_conflicts_resolved(paths, false);

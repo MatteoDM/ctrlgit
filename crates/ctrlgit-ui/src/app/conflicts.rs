@@ -189,7 +189,9 @@ impl CtrlGitApp {
                 .conflict_editor
                 .as_ref()
                 .is_some_and(|editor| editor.has_unsaved_work());
+        let dropping = self.drop_in_progress();
         let title = match operation.as_deref() {
+            Some("rebase") if dropping => "Drop in progress",
             Some("merge") => "Merge in progress",
             Some("rebase") => "Rebase in progress",
             Some("am") => "Patch in progress (am)",
@@ -286,10 +288,15 @@ impl CtrlGitApp {
                         if let Some(kind) = operation.clone()
                             && ui
                                 .add(tinted_button("Abort", danger()))
-                                .on_hover_text(format!("Stop the {kind} and go back to where it started"))
+                                .on_hover_text(if dropping {
+                                    "Stop the drop and put the branch back as it was, the commits you were dropping included".to_string()
+                                } else {
+                                    format!("Stop the {kind} and go back to where it started")
+                                })
                                 .clicked()
                         {
-                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation: kind });
+                            let dropping = self.drop_in_progress();
+                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation: kind, dropping });
                         }
                     },
                     |ui| {
@@ -318,6 +325,7 @@ impl CtrlGitApp {
     ) {
         let label = match kind.as_str() {
             "merge" => "Commit merge",
+            "rebase" if self.drop_in_progress() => "Continue drop",
             "rebase" => "Continue rebase",
             "am" => "Continue patch",
             "revert" => "Continue revert",
@@ -344,6 +352,19 @@ impl CtrlGitApp {
             };
             result.map_err(|error| error.to_string())
         });
+    }
+
+    /// Whether the rebase in progress is a drop of commits from the graph (as the last refresh
+    /// read it, `OperationDetail::dropping`): said as a drop in the banner, the panel and their
+    /// confirmations.
+    pub(crate) fn drop_in_progress(&self) -> bool {
+        self.repo_state.as_ref().is_some_and(|repo| {
+            repo.operation.as_deref() == Some("rebase")
+                && repo
+                    .operation_detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.dropping)
+        })
     }
 
     /// Stages conflicted files as they are on disk, then opens the next unresolved one, if any.

@@ -616,7 +616,7 @@ fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
             d.click_label("Abort");
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::AbortOperationConfirm { ref operation }) if operation == "rebase"
+                Some(PromptModal::AbortOperationConfirm { ref operation, .. }) if operation == "rebase"
             ));
             d.key(Key::Escape, Modifiers::NONE);
             assert!(d.app.prompt_modal.is_none());

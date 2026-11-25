@@ -121,7 +121,7 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
         // The last commit's message changed with `git commit --amend` (an older one's is
         // rewritten without git running a hook).
         "Committing" | "Rewording the last commit" => HookedOperation::Commit,
-        "Continue rebase" => HookedOperation::RebaseContinue,
+        "Continue rebase" | "Continue drop" => HookedOperation::RebaseContinue,
         "Continue cherry-pick" | "Continue revert" | "Commit merge" => {
             HookedOperation::ReplayContinue
         }
@@ -129,7 +129,9 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
         _ if lower.starts_with("pull") => HookedOperation::Pull,
         // A skipped commit, then git goes on with the next one, which a hook may stop as a
         // continue's (`Skipping commit 1a2b3c4 of the rebase`).
-        _ if lower.starts_with("skipping ") && lower.ends_with(" of the rebase") => {
+        _ if lower.starts_with("skipping ")
+            && (lower.ends_with(" of the rebase") || lower.ends_with(" of the drop")) =>
+        {
             HookedOperation::RebaseContinue
         }
         _ if lower.starts_with("skipping ")
@@ -166,7 +168,14 @@ fn noun(operation: HookedOperation, label: &str) -> String {
         HookedOperation::Commit if label.starts_with("Reword") => "the reword".into(),
         HookedOperation::Commit => "the commit".into(),
         HookedOperation::Merge => "the merge".into(),
-        HookedOperation::RebaseStart if lower.starts_with("dropping ") => "the drop".into(),
+        // A drop of commits started, continued or skipped through.
+        HookedOperation::RebaseStart | HookedOperation::RebaseContinue
+            if lower.starts_with("dropping ")
+                || lower == "continue drop"
+                || lower.ends_with(" of the drop") =>
+        {
+            "the drop".into()
+        }
         HookedOperation::RebaseStart | HookedOperation::RebaseContinue => "the rebase".into(),
         HookedOperation::Am => "the patch".into(),
         HookedOperation::Checkout => "the checkout".into(),
@@ -705,6 +714,11 @@ mod tests {
             ("Committing", HookedOperation::Commit),
             ("Rewording the last commit", HookedOperation::Commit),
             ("Continue rebase", HookedOperation::RebaseContinue),
+            ("Continue drop", HookedOperation::RebaseContinue),
+            (
+                "Skipping commit 1a2b3c4 of the drop",
+                HookedOperation::RebaseContinue,
+            ),
             ("Continue cherry-pick", HookedOperation::ReplayContinue),
             ("Commit merge", HookedOperation::ReplayContinue),
             ("Continue patch", HookedOperation::Am),
@@ -747,6 +761,21 @@ mod tests {
         // An older commit's message is rewritten without git running a hook.
         assert_eq!(hooked_operation_of("Rewording commit"), None);
         assert_eq!(noun(HookedOperation::Replay, "Reverting"), "the revert");
+        assert_eq!(
+            noun(HookedOperation::RebaseContinue, "Continue drop"),
+            "the drop"
+        );
+        assert_eq!(
+            noun(
+                HookedOperation::RebaseContinue,
+                "Skipping commit 1a2b3c4 of the drop"
+            ),
+            "the drop"
+        );
+        assert_eq!(
+            noun(HookedOperation::RebaseContinue, "Continue rebase"),
+            "the rebase"
+        );
         for (label, said) in [
             ("Push", "the push"),
             ("Force pushing", "the force push"),

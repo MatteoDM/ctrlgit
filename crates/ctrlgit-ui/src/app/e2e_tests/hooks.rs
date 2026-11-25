@@ -542,6 +542,48 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
                 !d.has_text_starting_with("\u{E182} All conflicts resolved"),
                 "no conflict stopped it"
             );
+            // A drop everywhere, never "rebase": the bar under the toolbar and its buttons, the
+            // panel's, the confirmations.
+            assert!(d.has("Drop in progress"), "{:?}", d.visible_labels());
+            assert!(!d.has("Rebase in progress"));
+            assert!(d.has("Continue Drop"), "{:?}", d.visible_labels());
+            assert!(d.has("Continue Drop…"));
+            assert!(!d.has("Continue Rebase"));
+            d.click_label("Abort Drop");
+            d.settle_until_still();
+            assert_eq!(d.dialog_title().as_deref(), Some("Abort Drop"));
+            assert!(
+                d.has_text_starting_with("Abort the drop? The branch goes back"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Keep operation");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            d.app.execute_palette_command(PaletteCommand::SkipCommit);
+            d.settle_until_still();
+            assert!(
+                d.has_text_starting_with("Skip commit")
+                    && d.visible_labels()
+                        .iter()
+                        .any(|l| l.contains("go on with the drop")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            d.app.execute_palette_command(PaletteCommand::DiscardAll);
+            d.settle_until_still();
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|l| l.contains("The drop stays in progress")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
 
             d.click_label("Continue without hooks");
             d.run_until("the drop to finish", |app| {

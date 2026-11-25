@@ -20,7 +20,7 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
         "rebase" if detail.is_some_and(|d| d.dropping) => (
             "Drop Conflicts".to_string(),
             format!("Dropping commits from {source}: replaying the ones after them onto {target}"),
-            "Continue Rebase".to_string(),
+            "Continue Drop".to_string(),
         ),
         "merge" => (
             "Merge Conflicts".to_string(),

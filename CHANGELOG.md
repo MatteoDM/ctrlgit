@@ -18,7 +18,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
   they are not next to each other, as `git rebase -i` with `drop` on their lines does: the commits
   after them are replayed (uncommitted changes put aside and back), a conflict stops it like any
-  rebase (the panel says *Drop Conflicts*), and when nothing comes after them the branch is reset
+  rebase (the panel says *Drop Conflicts*, the bar *Drop in progress*, the buttons *Continue Drop*
+  and *Abort Drop*), and when nothing comes after them the branch is reset
   to before them with `git reset --keep`. It asks first, listing the commits, how many get new
   ids, whether a force push will be needed and what happens to uncommitted changes, with *Review
   in Rebase Editor…* to open the editor with them already set to *Drop*. A merge among them or

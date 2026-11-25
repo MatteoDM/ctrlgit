@@ -1225,13 +1225,22 @@ impl CtrlGitApp {
                     let commit = repo
                         .and_then(|r| r.operation_detail.as_ref())
                         .and_then(|detail| detail.commit.clone());
-                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm { operation, commit });
+                    let dropping = self.drop_in_progress();
+                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm {
+                        operation,
+                        commit,
+                        dropping,
+                    });
                 }
             }
             PaletteCommand::AbortOperation => {
                 if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
                 {
-                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation });
+                    let dropping = self.drop_in_progress();
+                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm {
+                        operation,
+                        dropping,
+                    });
                 }
             }
             PaletteCommand::BisectStart => {

@@ -12,8 +12,9 @@ pub enum DestructiveAction {
     /// staged kept (`ops::discard_unstaged_changes`).
     DiscardUnstaged(Vec<FileChange>),
     /// Every uncommitted change, staged ones included (the graph's working-tree row), and the
-    /// merge, rebase, cherry-pick or revert in progress when it was asked (`RepoState::operation`),
-    /// which the question names: the reset that discards ends a merge, a cherry-pick or a revert.
+    /// merge, rebase, cherry-pick or revert in progress when it was asked (`RepoState::operation`;
+    /// "drop" for a drop of commits), which the question names: the reset that discards ends a
+    /// merge, a cherry-pick or a revert.
     DiscardAll {
         operation: Option<String>,
         /// The nested repositories the list showed on the click (`nested/`), which stay: the
@@ -256,6 +257,8 @@ pub enum PromptModal {
     },
     AbortOperationConfirm {
         operation: String,
+        /// The rebase is a drop of commits from the graph: said as a drop.
+        dropping: bool,
     },
     /// The repository at `path` has settings or hooks of its own that run commands (`trust.rs`):
     /// it opens only if the user trusts it, under `key`.
@@ -329,6 +332,8 @@ pub enum PromptModal {
         operation: String,
         /// The commit being skipped (short hash), when known.
         commit: Option<String>,
+        /// The rebase is a drop of commits from the graph: said as a drop.
+        dropping: bool,
     },
     StashSave {
         message: String,
@@ -825,9 +830,9 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
                     _ => "Discard all and end the revert",
                 },
             ),
-            Some("rebase") => (
+            Some(op @ ("rebase" | "drop")) => (
                 format!(
-                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files will be deleted. The rebase stays in progress at the commit it stopped on. {}",
+                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files will be deleted. The {op} stays in progress at the commit it stopped on. {}",
                     undo_note()
                 ),
                 "Discard all changes",
@@ -1359,7 +1364,8 @@ pub(super) fn render_prompt_modal(
             } => "Where to Push?",
             PromptModal::PushTo { .. } => "Push To",
             PromptModal::PullFrom { .. } => "Pull From",
-            PromptModal::AbortOperationConfirm { operation } => match operation.as_str() {
+            PromptModal::AbortOperationConfirm { dropping: true, .. } => "Abort Drop",
+            PromptModal::AbortOperationConfirm { operation, .. } => match operation.as_str() {
                 "rebase" => "Abort Rebase",
                 "cherry-pick" => "Abort Cherry-pick",
                 "revert" => "Abort Revert",
@@ -1497,19 +1503,21 @@ pub(super) fn render_prompt_modal(
                             );
                         });
                     }
-                    PromptModal::AbortOperationConfirm { operation } => {
+                    PromptModal::AbortOperationConfirm { operation, dropping } => {
                         let name = match operation.as_str() {
                             "am" => "patch",
+                            _ if *dropping => "drop",
                             _ => operation.as_str(),
                         };
-                        let btn_label = match operation.as_str() {
-                            "am" => "Abort patch".to_string(),
-                            _ => format!("Abort {operation}"),
-                        };
+                        let btn_label = format!("Abort {name}");
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Abort the in-progress {name}? This will discard its conflict-resolution progress."
-                            ))
+                            egui::RichText::new(if *dropping {
+                                "Abort the drop? The branch goes back to where it was, the commits you were dropping included, and what you resolved of its conflicts is discarded.".to_string()
+                            } else {
+                                format!(
+                                    "Abort the in-progress {name}? This will discard its conflict-resolution progress."
+                                )
+                            })
                             .color(text_secondary()),
                         );
                         ui.add_space(12.0);
@@ -2138,11 +2146,12 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::SkipCommitConfirm { operation, commit } => {
+                    PromptModal::SkipCommitConfirm { operation, commit, dropping } => {
+                        let operation_name = if *dropping { "drop" } else { operation.as_str() };
                         let what = commit.as_deref().map(|hash| format!("commit {hash}")).unwrap_or_else(|| "this commit".to_string());
                         ui.label(
                             egui::RichText::new(format!(
-                                "Skip {what} and go on with the {operation}? Its changes, and how you resolved its conflicts, are dropped."
+                                "Skip {what} and go on with the {operation_name}? Its changes, and how you resolved its conflicts, are dropped."
                             ))
                             .color(text_secondary()),
                         );
@@ -2156,7 +2165,7 @@ pub(super) fn render_prompt_modal(
                                     let operation = operation.clone();
                                     // The operation in the label: a hook may stop the next commit,
                                     // and the note names it (`hooks::hooked_operation_of`).
-                                    let noun = if operation == "am" { "patch" } else { operation.as_str() };
+                                    let noun = if operation == "am" { "patch" } else { operation_name };
                                     let label = format!("Skipping {what} of the {noun}");
                                     *run = DialogRun::job(queue(label, None, move |root| {
                                         skip_operation(root, &operation)

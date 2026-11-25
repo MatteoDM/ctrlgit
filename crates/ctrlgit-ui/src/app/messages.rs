@@ -993,14 +993,14 @@ impl CtrlGitApp {
                     None
                 }
                 Err(_error)
-                    if label == "Continue rebase"
+                    if matches!(label.as_str(), "Continue rebase" | "Continue drop")
                         && conflicts.as_ref().is_some_and(|paths| !paths.is_empty()) =>
                 {
                     self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
-                    Some(
-                        "Rebase paused at conflicts in the next commit; resolve them and continue"
-                            .to_string(),
-                    )
+                    let what = if label == "Continue drop" { "Drop" } else { "Rebase" };
+                    Some(format!(
+                        "{what} paused at conflicts in the next commit; resolve them and continue"
+                    ))
                 }
                 Err(error) if is_lock_file_error(&error) && self.offer_stale_lock_removal() => {
                     Some(format!("{label} failed: a Git lock file is in the way"))

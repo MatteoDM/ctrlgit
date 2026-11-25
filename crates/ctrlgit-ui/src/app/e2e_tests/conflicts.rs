@@ -1410,7 +1410,7 @@ fn e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly() {
             // Confirm modal opens
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::AbortOperationConfirm { ref operation }) if operation == "am"
+                Some(PromptModal::AbortOperationConfirm { ref operation, .. }) if operation == "am"
             ));
             d.click_label("Abort patch");
             d.run_until("the am patch operation to abort", |app| {
