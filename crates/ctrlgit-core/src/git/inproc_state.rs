@@ -664,6 +664,7 @@ pub fn identity_output(root: &str) -> InprocResult<String> {
         "commit.template",
         "core.commentchar",
         "core.commentstring",
+        "core.hookspath",
     ] {
         if let Some(value) = config.string(key) {
             out.push_str(&format!("{key} {value}\n"));

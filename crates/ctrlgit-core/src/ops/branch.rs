@@ -77,13 +77,14 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     }
 
     // Not fast-forwarded over files left behind: the merge would carry them as changes.
+    let not_updated = format!("'{branch_name}' was not brought up to date with '{ref_name}'.");
     checkout_step(
         root,
         &["checkout", branch_name],
         &[],
         switched_to(branch_name),
         "branch's",
-        None,
+        Some(&not_updated),
     )?;
     let counts = git_exec(
         root,

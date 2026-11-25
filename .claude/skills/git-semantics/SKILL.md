@@ -206,6 +206,31 @@ cherry-pick); skipping them is the user's choice — the opt-in
 `replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them`,
 `e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`.
 
+Which hooks each operation runs is one table, `hooks::hooks_run_by` (githooks(5), every row
+checked against git 2.56 with a hook that exits 1: `each_hook_of_the_table_stops_its_operation_and_is_named`).
+What git does that surprises: a rebase's `--continue` runs `prepare-commit-msg` only (`pre-commit`
+and `commit-msg` only for a reworded commit); a continued cherry-pick, revert or merge commits with
+`git commit` (`pre-commit`, `prepare-commit-msg`, `commit-msg`); a merge refused by
+`pre-merge-commit` or `commit-msg` leaves `MERGE_HEAD` and nothing in conflict; `pre-rebase`
+refuses before anything is in progress; a single revert stopped by `prepare-commit-msg` leaves its
+changes staged and no `REVERT_HEAD`; `post-checkout`'s exit code becomes the checkout's after
+HEAD moved (`checkout_step` then says *Switched to 'x', but the post-checkout hook failed*,
+`ops::POST_CHECKOUT_FAILED`, a done-in-part result; test
+`a_checkout_whose_post_checkout_hook_failed_is_done_and_says_so`); `post-commit`, `post-merge`,
+`post-rewrite` stop nothing; `rebase --continue` runs no `pre-commit` nor `commit-msg`, and a
+pull none of `pre-commit`. A hook that stopped something is named (`hooks::hook_stop`) only when
+it exists here (`RepoState::hooks`, read in the refresh), nothing is in conflict, git or the
+hook left a positive trace (`leaves_a_trace`: git names it, `Not committing merge`, `failed to
+push some refs` with no refused ref, the hook's own name in its output; a commit's hooks leave
+only their output), and the error has no other known cause; never on a bare `fatal:` (a hook
+running git prints git's errors), and never after a run with the hooks off (`hooks_off`). Test:
+`e2e_an_error_of_gits_own_is_not_put_on_a_hook`. The ways on run only on an explicit click: *Continue without hooks* (every hook off,
+`prepare-commit-msg` included), *Commit without hooks* (`--no-verify`; every hook off when
+`prepare-commit-msg` refused it), *Push without hooks* (`--no-verify`, after `git lfs push` when
+the repository uses Git LFS, `hooks::push_needs_lfs_upload`: never pointers without their files), *Retry without hooks*
+(`git::exec::without_hooks`, the same action on the same thread). CtrlGit never deletes, renames
+or edits a hook. Tests: `crates/ctrlgit-core/tests/test_hooks.rs`, `app/e2e_tests/hooks.rs`.
+
 **Commit messages.** A message typed in the GUI is never lost to a refused commit: the commit
 job carries it (`JobFollowUp::Commit`) and puts it back when git fails (a hook, no identity).
 Amend starts from the last commit's message and warns when that commit is pushed. A message

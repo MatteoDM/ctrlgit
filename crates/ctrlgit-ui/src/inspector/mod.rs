@@ -7,6 +7,7 @@ pub mod diff_view;
 pub mod editor_find;
 pub mod file_tree;
 pub mod history_view;
+pub mod hook_note;
 pub mod image_diff;
 pub mod operation_panel;
 pub mod panel_kit;
@@ -106,6 +107,13 @@ pub enum InspectorAction {
     CommitBlocked(&'static str),
     /// Open the Git Console, where the refused commit's whole output is.
     ShowGitConsole,
+    /// *Commit without hooks*, after a hook refused the commit: the message, back in the box,
+    /// committed again with `--no-verify`.
+    CommitWithoutHooks,
+    /// *Open Hooks Folder*: the folder of the repository's hooks (`.husky` for husky).
+    OpenHooksFolder,
+    /// "Always skip hooks when replaying commits…": Settings → Git & Identity.
+    OpenHookSettings,
     /// Open the commit's page on the repository's service.
     OpenCommitOnService(String),
     /// Copy the address of the commit's page on the repository's service.
@@ -271,6 +279,13 @@ pub struct InspectorState {
     pub commit_error: Option<String>,
     /// How tall that note was drawn last frame: the room the commit box sets aside for it.
     pub commit_error_height: f32,
+    /// The hook that refused that commit (`hooks::hook_stop`): the note offers *Commit without
+    /// hooks*. Set with every `commit_error`.
+    pub commit_hook_stop: Option<ctrlgit_core::hooks::HookStop>,
+    /// The hook that stopped the operation in progress the last time it went on: the operation
+    /// panel's warning, with *Continue without hooks*. Gone when the operation ends, or with
+    /// the next Continue.
+    pub hook_stop: Option<ctrlgit_core::hooks::HookStop>,
     /// The height the setup note above the commit button took last frame (no name or email,
     /// SSH signing without a key), reserved under the file lists as the error note's is.
     pub setup_note_height: f32,
@@ -341,6 +356,8 @@ impl Default for InspectorState {
             ai_commit_off: false,
             commit_error: None,
             commit_error_height: 0.0,
+            commit_hook_stop: None,
+            hook_stop: None,
             setup_note_height: 0.0,
             amend_note_height: 0.0,
             commit_box_drawn: 0.0,
@@ -1246,6 +1263,8 @@ pub fn render_inspector(
         // A merge, rebase, cherry-pick or revert is in progress: its conflicts and how to finish it.
         requested_action = operation_panel::render_operation_panel(ui, state, repo, &kind);
     } else {
+        // What stopped an operation is gone with it.
+        state.hook_stop = None;
         // Working Directory / WIP changes mode (right toolbar)
         ui.vertical(|ui| {
             // The trees as last built; until they are, the Collapse All button shows.
@@ -2599,13 +2618,19 @@ pub fn render_inspector(
                 commit_ui.add_space(6.0);
 
                 if let Some(error) = state.commit_error.clone() {
-                    let note = commit_error_note(commit_ui, &error);
+                    let note = commit_error_note(commit_ui, &error, state.commit_hook_stop.as_ref());
                     state.commit_error_height = note.height;
                     match note.clicked {
                         Some(CommitErrorClick::ShowOutput) => {
                             requested_action = Some(InspectorAction::ShowGitConsole);
                         }
                         Some(CommitErrorClick::Dismiss) => state.commit_error = None,
+                        Some(CommitErrorClick::WithoutHooks) => {
+                            requested_action = Some(InspectorAction::CommitWithoutHooks);
+                        }
+                        Some(CommitErrorClick::OpenHooksFolder) => {
+                            requested_action = Some(InspectorAction::OpenHooksFolder);
+                        }
                         None => {}
                     }
                     commit_ui.add_space(6.0);
@@ -2954,6 +2979,8 @@ mod commit_failure_tests {
 enum CommitErrorClick {
     ShowOutput,
     Dismiss,
+    WithoutHooks,
+    OpenHooksFolder,
 }
 
 struct CommitErrorNote {
@@ -2964,7 +2991,11 @@ struct CommitErrorNote {
 /// The refused commit, above the commit button: what to do when it is known, git's words
 /// (scrolling past a few lines, so a hook's long output never pushes the button away), the
 /// way to the whole output and a way to put the note away.
-fn commit_error_note(ui: &mut Ui, error: &str) -> CommitErrorNote {
+fn commit_error_note(
+    ui: &mut Ui,
+    error: &str,
+    hook: Option<&ctrlgit_core::hooks::HookStop>,
+) -> CommitErrorNote {
     let mut clicked = None;
     let frame = egui::Frame::new()
         .fill(mix(bg_primary(), danger(), 0.10))
@@ -2973,7 +3004,21 @@ fn commit_error_note(ui: &mut Ui, error: &str) -> CommitErrorNote {
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if let Some(hint) = commit_failure_hint(error) {
+            if let Some(stop) = hook {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{} stopped the commit. Your message is back in the box.",
+                            stop.who()
+                        ))
+                        .font(font_small())
+                        .strong()
+                        .color(text_primary()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(2.0);
+            } else if let Some(hint) = commit_failure_hint(error) {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(hint)
@@ -2998,7 +3043,36 @@ fn commit_error_note(ui: &mut Ui, error: &str) -> CommitErrorNote {
                     );
                 });
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(stop) = hook {
+                    let skipped = if stop.needs_all_hooks_off() {
+                        "every hook of the repository"
+                    } else {
+                        "the pre-commit and commit-msg hooks (git commit --no-verify)"
+                    };
+                    if ui
+                        .add(crate::buttons::tinted_button(
+                            "Commit without hooks",
+                            warning(),
+                        ))
+                        .on_hover_text(format!(
+                            "Commit this message again, this once without {skipped}. \
+                             The hooks stay in the repository."
+                        ))
+                        .clicked()
+                    {
+                        clicked = Some(CommitErrorClick::WithoutHooks);
+                    }
+                    if ui
+                        .small_button("Open Hooks Folder")
+                        .on_hover_text(
+                            "Open the folder of this repository's hooks, to read or change them",
+                        )
+                        .clicked()
+                    {
+                        clicked = Some(CommitErrorClick::OpenHooksFolder);
+                    }
+                }
                 if ui
                     .small_button("Show Output")
                     .on_hover_text(

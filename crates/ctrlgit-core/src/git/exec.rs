@@ -968,7 +968,10 @@ fn git_command(
         ignore_fsmonitor(&mut cmd);
     }
     if let Some(dir) = command
-        .filter(|command| skip_hooks_when_replaying() && replays_commits(command))
+        .filter(|command| {
+            (hooks_skipped_on_this_thread() && *command != "config")
+                || (skip_hooks_when_replaying() && replays_commits(command))
+        })
         .and_then(|_| no_hooks_dir())
     {
         cmd.arg("-c")
@@ -1378,6 +1381,29 @@ fn english_messages_from(
     cmd.env("LC_MESSAGES", "C");
     // GNU gettext reads LANGUAGE before LC_MESSAGES unless the messages are "C"; gone either way.
     cmd.env_remove("LANGUAGE");
+}
+
+thread_local! {
+    // Set inside `without_hooks`: the git commands this thread runs skip every hook.
+    static WITHOUT_HOOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` so that every git command it starts on this thread runs without the repository's
+/// hooks (`-c core.hooksPath=` [`no_hooks_dir`]): *Retry without hooks*, when a hook such as
+/// `pre-rebase` refused an operation the user then chose to run without them, this once.
+pub fn without_hooks<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WITHOUT_HOOKS.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(WITHOUT_HOOKS.with(|current| current.replace(true)));
+    f()
+}
+
+fn hooks_skipped_on_this_thread() -> bool {
+    WITHOUT_HOOKS.with(std::cell::Cell::get)
 }
 
 static SKIP_HOOKS_WHEN_REPLAYING: std::sync::atomic::AtomicBool =

@@ -301,6 +301,31 @@ pub fn push_branch_to(
 }
 
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
+    push_with(root, force, false)
+}
+
+/// Pushes the current branch as [`push`] does after its `pre-push` hook refused, this once
+/// without it (`git push --no-verify`). When that hook also uploads Git LFS objects (`git lfs
+/// pre-push`), they are uploaded first (`git lfs push <remote> <branch>`), so the remote never
+/// gets pointers to files it doesn't have.
+pub fn push_without_hooks(root: &str) -> AppResult<()> {
+    let hooks = crate::hooks::active_hooks(root);
+    if crate::hooks::push_needs_lfs_upload(root, &hooks) {
+        let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .map_err(|_| {
+                AppError::GitError(
+                    "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+                )
+            })?
+            .trim()
+            .to_string();
+        let remote = push_remote(root, Some(&branch))?;
+        git_exec(root, &["lfs", "push", &remote, &branch])?;
+    }
+    push_with(root, None, true)
+}
+
+fn push_with(root: &str, force: Option<&str>, no_verify: bool) -> AppResult<()> {
     let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
     let mut force_args: Vec<String> = Vec::new();
     match force {
@@ -346,6 +371,9 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
             }];
         }
         let mut args = vec!["push"];
+        if no_verify {
+            args.push("--no-verify");
+        }
         args.extend(force_args.iter().map(String::as_str));
         git_exec(root, &args)?;
         return Ok(());
@@ -377,6 +405,9 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
         )?];
     }
     let mut args = vec!["push"];
+    if no_verify {
+        args.push("--no-verify");
+    }
     args.extend(force_args.iter().map(String::as_str));
     args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
     git_exec(root, &args)?;

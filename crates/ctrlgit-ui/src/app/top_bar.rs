@@ -246,10 +246,7 @@ impl CtrlGitApp {
                                     }
                                     let (pull_mode, options) = self.configured_pull();
                                     if ui.button(pull_mode.label()).clicked() {
-                                        self.run_git_action_async(pull_mode.label(), move |root| {
-                                            pull(&root, pull_mode, options)
-                                                .map_err(|e| e.to_string())
-                                        });
+                                        self.start_pull(pull_mode, options);
                                         crate::popup::close(ui);
                                     }
                                     if ui.button("Push").clicked() {

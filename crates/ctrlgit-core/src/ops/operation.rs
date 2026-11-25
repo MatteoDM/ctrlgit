@@ -367,16 +367,21 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
     continue_operation_with(root, actual_kind, message, false)
 }
 
-/// Continues a rebase, cherry-pick or revert that a repository hook stopped (`prepare-commit-msg`
-/// on a rebase's detached HEAD, `commit-msg` on another branch's issue id), this once without
-/// the hooks.
+/// Continues a rebase, cherry-pick, revert, patch or merge that a repository hook stopped
+/// (`prepare-commit-msg` on a rebase's detached HEAD, `commit-msg` on another branch's issue id,
+/// `pre-merge-commit`), this once without the hooks: every hook git would run is skipped
+/// (`-c core.hooksPath=` an empty place), `prepare-commit-msg` included, which `--no-verify`
+/// leaves running.
 pub fn continue_operation_without_hooks(
     root: &str,
     kind: &str,
     message: Option<&str>,
 ) -> AppResult<()> {
     let actual_kind = operation_kind(root, kind);
-    if !matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
+    if !matches!(
+        actual_kind,
+        "rebase" | "cherry-pick" | "revert" | "am" | "merge"
+    ) {
         return Err(AppError::GitError(format!(
             "A {actual_kind} is not continued without hooks."
         )));
@@ -390,6 +395,15 @@ fn continue_operation_with(
     message: Option<&str>,
     skip_hooks: bool,
 ) -> AppResult<()> {
+    // Only when asked: a merge replays no commit, so the setting below is not about it.
+    let merge_hooks = if skip_hooks {
+        let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {
+            AppError::GitError("Could not create an empty hooks folder.".to_string())
+        })?;
+        Some(format!("core.hooksPath={}", dir.display()))
+    } else {
+        None
+    };
     // "Skip hooks when replaying commits" covers the commit of the stopped step too, which a
     // continue with a typed message makes with `git commit`.
     let skip_hooks = skip_hooks || crate::git::exec::skip_hooks_when_replaying();
@@ -422,19 +436,23 @@ fn continue_operation_with(
         }
     }
     match kind {
-        "merge" => match message.map(str::trim).filter(|message| !message.is_empty()) {
-            Some(message) => {
-                // As typed in the box: its lines starting with `#` are part of it.
-                git_exec_stdin(
-                    root,
-                    &["commit", "--cleanup=whitespace", "-F", "-"],
-                    message,
-                )?;
+        "merge" => {
+            let mut args: Vec<&str> = match &merge_hooks {
+                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
+                None => Vec::new(),
+            };
+            match message.map(str::trim).filter(|message| !message.is_empty()) {
+                Some(message) => {
+                    // As typed in the box: its lines starting with `#` are part of it.
+                    args.extend(["commit", "--cleanup=whitespace", "-F", "-"]);
+                    git_exec_stdin(root, &args, message)?;
+                }
+                None => {
+                    args.extend(["commit", "--no-edit"]);
+                    git_exec_env(root, &args, &no_editor)?;
+                }
             }
-            None => {
-                git_exec_env(root, &["commit", "--no-edit"], &no_editor)?;
-            }
-        },
+        }
         "am" => {
             let hooks_path = if skip_hooks {
                 let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {

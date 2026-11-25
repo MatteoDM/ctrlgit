@@ -513,7 +513,7 @@ fn assemble_repo_state_with_status(
         worktrees,
         (remotes, remote_details),
         (status_out, working),
-        identity,
+        (identity, hooks),
         op,
         bisect,
         parent_repo,
@@ -617,7 +617,9 @@ fn assemble_repo_state_with_status(
                 &identity.commit_template_path,
                 &identity.comment_string,
             );
-            identity
+            // One look at the hooks folder, where `core.hooksPath` just read says it is.
+            let hooks = crate::hooks::active_hooks_with(root, &identity.hooks_path);
+            (identity, hooks)
         });
         let t_op = checks.spawn(s, || crate::git::gitdir::detect_operation(repo_path));
         let t_bisect = checks.spawn(s, || detect_bisect(root));
@@ -870,6 +872,7 @@ fn assemble_repo_state_with_status(
         home: None,
         parent_repo,
         rewritten_here,
+        hooks,
     };
     Ok((state, status_out))
 }

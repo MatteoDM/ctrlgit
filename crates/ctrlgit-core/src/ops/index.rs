@@ -922,7 +922,39 @@ pub fn commit_changes_ext(
     signoff: bool,
     gpg_sign: Option<bool>,
 ) -> AppResult<()> {
+    commit_with(root, message, amend, signoff, gpg_sign, &[])
+}
+
+/// Commits as [`commit_changes_ext`] after a hook of the repository refused the commit, this once
+/// without it: `git commit --no-verify`, which skips `pre-commit` and `commit-msg`. With
+/// `all_hooks` (when `prepare-commit-msg` refused it, which `--no-verify` still runs) every hook
+/// is skipped (`-c core.hooksPath=` an empty place).
+pub fn commit_changes_without_hooks(
+    root: &str,
+    message: &str,
+    amend: bool,
+    signoff: bool,
+    gpg_sign: Option<bool>,
+    all_hooks: bool,
+) -> AppResult<()> {
+    let run = || commit_with(root, message, amend, signoff, gpg_sign, &["--no-verify"]);
+    if all_hooks {
+        crate::git::exec::without_hooks(run)
+    } else {
+        run()
+    }
+}
+
+fn commit_with(
+    root: &str,
+    message: &str,
+    amend: bool,
+    signoff: bool,
+    gpg_sign: Option<bool>,
+    extra: &[&str],
+) -> AppResult<()> {
     let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
+    args.extend_from_slice(extra);
     if amend {
         args.push("--amend");
     }

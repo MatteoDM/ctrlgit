@@ -102,6 +102,8 @@ pub struct PaletteContext {
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
     pub has_conflicts: bool,
+    /// The repository has hooks git runs (`RepoState::hooks`).
+    pub has_hooks: bool,
     pub bisecting: bool,
     pub redo_available: bool,
     pub repo_tabs: usize,
@@ -223,8 +225,10 @@ pub enum PaletteCommand {
     ExportLatestStashPatch,
     ClearStashes,
     ContinueOperation,
+    ContinueWithoutHooks,
     SkipCommit,
     AbortOperation,
+    OpenHooksFolder,
     BisectStart,
     BisectGood,
     BisectBad,
@@ -393,8 +397,10 @@ impl PaletteCommand {
         PaletteCommand::OpenCommitOnService,
         PaletteCommand::CopyCommitLink,
         PaletteCommand::ContinueOperation,
+        PaletteCommand::ContinueWithoutHooks,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
+        PaletteCommand::OpenHooksFolder,
         PaletteCommand::PullMerge,
         PaletteCommand::PullRebase,
         PaletteCommand::PullFastForwardOnly,
@@ -574,6 +580,8 @@ impl PaletteCommand {
             PaletteCommand::ContinueOperation => {
                 "Git: Continue Merge / Rebase / Cherry-pick / Revert"
             }
+            PaletteCommand::ContinueWithoutHooks => "Git: Continue Without Hooks",
+            PaletteCommand::OpenHooksFolder => "Git: Open Hooks Folder",
             PaletteCommand::SkipCommit => "Git: Skip the Commit the Operation Stopped At…",
             PaletteCommand::AbortOperation => "Git: Abort Merge / Rebase / Cherry-pick / Revert…",
             PaletteCommand::BisectStart => "Bisect: Start (the current commit is broken)",
@@ -892,11 +900,14 @@ impl PaletteCommand {
                 Some("No branch to delete but the current one")
             }
             DeleteBranch if c.local_branches < 2 => Some("No branch to delete but the current one"),
-            ContinueOperation | AbortOperation if !in_operation => {
+            ContinueOperation | ContinueWithoutHooks | AbortOperation if !in_operation => {
                 Some("No merge, rebase, cherry-pick or revert in progress")
             }
-            ContinueOperation if c.has_conflicts => {
+            ContinueOperation | ContinueWithoutHooks if c.has_conflicts => {
                 Some("Resolve the conflicts first, then mark them resolved")
+            }
+            ContinueWithoutHooks | OpenHooksFolder if !c.has_hooks => {
+                Some("This repository runs no hooks")
             }
             SkipCommit
                 if !matches!(
@@ -1056,7 +1067,10 @@ impl PaletteCommand {
             Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom => Codicon::RepoPull,
             Push | PushTo | ForcePush | CommitAndPush => Codicon::RepoPush,
             SwitchBranch | CreateBranch | RenameCurrentBranch | DeleteBranch => Codicon::GitBranch,
-            MergeIntoCurrent | RerereRun | ContinueOperation => Codicon::GitMerge,
+            MergeIntoCurrent | RerereRun | ContinueOperation | ContinueWithoutHooks => {
+                Codicon::GitMerge
+            }
+            OpenHooksFolder => Codicon::FolderOpen,
             RebaseCurrentOnto => Codicon::GitCommit,
             SetUpstream | UnsetUpstream => Codicon::Cloud,
             CleanUpBranches => Codicon::Trash,
@@ -1864,6 +1878,7 @@ mod tests {
             removable_worktrees: true,
             operation: Some("rebase".to_string()),
             has_conflicts: false,
+            has_hooks: true,
             bisecting: false,
             redo_available: true,
             repo_tabs: 2,

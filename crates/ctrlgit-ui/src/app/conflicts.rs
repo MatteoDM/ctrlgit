@@ -323,10 +323,19 @@ impl CtrlGitApp {
             "revert" => "Continue revert",
             _ => "Continue cherry-pick",
         };
+        if self.git_action_running() {
+            self.set_status("A Git operation is already running");
+            return;
+        }
         self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
         self.inspector_state.operation_message_key = None;
+        // Said again if the hook stops this Continue too.
+        self.inspector_state.hook_stop = None;
+        if skip_hooks {
+            self.runs_without_hooks(label);
+        }
         self.run_git_action_async(label, move |root| {
             let result = if skip_hooks {
                 continue_operation_without_hooks(&root, &kind, message.as_deref())

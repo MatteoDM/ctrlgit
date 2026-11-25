@@ -340,7 +340,7 @@ const HOOK_NAMES: &[&str] = &[
 
 /// Whether git runs the file `name` of the hooks folder: a hook's name, or on Windows also that
 /// name with `.exe`, which Git for Windows tries when the plain name is missing.
-fn is_hook_name(name: &str) -> bool {
+pub(crate) fn is_hook_name(name: &str) -> bool {
     let name = if cfg!(windows) {
         name.strip_suffix(".exe").unwrap_or(name)
     } else {
@@ -391,13 +391,13 @@ fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_executable(_path: &Path) -> bool {
+pub(crate) fn is_executable(_path: &Path) -> bool {
     true
 }
 

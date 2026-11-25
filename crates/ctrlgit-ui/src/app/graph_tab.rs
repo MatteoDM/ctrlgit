@@ -322,10 +322,10 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::OpenLink(url) => self.open_web_link(url),
                                 InspectorAction::LoadCoauthors => self.load_coauthors(false),
-                                InspectorAction::ShowGitConsole => {
-                                    self.console_state.is_open = true;
-                                    self.terminal_state.is_open = false;
-                                }
+                                InspectorAction::ShowGitConsole => self.show_git_console(),
+                                InspectorAction::CommitWithoutHooks => self.commit_without_hooks(),
+                                InspectorAction::OpenHooksFolder => self.open_hooks_folder(),
+                                InspectorAction::OpenHookSettings => self.open_hook_settings(),
                                 InspectorAction::AmendToggled(amend) => self.amend_toggled(amend),
                                 InspectorAction::RewordCommitPrompt { hash } => {
                                     self.open_reword_prompt(hash);
@@ -430,6 +430,7 @@ impl CtrlGitApp {
             self.render_speedup_note(ui);
             self.render_git_view_note(ui);
             self.render_operation_banner(ui);
+            self.render_hook_banner(ui);
             self.render_bisect_banner(ui);
             self.render_path_filter_banner(ui);
             self.render_first_parent_banner(ui);
@@ -1601,7 +1602,9 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::Rebase(hash) => {
-                            self.queue_local_job("Rebasing", None, move |root| {
+                            // Its own label: the kept job to retry is found by it.
+                            let label = format!("Rebasing onto {}", &hash[..7.min(hash.len())]);
+                            self.queue_retryable_job(&label, move |root| {
                                 rebase(root, &hash, None)
                                     .map(|moved| {
                                         format!(

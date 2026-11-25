@@ -1,0 +1,623 @@
+//! The repository's hooks with real git: which ones git runs for each operation (each row of
+//! `hooks::hooks_run_by`, a hook that exits 1 stopping it), which one `hook_stop` names, and the
+//! ways on CtrlGit offers — continuing, committing, pushing or retrying without them, and a
+//! checkout reported as done when only its `post-checkout` hook failed. Hooks are `sh` scripts,
+//! which Git for Windows runs too.
+
+use ctrlgit_core::hooks::{HookManager, HookedOperation, active_hooks, hook_stop, hooks_run_by};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestArea(PathBuf);
+
+impl TestArea {
+    fn new(topic: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_hooks_{topic}_{}_{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create test area");
+        Self(root)
+    }
+
+    /// A repository with `base` on `main`, `side` with two commits, and `main` moved on.
+    fn repo(&self) -> PathBuf {
+        let repo = self.0.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        commit_file(&repo, "f.txt", "base\n", "base");
+        git(&repo, &["checkout", "-q", "-b", "side"]);
+        commit_file(&repo, "g.txt", "g\n", "side one");
+        commit_file(&repo, "h.txt", "h\n", "side two");
+        git(&repo, &["checkout", "-q", "main"]);
+        commit_file(&repo, "i.txt", "i\n", "main moves on");
+        repo
+    }
+
+    fn bare(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        git(
+            &self.0,
+            &["init", "-q", "--bare", "-b", "main", path.to_str().unwrap()],
+        );
+        path
+    }
+}
+
+impl Drop for TestArea {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_EDITOR", "true")
+        .env("LC_ALL", "C")
+        .output()
+        .expect("run git")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = git_output(dir, args);
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn commit_file(repo: &Path, name: &str, content: &str, message: &str) -> String {
+    fs::write(repo.join(name), content).unwrap();
+    git(repo, &["add", name]);
+    git(repo, &["commit", "-q", "-m", message]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+fn root(repo: &Path) -> &str {
+    repo.to_str().unwrap()
+}
+
+/// Writes the hook `name` in `dir`: it prints a line and exits with `code`.
+fn hook_in(dir: &Path, name: &str, code: i32) {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    fs::write(
+        &path,
+        format!("#!/bin/sh\necho \"the {name} hook says no\" >&2\nexit {code}\n"),
+    )
+    .unwrap();
+    make_executable(&path);
+}
+
+fn hook(repo: &Path, name: &str, code: i32) {
+    hook_in(&repo.join(".git/hooks"), name, code);
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) {}
+
+fn operation(repo: &Path) -> Option<String> {
+    ctrlgit_core::git::gitdir::detect_operation(repo)
+}
+
+fn head(repo: &Path) -> String {
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+/// Every row of the table: each hook it lists, alone and exiting 1, stops the operation, and
+/// `hook_stop` names it from what CtrlGit's own function returned.
+#[test]
+fn each_hook_of_the_table_stops_its_operation_and_is_named() {
+    use ctrlgit_core::ops;
+    type Run = fn(&Path) -> Result<(), String>;
+    let cases: &[(HookedOperation, &str, Run)] = &[
+        (HookedOperation::Commit, "pre-commit", commit_x),
+        (HookedOperation::Commit, "prepare-commit-msg", commit_x),
+        (HookedOperation::Commit, "commit-msg", commit_x),
+        (HookedOperation::Merge, "pre-merge-commit", merge_side),
+        (HookedOperation::Merge, "prepare-commit-msg", merge_side),
+        (HookedOperation::Merge, "commit-msg", merge_side),
+        (HookedOperation::RebaseStart, "pre-rebase", rebase_side),
+        (
+            HookedOperation::RebaseStart,
+            "prepare-commit-msg",
+            rebase_side,
+        ),
+        (
+            HookedOperation::Replay,
+            "prepare-commit-msg",
+            cherry_pick_side,
+        ),
+        (HookedOperation::Am, "applypatch-msg", am_side),
+        (HookedOperation::Am, "pre-applypatch", am_side),
+    ];
+    fn commit_x(repo: &Path) -> Result<(), String> {
+        fs::write(repo.join("x.txt"), "x\n").unwrap();
+        git(repo, &["add", "x.txt"]);
+        ops::commit_changes(root(repo), "add x", false).map_err(|e| e.to_string())
+    }
+    fn merge_side(repo: &Path) -> Result<(), String> {
+        ops::merge(root(repo), "side")
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn rebase_side(repo: &Path) -> Result<(), String> {
+        git(repo, &["checkout", "-q", "side"]);
+        ops::rebase(root(repo), "main", None)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn cherry_pick_side(repo: &Path) -> Result<(), String> {
+        let side = git(repo, &["rev-parse", "side"]);
+        ops::cherry_pick(root(repo), &side)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn am_side(repo: &Path) -> Result<(), String> {
+        let patch = git(repo, &["format-patch", "-1", "side", "--stdout"]);
+        let file = repo.join("../side.patch");
+        fs::write(&file, patch + "\n").unwrap();
+        let out = git_output(repo, &["am", file.to_str().unwrap()]);
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+    for (operation_kind, name, run) in cases {
+        assert!(
+            hooks_run_by(*operation_kind).contains(name),
+            "{name} is in the row of {operation_kind:?}"
+        );
+        let area = TestArea::new("table");
+        let repo = area.repo();
+        let before = head(&repo);
+        hook(&repo, name, 1);
+        let error = run(&repo).expect_err(&format!("{name} stops {operation_kind:?}"));
+        if *operation_kind != HookedOperation::RebaseStart {
+            // No commit was made (a refused merge keeps HEAD and leaves MERGE_HEAD).
+            assert_eq!(head(&repo), before, "{name}: no commit was made");
+        }
+        let hooks = active_hooks(root(&repo));
+        assert!(hooks.has(name), "{name} is listed as active");
+        let stop = hook_stop(*operation_kind, &error, &hooks, false)
+            .unwrap_or_else(|| panic!("{name} named from: {error}"));
+        assert_eq!(stop.hooks, [name.to_string()], "{error}");
+        assert!(
+            stop.tail.iter().any(|line| line.contains("says no")),
+            "{name}: the hook's words are kept: {:?} from {error}",
+            stop.tail
+        );
+    }
+}
+
+#[test]
+fn hooks_that_run_after_the_work_stop_nothing() {
+    use ctrlgit_core::ops;
+    let area = TestArea::new("after");
+    let repo = area.repo();
+    for name in ["post-commit", "post-merge", "post-rewrite"] {
+        hook(&repo, name, 1);
+    }
+    fs::write(repo.join("x.txt"), "x\n").unwrap();
+    git(&repo, &["add", "x.txt"]);
+    ops::commit_changes(root(&repo), "add x", false).expect("post-commit stops nothing");
+    ops::merge(root(&repo), "side").expect("post-merge stops nothing");
+    for name in ["post-commit", "post-merge", "post-rewrite"] {
+        assert!(
+            !HookedOperation::ALL
+                .iter()
+                .any(|op| hooks_run_by(*op).contains(&name)),
+            "{name} is in no row"
+        );
+    }
+}
+
+#[test]
+fn continuing_runs_the_commit_hooks_and_can_skip_every_one() {
+    use ctrlgit_core::ops::{continue_operation, continue_operation_without_hooks};
+    // A cherry-pick stopped at a conflict, continued: git commits it with `git commit`.
+    let area = TestArea::new("continue");
+    let repo = area.repo();
+    commit_file(&repo, "g.txt", "main's g\n", "main touches g");
+    hook(&repo, "commit-msg", 1);
+    let side_one = git(&repo, &["rev-parse", "side~1"]);
+    ctrlgit_core::ops::cherry_pick(root(&repo), &side_one).expect_err("conflict in g.txt");
+    fs::write(repo.join("g.txt"), "resolved\n").unwrap();
+    git(&repo, &["add", "g.txt"]);
+    let error = continue_operation(root(&repo), "cherry-pick", None)
+        .expect_err("commit-msg refuses it")
+        .to_string();
+    let hooks = active_hooks(root(&repo));
+    let stop = hook_stop(HookedOperation::ReplayContinue, &error, &hooks, false)
+        .expect("the commit-msg hook stopped it");
+    assert_eq!(stop.hooks, ["commit-msg"]);
+    assert_eq!(operation(&repo).as_deref(), Some("cherry-pick"));
+    continue_operation_without_hooks(root(&repo), "cherry-pick", None)
+        .expect("continued without the hooks");
+    assert_eq!(operation(&repo), None);
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "side one");
+
+    // A merge whose pre-merge-commit hook refused: MERGE_HEAD is left, nothing in conflict.
+    let area = TestArea::new("merge");
+    let repo = area.repo();
+    hook(&repo, "pre-merge-commit", 1);
+    hook(&repo, "pre-commit", 1);
+    ctrlgit_core::ops::merge(root(&repo), "side").expect_err("pre-merge-commit refuses it");
+    assert_eq!(operation(&repo).as_deref(), Some("merge"));
+    // `git commit`, which finishes a merge, runs pre-commit instead.
+    let error = continue_operation(root(&repo), "merge", None)
+        .expect_err("pre-commit refuses it")
+        .to_string();
+    let stop = hook_stop(
+        HookedOperation::continuing("merge").unwrap(),
+        &error,
+        &active_hooks(root(&repo)),
+        false,
+    )
+    .expect("a hook stopped it");
+    assert_eq!(stop.hooks, ["pre-commit"]);
+    continue_operation_without_hooks(root(&repo), "merge", None).expect("merged without hooks");
+    assert_eq!(operation(&repo), None);
+    assert_eq!(
+        git(&repo, &["rev-list", "--count", "--merges", "HEAD"]),
+        "1"
+    );
+}
+
+#[test]
+fn a_conflict_is_never_put_on_a_hook() {
+    let area = TestArea::new("conflict");
+    let repo = area.repo();
+    commit_file(&repo, "g.txt", "main's g\n", "main touches g");
+    hook(&repo, "prepare-commit-msg", 0);
+    let side_one = git(&repo, &["rev-parse", "side~1"]);
+    let error = ctrlgit_core::ops::cherry_pick(root(&repo), &side_one)
+        .expect_err("conflict in g.txt")
+        .to_string();
+    assert_eq!(
+        hook_stop(
+            HookedOperation::Replay,
+            &error,
+            &active_hooks(root(&repo)),
+            true
+        ),
+        None
+    );
+    // Even without being told: git's words say it.
+    assert_eq!(
+        hook_stop(
+            HookedOperation::Replay,
+            &error,
+            &active_hooks(root(&repo)),
+            false
+        ),
+        None,
+        "{error}"
+    );
+}
+
+#[test]
+fn commit_without_hooks_skips_what_refused_it() {
+    use ctrlgit_core::ops::{commit_changes, commit_changes_without_hooks};
+    let area = TestArea::new("commit");
+    let repo = area.repo();
+    hook(&repo, "pre-commit", 1);
+    hook(&repo, "commit-msg", 1);
+    fs::write(repo.join("x.txt"), "x\n").unwrap();
+    git(&repo, &["add", "x.txt"]);
+    commit_changes(root(&repo), "add x", false).expect_err("the hooks refuse it");
+    commit_changes_without_hooks(root(&repo), "add x", false, false, None, false)
+        .expect("--no-verify skips pre-commit and commit-msg");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "add x");
+
+    // prepare-commit-msg runs even with --no-verify: every hook is skipped then.
+    hook(&repo, "prepare-commit-msg", 1);
+    fs::write(repo.join("y.txt"), "y\n").unwrap();
+    git(&repo, &["add", "y.txt"]);
+    commit_changes_without_hooks(root(&repo), "add y", false, false, None, false)
+        .expect_err("--no-verify still runs prepare-commit-msg");
+    commit_changes_without_hooks(root(&repo), "add y", false, false, None, true)
+        .expect("every hook skipped");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "add y");
+    // The hooks are still there: CtrlGit never removes one.
+    assert!(active_hooks(root(&repo)).has("pre-commit"));
+}
+
+#[test]
+fn push_without_hooks_skips_pre_push() {
+    use ctrlgit_core::ops::{push, push_without_hooks};
+    let area = TestArea::new("push");
+    let repo = area.repo();
+    let remote = area.bare("remote.git");
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    hook(&repo, "pre-push", 1);
+    let error = push(root(&repo), None)
+        .expect_err("pre-push refuses it")
+        .to_string();
+    assert!(
+        git_output(&remote, &["rev-parse", "--verify", "-q", "refs/heads/main"])
+            .stdout
+            .is_empty()
+    );
+    let stop = hook_stop(
+        HookedOperation::Push,
+        &error,
+        &active_hooks(root(&repo)),
+        false,
+    )
+    .expect("the pre-push hook stopped it");
+    assert_eq!(stop.hooks, ["pre-push"]);
+    push_without_hooks(root(&repo)).expect("pushed without the hook");
+    assert_eq!(git(&remote, &["rev-parse", "main"]), head(&repo));
+}
+
+#[test]
+fn a_rebase_refused_by_pre_rebase_can_be_retried_without_hooks() {
+    use ctrlgit_core::git::exec::without_hooks;
+    let area = TestArea::new("pre_rebase");
+    let repo = area.repo();
+    hook(&repo, "pre-rebase", 1);
+    git(&repo, &["checkout", "-q", "side"]);
+    let before = head(&repo);
+    let error = ctrlgit_core::ops::rebase(root(&repo), "main", None)
+        .expect_err("pre-rebase refuses it")
+        .to_string();
+    assert_eq!(operation(&repo), None, "nothing is left in progress");
+    assert_eq!(head(&repo), before);
+    let stop = hook_stop(
+        HookedOperation::RebaseStart,
+        &error,
+        &active_hooks(root(&repo)),
+        false,
+    )
+    .expect("pre-rebase stopped it");
+    assert_eq!(stop.hooks, ["pre-rebase"]);
+    without_hooks(|| ctrlgit_core::ops::rebase(root(&repo), "main", None))
+        .expect("rebased without the hooks");
+    assert_eq!(
+        git(&repo, &["merge-base", "--is-ancestor", "main", "side"]),
+        ""
+    );
+    // Only inside: the next rebase runs the hook again.
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "j.txt", "j\n", "main again");
+    git(&repo, &["checkout", "-q", "side"]);
+    ctrlgit_core::ops::rebase(root(&repo), "main", None).expect_err("the hook runs again");
+}
+
+#[test]
+fn a_checkout_whose_post_checkout_hook_failed_is_done_and_says_so() {
+    let area = TestArea::new("post_checkout");
+    let repo = area.repo();
+    hook(&repo, "post-checkout", 1);
+    let message = ctrlgit_core::ops::checkout(root(&repo), "side")
+        .expect_err("git exits with the hook's code")
+        .to_string();
+    assert_eq!(
+        git(&repo, &["branch", "--show-current"]),
+        "side",
+        "switched"
+    );
+    assert!(
+        ctrlgit_core::ops::is_partly_done(&message),
+        "told as done in part: {message}"
+    );
+    assert!(message.contains("Switched to 'side'"), "{message}");
+    assert!(message.contains("post-checkout hook failed"), "{message}");
+    assert!(message.contains("says no"), "{message}");
+    // A checkout that git refused is still a failure.
+    let refused = ctrlgit_core::ops::checkout(root(&repo), "nope")
+        .expect_err("no such branch")
+        .to_string();
+    assert!(!ctrlgit_core::ops::is_partly_done(&refused), "{refused}");
+}
+
+#[test]
+fn active_hooks_are_those_git_runs() {
+    let area = TestArea::new("active");
+    let repo = area.repo();
+    assert!(
+        active_hooks(root(&repo)).is_empty(),
+        "git's samples are not hooks"
+    );
+    hook(&repo, "pre-commit", 0);
+    hook(&repo, "pre-commit.bak", 0);
+    let hooks = active_hooks(root(&repo));
+    assert_eq!(
+        hooks
+            .hooks
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>(),
+        ["pre-commit"]
+    );
+    assert_eq!(hooks.folder.as_deref(), Some(".git/hooks"));
+    #[cfg(unix)]
+    {
+        // git ignores a hook that is not executable.
+        let path = repo.join(".git/hooks/commit-msg");
+        fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(!active_hooks(root(&repo)).has("commit-msg"));
+    }
+
+    // core.hooksPath, relative to the working tree, replaces .git/hooks.
+    git(&repo, &["config", "core.hooksPath", "githooks"]);
+    hook_in(&repo.join("githooks"), "commit-msg", 0);
+    let hooks = active_hooks(root(&repo));
+    assert!(hooks.has("commit-msg") && !hooks.has("pre-commit"));
+    assert_eq!(hooks.folder.as_deref(), Some("githooks"));
+
+    // husky 9: stubs for every hook in .husky/_, the user's scripts in .husky.
+    git(&repo, &["config", "core.hooksPath", ".husky/_"]);
+    let stubs = repo.join(".husky/_");
+    fs::create_dir_all(&stubs).unwrap();
+    fs::write(stubs.join("h"), "#!/usr/bin/env sh\n# husky runner\n").unwrap();
+    for name in ["pre-commit", "commit-msg", "pre-push"] {
+        fs::write(
+            stubs.join(name),
+            "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n",
+        )
+        .unwrap();
+        make_executable(&stubs.join(name));
+    }
+    fs::write(
+        repo.join(".husky/commit-msg"),
+        "npx commitlint --edit \"$1\"\n",
+    )
+    .unwrap();
+    let hooks = active_hooks(root(&repo));
+    assert_eq!(
+        hooks
+            .hooks
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>(),
+        ["commit-msg"],
+        "only the stubs with a script run anything"
+    );
+    let commit_msg = hooks.get("commit-msg").unwrap();
+    assert_eq!(commit_msg.manager, Some(HookManager::Husky));
+    assert_eq!(commit_msg.path, ".husky/commit-msg");
+    assert_eq!(hooks.folder.as_deref(), Some(".husky"));
+
+    // The state read with each refresh has them, from the same look at the configuration.
+    let state = ctrlgit_core::repo::assemble_repo_state(
+        root(&repo),
+        50,
+        None,
+        None,
+        &ctrlgit_core::CtrlGitConfig::default(),
+    )
+    .expect("read the state");
+    assert_eq!(state.hooks, hooks);
+}
+
+#[test]
+fn a_linked_worktree_runs_the_hooks_of_the_repository() {
+    let area = TestArea::new("worktree");
+    let repo = area.repo();
+    hook(&repo, "pre-commit", 0);
+    let linked = area.0.join("linked");
+    git(
+        &repo,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "side"],
+    );
+    let hooks = active_hooks(root(&linked));
+    assert!(hooks.has("pre-commit"), "{hooks:?}");
+}
+
+/// The rows a rebase continued and a pull have, checked with git: `rebase --continue` runs no
+/// `pre-commit` nor `commit-msg`, even when it commits a resolved step; a pull that merges is
+/// stopped by `commit-msg` (`Not committing merge`), one that rebases by `pre-rebase`.
+#[test]
+fn a_continued_rebase_and_a_pull_run_the_hooks_of_their_row() {
+    use ctrlgit_core::ops::{PullMode, PullOptions, continue_operation, pull};
+    let area = TestArea::new("rows");
+    let repo = area.repo();
+    commit_file(&repo, "g.txt", "main's g\n", "main touches g");
+    git(&repo, &["checkout", "-q", "side"]);
+    ctrlgit_core::ops::rebase(root(&repo), "main", None).expect_err("conflict in g.txt");
+    hook(&repo, "pre-commit", 1);
+    hook(&repo, "commit-msg", 1);
+    assert!(!hooks_run_by(HookedOperation::RebaseContinue).contains(&"pre-commit"));
+    assert!(!hooks_run_by(HookedOperation::RebaseContinue).contains(&"commit-msg"));
+    fs::write(repo.join("g.txt"), "resolved\n").unwrap();
+    git(&repo, &["add", "g.txt"]);
+    continue_operation(root(&repo), "rebase", None).expect("neither hook runs");
+    assert_eq!(operation(&repo), None);
+    fs::remove_file(repo.join(".git/hooks/pre-commit")).unwrap();
+    assert!(!hooks_run_by(HookedOperation::Pull).contains(&"pre-commit"));
+
+    // A pull that merges: commit-msg refuses the merge commit.
+    let remote = area.bare("remote.git");
+    git(
+        &repo,
+        &["push", "-q", remote.to_str().unwrap(), "main:main"],
+    );
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&repo, &["checkout", "-q", "-b", "local", "main~1"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    git(&repo, &["branch", "-q", "--set-upstream-to", "origin/main"]);
+    fs::write(repo.join("l.txt"), "l\n").unwrap();
+    git(&repo, &["add", "l.txt"]);
+    git(&repo, &["commit", "-q", "--no-verify", "-m", "local work"]);
+    let error = pull(root(&repo), PullMode::Merge, PullOptions::default())
+        .expect_err("commit-msg refuses the merge")
+        .to_string();
+    let stop = hook_stop(
+        HookedOperation::Pull,
+        &error,
+        &active_hooks(root(&repo)),
+        false,
+    )
+    .unwrap_or_else(|| panic!("named from: {error}"));
+    assert_eq!(stop.hooks, ["commit-msg"]);
+    git(&repo, &["merge", "--abort"]);
+
+    // A pull that rebases: pre-rebase refuses it.
+    hook(&repo, "pre-rebase", 1);
+    let error = pull(root(&repo), PullMode::Rebase, PullOptions::default())
+        .expect_err("pre-rebase refuses it")
+        .to_string();
+    let stop = hook_stop(
+        HookedOperation::Pull,
+        &error,
+        &active_hooks(root(&repo)),
+        false,
+    )
+    .unwrap_or_else(|| panic!("named from: {error}"));
+    assert_eq!(stop.hooks, ["pre-rebase"]);
+}
+
+#[test]
+fn a_checkout_of_the_branch_checked_out_says_it_was_already_there() {
+    let area = TestArea::new("already_on");
+    let repo = area.repo();
+    hook(&repo, "post-checkout", 1);
+    let message = ctrlgit_core::ops::checkout(root(&repo), "main")
+        .expect_err("git exits with the hook's code")
+        .to_string();
+    assert!(
+        message.contains("Already on 'main', but the post-checkout hook failed"),
+        "{message}"
+    );
+    assert!(!message.contains("Switched"), "{message}");
+    // Detached: git's advice is not the hook's words.
+    let message = ctrlgit_core::ops::checkout(root(&repo), "side~1")
+        .expect_err("git exits with the hook's code")
+        .to_string();
+    assert!(
+        message.contains("post-checkout hook failed: the post-checkout hook says no"),
+        "{message}"
+    );
+}
