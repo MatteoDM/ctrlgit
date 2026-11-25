@@ -182,6 +182,12 @@ pub struct PaletteContext {
     /// Why the lines shown can't have their history read (none selected, not committed), or
     /// `None` when they can.
     pub line_history: Option<&'static str>,
+    /// Commits selected in the graph (the working-tree row aside), what *Drop Selected
+    /// Commits* drops; the working-tree row is among them; one of them is known not to be on
+    /// the branch checked out (from the graph's rows, never git).
+    pub selected_commits: usize,
+    pub worktree_selected: bool,
+    pub selection_off_branch: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,6 +211,7 @@ pub enum PaletteCommand {
     UnsetUpstream,
     CleanUpBranches,
     PreviewConflicts,
+    DropSelectedCommits,
     OpenCommitOnService,
     CopyCommitLink,
     CreateTag,
@@ -390,6 +397,7 @@ impl PaletteCommand {
         PaletteCommand::UnsetUpstream,
         PaletteCommand::CleanUpBranches,
         PaletteCommand::PreviewConflicts,
+        PaletteCommand::DropSelectedCommits,
         PaletteCommand::OpenCommitOnService,
         PaletteCommand::CopyCommitLink,
         PaletteCommand::ContinueOperation,
@@ -552,6 +560,7 @@ impl PaletteCommand {
             PaletteCommand::PreviewConflicts => {
                 "Git: Preview Merge and Rebase Conflicts with Branch…"
             }
+            PaletteCommand::DropSelectedCommits => "Git: Drop Selected Commits…",
             PaletteCommand::OpenCommitOnService => {
                 "Git: Open Commit on GitHub / GitLab / Bitbucket / Azure DevOps"
             }
@@ -772,6 +781,7 @@ impl PaletteCommand {
             PaletteCommand::CloseRepoTab => Some(Shortcut::CloseTab),
             PaletteCommand::NextRepoTab => Some(Shortcut::NextTab),
             PaletteCommand::PrevRepoTab => Some(Shortcut::PreviousTab),
+            PaletteCommand::DropSelectedCommits => Some(Shortcut::Delete),
             _ => None,
         }
     }
@@ -884,6 +894,20 @@ impl PaletteCommand {
                 c.conflict_preview_unavailable
             }
             PreviewConflicts if !c.other_refs => Some("No other branch"),
+            DropSelectedCommits if !c.has_commits => Some(NO_COMMITS),
+            DropSelectedCommits if !c.on_branch => Some(DETACHED),
+            DropSelectedCommits if in_operation => {
+                Some("Finish or abort the operation in progress first")
+            }
+            DropSelectedCommits if c.worktree_selected => {
+                Some("The working tree row is selected: select only commits")
+            }
+            DropSelectedCommits if c.selected_commits == 0 => {
+                Some("Select the commits to drop in the graph first")
+            }
+            DropSelectedCommits if c.selection_off_branch => {
+                Some("A selected commit is not on the branch checked out")
+            }
             OpenCommitOnService | CopyCommitLink if !c.has_commits => Some(NO_COMMITS),
             OpenCommitOnService | CopyCommitLink if !c.forge_remote => {
                 Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
@@ -1061,6 +1085,7 @@ impl PaletteCommand {
             SetUpstream | UnsetUpstream => Codicon::Cloud,
             CleanUpBranches => Codicon::Trash,
             PreviewConflicts => Codicon::GitMerge,
+            DropSelectedCommits => Codicon::Trash,
             OpenCommitOnService => Codicon::Cloud,
             CopyCommitLink => Codicon::Code,
             CreateTag => Codicon::Tag,
@@ -1891,6 +1916,9 @@ mod tests {
             has_message_history: true,
             first_parent: false,
             line_history: None,
+            selected_commits: 2,
+            worktree_selected: false,
+            selection_off_branch: false,
             pull_requests: true,
             pull_requests_auto: true,
             ai_enabled: true,

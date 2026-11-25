@@ -13,6 +13,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
+  in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
+  palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
+  they are not next to each other, as `git rebase -i` with `drop` on their lines does: the commits
+  after them are replayed (uncommitted changes put aside and back), a conflict stops it like any
+  rebase (the panel says *Drop Conflicts*), and when nothing comes after them the branch is reset
+  to before them with `git reset --keep`. It asks first, listing the commits, how many get new
+  ids, whether a force push will be needed and what happens to uncommitted changes, with *Review
+  in Rebase Editor…* to open the editor with them already set to *Drop*. A merge among them or
+  after them is refused with the reason (a flat rebase would flatten it and could change its
+  files): revert them instead. **Undo** puts the dropped commits back, and Redo drops them again.
+  Nothing is dropped if the branch moved or another one was checked out while the question was
+  open.
+- **Several rows at once in the interactive rebase editor.** `Ctrl`/`⌘`+click, `Shift`+click and
+  `Shift`+`↑`/`↓` select several rows; the action keys (`P R E S F C D`), the action menu of a
+  selected row and `Delete`/`Backspace` (Drop) set all of them, and the header says how many
+  commits will be dropped.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
   lanes (fixed, whatever lanes the theme uses); no text. It replaces the branch icon on Windows, macOS and Linux.
@@ -127,6 +144,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   above the diff of such a submodule had its own *Discard Submodule Changes…*, which did nothing:
   the panel below undid its click in the same frame. The panel's button, beside *Open Submodule*
   and what they do, is now the only one.
+- **A rebase whose uncommitted changes clash when they are put back is no longer reported as
+  completed.** git finishes the rebase, leaves the clashing files in conflict and keeps the
+  changes in the stash, saying so only in its output; the interactive rebase editor said
+  *Interactive rebase completed*. It now says which files are in conflict and that the changes
+  are also in the stash's *autostash* entry.
 - **The lanes past the Graph column's width can be scrolled to.** In a history with many
   branches open at once, as the Linux kernel's, the commits whose lane was right of the column
   showed no dot and their lines were cut off past the width the window allows the column. The

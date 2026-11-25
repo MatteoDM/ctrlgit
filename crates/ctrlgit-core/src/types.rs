@@ -623,6 +623,10 @@ pub struct OperationDetail {
         skip_serializing_if = "Option::is_none"
     )]
     pub total_steps: Option<usize>,
+    /// The rebase is a drop of commits started from the graph
+    /// (`interactive_rebase::drop_commits`), stopped on a conflict.
+    #[serde(default)]
+    pub dropping: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

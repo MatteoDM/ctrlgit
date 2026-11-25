@@ -15,6 +15,12 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
     let source = detail.map(|d| d.source.as_str()).unwrap_or("?");
     let target = detail.map(|d| d.target.as_str()).unwrap_or("?");
     match kind {
+        // A drop of commits from the graph (`interactive_rebase::drop_commits`) is a rebase.
+        "rebase" if detail.is_some_and(|d| d.dropping) => (
+            "Drop Conflicts".to_string(),
+            format!("Dropping commits from {source}: replaying the ones after them onto {target}"),
+            "Continue Rebase".to_string(),
+        ),
         "merge" => (
             "Merge Conflicts".to_string(),
             format!("Merging {source} into {target}"),

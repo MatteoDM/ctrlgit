@@ -3039,6 +3039,43 @@ impl CtrlGitApp {
     /// Opens the interactive rebase editor for the current branch, from the oldest of `hashes`
     /// to HEAD; with `reword` those commits start as Reword.
     fn open_branch_rebase_editor_ext(&mut self, hashes: &[String], reword: bool, autosquash: bool) {
+        let preset = reword.then_some(ctrlgit_core::interactive_rebase::RebaseAction::Reword);
+        self.open_branch_rebase_editor_with(hashes, preset, autosquash);
+    }
+
+    /// Asks before dropping `hashes` from the branch checked out: the plan (what is dropped,
+    /// what gets new ids, a force push to come) is read on a thread, then *Drop Commits* asks,
+    /// or the status says why they can't be dropped. Delete, the commit menu and the palette
+    /// come here.
+    pub(crate) fn request_drop_commits(&mut self, hashes: Vec<String>) {
+        if hashes.is_empty() {
+            self.set_status("Select the commits to drop in the graph first");
+            return;
+        }
+        self.read_then(
+            "drop plan",
+            move |root| ctrlgit_core::interactive_rebase::drop_plan(root, &hashes),
+            |app, plan| match plan {
+                Ok(plan) if app.prompt_modal.is_none() => {
+                    app.prompt_modal = Some(PromptModal::DropCommits(Box::new(plan)));
+                }
+                Ok(_) => app.set_status(
+                    "Nothing was dropped: answer the dialog open first, then drop again",
+                ),
+                Err(error) => app.set_status(format!("Cannot drop: {error}")),
+            },
+        );
+    }
+
+    /// [`Self::open_branch_rebase_editor_ext`], `hashes` starting as `preset` (Reword, Drop).
+    fn open_branch_rebase_editor_with(
+        &mut self,
+        hashes: &[String],
+        preset: Option<ctrlgit_core::interactive_rebase::RebaseAction>,
+        autosquash: bool,
+    ) {
+        let reword = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Reword);
+        let drop = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Drop);
         let Some(branch) = self
             .repo_state
             .as_ref()
@@ -3076,19 +3113,17 @@ impl CtrlGitApp {
                         return;
                     }
                 };
-                let reworded: HashSet<String> = if reword {
-                    commits
-                        .iter()
-                        .filter(|commit| {
-                            hashes
-                                .iter()
-                                .any(|hash| commit.hash.starts_with(hash.as_str()))
-                        })
-                        .map(|commit| commit.hash.clone())
-                        .collect()
-                } else {
-                    HashSet::new()
-                };
+                let preset: HashSet<String> = commits
+                    .iter()
+                    .filter(|commit| {
+                        hashes
+                            .iter()
+                            .any(|hash| commit.hash.starts_with(hash.as_str()))
+                    })
+                    .map(|commit| commit.hash.clone())
+                    .collect();
+                let none = HashSet::new();
+                let reworded = if reword { &preset } else { &none };
                 app.active_tab = AppTab::Graph;
                 let mut editor = RebaseEditorState::new(
                     RebaseEditorKind::Branch {
@@ -3098,8 +3133,11 @@ impl CtrlGitApp {
                         published,
                     },
                     commits,
-                    &reworded,
+                    reworded,
                 );
+                if drop {
+                    editor.preset_drops(&preset);
+                }
                 if autosquash {
                     editor.apply_autosquash();
                 }
@@ -3155,7 +3193,7 @@ impl CtrlGitApp {
             Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
                 "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
             )),
-            Err(error) => Err(format!("{label} failed: {error}")),
+            Err(error) => Err(failed(&format!("{label} failed"), error)),
         });
     }
 
@@ -4920,6 +4958,11 @@ impl eframe::App for CtrlGitApp {
                 }
             }
             Some(DialogRun::Sidebar(action)) => self.handle_sidebar_action(&ctx, action),
+            Some(DialogRun::ReviewDrop(hashes)) => self.open_branch_rebase_editor_with(
+                &hashes,
+                Some(ctrlgit_core::interactive_rebase::RebaseAction::Drop),
+                false,
+            ),
             Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
             Some(DialogRun::StageNested {

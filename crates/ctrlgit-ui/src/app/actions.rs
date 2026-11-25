@@ -816,6 +816,7 @@ impl CtrlGitApp {
         let repo = self.repo_state.as_ref();
         let forge_remote = repo.is_some_and(crate::branch_menu::has_forge_remote);
         let health = self.repo_health();
+        let to_drop = self.selected_commits_to_drop();
         PaletteContext {
             has_repo: repo.is_some(),
             has_commits: repo.is_some_and(|r| r.head.is_some()),
@@ -944,7 +945,28 @@ impl CtrlGitApp {
                 .is_empty(),
             first_parent: self.first_parent_history(),
             line_history: self.line_history_target().err(),
+            selected_commits: to_drop.len(),
+            worktree_selected: self.selected_hashes.contains("WORKTREE"),
+            // The graph's answers over the rows it holds (no git): one walk from HEAD, kept.
+            // Not for a range of hundreds: the drop's own read says it then.
+            selection_off_branch: to_drop.len() <= 64
+                && repo.is_some_and(|repo| {
+                    let head = repo.head.as_deref().unwrap_or_default();
+                    to_drop
+                        .iter()
+                        .any(|hash| self.graph_state.is_ancestor(repo, hash, head) == Some(false))
+                }),
         }
+    }
+
+    /// The commits selected in the graph, the working-tree row aside: what Delete and *Drop
+    /// Selected Commits…* drop.
+    pub(super) fn selected_commits_to_drop(&self) -> Vec<String> {
+        self.selected_hashes
+            .iter()
+            .filter(|hash| hash.as_str() != "WORKTREE")
+            .cloned()
+            .collect()
     }
 
     /// Settings, on page `category`, with no search typed.
@@ -1174,6 +1196,10 @@ impl CtrlGitApp {
                 );
                 self.command_palette
                     .open_pick(PickKind::PreviewConflicts, title, items);
+            }
+            PaletteCommand::DropSelectedCommits => {
+                let hashes = self.selected_commits_to_drop();
+                self.request_drop_commits(hashes);
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::UsePreviousCommitMessage => self.open_previous_messages_pick(),

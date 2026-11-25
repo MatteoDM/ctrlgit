@@ -108,6 +108,18 @@ const PLAN_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%B%x1e";
 /// Reads commits printed with `PLAN_FORMAT`, refusing merge commits: they cannot be picked or
 /// replayed from a flat todo list.
 fn parse_plan_commits(output: &str) -> AppResult<Vec<PlanCommit>> {
+    let commits = parse_plan_records(output)?;
+    if let Some((merge, _)) = commits.iter().find(|(_, parents)| *parents > 1) {
+        return Err(AppError::GitError(format!(
+            "Commit {} is a merge; merges cannot be replayed in an interactive rebase.",
+            &merge.hash[..7.min(merge.hash.len())]
+        )));
+    }
+    Ok(commits.into_iter().map(|(commit, _)| commit).collect())
+}
+
+/// Reads commits printed with `PLAN_FORMAT`, each with how many parents it has.
+fn parse_plan_records(output: &str) -> AppResult<Vec<(PlanCommit, usize)>> {
     let mut commits = Vec::new();
     for record in output.split(RECORD) {
         let record = record.trim_start_matches('\n');
@@ -120,19 +132,16 @@ fn parse_plan_commits(output: &str) -> AppResult<Vec<PlanCommit>> {
                 "Could not read commit: {record}"
             )));
         };
-        if parents.split_whitespace().count() > 1 {
-            return Err(AppError::GitError(format!(
-                "Commit {} is a merge; merges cannot be replayed in an interactive rebase.",
-                &hash[..7.min(hash.len())]
-            )));
-        }
-        commits.push(PlanCommit {
-            hash: hash.to_string(),
-            author: author.to_string(),
-            email: email.to_string(),
-            date: date.trim().parse().unwrap_or(0),
-            message: message.trim_end().to_string(),
-        });
+        commits.push((
+            PlanCommit {
+                hash: hash.to_string(),
+                author: author.to_string(),
+                email: email.to_string(),
+                date: date.trim().parse().unwrap_or(0),
+                message: message.trim_end().to_string(),
+            },
+            parents.split_whitespace().count(),
+        ));
     }
     Ok(commits)
 }
@@ -227,6 +236,306 @@ fn current_branch(root: &str) -> AppResult<String> {
         .map(|branch| branch.trim().to_string())
         .filter(|branch| !branch.is_empty())
         .ok_or_else(|| AppError::GitError("Check out a branch to rebase it.".to_string()))
+}
+
+/// What the reflog entries of a drop are named (`GIT_REFLOG_ACTION`): `ctrlgit-drop (finish): …`
+/// after a rebase, `ctrlgit-drop: updating HEAD` after a reset. Undo knows a drop by it and puts
+/// the branch back where it was (`ops::undo`).
+pub const DROP_REFLOG_ACTION: &str = "ctrlgit-drop";
+
+/// In the Git directory while a drop's rebase is in progress (in CtrlGit's work folder of the
+/// rebase, removed with it), holding the tip it started from: the operation panel says it is a
+/// drop when git's `rebase-merge/orig-head` is that tip ([`is_drop_in_progress`]).
+pub const DROP_MARKER: &str = "ctrlgit-rebase/drop";
+
+/// What dropping some commits of the current branch does, read before asking: what the
+/// confirmation says, and the steps [`drop_commits`] runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropPlan {
+    pub branch: String,
+    /// The commit the branch was on when the plan was read: [`drop_planned`] runs only on it.
+    pub head: String,
+    /// The parent of the oldest commit dropped; `None` when that is the root commit.
+    pub base: Option<String>,
+    /// The commits dropped, oldest first.
+    pub dropped: Vec<PlanCommit>,
+    /// The commits after the oldest one dropped that stay: they are replayed and get new ids.
+    pub rewritten: usize,
+    /// The oldest commit dropped is already on a remote branch: the branch will need a force push.
+    pub published: bool,
+    /// Every commit from the base to HEAD, oldest first: Drop or Pick.
+    pub steps: Vec<PlanStep>,
+}
+
+impl DropPlan {
+    /// Every commit from the base to HEAD is dropped: nothing is replayed, the branch is reset
+    /// to the base (`git reset --keep`).
+    pub fn resets(&self) -> bool {
+        self.rewritten == 0
+    }
+}
+
+fn short(hash: &str) -> &str {
+    &hash[..7.min(hash.len())]
+}
+
+/// Commands with one argument per selected commit run in pieces of this many: a range selected
+/// with Shift+click can hold thousands, and a command line has 32,767 characters on Windows.
+const COMMITS_PER_COMMAND: usize = 200;
+
+/// What dropping `hashes` from the current branch would do, or why it can't: a commit not on the
+/// branch, a merge among them or after them (a flat rebase would flatten it, losing what it
+/// resolved; see `docs/reviews/GIT_SEMANTICS_AUDIT.md`), every commit of the branch, detached
+/// HEAD, an operation in progress. A handful of git commands, whatever the number of commits.
+pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
+    if hashes.is_empty() {
+        return Err(AppError::Refused("No commit is selected.".to_string()));
+    }
+    if let Some(hash) = hashes
+        .iter()
+        .find(|hash| hash.len() < 4 || !hash.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err(AppError::Refused(format!("'{hash}' is not a commit id.")));
+    }
+    if let Some(operation) = crate::git::gitdir::detect_operation(Path::new(root)) {
+        return Err(AppError::Refused(format!(
+            "A {operation} is in progress: finish or abort it before dropping commits."
+        )));
+    }
+    let branch = current_branch(root)
+        .map_err(|_| AppError::Refused("Check out a branch to drop commits from it.".into()))?;
+    let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let mut selected: Vec<String> = Vec::new();
+    let mut known = std::collections::HashSet::new();
+    for chunk in hashes.chunks(COMMITS_PER_COMMAND) {
+        let mut resolve = vec!["rev-parse".to_string()];
+        resolve.extend(chunk.iter().map(|hash| format!("{hash}^{{commit}}")));
+        let resolve: Vec<&str> = resolve.iter().map(String::as_str).collect();
+        for hash in git_exec(root, &resolve)?.lines().map(str::trim) {
+            if !hash.is_empty() && known.insert(hash.to_string()) {
+                selected.push(hash.to_string());
+            }
+        }
+    }
+    // Reachable from a selected commit and not from HEAD: a selected commit off the branch.
+    for chunk in selected.chunks(COMMITS_PER_COMMAND) {
+        let mut off = vec!["rev-list"];
+        off.extend(chunk.iter().map(String::as_str));
+        off.extend(["--not", "HEAD"]);
+        let off_branch = git_exec(root, &off)?;
+        if let Some(hash) = off_branch
+            .lines()
+            .map(str::trim)
+            .find(|hash| known.contains(*hash))
+        {
+            return Err(AppError::Refused(format!(
+                "Commit {} is not part of '{branch}', so it cannot be dropped from here.",
+                short(hash)
+            )));
+        }
+    }
+    // On a straight line the common ancestor of the selection is its oldest commit; otherwise
+    // a merge joins them, which the range read below finds. In pieces, then theirs.
+    let mut oldest_of = selected.clone();
+    while oldest_of.len() > 1 {
+        oldest_of = oldest_of
+            .chunks(COMMITS_PER_COMMAND)
+            .map(|chunk| {
+                if chunk.len() == 1 {
+                    return Ok(chunk[0].clone());
+                }
+                let mut octopus = vec!["merge-base", "--octopus"];
+                octopus.extend(chunk.iter().map(String::as_str));
+                Ok(git_exec(root, &octopus)?.trim().to_string())
+            })
+            .collect::<AppResult<Vec<String>>>()?;
+    }
+    let oldest = oldest_of.pop().unwrap_or_default();
+    let base = git_exec(
+        root,
+        &["rev-parse", "--verify", "--quiet", &format!("{oldest}^")],
+    )
+    .ok()
+    .map(|base| base.trim().to_string())
+    .filter(|base| !base.is_empty());
+    let range = match &base {
+        Some(base) => format!("{base}..HEAD"),
+        None => "HEAD".to_string(),
+    };
+    let commits = parse_plan_records(&git_exec(
+        root,
+        &["log", "--reverse", "--topo-order", PLAN_FORMAT, &range],
+    )?)?;
+    let is_selected = |hash: &str| known.contains(hash);
+    if let Some((merge, _)) = commits.iter().find(|(_, parents)| *parents > 1) {
+        return Err(AppError::Refused(if is_selected(&merge.hash) {
+            format!(
+                "Commit {} is a merge: dropping a merge is not offered. Revert it instead, which undoes what it brought and keeps the history.",
+                short(&merge.hash)
+            )
+        } else {
+            format!(
+                "Commit {} after the commits to drop is a merge: dropping them would replay it and could change what it resolved. Revert them instead, which keeps the history.",
+                short(&merge.hash)
+            )
+        }));
+    }
+    let in_range: std::collections::HashSet<&str> = commits
+        .iter()
+        .map(|(commit, _)| commit.hash.as_str())
+        .collect();
+    if let Some(missing) = selected
+        .iter()
+        .find(|hash| !in_range.contains(hash.as_str()))
+    {
+        return Err(AppError::Refused(format!(
+            "Commit {} is not part of '{branch}', so it cannot be dropped from here.",
+            short(missing)
+        )));
+    }
+    let dropped: Vec<PlanCommit> = commits
+        .iter()
+        .filter(|(commit, _)| is_selected(&commit.hash))
+        .map(|(commit, _)| commit.clone())
+        .collect();
+    let rewritten = commits.len() - dropped.len();
+    if base.is_none() && rewritten == 0 {
+        return Err(AppError::Refused(format!(
+            "Dropping every commit of '{branch}' would leave it with none."
+        )));
+    }
+    let steps = commits
+        .iter()
+        .map(|(commit, _)| PlanStep {
+            hash: commit.hash.clone(),
+            action: if is_selected(&commit.hash) {
+                RebaseAction::Drop
+            } else {
+                RebaseAction::Pick
+            },
+            message: None,
+            exec: None,
+        })
+        .collect();
+    let published = !git_exec(root, &["branch", "-r", "--contains", &oldest])
+        .unwrap_or_default()
+        .trim()
+        .is_empty();
+    Ok(DropPlan {
+        branch,
+        head,
+        base,
+        dropped,
+        rewritten,
+        published,
+        steps,
+    })
+}
+
+/// Drops `hashes` from the current branch, as `git rebase -i` with `drop` on their lines does:
+/// the commits after them are replayed (uncommitted changes stashed meanwhile, `--autostash`),
+/// and a conflict stops the rebase there, in progress, like any other. When they are every
+/// commit from the oldest of them to HEAD nothing is replayed: `git reset --keep` to its parent,
+/// which keeps uncommitted changes and refuses when the files they touch would be lost. Refused
+/// as [`drop_plan`] says. The reflog entries are named [`DROP_REFLOG_ACTION`], so Undo puts the
+/// branch back.
+pub fn drop_commits(root: &str, hashes: &[String]) -> AppResult<RebaseOutcome> {
+    run_drop(root, &drop_plan(root, hashes)?)
+}
+
+/// [`drop_commits`] of the commits `plan` drops, refused when the branch checked out or its tip
+/// changed since the plan was read (the question the user answered named them): a checkout or a
+/// commit made meanwhile, in a terminal, say.
+pub fn drop_planned(root: &str, plan: &DropPlan) -> AppResult<RebaseOutcome> {
+    let hashes: Vec<String> = plan
+        .dropped
+        .iter()
+        .map(|commit| commit.hash.clone())
+        .collect();
+    let now = drop_plan(root, &hashes)?;
+    if now.branch != plan.branch || now.head != plan.head {
+        return Err(AppError::Refused(format!(
+            "Nothing was dropped: '{}' changed since the question (now '{}' at {}). Ask again.",
+            plan.branch,
+            now.branch,
+            short(&now.head)
+        )));
+    }
+    run_drop(root, &now)
+}
+
+fn run_drop(root: &str, plan: &DropPlan) -> AppResult<RebaseOutcome> {
+    if plan.resets() {
+        let base = plan.base.as_deref().unwrap_or_default();
+        let count = plan.dropped.len();
+        crate::ops::checkout_step(
+            root,
+            &["reset", "--keep", base],
+            &[("GIT_REFLOG_ACTION", DROP_REFLOG_ACTION)],
+            || format!("Dropped {count} commit(s)"),
+            "branch's",
+            None,
+        )
+        .map_err(|error| match error {
+            AppError::GitError(message) if keep_refused(&message) => AppError::Refused(format!(
+                "Nothing was dropped: your uncommitted changes, or untracked files, are in the way of files these commits change, and the reset would lose them. Commit, stash or move them first. ({})",
+                message.trim()
+            )),
+            other => other,
+        })?;
+        // The branches stacked on the dropped commits go where the rebase's `update-ref` lines
+        // would take them: the base.
+        let mut moved = Vec::new();
+        if crate::ops::StackedBranches::read(root).moves() {
+            for (hash, references) in stacked_branch_refs(root, &plan.steps)? {
+                for reference in references {
+                    git_exec(
+                        root,
+                        &[
+                            "update-ref",
+                            "-m",
+                            DROP_REFLOG_ACTION,
+                            &reference,
+                            base,
+                            &hash,
+                        ],
+                    )?;
+                    moved.push(reference.trim_start_matches("refs/heads/").to_string());
+                }
+            }
+        }
+        moved.sort();
+        return Ok(RebaseOutcome::Finished { moved });
+    }
+    run_interactive_rebase_as(
+        root,
+        &RebaseTarget::Branch {
+            base: plan.base.clone(),
+        },
+        &plan.steps,
+        Some(DROP_REFLOG_ACTION),
+    )
+}
+
+/// Whether the rebase in progress in the Git directory `git_dir` is a drop's: [`DROP_MARKER`]
+/// names the tip and the base git's `rebase-merge/orig-head` and `onto` hold (no base for a
+/// drop of the root commit).
+pub fn is_drop_in_progress(git_dir: &Path) -> bool {
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let (Some(marker), Some(orig)) = (read(DROP_MARKER), read("rebase-merge/orig-head")) else {
+        return false;
+    };
+    let mut lines = marker.lines().map(str::trim);
+    let (head, base) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    !head.is_empty()
+        && head == orig.trim()
+        && (base.is_empty() || read("rebase-merge/onto").is_some_and(|onto| onto.trim() == base))
+}
+
+/// Whether `git reset --keep` refused because uncommitted changes are in the way ("Entry 'f' not
+/// uptodate", "would be overwritten").
+pub(crate) fn keep_refused(message: &str) -> bool {
+    message.contains("not uptodate") || message.contains("would be overwritten")
 }
 
 /// Why `steps` cannot run, as a sentence for the editor, or `None` when they can.
@@ -399,6 +708,17 @@ pub fn run_interactive_rebase(
     target: &RebaseTarget,
     steps: &[PlanStep],
 ) -> AppResult<RebaseOutcome> {
+    run_interactive_rebase_as(root, target, steps, None)
+}
+
+/// [`run_interactive_rebase`], its reflog entries named `reflog_action` (`GIT_REFLOG_ACTION`)
+/// instead of `rebase` when given: `ctrlgit-drop (finish): …`, which Undo knows.
+fn run_interactive_rebase_as(
+    root: &str,
+    target: &RebaseTarget,
+    steps: &[PlanStep],
+    reflog_action: Option<&str>,
+) -> AppResult<RebaseOutcome> {
     if let Some(problem) = validate_rebase_steps(steps, target) {
         return Err(AppError::General(problem));
     }
@@ -444,17 +764,27 @@ pub fn run_interactive_rebase(
     std::fs::create_dir_all(&work_dir)?;
     let todo_file = work_dir.join("todo");
     std::fs::write(&todo_file, build_todo(steps, &work_dir, &stacked)?)?;
+    if reflog_action == Some(DROP_REFLOG_ACTION) {
+        // The tip the rebase starts from and its base, as git's `rebase-merge/orig-head` and
+        // `onto` hold them: a marker left by a drop aborted in a terminal names no later rebase.
+        let head = git_exec(root, &["rev-parse", "HEAD"])?;
+        let base = match target {
+            RebaseTarget::Branch { base: Some(base) } => base.as_str(),
+            _ => "",
+        };
+        std::fs::write(work_dir.join("drop"), format!("{}\n{base}\n", head.trim()))?;
+    }
     let sequence_editor = format!("cp {}", shell_quote(&todo_file));
 
-    let result = git_exec_env(
-        root,
-        &args,
-        &[
-            ("GIT_SEQUENCE_EDITOR", sequence_editor.as_str()),
-            // Squashes keep both messages without asking.
-            ("GIT_EDITOR", "true"),
-        ],
-    );
+    let mut env = vec![
+        ("GIT_SEQUENCE_EDITOR", sequence_editor.as_str()),
+        // Squashes keep both messages without asking.
+        ("GIT_EDITOR", "true"),
+    ];
+    if let Some(action) = reflog_action {
+        env.push(("GIT_REFLOG_ACTION", action));
+    }
+    let result = git_exec_env(root, &args, &env);
     let in_progress =
         || crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase");
     match result {
@@ -467,6 +797,27 @@ pub fn run_interactive_rebase(
         }
         Ok(_) => {
             let _ = std::fs::remove_dir_all(&work_dir);
+            // git exits 0 when putting the stashed changes back conflicts, saying so on stderr
+            // only: the files are left in conflict and the changes kept in the stash.
+            let conflicted =
+                git_exec(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+            let conflicted: Vec<&str> = conflicted
+                .lines()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .collect();
+            if !conflicted.is_empty() {
+                return Err(AppError::PartlyDone(format!(
+                    "The commits were rewritten,{} {}: resolve them. Your changes are also kept in the stash (its 'autostash' entry): drop it once they are back.",
+                    crate::ops::AUTOSTASH_CONFLICTED,
+                    conflicted
+                        .iter()
+                        .take(5)
+                        .map(|path| format!("'{path}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
             let moved = match before {
                 Some(before) => {
                     let rebased = current_branch(root).unwrap_or_default();

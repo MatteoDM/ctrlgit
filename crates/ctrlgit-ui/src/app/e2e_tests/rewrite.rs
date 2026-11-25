@@ -1319,3 +1319,304 @@ fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {
         }
     );
 }
+
+/// `fixture_repo` with two more commits, "third" (`third.txt`) and "fourth" (`fourth.txt`), and
+/// its unstaged edit of `dir/b.txt`.
+fn drop_fixture(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    for name in ["third", "fourth"] {
+        fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
+        git(&repo, &["add", &format!("{name}.txt")]);
+        git(&repo, &["commit", "-qm", name]);
+    }
+    repo
+}
+
+fn rev(repo: &Path, rev: &str) -> String {
+    git_stdout(repo, &["rev-parse", rev]).trim().to_string()
+}
+
+fn subjects(repo: &Path) -> String {
+    git_stdout(repo, &["log", "--format=%s"])
+        .trim()
+        .replace('\n', " ")
+}
+
+fn drop_asked(app: &CtrlGitApp) -> bool {
+    matches!(app.prompt_modal, Some(PromptModal::DropCommits(_)))
+}
+
+/// Selects the commits of `revs` in the graph by clicking their rows (Ctrl+click after the
+/// first).
+fn select_rows(d: &mut Driver, repo: &Path, revs: &[(&str, &str)]) {
+    for (index, (revision, subject)) in revs.iter().enumerate() {
+        let hash = rev(repo, revision);
+        let row = d
+            .commit_row(&hash[..7], subject)
+            .unwrap_or_else(|| panic!("no row for {subject}: {:?}", d.visible_labels()));
+        if index == 0 {
+            d.click(row);
+        } else {
+            d.ctrl_click(row);
+        }
+        d.settle();
+    }
+    assert_eq!(d.app.selected_hashes.len(), revs.len());
+}
+
+#[test]
+fn e2e_commits_dropped_from_the_commit_menu_ask_first_and_undo_puts_them_back() {
+    run_isolated!(
+        "e2e_commits_dropped_from_the_commit_menu_ask_first_and_undo_puts_them_back",
+        |area| {
+            let repo = drop_fixture(area);
+            let tip = rev(&repo, "HEAD");
+            let second = rev(&repo, "HEAD~2");
+            let mut d = Driver::open(&repo);
+            select_rows(&mut d, &repo, &[("HEAD~2", "second"), ("HEAD", "fourth")]);
+
+            // Not contiguous: "third" between them stays.
+            let before = d.texts.clone();
+            d.context_click_label("second");
+            d.click_label("\u{E4A6} Drop 2 Commits...");
+            d.run_until("the question", drop_asked);
+            d.settle_until_still();
+            assert_eq!(d.dialog_title().as_deref(), Some("Drop Commits"));
+            assert!(
+                d.has_text_starting_with(&format!("{}  second", &second[..7])),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has_text_starting_with("The 1 commit(s) after them are replayed"));
+            assert!(
+                d.has_text_starting_with("Your uncommitted changes are put aside"),
+                "the unstaged edit is said"
+            );
+            assert!(d.has("Undo puts them back on 'main'."));
+            d.assert_window_on_screen("Drop Commits", "when it opens");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "Esc cancels");
+            d.key(Key::Delete, Modifiers::NONE);
+            d.run_until("the question again", drop_asked);
+            d.settle_until_still();
+            assert_eq!(d.overlay_problems(&before), Vec::<String>::new());
+
+            // Cancel keeps everything.
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(rev(&repo, "HEAD"), tip);
+
+            // Delete asks the same question for the same selection.
+            d.key(Key::Delete, Modifiers::NONE);
+            d.run_until("the question again", drop_asked);
+            d.click_label("Drop 2 Commits");
+            d.run_until("the drop", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.head.as_deref() != Some(tip.as_str()))
+            });
+            assert_eq!(subjects(&repo), "third base");
+            assert!(
+                status_text(&d.app).starts_with("Dropped 2 commits from 'main'"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n",
+                "the uncommitted edit came back"
+            );
+
+            d.click_label("Undo");
+            d.run_until("the undo", |app| app.local_jobs_pending == 0);
+            assert_eq!(rev(&repo, "HEAD"), tip, "{}", status_text(&d.app));
+            assert!(status_text(&d.app).starts_with("Undid the drop"));
+            assert_eq!(subjects(&repo), "fourth third second base");
+        }
+    );
+}
+
+#[test]
+fn e2e_review_in_the_rebase_editor_starts_with_the_commits_set_to_drop() {
+    run_isolated!(
+        "e2e_review_in_the_rebase_editor_starts_with_the_commits_set_to_drop",
+        |area| {
+            let repo = drop_fixture(area);
+            let third = rev(&repo, "HEAD~1");
+            let mut d = Driver::open(&repo);
+            select_rows(&mut d, &repo, &[("HEAD~1", "third")]);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.run_until("the question", drop_asked);
+            d.settle_until_still();
+            assert_eq!(d.dialog_title().as_deref(), Some("Drop Commit"));
+            d.click_label("Review in Rebase Editor...");
+            d.run_until("the editor", |app| app.rebase_editor.is_some());
+            d.settle_until_still();
+            let editor = d.app.rebase_editor.as_ref().unwrap();
+            let dropped: Vec<String> = editor
+                .steps()
+                .into_iter()
+                .filter(|step| step.action == ctrlgit_core::RebaseAction::Drop)
+                .map(|step| step.hash)
+                .collect();
+            assert_eq!(dropped, [third]);
+            assert!(
+                d.has("1 commit will be dropped"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // Delete in the editor drops the row selected too: "fourth", the newest.
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.has("2 commits will be dropped"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Start Rebase");
+            d.run_until("the rebase", |app| {
+                app.rebase_editor.is_none() && app.local_jobs_pending == 0
+            });
+            assert_eq!(subjects(&repo), "second base");
+        }
+    );
+}
+
+#[test]
+fn e2e_delete_drops_commits_only_when_the_graph_has_the_keys() {
+    run_isolated!(
+        "e2e_delete_drops_commits_only_when_the_graph_has_the_keys",
+        |area| {
+            let repo = drop_fixture(area);
+            let mut d = Driver::open(&repo);
+            select_rows(&mut d, &repo, &[("HEAD", "fourth")]);
+
+            // Typing in the graph's search: Delete is the field's.
+            d.key(Key::F, Modifiers::COMMAND);
+            d.settle();
+            d.type_text("fo");
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "not while typing");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // The palette open: its keys.
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            assert!(d.app.command_palette.is_open);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "not under the palette");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // The working-tree row is not a commit.
+            d.app.selected_hashes = ["WORKTREE".to_string()].into_iter().collect();
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "nothing to drop");
+
+            // A commit selected and the graph's keys: asked.
+            select_rows(&mut d, &repo, &[("HEAD", "fourth")]);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.run_until("the question", drop_asked);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "Esc cancels");
+            assert_eq!(subjects(&repo), "fourth third second base");
+        }
+    );
+}
+
+#[test]
+fn e2e_the_palette_drops_the_selected_commits_and_says_why_it_cannot() {
+    run_isolated!(
+        "e2e_the_palette_drops_the_selected_commits_and_says_why_it_cannot",
+        |area| {
+            let repo = drop_fixture(area);
+            let elsewhere = commit_on_branch(&repo, "side", "side.txt");
+            let mut d = Driver::open(&repo);
+            let command = crate::modals::command_palette::PaletteCommand::DropSelectedCommits;
+            d.app.selected_hashes.clear();
+            assert_eq!(
+                command.unavailable(&d.app.palette_context()),
+                Some("Select the commits to drop in the graph first")
+            );
+            d.app.selected_hashes = [elsewhere].into_iter().collect();
+            d.settle();
+            assert_eq!(
+                command.unavailable(&d.app.palette_context()),
+                Some("A selected commit is not on the branch checked out")
+            );
+            d.app.selected_hashes = ["WORKTREE".to_string()].into_iter().collect();
+            assert!(command.unavailable(&d.app.palette_context()).is_some());
+
+            select_rows(&mut d, &repo, &[("HEAD~1", "third")]);
+            assert_eq!(command.unavailable(&d.app.palette_context()), None);
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("drop selected commits");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the question", drop_asked);
+            d.click_label("Drop Commit");
+            d.run_until("the drop", |app| app.local_jobs_pending == 0);
+            assert_eq!(subjects(&repo), "fourth second base");
+        }
+    );
+}
+
+#[test]
+fn e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel() {
+    run_isolated!(
+        "e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel",
+        |area| {
+            let repo = fixture_repo(area);
+            for (content, subject) in [("1\n", "one"), ("2\n", "two"), ("3\n", "three")] {
+                fs::write(repo.join("f.txt"), content).expect("write");
+                git(&repo, &["add", "f.txt"]);
+                git(&repo, &["commit", "-qm", subject]);
+            }
+            let mut d = Driver::open(&repo);
+            select_rows(&mut d, &repo, &[("HEAD~1", "two")]);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.run_until("the question", drop_asked);
+            d.click_label("Drop Commit");
+            d.run_until("the drop to stop", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+            });
+            assert!(
+                status_text(&d.app).contains("conflict"),
+                "{}",
+                status_text(&d.app)
+            );
+            d.settle_until_still();
+            assert!(d.has("Drop Conflicts"), "{:?}", d.visible_labels());
+            git(&repo, &["rebase", "--abort"]);
+        }
+    );
+}

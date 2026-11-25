@@ -1999,3 +1999,61 @@ conferma che dipende dallo stato legge il lettore scelto. Due eccezioni, corrett
 Test: `e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost` (fallisce sul
 codice di `766be9b`: nessun avviso), `e2e_delete_submodule_takes_it_out_and_stages_the_change`
 (aspetta la lettura), `tests/submodule_management.rs` (l'anteprima).
+
+### 49. Drop di commit dal grafo: un merge nel tratto verrebbe appiattito
+
+Deciso il 25/11/2026 per la fase 2 di `PIANO_DISCARD_DROP_HOOKS.md` (drop di uno o più commit dal
+grafo, `interactive_rebase::drop_commits`). **Rifiutato con il motivo, mai appiattito.**
+
+Dove: `interactive_rebase.rs` (`drop_plan`, `drop_commits`), `ops/undo.rs` (`before_drop`).
+
+Cosa fa git: `git rebase -i <base>` senza `--rebase-merges` toglie dal todo i merge del tratto e
+ripete i commit del ramo unito come commit normali. Riprodotto con git 2.56:
+
+```sh
+git init -q -b main m && cd m
+echo 1 > f && git add f && git commit -qm one
+echo x > x && git add x && git commit -qm two
+git switch -qc side HEAD~1 && echo s > s && git add s && git commit -qm side
+git switch -q main && git merge -q -s ours --no-edit side
+echo y > y && git add y && git commit -qm after
+GIT_SEQUENCE_EDITOR="sed -i 's/^pick \(.*\) two/drop \1 two/'" git rebase -i HEAD~3
+git log --oneline --graph   # after, side, one: il merge non c'è più
+git ls-files                # f s y: il file `s`, che il merge -s ours lasciava fuori, ora c'è
+```
+
+Con `--rebase-merges` git rifà il merge: un merge `-s ours` o risolto a mano cambierebbe i file in
+silenzio (lo stesso motivo per cui il reword non usa il rebase, punto 22). Per questo il drop
+rifiuta, prima di far partire git e con una frase, un merge tra i commit scelti ("dropping a merge
+is not offered") o dopo il più vecchio di essi ("…is a merge: dropping them would replay it and
+could change what it resolved"), e suggerisce Revert, che tiene la storia. Il menu lo dice già
+per un merge selezionato tra le righe caricate.
+
+Gli altri casi, ognuno con un test in `tests/drop_commits.rs`: commit in mezzo e non contigui (un
+solo `rebase -i --autostash`, i rami impilati si spostano con `update-ref`); punta o tutti i commit
+fino a HEAD: niente da ripetere, `git reset --keep` alla base (tiene le modifiche locali, rifiuta
+senza cambiare nulla quando toccano gli stessi file; quel che era in stage torna fuori stage, come
+con `--autostash`); conflitto: il rebase resta in corso e il pannello dice *Drop Conflicts*
+(marcatore `ctrlgit-rebase/drop`); tutti i commit del ramo, HEAD staccato, operazione in corso,
+commit non sul ramo: rifiuto. Le voci del reflog si chiamano `ctrlgit-drop` (`GIT_REFLOG_ACTION`):
+Undo riconosce il drop e rimette il ramo dov'era con `reset --keep` (mai `--mixed`, che lascerebbe
+le modifiche dei commit tolti nella working tree come se fossero dell'utente), Redo lo rifà.
+
+Trovati dalla contro-revisione e corretti prima del commit: (a) `git rebase --autostash` esce con 0
+anche quando rimettere le modifiche va in conflitto (file `UU`/`DU`, modifiche lasciate nello
+stash, detto solo su stderr): CtrlGit diceva "Dropped" (e l'editor di rebase "completed"); ora è
+un `AppError::PartlyDone` che nomina i file e lo stash, e Undo con file in conflitto lo dice invece
+del testo grezzo di git. (b) Il marcatore `ctrlgit-rebase/drop` lasciato da un drop interrotto da
+terminale faceva chiamare *Drop Conflicts* un rebase successivo: ora contiene tip e base e vale
+solo se coincidono con `rebase-merge/orig-head` e `onto`. (c) Il percorso `reset --keep` non
+spostava i rami impilati (il rebase sì): ora li porta alla base con `update-ref`; Undo rimette
+solo il ramo corrente, e la guida lo dice. (d) La conferma ripianificava su qualunque ramo fosse
+attivo: `drop_planned` rifiuta se ramo o tip sono cambiati. (e) Una selezione di centinaia di
+commit superava la riga di comando di Windows: argomenti a pezzi da 200.
+
+Test: `a_merge_in_the_range_or_selected_is_refused_never_flattened`,
+`changes_that_clash_with_the_result_are_said_and_kept_in_the_stash`,
+`a_drop_answered_after_the_branch_changed_is_refused`,
+`hundreds_of_commits_are_dropped_with_commands_that_fit_any_command_line`,
+`undo_puts_the_dropped_commits_back_and_redo_drops_them_again`,
+`e2e_commits_dropped_from_the_commit_menu_ask_first_and_undo_puts_them_back`.

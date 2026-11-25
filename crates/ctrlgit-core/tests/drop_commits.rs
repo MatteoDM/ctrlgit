@@ -1,0 +1,532 @@
+//! Dropping commits of the current branch from the graph (`interactive_rebase::drop_commits`):
+//! what `git rebase -i` with `drop` on their lines does, `git reset --keep` when nothing is left
+//! to replay, the refusals that keep a merge from being flattened, and Undo / Redo of a drop.
+
+mod common;
+
+use ctrlgit_core::AppError;
+use ctrlgit_core::interactive_rebase::{RebaseOutcome, drop_commits, drop_plan};
+use ctrlgit_core::ops::{redo, undo};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestRepo(PathBuf);
+
+impl TestRepo {
+    /// A repository on `main` with `root.txt` committed as "root", then one commit per name of
+    /// `commits`, each adding `<name>.txt`.
+    fn new(commits: &[&str]) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_drop_commits_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        fs::create_dir_all(&root).expect("create temporary repository");
+        let repo = Self(root);
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["config", "user.name", "CtrlGit Test"]);
+        repo.git(&["config", "user.email", "ctrlgit-test@example.invalid"]);
+        repo.git(&["config", "core.autocrlf", "false"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo.commit("root.txt", "root\n", "root");
+        for name in commits {
+            repo.commit(&format!("{name}.txt"), &format!("{name}\n"), name);
+        }
+        repo
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn root(&self) -> &str {
+        self.0.to_str().expect("UTF-8 path")
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = common::git()
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn commit(&self, path: &str, content: &str, message: &str) -> String {
+        fs::write(self.0.join(path), content).expect("write file");
+        self.git(&["add", "--", path]);
+        self.git(&["commit", "-qm", message]);
+        self.head()
+    }
+
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// The hash of the commit whose subject is `subject`, on the branch checked out.
+    fn hash(&self, subject: &str) -> String {
+        self.git(&["log", "--format=%H %s", "HEAD"])
+            .lines()
+            .find_map(|line| {
+                line.split_once(' ')
+                    .filter(|(_, s)| *s == subject)
+                    .map(|(h, _)| h.to_string())
+            })
+            .unwrap_or_else(|| panic!("no commit '{subject}'"))
+    }
+
+    /// The subjects from HEAD down.
+    fn subjects(&self) -> String {
+        self.git(&["log", "--format=%s"]).replace('\n', " ")
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        fs::read_to_string(self.0.join(path)).ok()
+    }
+
+    fn operation(&self) -> Option<String> {
+        ctrlgit_core::git::gitdir::detect_operation(&self.0)
+    }
+}
+
+impl Drop for TestRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn refused(error: &AppError) -> &str {
+    match error {
+        AppError::Refused(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_commit_in_the_middle_is_dropped_and_the_ones_after_keep_their_files() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let two = repo.hash("two");
+    let plan = drop_plan(repo.root(), std::slice::from_ref(&two)).expect("plan");
+    assert_eq!(plan.branch, "main");
+    assert_eq!(plan.base.as_deref(), Some(repo.hash("one").as_str()));
+    assert_eq!(plan.dropped.len(), 1);
+    assert_eq!(plan.dropped[0].subject(), "two");
+    assert_eq!(plan.rewritten, 1, "'three' is replayed");
+    assert!(!plan.resets());
+    assert!(!plan.published);
+
+    let outcome = drop_commits(repo.root(), &[two]).expect("drop");
+    assert_eq!(outcome, RebaseOutcome::Finished { moved: Vec::new() });
+    assert_eq!(repo.subjects(), "three one root");
+    assert_eq!(repo.read("two.txt"), None);
+    assert_eq!(repo.read("three.txt").as_deref(), Some("three\n"));
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(
+        repo.git(&["reflog", "-n1", "--format=%gs"])
+            .starts_with("ctrlgit-drop (finish)"),
+        "the reflog names the drop"
+    );
+}
+
+#[test]
+fn commits_apart_are_dropped_together_in_one_rebase_whatever_the_order_given() {
+    let repo = TestRepo::new(&["one", "two", "three", "four"]);
+    // Newest first, as a selection may give them.
+    let hashes = vec![repo.hash("three"), repo.hash("one")];
+    let plan = drop_plan(repo.root(), &hashes).expect("plan");
+    let dropped: Vec<&str> = plan.dropped.iter().map(|c| c.subject()).collect();
+    assert_eq!(dropped, ["one", "three"], "oldest first");
+    assert_eq!(plan.base.as_deref(), Some(repo.hash("root").as_str()));
+    assert_eq!(plan.rewritten, 2);
+
+    drop_commits(repo.root(), &hashes).expect("drop");
+    assert_eq!(repo.subjects(), "four two root");
+    assert_eq!(repo.read("one.txt"), None);
+    assert_eq!(repo.read("three.txt"), None);
+    assert_eq!(
+        repo.git(&["reflog", "-n", "10", "--format=%gs"])
+            .lines()
+            .filter(|entry| entry.contains("(start)"))
+            .count(),
+        1,
+        "one rebase"
+    );
+}
+
+#[test]
+fn the_last_commit_is_dropped_with_a_reset_that_keeps_uncommitted_changes() {
+    let repo = TestRepo::new(&["one", "two"]);
+    let one = repo.hash("one");
+    fs::write(repo.path().join("root.txt"), "root, edited\n").expect("edit");
+    fs::write(repo.path().join("loose.txt"), "untracked\n").expect("untracked");
+    let plan = drop_plan(repo.root(), &[repo.hash("two")]).expect("plan");
+    assert!(plan.resets(), "nothing after it to replay");
+
+    drop_commits(repo.root(), &[repo.hash("two")]).expect("drop");
+    assert_eq!(repo.head(), one);
+    assert_eq!(repo.read("two.txt"), None);
+    assert_eq!(repo.read("root.txt").as_deref(), Some("root, edited\n"));
+    assert_eq!(repo.read("loose.txt").as_deref(), Some("untracked\n"));
+    assert_eq!(
+        repo.git(&["reflog", "-n1", "--format=%gs"]),
+        "ctrlgit-drop: updating HEAD"
+    );
+    assert_eq!(repo.operation(), None);
+}
+
+#[test]
+fn every_commit_up_to_head_is_dropped_with_a_reset_that_refuses_to_lose_changes() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let (one, two, three) = (repo.hash("one"), repo.hash("two"), repo.hash("three"));
+    let tip = repo.head();
+    // An uncommitted change to a file the dropped commits add: the reset would lose it.
+    fs::write(repo.path().join("three.txt"), "three, edited\n").expect("edit");
+    let error = drop_commits(repo.root(), &[three.clone(), two.clone()])
+        .expect_err("refused: the change would be lost");
+    assert!(
+        refused(&error).contains("Commit, stash or move them first"),
+        "{error}"
+    );
+    assert_eq!(repo.head(), tip, "nothing moved");
+    assert_eq!(repo.read("three.txt").as_deref(), Some("three, edited\n"));
+
+    // A change elsewhere is kept; the reset leaves it unstaged, as `git reset --keep` does.
+    repo.git(&["checkout", "--", "three.txt"]);
+    fs::write(repo.path().join("root.txt"), "root, staged\n").expect("edit");
+    repo.git(&["add", "root.txt"]);
+    drop_commits(repo.root(), &[three, two]).expect("drop");
+    assert_eq!(repo.head(), one);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "M root.txt");
+    assert_eq!(repo.read("root.txt").as_deref(), Some("root, staged\n"));
+    assert_eq!(repo.read("two.txt"), None);
+}
+
+#[test]
+fn uncommitted_changes_are_put_aside_and_back_around_the_rebase() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    fs::write(repo.path().join("root.txt"), "root, edited\n").expect("edit");
+    fs::write(repo.path().join("three.txt"), "three, edited\n").expect("edit");
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop with --autostash");
+    assert_eq!(repo.subjects(), "three two root");
+    assert_eq!(repo.read("root.txt").as_deref(), Some("root, edited\n"));
+    assert_eq!(repo.read("three.txt").as_deref(), Some("three, edited\n"));
+    assert_eq!(repo.git(&["stash", "list"]), "", "no stash left behind");
+}
+
+#[test]
+fn a_conflict_stops_the_drop_as_a_rebase_in_progress() {
+    let repo = TestRepo::new(&[]);
+    repo.commit("f.txt", "1\n", "one");
+    repo.commit("f.txt", "2\n", "two");
+    repo.commit("f.txt", "3\n", "three");
+    let tip = repo.head();
+    let error = drop_commits(repo.root(), &[repo.hash("two")]).expect_err("conflict");
+    assert!(error.to_string().contains("conflict"), "{error}");
+    assert_eq!(repo.operation().as_deref(), Some("rebase"));
+    assert!(repo.read("f.txt").unwrap_or_default().contains("<<<<<<<"));
+    let detail = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").expect("detail");
+    assert!(detail.dropping, "the operation panel says it is a drop");
+
+    // Refused while it is in progress, then aborted back to where it was.
+    let again = drop_commits(repo.root(), std::slice::from_ref(&tip)).expect_err("in progress");
+    assert!(refused(&again).contains("rebase is in progress"), "{again}");
+    repo.git(&["rebase", "--abort"]);
+    assert_eq!(repo.head(), tip);
+
+    // Aborted in a terminal: the marker CtrlGit left names no later rebase of the same tip.
+    let _ = drop_commits(repo.root(), &[repo.hash("two")]).expect_err("conflict");
+    repo.git(&["rebase", "--abort"]);
+    repo.git(&["branch", "side", &repo.hash("one")]);
+    repo.git(&["switch", "-q", "side"]);
+    repo.commit("f.txt", "side\n", "side");
+    repo.git(&["switch", "-q", "main"]);
+    let output = common::git()
+        .args(["rebase", "side"])
+        .current_dir(repo.path())
+        .output()
+        .expect("rebase");
+    assert!(!output.status.success(), "a conflict");
+    let detail = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").expect("detail");
+    assert!(!detail.dropping, "a plain rebase");
+    repo.git(&["rebase", "--abort"]);
+
+    // Another rebase is not called a drop.
+    let error = ctrlgit_core::interactive_rebase::run_interactive_rebase(
+        repo.root(),
+        &ctrlgit_core::interactive_rebase::RebaseTarget::Branch {
+            base: Some(repo.hash("one")),
+        },
+        &drop_plan(repo.root(), &[repo.hash("two")])
+            .expect("plan")
+            .steps,
+    )
+    .expect_err("the same conflict");
+    assert!(error.to_string().contains("conflict"), "{error}");
+    let detail = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").expect("detail");
+    assert!(!detail.dropping);
+    repo.git(&["rebase", "--abort"]);
+}
+
+#[test]
+fn a_published_commit_is_said_before_dropping() {
+    let repo = TestRepo::new(&["one", "two"]);
+    let remote = repo.path().with_extension("remote.git");
+    common::git()
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .output()
+        .expect("bare remote");
+    repo.git(&["remote", "add", "origin", remote.to_str().expect("UTF-8")]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.commit("local.txt", "local\n", "local");
+    let pushed = drop_plan(repo.root(), &[repo.hash("one")]).expect("plan");
+    assert!(pushed.published);
+    let local = drop_plan(repo.root(), &[repo.hash("local")]).expect("plan");
+    assert!(!local.published);
+    let _ = fs::remove_dir_all(&remote);
+}
+
+#[test]
+fn a_merge_in_the_range_or_selected_is_refused_never_flattened() {
+    let repo = TestRepo::new(&["one"]);
+    repo.git(&["switch", "-qc", "side"]);
+    repo.commit("side.txt", "side\n", "side");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("two.txt", "two\n", "two");
+    // `-s ours`: the merge keeps main's files; flattened, `side.txt` would appear.
+    repo.git(&["merge", "-q", "-s", "ours", "--no-edit", "side"]);
+    repo.commit("after.txt", "after\n", "after");
+    let tip = repo.head();
+
+    let error = drop_commits(repo.root(), &[repo.hash("two")]).expect_err("merge after it");
+    assert!(
+        refused(&error).contains("is a merge") && refused(&error).contains("Revert"),
+        "{error}"
+    );
+    let merge = repo.git(&["rev-parse", "HEAD^"]);
+    let error = drop_commits(repo.root(), &[merge]).expect_err("a merge selected");
+    assert!(refused(&error).contains("dropping a merge"), "{error}");
+    assert_eq!(repo.head(), tip);
+    assert_eq!(repo.read("side.txt"), None);
+
+    // After the merge, the history is a straight line again: dropping there works.
+    drop_commits(repo.root(), &[repo.hash("after")]).expect("drop after the merge");
+    assert_eq!(repo.read("side.txt"), None);
+}
+
+#[test]
+fn what_cannot_be_dropped_is_refused_and_nothing_changes() {
+    let repo = TestRepo::new(&["one"]);
+    repo.git(&["switch", "-qc", "other"]);
+    let elsewhere = repo.commit("other.txt", "other\n", "elsewhere");
+    repo.git(&["switch", "-q", "main"]);
+    let tip = repo.head();
+
+    let error = drop_commits(repo.root(), &[elsewhere]).expect_err("not on main");
+    assert!(refused(&error).contains("not part of 'main'"), "{error}");
+
+    let every = vec![repo.hash("root"), repo.hash("one")];
+    let error = drop_commits(repo.root(), &every).expect_err("every commit");
+    assert!(refused(&error).contains("leave it with none"), "{error}");
+
+    let error = drop_commits(repo.root(), &[]).expect_err("nothing selected");
+    assert!(refused(&error).contains("No commit"), "{error}");
+    let error = drop_commits(repo.root(), &["--output=x".to_string()]).expect_err("an option");
+    assert!(refused(&error).contains("not a commit id"), "{error}");
+
+    repo.git(&["checkout", "-q", "--detach"]);
+    let error = drop_commits(repo.root(), &[repo.hash("one")]).expect_err("detached");
+    assert!(refused(&error).contains("Check out a branch"), "{error}");
+    repo.git(&["checkout", "-q", "main"]);
+    assert_eq!(repo.head(), tip);
+    assert_eq!(repo.subjects(), "one root");
+}
+
+#[test]
+fn the_root_commit_is_dropped_when_others_stay() {
+    let repo = TestRepo::new(&["one", "two"]);
+    let plan = drop_plan(repo.root(), &[repo.hash("root")]).expect("plan");
+    assert_eq!(plan.base, None);
+    drop_commits(repo.root(), &[repo.hash("root")]).expect("drop the root");
+    assert_eq!(repo.subjects(), "two one");
+    assert_eq!(repo.read("root.txt"), None);
+}
+
+#[test]
+fn a_branch_stacked_on_the_commits_moves_with_them() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    repo.git(&["branch", "stacked", &repo.hash("two")]);
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+    assert_eq!(
+        repo.git(&["log", "--format=%s", "stacked"])
+            .replace('\n', " "),
+        "two root",
+        "moved with its commit, as --update-refs does"
+    );
+
+    // Nothing left to replay (a reset): a branch on a dropped commit goes to the base too.
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    repo.git(&["branch", "feat", &repo.hash("two")]);
+    let outcome = drop_commits(repo.root(), &[repo.hash("two"), repo.hash("three")]).expect("drop");
+    assert_eq!(
+        outcome,
+        RebaseOutcome::Finished {
+            moved: vec!["feat".to_string()]
+        }
+    );
+    assert_eq!(repo.git(&["rev-parse", "feat"]), repo.hash("one"));
+}
+
+#[test]
+fn changes_that_clash_with_the_result_are_said_and_kept_in_the_stash() {
+    let repo = TestRepo::new(&["one", "two"]);
+    // `one.txt` edited and not committed: the drop removes it, so putting it back conflicts.
+    fs::write(repo.path().join("one.txt"), "one, edited\n").expect("edit");
+    let error = drop_commits(repo.root(), &[repo.hash("one")]).expect_err("said, not 'done'");
+    match &error {
+        AppError::PartlyDone(message) => {
+            assert!(message.contains("'one.txt'"), "{message}");
+            assert!(ctrlgit_core::ops::is_partly_done(message), "{message}");
+        }
+        other => panic!("expected a partly done drop, got {other:?}"),
+    }
+    assert_eq!(repo.subjects(), "two root", "the commit is dropped");
+    assert!(repo.git(&["stash", "list"]).contains("autostash"));
+    assert!(
+        !repo
+            .git(&["diff", "--name-only", "--diff-filter=U"])
+            .is_empty()
+    );
+    let undo_error = undo(repo.root()).expect_err("files in conflict");
+    assert!(
+        undo_error.to_string().contains("in conflict"),
+        "{undo_error}"
+    );
+}
+
+#[test]
+fn a_drop_answered_after_the_branch_changed_is_refused() {
+    let repo = TestRepo::new(&["one", "two"]);
+    let plan = drop_plan(repo.root(), &[repo.hash("one")]).expect("plan");
+    let late = repo.commit("late.txt", "late\n", "late");
+    let error = ctrlgit_core::interactive_rebase::drop_planned(repo.root(), &plan)
+        .expect_err("the tip moved");
+    assert!(
+        refused(&error).contains("changed since the question"),
+        "{error}"
+    );
+    assert_eq!(repo.head(), late);
+
+    repo.git(&["switch", "-qc", "copy"]);
+    let plan = drop_plan(repo.root(), &[repo.hash("one")]).expect("plan");
+    repo.git(&["switch", "-q", "main"]);
+    let error = ctrlgit_core::interactive_rebase::drop_planned(repo.root(), &plan)
+        .expect_err("another branch");
+    assert!(refused(&error).contains("'copy' changed"), "{error}");
+    assert_eq!(repo.head(), late);
+
+    let plan = drop_plan(repo.root(), &[repo.hash("one")]).expect("plan");
+    ctrlgit_core::interactive_rebase::drop_planned(repo.root(), &plan).expect("unchanged");
+    assert_eq!(repo.subjects(), "late two root");
+}
+
+#[test]
+fn hundreds_of_commits_are_dropped_with_commands_that_fit_any_command_line() {
+    let repo = TestRepo::new(&[]);
+    // 230 commits in one git process.
+    let mut stream = String::new();
+    for index in 0..230 {
+        let content = format!("{index}\n");
+        let from = if index == 0 {
+            "from refs/heads/main^0\n".to_string()
+        } else {
+            String::new()
+        };
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter T <t@example.invalid> {} +0000\ndata {}\nc{index}\n{from}M 100644 inline c{index}.txt\ndata {}\n{content}\n",
+            1_700_000_000 + index,
+            format!("c{index}").len() + 1,
+            content.len()
+        ));
+    }
+    let mut child = common::git()
+        .args(["fast-import", "--quiet"])
+        .current_dir(repo.path())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("fast-import");
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stream.as_bytes())
+        .expect("write");
+    assert!(child.wait().expect("wait").success());
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    // Every commit but the last three, newest first as a Shift+click range gives them.
+    let all: Vec<String> = repo
+        .git(&["rev-list", "HEAD~3", "--not", &repo.hash("root")])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(all.len(), 227);
+    let plan = drop_plan(repo.root(), &all).expect("plan");
+    assert_eq!(plan.dropped.len(), 227);
+    assert_eq!(plan.rewritten, 3);
+    drop_commits(repo.root(), &all).expect("drop");
+    assert_eq!(repo.subjects(), "c229 c228 c227 root");
+}
+
+#[test]
+fn undo_puts_the_dropped_commits_back_and_redo_drops_them_again() {
+    for drop_tip in [false, true] {
+        let repo = TestRepo::new(&["one", "two", "three"]);
+        let tip = repo.head();
+        let target = repo.hash(if drop_tip { "three" } else { "two" });
+        fs::write(repo.path().join("root.txt"), "root, edited\n").expect("edit");
+        drop_commits(repo.root(), &[target]).expect("drop");
+        let dropped = repo.head();
+
+        let message = undo(repo.root()).expect("undo the drop");
+        assert!(message.starts_with("Undid the drop"), "{message}");
+        assert_eq!(repo.head(), tip);
+        assert_eq!(repo.subjects(), "three two one root");
+        assert_eq!(repo.read("root.txt").as_deref(), Some("root, edited\n"));
+
+        redo(repo.root()).expect("redo the drop");
+        assert_eq!(repo.head(), dropped);
+        undo(repo.root()).expect("undo again");
+        assert_eq!(repo.head(), tip, "drop_tip: {drop_tip}");
+    }
+}
+
+#[test]
+fn undo_of_a_drop_refuses_to_lose_uncommitted_changes() {
+    let repo = TestRepo::new(&["one", "two"]);
+    let two = repo.hash("two");
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+    let dropped = repo.head();
+    // `one.txt` comes back with the undo: a new file of the same name is in the way.
+    fs::write(repo.path().join("one.txt"), "mine\n").expect("write");
+    repo.git(&["add", "one.txt"]);
+    let error = undo(repo.root()).expect_err("refused");
+    assert!(error.to_string().contains("commit or stash"), "{error}");
+    assert_eq!(repo.head(), dropped);
+    assert_eq!(repo.read("one.txt").as_deref(), Some("mine\n"));
+    assert_ne!(repo.head(), two);
+}
