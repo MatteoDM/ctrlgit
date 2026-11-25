@@ -224,28 +224,7 @@ impl CtrlGitApp {
             SidebarAction::DeleteTags(names) => {
                 self.request_destructive(DestructiveAction::DeleteTags { names });
             }
-            SidebarAction::PushTags(names) => {
-                let follow_up = self.tags_pushed_follow_up(&names);
-                self.queue_local_job(
-                    &format!("Pushing {} tags", names.len()),
-                    follow_up,
-                    move |root| {
-                        let pushed = std::sync::atomic::AtomicBool::new(false);
-                        let message = run_each(&names, "Pushed tags:", |name| {
-                            push_tag(root, name)
-                                .map(|_| pushed.store(true, std::sync::atomic::Ordering::Relaxed))
-                                .map_err(|e| e.to_string())
-                        });
-                        // None pushed is a failure: nothing to follow up (the CI of their
-                        // commits is not read again).
-                        if pushed.into_inner() {
-                            Ok(message)
-                        } else {
-                            Err(message)
-                        }
-                    },
-                );
-            }
+            SidebarAction::PushTags(names) => self.push_tags(names, false),
             SidebarAction::CheckoutTag(tag_name) => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
@@ -263,14 +242,7 @@ impl CtrlGitApp {
             SidebarAction::DeleteTag(name) => {
                 self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
             }
-            SidebarAction::PushTag(name) => {
-                let follow_up = self.tags_pushed_follow_up(std::slice::from_ref(&name));
-                self.queue_local_job(&format!("Pushing tag '{name}'"), follow_up, move |root| {
-                    push_tag(root, &name)
-                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
-                        .map_err(|e| format!("Push tag failed: {e}"))
-                });
-            }
+            SidebarAction::PushTag(name) => self.push_tags(vec![name], false),
             SidebarAction::UpdateSubmodule { path, recursive } => {
                 self.queue_local_job(&format!("Updating submodule '{path}'"), None, move |root| {
                     update_submodules(root, Some(std::slice::from_ref(&path)), recursive)

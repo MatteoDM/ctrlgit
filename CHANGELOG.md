@@ -39,16 +39,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   hook (husky) stopped the rebase* — with the last lines it printed, *Open Hooks Folder* and
   *Show Output*. The operation panel's **Continue without hooks** is a real button there (it was
   a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
-  commit gets **Commit without hooks** (`git commit --no-verify`), a push refused by `pre-push`
-  **Push without hooks** (`git push --no-verify`, Git LFS files uploaded first), a rebase, pull
+  commit gets **Commit without hooks** (`git commit --no-verify`), any push refused by `pre-push`
+  — the toolbar's, *Force Push…* (the flag chosen, a `--force-with-lease` with its lease),
+  *Push To…*, a branch dropped on a remote one, tags — the same push again with **Push / Force
+  push / Push tag without hooks**, only from the branch refused (Git LFS files uploaded first, to
+  where it goes), a rebase, pull
   or drop refused by `pre-rebase` **Retry without hooks**, and so does the last commit's message
   changed from its dialog when a commit hook refuses it (the message kept). A reword of the
   rebase editor that `prepare-commit-msg` refuses (`--no-verify` still runs it) is said at once,
   its new message in the operation panel to keep or correct, and continuing gives the commit that
   message: git alone would go on with the old one. A hook is named only when it exists, nothing
   is in conflict, git or the hook left a trace of it, and git's message has no other known
-  cause: git's own refusals (unstaged changes, a pull that can't fast-forward) keep their words. Before anything fails, the operation
-  panel says discreetly which hooks run there. The palette has **Git: Continue Without Hooks** and
+  cause: git's own refusals (unstaged changes, a pull that can't fast-forward) keep their words.
+  Before anything runs, the operation panel, the *Drop Commits* question and the rebase editor
+  say discreetly which hooks run there; a stop by a hook titles the panel *Rebase Stopped by a
+  Hook*, not *Conflicts*; a checkout whose `post-checkout` hook failed gets a note saying the
+  checkout is done. The palette has **Git: Continue Without Hooks** and
   **Git: Open Hooks Folder** (`.husky` for husky). CtrlGit never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph

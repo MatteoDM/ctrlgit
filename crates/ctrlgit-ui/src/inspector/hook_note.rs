@@ -33,12 +33,13 @@ pub struct WithoutHooks<'a> {
 pub const HOOKS_BELONG_TO_THE_REPOSITORY: &str = "Hooks are scripts of this repository: CtrlGit never removes or changes them. Skip them this once, or change them in their folder.";
 
 /// Draws the note: `title` ("The 'commit-msg' hook (husky) stopped Continue Rebase"), the hook's
-/// last lines, then the buttons. `settings_link` adds the link to *Skip hooks when replaying
-/// commits*; `dismiss` a *Dismiss* button.
+/// last lines, `detail` (what *Retry* runs with), then the buttons. `settings_link` adds the
+/// link to *Skip hooks when replaying commits*; `dismiss` a *Dismiss* button.
 pub fn hook_note(
     ui: &mut Ui,
     title: &str,
     stop: &HookStop,
+    detail: Option<&str>,
     without: Option<WithoutHooks<'_>>,
     settings_link: bool,
     dismiss: bool,
@@ -77,6 +78,18 @@ pub fn hook_note(
                     )
                     .on_hover_text(line);
                 }
+            }
+            if let Some(detail) = detail {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(detail)
+                            .font(font_small())
+                            .color(text_primary()),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(detail);
             }
             ui.add_space(2.0);
             ui.add(
@@ -155,8 +168,8 @@ pub fn hooks_run_here(ui: &mut Ui, hooks: &RepoHooks, operation: HookedOperation
         })
         .collect();
     let tooltip = format!(
-        "Git runs these hooks of the repository when it commits here; one that fails stops the \
-         operation, and CtrlGit then says which.\n\n{}",
+        "Git runs these hooks of the repository for this operation; one that fails stops it, and \
+         CtrlGit then says which, with the way on.\n\n{}",
         detail.join("\n")
     );
     ui.horizontal(|ui| {

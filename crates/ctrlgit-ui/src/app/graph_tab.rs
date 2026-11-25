@@ -1540,14 +1540,7 @@ impl CtrlGitApp {
                                 tags,
                             });
                         }
-                        GraphAction::PushTag(name) => {
-                            let follow_up = self.tags_pushed_follow_up(std::slice::from_ref(&name));
-                            self.queue_local_job(&format!("Pushing tag '{name}'"), follow_up, move |root| {
-                                push_tag(root, &name)
-                                    .map(|remote| format!("Pushed tag '{name}' to {remote}"))
-                                    .map_err(|e| format!("Failed to push tag '{name}': {e}"))
-                            });
-                        }
+                        GraphAction::PushTag(name) => self.push_tags(vec![name], false),
                         GraphAction::CopyBranchName(name) => {
                             ctx.copy_text(name.clone());
                             self.set_status(format!("Copied branch '{}' to clipboard", name));

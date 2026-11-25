@@ -72,6 +72,12 @@ pub struct RebaseEditorState {
     footer_height: f32,
     /// Width of the footer's buttons in the last frame.
     buttons_width: f32,
+    /// The repository's hooks and the operation they run for, said in the header before the
+    /// rebase starts (*Hooks run here: pre-rebase, prepare-commit-msg*).
+    pub hooks: Option<(
+        ctrlgit_core::hooks::RepoHooks,
+        ctrlgit_core::hooks::HookedOperation,
+    )>,
 }
 
 pub enum RebaseEditorAction {
@@ -115,6 +121,7 @@ impl RebaseEditorState {
             reveal: false,
             footer_height: 64.0,
             buttons_width: 480.0,
+            hooks: None,
         }
     }
 
@@ -454,6 +461,12 @@ pub fn render_rebase_editor(
                     .font(font_small())
                     .color(warning()),
             );
+        }
+        // Not when *Skip hooks when replaying commits* runs it without them.
+        if let Some((hooks, operation)) = &state.hooks
+            && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
+        {
+            crate::inspector::hook_note::hooks_run_here(ui, hooks, *operation);
         }
         let dropped = state.dropped();
         if dropped > 0 {

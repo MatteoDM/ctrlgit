@@ -63,6 +63,15 @@ pub fn operation_noun(repo: &RepoState, kind: &str) -> &'static str {
     }
 }
 
+/// "Drop", "Cherry-pick": an operation's noun at the start of a title.
+fn title_case(noun: &str) -> String {
+    let mut chars = noun.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// Step counter label ("Commit 1 of 34") when a multi-step operation reports its progress.
 pub fn operation_step_label(repo: &RepoState) -> Option<String> {
     let detail = repo.operation_detail.as_ref()?;
@@ -157,6 +166,16 @@ pub fn render_operation_panel(
     let mut action = None;
     let (title, subtitle, finish_label) = operation_texts(repo, kind);
     let conflicts = &repo.working.conflicts;
+    // A hook stopped it, not a conflict: the title says so ("Drop Stopped by a Hook").
+    let stopped_by_hook = state.hook_stop.is_some() && conflicts.is_empty();
+    let title = if stopped_by_hook {
+        format!(
+            "{} Stopped by a Hook",
+            title_case(operation_noun(repo, kind))
+        )
+    } else {
+        title
+    };
     let selected_path = state.selected_file.as_ref().map(|f| f.path.clone());
 
     // The message git prepared, kept while the same operation is shown so edits survive refreshes.
@@ -247,6 +266,7 @@ pub fn render_operation_panel(
                     ui,
                     &title,
                     &stop,
+                    None,
                     Some(WithoutHooks {
                         label: "Continue without hooks",
                         tooltip: if can_continue {
@@ -466,7 +486,7 @@ pub fn render_operation_panel(
                             ));
                         }
                     });
-                    if conflicts.is_empty() {
+                    if conflicts.is_empty() && !stopped_by_hook {
                         ui.label(
                             egui::RichText::new(format!("\u{E182} All conflicts resolved. {finish_label} to finish."))
                                 .font(font_small())

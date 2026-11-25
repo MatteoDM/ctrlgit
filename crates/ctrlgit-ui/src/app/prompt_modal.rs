@@ -393,6 +393,8 @@ pub(super) enum DialogRun {
     /// run it again without hooks (`CtrlGitApp::queue_retryable_job`).
     RetryableJob {
         label: String,
+        /// What the hook note shows of it (the message a reword runs again with).
+        detail: Option<String>,
         job: super::hooks::JobAction,
     },
     /// Create branch `name` at `at` and check it out, with the configured autostash.
@@ -1762,6 +1764,18 @@ pub(super) fn render_prompt_modal(
                                 .wrap(),
                             );
                         }
+                        // A drop that replays commits is a rebase: its hooks said before it runs.
+                        if !plan.resets()
+                            && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
+                            && let Some(repo) = repo
+                        {
+                            ui.add_space(4.0);
+                            crate::inspector::hook_note::hooks_run_here(
+                                ui,
+                                &repo.hooks,
+                                ctrlgit_core::hooks::HookedOperation::RebaseStart,
+                            );
+                        }
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(format!("Undo puts {them} back on '{branch}'."))
@@ -1788,6 +1802,7 @@ pub(super) fn render_prompt_modal(
                                     // is checked against the branch each time.
                                     *run = Some(DialogRun::RetryableJob {
                                         label: format!("Dropping {count} commit(s)"),
+                                        detail: None,
                                         job: std::sync::Arc::new(move |root: &str| {
                                             ctrlgit_core::interactive_rebase::drop_planned(root, &plan)
                                                 .map(|outcome| {
@@ -2650,6 +2665,7 @@ Commits on your local branches will not be affected."
                                         // without hooks*, the message kept.
                                         *run = Some(DialogRun::RetryableJob {
                                             label: "Rewording the last commit".to_string(),
+                                            detail: Some(format!("Message to save: {}", message.lines().next().unwrap_or_default())),
                                             job: std::sync::Arc::new(move |root: &str| {
                                                 // Still the last commit, or not reworded here: an
                                                 // older one's rewrite runs no hook to blame.

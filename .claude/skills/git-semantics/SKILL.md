@@ -227,8 +227,12 @@ only their output), and the error has no other known cause; never on a bare `fat
 running git prints git's errors), and never after a run with the hooks off (`hooks_off`). Test:
 `e2e_an_error_of_gits_own_is_not_put_on_a_hook`. The ways on run only on an explicit click: *Continue without hooks* (every hook off,
 `prepare-commit-msg` included), *Commit without hooks* (`--no-verify`; every hook off when
-`prepare-commit-msg` refused it), *Push without hooks* (`--no-verify`, after `git lfs push` when
-the repository uses Git LFS, `hooks::push_needs_lfs_upload`: never pointers without their files), *Retry without hooks*
+`prepare-commit-msg` refused it), *Push / Force push / Push tag without hooks* (the same `PushRequest`
+or tags again, `start_push` with `push_without_hooks_next`, hooks off on its thread, after `git lfs
+push <remote> <refs>` to where it goes when the repository uses Git LFS,
+`ops::upload_lfs_before_push`: never pointers without their files; a force push keeps its flag
+and lease; a push of HEAD runs again only while the branch refused is checked out,
+`HooklessPush::on_branch`, never pushing a branch checked out since), *Retry without hooks*
 (`git::exec::without_hooks`, the same action on the same thread; a drop runs as such a job too,
 `DialogRun::RetryableJob`, re-checked against the branch). The note above the graph is always
 the last hooked action's: any end of one takes an earlier note away. A reword of the rebase

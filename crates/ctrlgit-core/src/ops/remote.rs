@@ -309,8 +309,21 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
 /// pre-push`), they are uploaded first (`git lfs push <remote> <branch>`), so the remote never
 /// gets pointers to files it doesn't have.
 pub fn push_without_hooks(root: &str) -> AppResult<()> {
+    upload_lfs_before_push(root, None, &[])?;
+    push_with(root, None, true)
+}
+
+/// Before a push made without hooks: when the repository's `pre-push` hook uploads Git LFS
+/// objects (`git lfs pre-push`, or the repository uses LFS), uploads those `refs` need to
+/// `remote` first (`git lfs push <remote> <refs>`), so the remote never gets pointers to files it
+/// doesn't have. No `refs`: the branch checked out; no `remote`: where `git push` sends it.
+pub fn upload_lfs_before_push(root: &str, remote: Option<&str>, refs: &[String]) -> AppResult<()> {
     let hooks = crate::hooks::active_hooks(root);
-    if crate::hooks::push_needs_lfs_upload(root, &hooks) {
+    if !crate::hooks::push_needs_lfs_upload(root, &hooks) {
+        return Ok(());
+    }
+    let mut refs = refs.to_vec();
+    if refs.is_empty() {
         let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
             .map_err(|_| {
                 AppError::GitError(
@@ -319,10 +332,19 @@ pub fn push_without_hooks(root: &str) -> AppResult<()> {
             })?
             .trim()
             .to_string();
-        let remote = push_remote(root, Some(&branch))?;
-        git_exec(root, &["lfs", "push", &remote, &branch])?;
+        refs.push(branch);
     }
-    push_with(root, None, true)
+    let remote = match remote {
+        Some(remote) => remote.to_string(),
+        None => push_remote(root, refs.first().map(String::as_str))?,
+    };
+    for name in std::iter::once(&remote).chain(&refs) {
+        not_an_option(name, "push target")?;
+    }
+    let mut args = vec!["lfs", "push", remote.as_str()];
+    args.extend(refs.iter().map(String::as_str));
+    git_exec(root, &args)?;
+    Ok(())
 }
 
 fn push_with(root: &str, force: Option<&str>, no_verify: bool) -> AppResult<()> {

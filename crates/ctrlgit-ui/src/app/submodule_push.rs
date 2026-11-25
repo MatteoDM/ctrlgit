@@ -59,6 +59,50 @@ pub enum PushRequest {
 }
 
 impl PushRequest {
+    /// The label its push runs under (the job queue, the Git Console, the hook note).
+    pub(crate) fn label(&self) -> String {
+        match self {
+            PushRequest::Current => "Push".to_string(),
+            PushRequest::Replace { .. } | PushRequest::Force { .. } => "Force pushing".to_string(),
+            PushRequest::Integrate { .. } => "Integrating".to_string(),
+            PushRequest::To { remote, target, .. } => format!("Push to {remote}/{target}"),
+            PushRequest::Branch { label, .. } => label.clone(),
+            PushRequest::PullRequestHead { .. } => {
+                create_pull_request::PUBLISH_FOR_PULL_REQUEST.to_string()
+            }
+        }
+    }
+
+    /// Whether it replaces the remote branch with a lease (`--force-with-lease`): git refuses
+    /// when the remote branch moved since.
+    pub(crate) fn leases(&self) -> bool {
+        match self {
+            PushRequest::Replace { .. } => true,
+            PushRequest::Force { flag, .. } => {
+                matches!(flag.as_str(), "forceWithLease" | "--force-with-lease")
+            }
+            PushRequest::Branch { force, .. } => *force,
+            _ => false,
+        }
+    }
+
+    /// Whether it pushes the branch checked out (`git push` from HEAD), not one it names.
+    pub(crate) fn pushes_head(&self) -> bool {
+        matches!(
+            self,
+            PushRequest::Current | PushRequest::Force { .. } | PushRequest::To { .. }
+        )
+    }
+
+    /// Whether it replaces the remote branch (`--force-with-lease`, `--force`).
+    pub(crate) fn forces(&self) -> bool {
+        match self {
+            PushRequest::Replace { .. } | PushRequest::Force { .. } => true,
+            PushRequest::Branch { force, .. } => *force,
+            _ => false,
+        }
+    }
+
     /// The local branch (`None`: the current one) and the remote (`None`: where `git push`
     /// sends it) the check looks at.
     fn branch_and_remote(&self) -> (Option<&str>, Option<&str>) {
@@ -193,18 +237,66 @@ fn before_push(
     Ok(Some(pushed))
 }
 
+/// Runs `push` as asked: as always, or this once without the repository's hooks (`off`, after
+/// a `pre-push` refusal), the Git LFS objects of `refs` uploaded to `remote` first, which the
+/// skipped hook would have done (`ops::upload_lfs_before_push`).
+fn hooks_as_asked<T>(
+    off: &Option<super::hooks::HooklessPush>,
+    root: &str,
+    remote: Option<&str>,
+    refs: &[String],
+    push: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let Some(off) = off else {
+        return push();
+    };
+    // Run again from the branch that was refused, never from one checked out since.
+    if let Some(branch) = &off.on_branch {
+        let now = ctrlgit_core::git::exec::git_exec(
+            root,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        )
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+        if now != *branch {
+            return Err(format!(
+                "Nothing was pushed: '{branch}' is no longer checked out. Check it out and push again."
+            ));
+        }
+    }
+    ctrlgit_core::ops::upload_lfs_before_push(root, remote, refs).map_err(|e| e.to_string())?;
+    ctrlgit_core::git::exec::without_hooks(push)
+}
+
 impl CtrlGitApp {
     /// Pushes as `request` says, after the submodules' check `first` asks for. Every way to push
-    /// the parent comes here, with the label, thread and messages it always had.
+    /// the parent comes here, with the label, thread and messages it always had. Kept, to push it
+    /// again without hooks when `pre-push` refuses it (`app/hooks.rs`); without them when
+    /// `push_without_hooks_next` says so (taken here).
     pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) {
+        let off = self.push_without_hooks_next.take();
+        self.last_push = Some(super::hooks::LastPush {
+            root: self.repo_root.clone(),
+            label: request.label(),
+            again: super::hooks::PushAgain::Branch {
+                request: request.clone(),
+                first,
+                checked_out: self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.branch.clone()),
+            },
+        });
         match request.clone() {
             PushRequest::Current => {
                 self.run_git_action_async("Push", move |root| {
                     before_push(&root, &request, first)?;
                     // A rejection is explained here, on the push's thread: the answer picks the
                     // dialog (`push_refusal`).
-                    push(&root, None)
-                        .map_err(|error| super::push_refusal::explain(&root, error.to_string()))
+                    hooks_as_asked(&off, &root, None, &[], || {
+                        push(&root, None).map_err(|error| error.to_string())
+                    })
+                    .map_err(|error| super::push_refusal::explain(&root, error))
                 });
             }
             PushRequest::Replace {
@@ -214,23 +306,22 @@ impl CtrlGitApp {
             } => {
                 self.queue_local_job("Force pushing", None, move |root| {
                     let first_pushed = before_push(root, &request, first)?;
-                    ctrlgit_core::ops::push_replacing(root, &branch, &tip)
-                        .map(|()| {
-                            with_first(
-                                first_pushed,
-                                format!(
-                                    "Replaced '{remote_branch}' with '{branch}' (force push with lease)"
-                                ),
-                            )
-                        })
-                        .map_err(|e| {
-                            super::push_refusal::replace_failed(
-                                root,
-                                &branch,
-                                &remote_branch,
-                                &e.to_string(),
-                            )
-                        })
+                    let refs = [branch.clone()];
+                    hooks_as_asked(&off, root, None, &refs, || {
+                        ctrlgit_core::ops::push_replacing(root, &branch, &tip)
+                            .map_err(|e| e.to_string())
+                    })
+                    .map(|()| {
+                        with_first(
+                            first_pushed,
+                            format!(
+                                "Replaced '{remote_branch}' with '{branch}' (force push with lease)"
+                            ),
+                        )
+                    })
+                    .map_err(|e| {
+                        super::push_refusal::replace_failed(root, &branch, &remote_branch, &e)
+                    })
                 });
             }
             PushRequest::Integrate {
@@ -248,14 +339,17 @@ impl CtrlGitApp {
             PushRequest::Force { branch, flag } => {
                 self.queue_local_job("Force pushing", None, move |root| {
                     let first_pushed = before_push(root, &request, first)?;
-                    push(root, Some(&flag))
-                        .map(|_| {
-                            with_first(
-                                first_pushed,
-                                format!("Force-pushed '{branch}' ({flag}) successfully"),
-                            )
-                        })
-                        .map_err(|e| format!("Force push failed: {e}"))
+                    let refs = [branch.clone()];
+                    hooks_as_asked(&off, root, None, &refs, || {
+                        push(root, Some(&flag)).map_err(|e| e.to_string())
+                    })
+                    .map(|_| {
+                        with_first(
+                            first_pushed,
+                            format!("Force-pushed '{branch}' ({flag}) successfully"),
+                        )
+                    })
+                    .map_err(|e| format!("Force push failed: {e}"))
                 });
             }
             PushRequest::To {
@@ -266,9 +360,11 @@ impl CtrlGitApp {
                 let label = format!("Push to {remote}/{target}");
                 self.queue_local_job(&label, None, move |root| {
                     let first_pushed = before_push(root, &request, first)?;
-                    push_to(root, &remote, &target, set_upstream)
-                        .map(|()| with_first(first_pushed, format!("Pushed to {remote}/{target}")))
-                        .map_err(|e| format!("Push to {remote}/{target} failed: {e}"))
+                    hooks_as_asked(&off, root, Some(&remote), &[], || {
+                        push_to(root, &remote, &target, set_upstream).map_err(|e| e.to_string())
+                    })
+                    .map(|()| with_first(first_pushed, format!("Pushed to {remote}/{target}")))
+                    .map_err(|e| format!("Push to {remote}/{target} failed: {e}"))
                 });
             }
             PushRequest::Branch {
@@ -282,14 +378,18 @@ impl CtrlGitApp {
                 let force = force.then_some("forceWithLease");
                 self.queue_local_job(&label, None, move |root| {
                     let first_pushed = before_push(root, &request, first)?;
-                    ctrlgit_core::ops::push_branch_to(
-                        root,
-                        &local,
-                        &remote,
-                        &target,
-                        set_upstream,
-                        force,
-                    )
+                    let refs = [local.clone()];
+                    hooks_as_asked(&off, root, Some(&remote), &refs, || {
+                        ctrlgit_core::ops::push_branch_to(
+                            root,
+                            &local,
+                            &remote,
+                            &target,
+                            set_upstream,
+                            force,
+                        )
+                        .map_err(|e| e.to_string())
+                    })
                     .map(|message| with_first(first_pushed, message))
                     .map_err(|e| format!("Push of '{local}' to {remote}/{target} failed: {e}"))
                 });

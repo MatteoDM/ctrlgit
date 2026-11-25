@@ -299,6 +299,7 @@ impl CtrlGitApp {
                 (Err(message), Some(follow_up @ JobFollowUp::Checkout { .. }))
                     if ctrlgit_core::ops::is_partly_done(&message) =>
                 {
+                    self.note_post_checkout_failure(&root, &message);
                     self.set_status(message);
                     self.after_local_job(follow_up);
                 }
@@ -324,6 +325,7 @@ impl CtrlGitApp {
                 // way back, a checkout whose post-checkout hook failed): git's words, as they
                 // are, never a conflict stop or a hook's refusal.
                 (Err(message), _) if ctrlgit_core::ops::is_partly_done(&message) => {
+                    self.note_post_checkout_failure(&root, &message);
                     self.set_status(message)
                 }
                 (Err(message), _)
@@ -919,7 +921,10 @@ impl CtrlGitApp {
                 // repository's rejection, upstream name or LFS locks.
                 Err(error) if ctrlgit_core::ops::is_submodule_push_failure(&error) => Some(error),
                 // Done in part (a stash saved, files left behind): its message says both.
-                Err(error) if ctrlgit_core::ops::is_partly_done(&error) => Some(error),
+                Err(error) if ctrlgit_core::ops::is_partly_done(&error) => {
+                    self.note_post_checkout_failure(&root, &error);
+                    Some(error)
+                }
                 Err(error) if label == "Push" && lfs_locked_push_message(&error).is_some() => {
                     lfs_locked_push_message(&error)
                 }

@@ -268,6 +268,9 @@ const OTHER_CAUSES: &[&str] = &[
     "not something we can merge",
     "bad revision",
     "is a merge but no -m option",
+    // A push of a ref that isn't there (a tag deleted meanwhile): refused before `pre-push`.
+    "does not match any",
+    "src refspec",
     HEAD_MOVED_BEFORE_REWORD,
 ];
 
@@ -410,13 +413,18 @@ pub fn output_tail(error: &str, lines: usize) -> Vec<String> {
         .lines()
         // A rebase's progress is written over itself with `\r`: its last state.
         .map(|line| line.rsplit('\r').next().unwrap_or(line).trim_end())
-        .map(|line| {
+        .enumerate()
+        .map(|(at, line)| {
             let mut line = line;
             for prefix in ["Git error: ", "Error: "] {
                 line = line.strip_prefix(prefix).unwrap_or(line);
             }
-            // "Continue rebase failed: Git error: <first line>".
-            if let Some((_, rest)) = line.split_once(" failed: Git error: ") {
+            // "Continue rebase failed: Git error: <first line>", "Failed to push tag 'v1':
+            // Git error: <first line>": CtrlGit's sentence before git's, on the first line
+            // only; the hook's own lines are kept whole.
+            if at == 0
+                && let Some((_, rest)) = line.split_once(": Git error: ")
+            {
                 line = rest;
             }
             line.to_string()
@@ -800,6 +808,10 @@ mod tests {
             ),
             (HookedOperation::Replay, "fatal: bad revision 'nope'"),
             (
+                HookedOperation::Push,
+                "error: src refspec refs/tags/v1 does not match any\nerror: failed to push some refs to 'origin'",
+            ),
+            (
                 HookedOperation::Commit,
                 &format!("Reword failed: {HEAD_MOVED_BEFORE_REWORD}"),
             ),
@@ -860,6 +872,16 @@ mod tests {
     fn the_tail_is_the_hooks_last_lines_without_colours_or_gits_own() {
         let error = "Commit failed: Git error: \u{1b}[31m✖ eslint found 3 problems\u{1b}[0m\nline 2\nline 3\nline 4\nhint: see above";
         assert_eq!(output_tail(error, 3), ["line 2", "line 3", "line 4"]);
+        let error = "Failed to push tag 'v1': Git error: pre-push: running tests...\npre-push: 3 failed\nerror: failed to push some refs to 'origin'";
+        assert_eq!(
+            output_tail(error, 3),
+            ["pre-push: running tests...", "pre-push: 3 failed"]
+        );
+        let error = "Commit failed: Git error: lint\nwrapper: Git error: in step 2";
+        assert_eq!(
+            output_tail(error, 3),
+            ["lint", "wrapper: Git error: in step 2"]
+        );
         let long = "x".repeat(300);
         assert_eq!(output_tail(&long, 3)[0].chars().count(), 200);
     }

@@ -1009,6 +1009,12 @@ pub struct CtrlGitApp {
     /// The actions running without hooks, by repository and label: a failure of theirs is
     /// never put on a hook.
     hooks_off: Vec<(String, String)>,
+    /// The last push started (a branch, forced or not, or tags), kept to push it again without
+    /// hooks when `pre-push` refuses it.
+    last_push: Option<hooks::LastPush>,
+    /// The next push [`CtrlGitApp::start_push`] starts runs without hooks (taken by it), only
+    /// while the branch refused is still checked out.
+    push_without_hooks_next: Option<hooks::HooklessPush>,
     half_done_due: bool,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
@@ -1523,6 +1529,8 @@ impl CtrlGitApp {
             hook_notice: None,
             retryable: None,
             hooks_off: Vec::new(),
+            last_push: None,
+            push_without_hooks_next: None,
             half_done_due: false,
 
             folder_pick_tx,
@@ -3035,11 +3043,18 @@ impl CtrlGitApp {
     ) {
         let onto = self.cherry_pick_onto();
         self.active_tab = AppTab::Graph;
-        self.rebase_editor = Some(RebaseEditorState::new(
+        let mut editor = RebaseEditorState::new(
             RebaseEditorKind::CherryPick { onto },
             commits,
             &HashSet::new(),
-        ));
+        );
+        editor.hooks = self.repo_state.as_ref().map(|repo| {
+            (
+                repo.hooks.clone(),
+                ctrlgit_core::hooks::HookedOperation::Replay,
+            )
+        });
+        self.rebase_editor = Some(editor);
         // "Prompt before cherry-pick" off: apply the plan as listed, without the review step.
         if !self.config.cherry_pick_prompt_confirmation {
             self.start_rebase_editor();
@@ -3151,6 +3166,12 @@ impl CtrlGitApp {
                 if autosquash {
                     editor.apply_autosquash();
                 }
+                editor.hooks = app.repo_state.as_ref().map(|repo| {
+                    (
+                        repo.hooks.clone(),
+                        ctrlgit_core::hooks::HookedOperation::RebaseStart,
+                    )
+                });
                 app.rebase_editor = Some(editor);
             },
         );
@@ -4932,8 +4953,8 @@ impl eframe::App for CtrlGitApp {
                 self.queue_local_job(&label, follow_up, job);
             }
             Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
-            Some(DialogRun::RetryableJob { label, job }) => {
-                self.queue_retryable_job(&label, move |root| job(root));
+            Some(DialogRun::RetryableJob { label, detail, job }) => {
+                self.queue_retryable_job_showing(&label, detail, move |root| job(root));
             }
             Some(DialogRun::CreateBranch { name, at }) => {
                 if let Some(QueuedJob {

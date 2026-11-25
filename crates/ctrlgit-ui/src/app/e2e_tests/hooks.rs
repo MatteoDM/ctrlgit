@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::modals::command_palette::PaletteCommand;
+use ctrlgit_core::hooks::HookedOperation;
 
 /// Writes the hook `name`: `body` after a `#!/bin/sh` line.
 fn hook(repo: &Path, name: &str, body: &str) {
@@ -413,11 +414,24 @@ fn clean_drop_fixture(area: &Path) -> PathBuf {
     repo
 }
 
-/// Asks to drop "third" (in the middle: a rebase) and answers *Drop Commit*.
+/// Asks to drop "third" (in the middle: a rebase) and answers *Drop Commit*. The question says
+/// which hooks run, when some do.
 fn drop_third(d: &mut Driver, repo: &Path) {
     super::rewrite::select_rows(d, repo, &[("HEAD~1", "third")]);
     d.key(Key::Delete, Modifiers::NONE);
     d.run_until("the question", super::rewrite::drop_asked);
+    d.settle_until_still();
+    let hooks = d
+        .app
+        .repo_state
+        .as_ref()
+        .is_some_and(|r| !r.hooks.run_by(HookedOperation::RebaseStart).is_empty());
+    assert_eq!(
+        d.has_text_starting_with("Hooks run here:"),
+        hooks,
+        "{:?}",
+        d.visible_labels()
+    );
     d.click_label("Drop Commit");
 }
 
@@ -460,7 +474,7 @@ fn e2e_a_drop_refused_by_pre_rebase_is_retried_without_hooks() {
                     && app
                         .hook_notice
                         .as_ref()
-                        .is_some_and(|notice| notice.what == "the drop")
+                        .is_some_and(|notice| notice.title.ends_with("stopped the drop"))
             });
             d.settle();
             assert!(
@@ -520,7 +534,12 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
                 d.visible_labels()
             );
             assert!(d.has("GEN: no branch name, no ticket"));
-            assert!(d.has("Drop Conflicts"));
+            assert!(d.has("Drop Stopped by a Hook"), "{:?}", d.visible_labels());
+            assert!(!d.has("Drop Conflicts"));
+            assert!(
+                !d.has_text_starting_with("\u{E182} All conflicts resolved"),
+                "no conflict stopped it"
+            );
 
             d.click_label("Continue without hooks");
             d.run_until("the drop to finish", |app| {
@@ -569,6 +588,11 @@ fn e2e_a_reword_refused_by_prepare_commit_msg_keeps_the_message_typed() {
             d.context_click_label("second");
             d.click_label("\u{E3B4} Edit messages of 2 commits...");
             d.target("Start Rebase").expect("the editor is shown");
+            assert!(
+                d.has_text_starting_with("Hooks run here: prepare-commit-msg"),
+                "said before it starts: {:?}",
+                d.visible_labels()
+            );
             d.key(Key::A, Modifiers::COMMAND);
             d.type_text("second, reworded");
             d.click_label("Start Rebase");
@@ -640,6 +664,11 @@ fn e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks() {
             assert!(
                 d.has("The 'commit-msg' hook stopped the reword"),
                 "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has("Message to save: Second, reworded"),
+                "what Retry saves: {:?}",
                 d.visible_labels()
             );
             assert_eq!(
@@ -749,6 +778,332 @@ fn e2e_a_hook_note_goes_with_an_operation_aborted_in_a_terminal() {
                 d.visible_labels()
             );
             git(&repo, &["merge", "--abort"]);
+        }
+    );
+}
+
+/// A remote `origin` with `main` pushed (hooks off), the local `main` amended since (so only a
+/// force push updates it), a tag `v1`, and a `pre-push` hook that refuses everything.
+fn pushed_and_amended(area: &Path) -> (PathBuf, PathBuf) {
+    let repo = fixture_repo(area);
+    git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    let remote = area.join("origin.git");
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    git(&repo, &["commit", "-q", "--amend", "-m", "second, amended"]);
+    git(&repo, &["tag", "v1"]);
+    hook(
+        &repo,
+        "pre-push",
+        "echo 'tests failed: 2 of 40' >&2\nexit 1",
+    );
+    (repo, remote)
+}
+
+/// Every way to push gets the note when `pre-push` refuses it, and its button pushes the same
+/// thing again without hooks: a force push (same lease), *Push To…*, a tag.
+#[test]
+fn e2e_a_force_push_a_push_to_and_a_tag_refused_by_pre_push_are_pushed_without_hooks() {
+    run_isolated!(
+        "e2e_a_force_push_a_push_to_and_a_tag_refused_by_pre_push_are_pushed_without_hooks",
+        |area| {
+            let (repo, remote) = pushed_and_amended(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+
+            // A force push, with the lease.
+            d.app.start_push(
+                PushRequest::Force {
+                    branch: "main".into(),
+                    flag: "forceWithLease".into(),
+                },
+                SubmodulesFirst::Skip,
+            );
+            d.run_until("the force push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-push' hook stopped the force push"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("tests failed: 2 of 40"));
+            assert_ne!(git_stdout(&remote, &["rev-parse", "main"]), head);
+            d.click_label("Force push without hooks");
+            d.run_until("the force push", |app| {
+                idle(app) && app.hook_notice.is_none()
+            });
+            assert_eq!(git_stdout(&remote, &["rev-parse", "main"]), head);
+
+            // *Push To…* another branch of the remote.
+            d.app.start_push(
+                PushRequest::To {
+                    remote: "origin".into(),
+                    target: "other".into(),
+                    set_upstream: false,
+                },
+                SubmodulesFirst::Skip,
+            );
+            d.run_until("the push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-push' hook stopped the push to 'origin/other'"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Push without hooks");
+            d.run_until("the push to", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(git_stdout(&remote, &["rev-parse", "other"]), head);
+
+            // A tag.
+            d.app.push_tags(vec!["v1".into()], false);
+            d.run_until("the tag push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-push' hook stopped the push of tag 'v1'"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Push tag without hooks");
+            d.run_until("the tag push", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&remote, &["rev-parse", "v1^{commit}"]),
+                git_stdout(&repo, &["rev-parse", "v1^{commit}"])
+            );
+            assert!(repo.join(".git/hooks/pre-push").is_file());
+        }
+    );
+}
+
+/// A checkout whose `post-checkout` hook failed is done: the note above the graph says the hook
+/// failed after it, with its words and its folder, and nothing to run again.
+#[test]
+fn e2e_a_post_checkout_hook_that_fails_is_said_after_the_checkout() {
+    run_isolated!(
+        "e2e_a_post_checkout_hook_that_fails_is_said_after_the_checkout",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+            git(&repo, &["branch", "feature", "HEAD~1"]);
+            hook(
+                &repo,
+                "post-checkout",
+                "echo 'npm install failed (offline)' >&2\nexit 1",
+            );
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app.checkout_branch("feature");
+            d.run_until("the checkout", |app| idle(app) && app.hook_notice.is_some());
+            d.settle();
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "feature"
+            );
+            assert!(
+                d.has("The 'post-checkout' hook failed after the checkout"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("npm install failed (offline)"));
+            assert!(d.has_text_starting_with("Switched to 'feature': the checkout is done"));
+            assert!(d.has("Open Hooks Folder"));
+            assert!(!d.has("Retry without hooks"));
+        }
+    );
+}
+
+/// The retry of a push of the branch checked out runs only from the branch refused: another
+/// checked out since (in a terminal, or a branch created in CtrlGit) is never pushed in its
+/// place, forced or not.
+#[test]
+fn e2e_a_push_retry_never_pushes_a_branch_checked_out_since() {
+    run_isolated!(
+        "e2e_a_push_retry_never_pushes_a_branch_checked_out_since",
+        |area| {
+            let (repo, remote) = pushed_and_amended(area);
+            git(&repo, &["checkout", "-q", "-b", "release"]);
+            fs::write(repo.join("rel.txt"), "release work\n").expect("write rel.txt");
+            git(&repo, &["add", "rel.txt"]);
+            git(&repo, &["commit", "-qm", "release work"]);
+            git(
+                &repo,
+                &["push", "-q", "--no-verify", "-u", "origin", "release"],
+            );
+            let release = git_stdout(&remote, &["rev-parse", "release"]);
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            // The driver waits for a change to show; an untracked file is in nobody's way.
+            fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+
+            // A plain force push of main, refused; release checked out in a terminal.
+            d.app.start_push(
+                PushRequest::Force {
+                    branch: "main".into(),
+                    flag: "--force".into(),
+                },
+                SubmodulesFirst::Skip,
+            );
+            d.run_until("the force push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            git(&repo, &["checkout", "-q", "release"]);
+            d.settle();
+            d.click_label("Force push without hooks");
+            d.run_until("the retry", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&remote, &["rev-parse", "release"]),
+                release,
+                "release is never forced in main's place"
+            );
+            assert!(
+                status_text(&d.app).contains("'main' is no longer checked out"),
+                "{}",
+                status_text(&d.app)
+            );
+
+            // *Push To…* refused, then a branch created and checked out in CtrlGit.
+            git(&repo, &["checkout", "-q", "main"]);
+            d.app.refresh_state();
+            d.run_until("main", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("main"))
+            });
+            d.app.start_push(
+                PushRequest::To {
+                    remote: "origin".into(),
+                    target: "other".into(),
+                    set_upstream: false,
+                },
+                SubmodulesFirst::Skip,
+            );
+            d.run_until("the push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            let QueuedJob {
+                label,
+                follow_up,
+                job,
+            } = create_branch_job("topic", "HEAD~1", false).expect("a job");
+            d.app.queue_local_job(&label, follow_up, job);
+            d.run_until("the branch", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("topic"))
+            });
+            d.settle();
+            d.click_label("Push without hooks");
+            d.run_until("the retry", |app| idle(app) && app.hook_notice.is_none());
+            let other = Command::new("git")
+                .args(["rev-parse", "--verify", "-q", "other"])
+                .current_dir(&remote)
+                .output()
+                .expect("run git rev-parse");
+            assert!(!other.status.success(), "topic is never pushed to other");
+        }
+    );
+}
+
+/// With a `pre-push` hook that passes, git's own refusal of a push (a tag deleted meanwhile:
+/// "src refspec … does not match any") is never put on the hook.
+#[test]
+fn e2e_a_push_of_a_missing_tag_is_not_put_on_a_passing_hook() {
+    run_isolated!(
+        "e2e_a_push_of_a_missing_tag_is_not_put_on_a_passing_hook",
+        |area| {
+            let (repo, _remote) = pushed_and_amended(area);
+            hook(&repo, "pre-push", "exit 0");
+            git(&repo, &["tag", "-d", "v1"]);
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app.push_tags(vec!["v1".into()], false);
+            d.run_until("the push", |app| {
+                idle(app) && status_text(app).contains("Failed to push tag 'v1'")
+            });
+            assert!(d.app.hook_notice.is_none());
+        }
+    );
+}
+
+/// *Reset Local to Here* whose checkout's `post-checkout` hook failed: the note says the reset
+/// did not happen, and only the hook's own words are shown as the hook's.
+#[test]
+fn e2e_a_post_checkout_failure_before_a_reset_says_the_reset_was_not_done() {
+    run_isolated!(
+        "e2e_a_post_checkout_failure_before_a_reset_says_the_reset_was_not_done",
+        |area| {
+            let (repo, _remote) = pushed_and_amended(area);
+            git(&repo, &["checkout", "-q", "-b", "release"]);
+            fs::write(repo.join("rel.txt"), "release work\n").expect("write rel.txt");
+            git(&repo, &["add", "rel.txt"]);
+            git(&repo, &["commit", "-qm", "release work"]);
+            git(
+                &repo,
+                &["push", "-q", "--no-verify", "-u", "origin", "release"],
+            );
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            // The driver waits for a change to show; an untracked file is in nobody's way.
+            fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+            hook(
+                &repo,
+                "post-checkout",
+                "echo 'npm install failed (offline)' >&2\nexit 1",
+            );
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            let QueuedJob {
+                label,
+                follow_up,
+                job,
+            } = reset_local_to_remote_job("origin/release", false).expect("a job");
+            d.app.queue_local_job(&label, follow_up, job);
+            d.run_until("the note", |app| idle(app) && app.hook_notice.is_some());
+            let notice = d.app.hook_notice.clone().expect("the note");
+            assert_eq!(notice.stop.tail, ["npm install failed (offline)"]);
+            let detail = notice.detail.unwrap_or_default();
+            assert!(detail.contains("was not reset"), "{detail}");
+            assert!(!detail.contains("the checkout is done"), "{detail}");
+        }
+    );
+}
+
+/// With *Skip hooks when replaying commits* on, the rebase editor does not say hooks run: they
+/// don't.
+#[test]
+fn e2e_the_editor_says_no_hooks_run_when_they_are_skipped() {
+    run_isolated!(
+        "e2e_the_editor_says_no_hooks_run_when_they_are_skipped",
+        |area| {
+            let repo = fixture_repo(area);
+            hook(&repo, "prepare-commit-msg", "exit 1");
+            let mut d = Driver::open_trusted(&repo);
+            d.app.config.git_skip_hooks_when_replaying = true;
+            ctrlgit_core::git::exec::set_skip_hooks_when_replaying(true);
+            d.app.selected_hashes = ["HEAD", "HEAD~1"]
+                .iter()
+                .map(|rev| super::rewrite::rev(&repo, rev))
+                .collect();
+            d.context_click_label("second");
+            d.click_label("\u{E3B4} Edit messages of 2 commits...");
+            d.target("Start Rebase").expect("the editor is shown");
+            assert!(!d.has_text_starting_with("Hooks run here:"));
         }
     );
 }

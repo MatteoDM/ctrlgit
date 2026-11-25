@@ -617,7 +617,8 @@ fn a_checkout_of_the_branch_checked_out_says_it_was_already_there() {
         .expect_err("git exits with the hook's code")
         .to_string();
     assert!(
-        message.contains("post-checkout hook failed: the post-checkout hook says no"),
+        message
+            .contains("post-checkout hook failed. The hook said: the post-checkout hook says no"),
         "{message}"
     );
 }

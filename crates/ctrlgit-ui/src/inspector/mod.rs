@@ -2995,9 +2995,12 @@ fn commit_error_note(
     hook: Option<&ctrlgit_core::hooks::HookStop>,
 ) -> CommitErrorNote {
     let mut clicked = None;
+    // A hook's refusal is said as every hook note is, in the warning colour, with the hook's
+    // own last lines; git's other refusals in the error colour, with git's words.
+    let tint = if hook.is_some() { warning() } else { danger() };
     let frame = egui::Frame::new()
-        .fill(mix(bg_primary(), danger(), 0.10))
-        .stroke(Stroke::new(1.0, mix(bg_primary(), danger(), 0.45)))
+        .fill(mix(bg_primary(), tint, 0.10))
+        .stroke(Stroke::new(1.0, mix(bg_primary(), tint, 0.45)))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -3030,15 +3033,31 @@ fn commit_error_note(
             egui::ScrollArea::vertical()
                 .id_salt("commit_error_text")
                 .max_height(ui_px(46.0))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(error.trim())
-                                .font(font_small())
-                                .color(danger()),
-                        )
-                        .wrap(),
-                    );
+                .show(ui, |ui| match hook.filter(|stop| !stop.tail.is_empty()) {
+                    Some(stop) => {
+                        // One line each, as in every hook note: the whole line on hover.
+                        for line in &stop.tail {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(line)
+                                        .font(font_code())
+                                        .color(text_primary()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(line);
+                        }
+                    }
+                    None => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(error.trim())
+                                    .font(font_small())
+                                    .color(danger()),
+                            )
+                            .wrap(),
+                        );
+                    }
                 });
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {

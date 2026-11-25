@@ -39,8 +39,38 @@ pub(crate) enum Retryable {
     Job {
         root: String,
         label: String,
+        /// What the note shows of it (the message of a reword).
+        detail: Option<String>,
         job: JobAction,
     },
+}
+
+/// A push to run again without hooks: a branch's as it was asked (forced or not, where), or
+/// tags.
+#[derive(Clone)]
+pub(crate) enum PushAgain {
+    Branch {
+        request: PushRequest,
+        first: SubmodulesFirst,
+        /// The branch checked out when it was refused: a push of the branch checked out runs
+        /// again only from it, never from one checked out since.
+        checked_out: Option<String>,
+    },
+    Tags(Vec<String>),
+}
+
+/// A push [`CtrlGitApp::start_push`] runs this once without hooks.
+pub(crate) struct HooklessPush {
+    /// Pushed only while this branch is checked out (`None`: a push that names its branch).
+    pub on_branch: Option<String>,
+}
+
+/// The last push started, by repository and label.
+#[derive(Clone)]
+pub(crate) struct LastPush {
+    pub root: String,
+    pub label: String,
+    pub again: PushAgain,
 }
 
 impl Retryable {
@@ -59,8 +89,8 @@ impl Retryable {
 /// What the note above the graph offers to do without hooks.
 #[derive(Clone)]
 pub(crate) enum HookRetry {
-    /// `git push --no-verify` (Git LFS objects uploaded first).
-    Push,
+    /// The same push, without hooks (Git LFS objects uploaded first).
+    Push(PushAgain),
     Again(Retryable),
     /// Nothing to run again: only the folder and the output.
     Nothing,
@@ -70,8 +100,10 @@ pub(crate) enum HookRetry {
 #[derive(Clone)]
 pub(crate) struct HookNotice {
     pub root: String,
-    /// "the push", "Rebasing onto 'main'".
-    pub what: String,
+    /// "The 'pre-push' hook stopped the force push".
+    pub title: String,
+    /// A line under the hook's words: what *Retry* runs with (the message of a reword).
+    pub detail: Option<String>,
     pub stop: HookStop,
     pub retry: HookRetry,
 }
@@ -84,6 +116,8 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
     let lower = label.to_ascii_lowercase();
     Some(match label {
         "Push" | "Committing and pushing" => HookedOperation::Push,
+        // *Force Push…*, *Push To…*, a branch dropped on a remote one, tags.
+        _ if lower.starts_with("push") || lower.starts_with("force push") => HookedOperation::Push,
         // The last commit's message changed with `git commit --amend` (an older one's is
         // rewritten without git running a hook).
         "Committing" | "Rewording the last commit" => HookedOperation::Commit,
@@ -114,7 +148,7 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
 fn noun(operation: HookedOperation, label: &str) -> String {
     let lower = label.to_ascii_lowercase();
     match operation {
-        HookedOperation::Push => "the push".into(),
+        HookedOperation::Push => push_noun(label),
         HookedOperation::Pull => "the pull".into(),
         HookedOperation::Commit if label.starts_with("Reword") => "the reword".into(),
         HookedOperation::Commit => "the commit".into(),
@@ -130,6 +164,24 @@ fn noun(operation: HookedOperation, label: &str) -> String {
             "the merge".into()
         }
         HookedOperation::Replay | HookedOperation::ReplayContinue => "the cherry-pick".into(),
+    }
+}
+
+/// "the force push", "the push to 'upstream/main'", "the push of tag 'v1.2'".
+fn push_noun(label: &str) -> String {
+    let label = label.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    if let Some(tag) = label.strip_prefix("Pushing tag ") {
+        return format!("the push of tag {tag}");
+    }
+    if label.starts_with("Pushing ") && label.ends_with(" tags") {
+        return "the push of the tags".into();
+    }
+    if label.to_ascii_lowercase().starts_with("force push") {
+        return "the force push".into();
+    }
+    match label.strip_prefix("Push to ") {
+        Some(target) => format!("the push to '{target}'"),
+        None => "the push".into(),
     }
 }
 
@@ -162,10 +214,22 @@ impl CtrlGitApp {
         label: &str,
         job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     ) -> bool {
+        self.queue_retryable_job_showing(label, None, job)
+    }
+
+    /// [`CtrlGitApp::queue_retryable_job`], the note showing `detail` of it (the message a
+    /// reword runs again with).
+    pub(crate) fn queue_retryable_job_showing(
+        &mut self,
+        label: &str,
+        detail: Option<String>,
+        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> bool {
         let job: JobAction = Arc::new(job);
         self.retryable = Some(Retryable::Job {
             root: self.repo_root.clone(),
             label: label.to_string(),
+            detail,
             job: job.clone(),
         });
         self.queue_local_job(label, None, move |root| job(root))
@@ -258,7 +322,12 @@ impl CtrlGitApp {
             return status;
         }
         let retry = match stop.operation {
-            HookedOperation::Push if label == "Push" => HookRetry::Push,
+            HookedOperation::Push => match &self.last_push {
+                Some(last) if last.root == self.repo_root && last.label == label => {
+                    HookRetry::Push(last.again.clone())
+                }
+                _ => HookRetry::Nothing,
+            },
             _ => match self.retryable.clone() {
                 Some(retryable) if retryable.is(&self.repo_root, label) => {
                     HookRetry::Again(retryable)
@@ -266,13 +335,66 @@ impl CtrlGitApp {
                 _ => HookRetry::Nothing,
             },
         };
+        let detail = match &retry {
+            HookRetry::Again(Retryable::Job { detail, .. }) => detail.clone(),
+            _ => None,
+        };
         self.hook_notice = Some(HookNotice {
             root: self.repo_root.clone(),
-            what,
+            title: format!("{} stopped {what}", stop.who()),
+            detail,
             stop,
             retry,
         });
         status
+    }
+
+    /// A checkout done whose `post-checkout` hook then failed (`ops::POST_CHECKOUT_FAILED` in
+    /// `message`, a done-in-part result): the note above the graph says so, with the hook's
+    /// words and its folder. Nothing to run again: the checkout is done.
+    pub(crate) fn note_post_checkout_failure(&mut self, root: &str, message: &str) {
+        let marker = ctrlgit_core::ops::POST_CHECKOUT_FAILED;
+        if root != self.repo_root {
+            return;
+        }
+        let Some((done, rest)) = message.split_once(marker) else {
+            return;
+        };
+        // "<done>, but the post-checkout hook failed. <what else did not happen> The hook said:
+        // <its words>."
+        let (also, words) = rest
+            .split_once(ctrlgit_core::ops::POST_CHECKOUT_HOOK_SAID)
+            .unwrap_or((rest, ""));
+        let also = also.trim_start_matches('.').trim();
+        let Some(hook) = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.hooks.get("post-checkout"))
+        else {
+            return;
+        };
+        let words = words.trim().trim_end_matches('.');
+        let stop = HookStop {
+            operation: HookedOperation::Checkout,
+            hooks: vec![hook.name.clone()],
+            manager: hook.manager,
+            tail: ctrlgit_core::hooks::output_tail(words, 3),
+        };
+        self.hook_notice = Some(HookNotice {
+            root: root.to_string(),
+            title: format!("{} failed after the checkout", stop.who()),
+            detail: Some(if also.is_empty() {
+                format!(
+                    "{}: the checkout is done; only what the hook does after it (installing, \
+                     generating files) may not be.",
+                    done.trim()
+                )
+            } else {
+                format!("{}, but {also}", done.trim())
+            }),
+            stop,
+            retry: HookRetry::Nothing,
+        });
     }
 
     /// The note above the graph for a hook that stopped an action with nothing in progress.
@@ -284,14 +406,41 @@ impl CtrlGitApp {
         else {
             return;
         };
-        let title = format!("{} stopped {}", notice.stop.who(), notice.what);
         let busy = self.git_action_running() || self.repo_busy(&self.repo_root);
         let without = match &notice.retry {
-            HookRetry::Push => Some(WithoutHooks {
+            HookRetry::Push(PushAgain::Branch { request, .. }) if request.forces() => {
+                Some(WithoutHooks {
+                    label: "Force push without hooks",
+                    tooltip: if request.leases() {
+                        "The same force push, this once without the pre-push hook, with the \
+                         same lease: git still refuses if the remote branch moved since. When \
+                         the repository uses Git LFS, its files are uploaded first (git lfs \
+                         push). The hook stays in the repository."
+                    } else {
+                        "The same force push (--force, as chosen), this once without the \
+                         pre-push hook: it replaces the remote branch whatever is there. When \
+                         the repository uses Git LFS, its files are uploaded first (git lfs \
+                         push). The hook stays in the repository."
+                    },
+                    enabled: !busy,
+                })
+            }
+            HookRetry::Push(PushAgain::Branch { .. }) => Some(WithoutHooks {
                 label: "Push without hooks",
-                tooltip: "Push this once without the pre-push hook (git push --no-verify); when \
-                          the repository uses Git LFS, its files are uploaded first (git lfs \
-                          push). The hook stays in the repository.",
+                tooltip: "The same push, to the same place, this once without the pre-push \
+                          hook; when the repository uses Git LFS, its files are uploaded first \
+                          (git lfs push). The hook stays in the repository.",
+                enabled: !busy,
+            }),
+            HookRetry::Push(PushAgain::Tags(names)) => Some(WithoutHooks {
+                label: if names.len() == 1 {
+                    "Push tag without hooks"
+                } else {
+                    "Push tags without hooks"
+                },
+                tooltip: "The same tags, to the remote tags go to, this once without the pre-push \
+                          hook; when the repository uses Git LFS, its files are uploaded first \
+                          (git lfs push). The hook stays in the repository.",
                 enabled: !busy,
             }),
             HookRetry::Again(_) => Some(WithoutHooks {
@@ -303,7 +452,15 @@ impl CtrlGitApp {
             HookRetry::Nothing => None,
         };
         ui.add_space(6.0);
-        let clicked = hook_note::hook_note(ui, &title, &notice.stop, without, false, true);
+        let clicked = hook_note::hook_note(
+            ui,
+            &notice.title,
+            &notice.stop,
+            notice.detail.as_deref(),
+            without,
+            false,
+            true,
+        );
         match clicked {
             Some(HookNoteClick::WithoutHooks) => {
                 self.hook_notice = None;
@@ -319,18 +476,24 @@ impl CtrlGitApp {
 
     fn run_without_hooks(&mut self, retry: HookRetry) {
         match retry {
-            HookRetry::Push => {
-                if self.git_action_running() {
+            HookRetry::Push(PushAgain::Branch {
+                request,
+                first,
+                checked_out,
+            }) => {
+                if matches!(request, PushRequest::Current) && self.git_action_running() {
                     self.set_status("A Git operation is already running");
                     return;
                 }
-                self.runs_without_hooks("Push");
-                // A rejection is explained as after any push (`push_refusal`).
-                self.run_git_action_async("Push", |root| {
-                    ctrlgit_core::ops::push_without_hooks(&root)
-                        .map_err(|error| super::push_refusal::explain(&root, error.to_string()))
+                self.runs_without_hooks(&request.label());
+                // The same push, as asked, its messages and refusals as always; from the same
+                // branch, checked on the push's thread.
+                self.push_without_hooks_next = Some(HooklessPush {
+                    on_branch: request.pushes_head().then_some(checked_out).flatten(),
                 });
+                self.start_push(request, first);
             }
+            HookRetry::Push(PushAgain::Tags(names)) => self.push_tags(names, true),
             HookRetry::Again(Retryable::Async { label, action, .. }) => {
                 if self.git_action_running() {
                     self.set_status("A Git operation is already running");
@@ -350,6 +513,61 @@ impl CtrlGitApp {
                 }
             }
             HookRetry::Nothing => {}
+        }
+    }
+
+    /// Pushes the tags `names` to the remote tags go to (`ops::tag_remote`), one by one; without
+    /// hooks when `without_hooks` (after `pre-push` refused them), Git LFS objects uploaded first.
+    /// Kept, to push them again without hooks.
+    pub(crate) fn push_tags(&mut self, names: Vec<String>, without_hooks: bool) {
+        let label = match names.as_slice() {
+            [name] => format!("Pushing tag '{name}'"),
+            _ => format!("Pushing {} tags", names.len()),
+        };
+        let follow_up = self.tags_pushed_follow_up(&names);
+        self.last_push = Some(LastPush {
+            root: self.repo_root.clone(),
+            label: label.clone(),
+            again: PushAgain::Tags(names.clone()),
+        });
+        if without_hooks {
+            self.runs_without_hooks(&label);
+        }
+        let queued = self.queue_local_job(&label, follow_up, move |root| {
+            let push = || -> Result<String, String> {
+                if let [name] = names.as_slice() {
+                    return push_tag(root, name)
+                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
+                        .map_err(|e| format!("Failed to push tag '{name}': {e}"));
+                }
+                let pushed = std::sync::atomic::AtomicBool::new(false);
+                let message = run_each(&names, "Pushed tags:", |name| {
+                    push_tag(root, name)
+                        .map(|_| pushed.store(true, std::sync::atomic::Ordering::Relaxed))
+                        .map_err(|e| e.to_string())
+                });
+                // None pushed is a failure: nothing to follow up (the CI of their commits is not
+                // read again).
+                if pushed.into_inner() {
+                    Ok(message)
+                } else {
+                    Err(message)
+                }
+            };
+            if !without_hooks {
+                return push();
+            }
+            let remote = ctrlgit_core::ops::tag_remote(root).map_err(|e| e.to_string())?;
+            let refs: Vec<String> = names
+                .iter()
+                .map(|name| format!("refs/tags/{name}"))
+                .collect();
+            ctrlgit_core::ops::upload_lfs_before_push(root, Some(&remote), &refs)
+                .map_err(|e| e.to_string())?;
+            ctrlgit_core::git::exec::without_hooks(push)
+        });
+        if without_hooks && !queued {
+            self.ran_without_hooks(&self.repo_root.clone(), &label);
         }
     }
 
@@ -483,6 +701,10 @@ mod tests {
             ("\u{E026} Merge 'topic' into 'main'", HookedOperation::Merge),
             ("Merge branch", HookedOperation::Merge),
             ("Reverting", HookedOperation::Replay),
+            ("Force pushing", HookedOperation::Push),
+            ("Push to origin/other", HookedOperation::Push),
+            ("Pushing tag 'v1'", HookedOperation::Push),
+            ("Pushing 3 tags", HookedOperation::Push),
             ("Dropping 1 commit(s)", HookedOperation::RebaseStart),
             ("Dropping 3 commit(s)", HookedOperation::RebaseStart),
         ] {
@@ -494,6 +716,16 @@ mod tests {
         // An older commit's message is rewritten without git running a hook.
         assert_eq!(hooked_operation_of("Rewording commit"), None);
         assert_eq!(noun(HookedOperation::Replay, "Reverting"), "the revert");
+        for (label, said) in [
+            ("Push", "the push"),
+            ("Force pushing", "the force push"),
+            ("Push to origin/other", "the push to 'origin/other'"),
+            ("Pushing tag 'v1'", "the push of tag 'v1'"),
+            ("Pushing 3 tags", "the push of the tags"),
+        ] {
+            assert_eq!(noun(HookedOperation::Push, label), said);
+        }
+        assert_eq!(hooked_operation_of("Publish branch"), None);
         assert_eq!(
             noun(HookedOperation::RebaseStart, "Dropping 2 commit(s)"),
             "the drop"

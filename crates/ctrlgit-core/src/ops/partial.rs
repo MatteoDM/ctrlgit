@@ -227,6 +227,9 @@ const STASH_SAVED: &str = "The stash was saved, but git could not clean ";
 /// A checkout done, whose `post-checkout` hook then failed: git exits with the hook's code.
 pub const POST_CHECKOUT_FAILED: &str = ", but the post-checkout hook failed";
 
+/// Before the words of the `post-checkout` hook in a [`POST_CHECKOUT_FAILED`] message.
+pub const POST_CHECKOUT_HOOK_SAID: &str = " The hook said: ";
+
 /// Whether `message` (an error turned into text, maybe after a prefix) says git did an action
 /// only in part (a checkout that left files behind, a stash that could not clean them): it is
 /// shown as it is, never as "<action> failed: …", and a checkout's follow-up still runs.
@@ -296,17 +299,17 @@ fn post_checkout_failed(
         .find(|line| line.starts_with("Already on '"))
         .map(|line| line.trim_end_matches('.').to_string())
         .unwrap_or_else(done);
-    let mut message = format!("{what}{POST_CHECKOUT_FAILED}");
-    if !tail.is_empty() {
-        message.push_str(": ");
-        message.push_str(&tail.join(" "));
-    }
-    if !message.ends_with('.') {
-        message.push('.');
-    }
+    // What is CtrlGit's own (what else did not happen) first, the hook's words last, after
+    // [`POST_CHECKOUT_HOOK_SAID`]: the note above the graph tells them apart.
+    let mut message = format!("{what}{POST_CHECKOUT_FAILED}.");
     if let Some(after) = after {
         message.push(' ');
-        message.push_str(after);
+        message.push_str(after.trim());
+    }
+    if !tail.is_empty() {
+        message.push_str(POST_CHECKOUT_HOOK_SAID);
+        message.push_str(tail.join(" ").trim_end_matches('.'));
+        message.push('.');
     }
     AppError::PartlyDone(message)
 }
