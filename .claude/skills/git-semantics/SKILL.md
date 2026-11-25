@@ -210,7 +210,7 @@ cherry-pick); skipping them is the user's choice — the opt-in
 Which hooks each operation runs is one table, `hooks::hooks_run_by` (githooks(5), every row
 checked against git 2.56 with a hook that exits 1: `each_hook_of_the_table_stops_its_operation_and_is_named`).
 What git does that surprises: a rebase's `--continue` runs `prepare-commit-msg` only (`pre-commit`
-and `commit-msg` only for a reworded commit); a continued cherry-pick, revert or merge commits with
+and `commit-msg` only for a commit git rewords itself; CtrlGit's rewords skip them, see below); a continued cherry-pick, revert or merge commits with
 `git commit` (`pre-commit`, `prepare-commit-msg`, `commit-msg`); a merge refused by
 `pre-merge-commit` or `commit-msg` leaves `MERGE_HEAD` and nothing in conflict; `pre-rebase`
 refuses before anything is in progress; a single revert stopped by `prepare-commit-msg` leaves its
@@ -229,7 +229,20 @@ running git prints git's errors), and never after a run with the hooks off (`hoo
 `prepare-commit-msg` included), *Commit without hooks* (`--no-verify`; every hook off when
 `prepare-commit-msg` refused it), *Push without hooks* (`--no-verify`, after `git lfs push` when
 the repository uses Git LFS, `hooks::push_needs_lfs_upload`: never pointers without their files), *Retry without hooks*
-(`git::exec::without_hooks`, the same action on the same thread). CtrlGit never deletes, renames
+(`git::exec::without_hooks`, the same action on the same thread; a drop runs as such a job too,
+`DialogRun::RetryableJob`, re-checked against the branch). The note above the graph is always
+the last hooked action's: any end of one takes an earlier note away. A reword of the rebase
+editor is `exec git commit --amend --no-verify -F <file>` (`interactive_rebase::REWORD_EXEC`):
+`prepare-commit-msg` still runs, git only says *execution failed*, and continue would go on past
+the `exec` with the old message — so the panel shows the file's message
+(`failed_reword`), a message typed there is written to that file, and continuing puts the
+line back on the todo (`reschedule_failed_reword`, as `--reschedule-failed-exec`) — only while
+HEAD is still the commit the `pick` made (its message, author and date): a commit or amend the
+user made at the stop is never renamed. A drop's marker lives in git's `rebase-merge` folder
+(`DROP_MARKER`), so it goes with the rebase however it ends. A drop continued or skipped keeps `GIT_REFLOG_ACTION=ctrlgit-drop`
+(`drop_reflog_action`), so its `(finish)` entry is still a drop for Undo. Tests:
+`a_reword_refused_by_prepare_commit_msg_keeps_its_message`,
+`a_drop_continued_or_skipped_to_its_end_is_undone_as_a_drop`. CtrlGit never deletes, renames
 or edits a hook. Tests: `crates/ctrlgit-core/tests/test_hooks.rs`, `app/e2e_tests/hooks.rs`.
 
 **Commit messages.** A message typed in the GUI is never lost to a refused commit: the commit

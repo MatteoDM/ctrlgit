@@ -50,9 +50,11 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
     }
 }
 
-/// What the operation `kind` is called in a sentence: "stopped the rebase".
-pub fn operation_noun(kind: &str) -> &'static str {
+/// What the operation `kind` is called in a sentence: "stopped the rebase", "stopped the drop".
+pub fn operation_noun(repo: &RepoState, kind: &str) -> &'static str {
+    let dropping = repo.operation_detail.as_ref().is_some_and(|d| d.dropping);
     match kind {
+        "rebase" if dropping => "drop",
         "merge" => "merge",
         "rebase" => "rebase",
         "am" => "patch",
@@ -239,7 +241,7 @@ pub fn render_operation_panel(
             // A hook stopped the last Continue: said first, where the user looks, with the
             // way on. A conflict is never a hook's doing.
             if let Some(stop) = state.hook_stop.clone().filter(|_| conflicts.is_empty()) {
-                let title = format!("{} stopped the {}", stop.who(), operation_noun(kind));
+                let title = format!("{} stopped the {}", stop.who(), operation_noun(repo, kind));
                 let settings = kind != "merge" && !ctrlgit_core::git::exec::skip_hooks_when_replaying();
                 let clicked = hook_note::hook_note(
                     ui,

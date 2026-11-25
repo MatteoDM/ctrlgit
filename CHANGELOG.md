@@ -23,9 +23,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   ids, whether a force push will be needed and what happens to uncommitted changes, with *Review
   in Rebase Editor…* to open the editor with them already set to *Drop*. A merge among them or
   after them is refused with the reason (a flat rebase would flatten it and could change its
-  files): revert them instead. **Undo** puts the dropped commits back, and Redo drops them again.
-  Nothing is dropped if the branch moved or another one was checked out while the question was
-  open.
+  files): revert them instead. **Undo** puts the dropped commits back, and Redo drops them again,
+  also after a drop stopped and then continued or skipped to its end. Nothing is dropped if the
+  branch moved or another one was checked out while the question was open. Its hooks are said as
+  for any rebase: `pre-rebase` refusing it gets **Retry without hooks**, `prepare-commit-msg`
+  stopping it on a replayed commit the operation panel's note at once; uncommitted changes that
+  conflict on the way back keep git's words in the status bar.
 - **Several rows at once in the interactive rebase editor.** `Ctrl`/`⌘`+click, `Shift`+click and
   `Shift`+`↑`/`↓` select several rows; the action keys (`P R E S F C D`), the action menu of a
   selected row and `Delete`/`Backspace` (Drop) set all of them, and the header says how many
@@ -37,8 +40,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Show Output*. The operation panel's **Continue without hooks** is a real button there (it was
   a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
   commit gets **Commit without hooks** (`git commit --no-verify`), a push refused by `pre-push`
-  **Push without hooks** (`git push --no-verify`, Git LFS files uploaded first), a rebase or pull
-  refused by `pre-rebase` **Retry without hooks**. A hook is named only when it exists, nothing
+  **Push without hooks** (`git push --no-verify`, Git LFS files uploaded first), a rebase, pull
+  or drop refused by `pre-rebase` **Retry without hooks**, and so does the last commit's message
+  changed from its dialog when a commit hook refuses it (the message kept). A reword of the
+  rebase editor that `prepare-commit-msg` refuses (`--no-verify` still runs it) is said at once,
+  its new message in the operation panel to keep or correct, and continuing gives the commit that
+  message: git alone would go on with the old one. A hook is named only when it exists, nothing
   is in conflict, git or the hook left a trace of it, and git's message has no other known
   cause: git's own refusals (unstaged changes, a pull that can't fast-forward) keep their words. Before anything fails, the operation
   panel says discreetly which hooks run there. The palette has **Git: Continue Without Hooks** and

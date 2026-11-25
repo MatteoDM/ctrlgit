@@ -34,6 +34,22 @@ pub fn reword_impact(root: &str, hash: &str) -> AppResult<RewordImpact> {
     })
 }
 
+/// Whether `hash` is the commit checked out (HEAD): the last commit's reword asked from its
+/// dialog is an amend only while it still is.
+pub fn is_head(root: &str, hash: &str) -> bool {
+    if not_an_option(hash, "revision").is_err() {
+        return false;
+    }
+    let commit = format!("{hash}^{{commit}}");
+    match (
+        git_exec(root, &["rev-parse", "--verify", "-q", &commit]),
+        git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]),
+    ) {
+        (Ok(commit), Ok(head)) => commit.trim() == head.trim(),
+        _ => false,
+    }
+}
+
 /// Changes a commit's message. HEAD is amended; for an older commit of the current branch, it
 /// and every commit after it are written again with the same tree, author and message (only
 /// the reworded one's message changes), their parents pointing at the new commits, and the

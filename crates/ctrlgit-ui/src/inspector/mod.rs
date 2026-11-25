@@ -1263,8 +1263,6 @@ pub fn render_inspector(
         // A merge, rebase, cherry-pick or revert is in progress: its conflicts and how to finish it.
         requested_action = operation_panel::render_operation_panel(ui, state, repo, &kind);
     } else {
-        // What stopped an operation is gone with it.
-        state.hook_stop = None;
         // Working Directory / WIP changes mode (right toolbar)
         ui.vertical(|ui| {
             // The trees as last built; until they are, the Collapse All button shows.

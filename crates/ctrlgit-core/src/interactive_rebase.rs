@@ -243,10 +243,107 @@ fn current_branch(root: &str) -> AppResult<String> {
 /// the branch back where it was (`ops::undo`).
 pub const DROP_REFLOG_ACTION: &str = "ctrlgit-drop";
 
-/// In the Git directory while a drop's rebase is in progress (in CtrlGit's work folder of the
-/// rebase, removed with it), holding the tip it started from: the operation panel says it is a
-/// drop when git's `rebase-merge/orig-head` is that tip ([`is_drop_in_progress`]).
-pub const DROP_MARKER: &str = "ctrlgit-rebase/drop";
+/// In the Git directory once a drop's rebase stopped (in git's own `rebase-merge` folder, which
+/// git removes when the rebase ends or is aborted, from CtrlGit or a terminal), holding the tip it
+/// started from and its base: the operation panel says it is a drop, and its continue keeps the
+/// drop's reflog name, while git's `rebase-merge/orig-head` and `onto` are those
+/// ([`is_drop_in_progress`]).
+pub const DROP_MARKER: &str = "rebase-merge/ctrlgit-drop";
+
+/// The command of the `exec` line that gives a reworded commit its new message, before the
+/// message file's path. `--no-verify` skips `pre-commit` and `commit-msg`, as git's own `reword`
+/// does not run `pre-commit`; `prepare-commit-msg` still runs, as for `git commit -F`.
+pub(crate) const REWORD_EXEC: &str =
+    "git commit --amend --allow-empty --cleanup=whitespace --no-verify -F ";
+
+/// The reflog action of the rebase in progress in `root` when it is a drop's
+/// ([`is_drop_in_progress`]), for the `git rebase --continue` or `--skip` that finishes it: its
+/// `(finish)` entry is then a drop's, which Undo knows.
+pub(crate) fn drop_reflog_action(root: &str) -> Option<(&'static str, &'static str)> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    is_drop_in_progress(&git_dir).then_some(("GIT_REFLOG_ACTION", DROP_REFLOG_ACTION))
+}
+
+/// The rebase whose `rebase-merge` folder is `rebase_dir` stopped right after the `exec` line of
+/// a reword of CtrlGit's (a `prepare-commit-msg` hook refused the amend, or left a file changed):
+/// that line, and the file holding the new message. From the files alone, no git call.
+fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
+    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let last = done
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())?
+        .trim();
+    let file = last.strip_prefix("exec ")?.strip_prefix(REWORD_EXEC)?;
+    let path = PathBuf::from(file.trim().trim_matches('\'').replace("'\\''", "'"));
+    let ours = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir == "ctrlgit-rebase");
+    (ours && path.is_file()).then(|| (last.to_string(), path))
+}
+
+/// [`stopped_at_reword`] when its amend did not happen: HEAD is still the commit the `pick`
+/// before the `exec` made — the picked commit's message, author and author date. Not when the
+/// amend went through (a hook that changed the message and left a file changed), nor once the
+/// user committed or amended at the stop: their own commit is never renamed. One git call, only
+/// while the rebase stands right after such a line.
+pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, PathBuf)> {
+    let (line, path) = stopped_at_reword(rebase_dir)?;
+    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let mut lines = done
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .rev();
+    lines.next()?;
+    let mut pick = lines.next()?.split_whitespace();
+    if !matches!(pick.next(), Some("pick" | "p")) {
+        return None;
+    }
+    let picked = pick.next()?;
+    let shown = git_exec(
+        root,
+        &[
+            "show",
+            "-s",
+            "--format=%an%x00%ae%x00%ad%x00%B%x1e",
+            "HEAD",
+            picked,
+        ],
+    )
+    .ok()?;
+    let commits: Vec<&str> = shown
+        .split('\u{1e}')
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+        .collect();
+    // One record: HEAD is the picked commit itself (a pick fast-forwarded), which git shows once.
+    let unchanged = match commits[..] {
+        [_] => true,
+        [head, picked] => head == picked,
+        _ => false,
+    };
+    unchanged.then_some((line, path))
+}
+
+/// A reword whose `exec` line failed (a `prepare-commit-msg` hook refused the amend) left the
+/// commit with its old message, and git goes on *after* the `exec` on continue: the new message
+/// would be lost. The line goes back to the top of the todo list, as
+/// `--reschedule-failed-exec` does, so continuing gives the commit its new message (without
+/// hooks when continued so). Only CtrlGit's own reword line, and only while its amend has not
+/// happened ([`failed_reword`]); a command the user added is left as git leaves it.
+pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) {
+    let Some((line, _)) = failed_reword(root, rebase_dir) else {
+        return;
+    };
+    let todo_path = rebase_dir.join("git-rebase-todo");
+    let todo = std::fs::read_to_string(&todo_path).unwrap_or_default();
+    if todo.lines().next().map(str::trim) == Some(line.as_str()) {
+        return;
+    }
+    let _ = std::fs::write(&todo_path, format!("{line}\n{todo}"));
+}
 
 /// What dropping some commits of the current branch does, read before asking: what the
 /// confirmation says, and the steps [`drop_commits`] runs.
@@ -612,10 +709,7 @@ fn build_todo(
                 let message = step.message.as_deref().unwrap_or("").trim();
                 std::fs::write(&file, format!("{message}\n"))?;
                 todo.push_str(&format!("pick {}\n", step.hash));
-                todo.push_str(&format!(
-                    "exec git commit --amend --allow-empty --cleanup=whitespace --no-verify -F {}\n",
-                    shell_quote(&file)
-                ));
+                todo.push_str(&format!("exec {REWORD_EXEC}{}\n", shell_quote(&file)));
             }
         }
         if step.action != RebaseAction::Drop
@@ -764,16 +858,18 @@ fn run_interactive_rebase_as(
     std::fs::create_dir_all(&work_dir)?;
     let todo_file = work_dir.join("todo");
     std::fs::write(&todo_file, build_todo(steps, &work_dir, &stacked)?)?;
-    if reflog_action == Some(DROP_REFLOG_ACTION) {
-        // The tip the rebase starts from and its base, as git's `rebase-merge/orig-head` and
-        // `onto` hold them: a marker left by a drop aborted in a terminal names no later rebase.
+    // The tip the rebase starts from and its base, as git's `rebase-merge/orig-head` and `onto`
+    // hold them: written in `rebase-merge` if the drop stops, so it goes with the rebase.
+    let drop_marker = if reflog_action == Some(DROP_REFLOG_ACTION) {
         let head = git_exec(root, &["rev-parse", "HEAD"])?;
         let base = match target {
             RebaseTarget::Branch { base: Some(base) } => base.as_str(),
             _ => "",
         };
-        std::fs::write(work_dir.join("drop"), format!("{}\n{base}\n", head.trim()))?;
-    }
+        Some(format!("{}\n{base}\n", head.trim()))
+    } else {
+        None
+    };
     let sequence_editor = format!("cp {}", shell_quote(&todo_file));
 
     let mut env = vec![
@@ -787,6 +883,11 @@ fn run_interactive_rebase_as(
     let result = git_exec_env(root, &args, &env);
     let in_progress =
         || crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase");
+    if let (Some(marker), Some(git_dir)) = (&drop_marker, work_dir.parent())
+        && in_progress()
+    {
+        let _ = std::fs::write(git_dir.join(DROP_MARKER), marker);
+    }
     match result {
         // Stopped at an `edit`: the message files stay for the `exec` lines still to run.
         Ok(_) if in_progress() => {

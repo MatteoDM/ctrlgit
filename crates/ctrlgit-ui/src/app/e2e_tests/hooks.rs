@@ -403,3 +403,352 @@ fn e2e_an_error_of_gits_own_is_not_put_on_a_hook() {
         );
     });
 }
+
+/// `drop_fixture` (base, second, third, fourth on `main`) without its unstaged edit, an
+/// untracked file in its place for the driver to wait for.
+fn clean_drop_fixture(area: &Path) -> PathBuf {
+    let repo = super::rewrite::drop_fixture(area);
+    git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+    fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+    repo
+}
+
+/// Asks to drop "third" (in the middle: a rebase) and answers *Drop Commit*.
+fn drop_third(d: &mut Driver, repo: &Path) {
+    super::rewrite::select_rows(d, repo, &[("HEAD~1", "third")]);
+    d.key(Key::Delete, Modifiers::NONE);
+    d.run_until("the question", super::rewrite::drop_asked);
+    d.click_label("Drop Commit");
+}
+
+/// `pre-rebase` refuses a drop: the note says *the drop*, in place of the note an earlier
+/// refused rebase left, and *Retry without hooks* runs the drop again, not that rebase.
+#[test]
+fn e2e_a_drop_refused_by_pre_rebase_is_retried_without_hooks() {
+    run_isolated!(
+        "e2e_a_drop_refused_by_pre_rebase_is_retried_without_hooks",
+        |area| {
+            let repo = clean_drop_fixture(area);
+            // A branch "other" beside main, to rebase onto first.
+            let tree = git_stdout(&repo, &["rev-parse", "HEAD~2^{tree}"]);
+            let other = git_stdout(
+                &repo,
+                &["commit-tree", tree.trim(), "-p", "HEAD~2", "-m", "other"],
+            );
+            git(&repo, &["branch", "other", other.trim()]);
+            hook(&repo, "pre-rebase", "echo 'never rewrite main' >&2\nexit 1");
+            let tip = super::rewrite::rev(&repo, "HEAD");
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("other".into()),
+            );
+            d.run_until("the rebase to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-rebase' hook stopped the rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            drop_third(&mut d, &repo);
+            d.run_until("the drop to be refused", |app| {
+                idle(app)
+                    && app
+                        .hook_notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.what == "the drop")
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-rebase' hook stopped the drop"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("never rewrite main"));
+            assert!(!d.has("The 'pre-rebase' hook stopped the rebase"));
+            assert_eq!(super::rewrite::rev(&repo, "HEAD"), tip);
+
+            d.click_label("Retry without hooks");
+            d.run_until("the drop", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.head.as_deref() != Some(tip.as_str()))
+            });
+            assert_eq!(super::rewrite::subjects(&repo), "fourth second base");
+            assert!(
+                status_text(&d.app).starts_with("Dropped 1 commit from 'main'"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(d.app.hook_notice.is_none());
+            assert!(repo.join(".git/hooks/pre-rebase").is_file());
+        }
+    );
+}
+
+/// `prepare-commit-msg` stops a drop on a commit it replays: the operation panel says so at
+/// once (not after a failed Continue), *Continue without hooks* finishes the drop, and Undo
+/// puts the commit back as after any drop.
+#[test]
+fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
+    run_isolated!(
+        "e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone",
+        |area| {
+            let repo = clean_drop_fixture(area);
+            hook(
+                &repo,
+                "prepare-commit-msg",
+                "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name, no ticket' >&2; exit 1; }",
+            );
+            let tip = super::rewrite::rev(&repo, "HEAD");
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            drop_third(&mut d, &repo);
+            d.run_until("the drop to stop", |app| {
+                idle(app) && app.inspector_state.hook_stop.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'prepare-commit-msg' hook stopped the drop"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("GEN: no branch name, no ticket"));
+            assert!(d.has("Drop Conflicts"));
+
+            d.click_label("Continue without hooks");
+            d.run_until("the drop to finish", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(super::rewrite::subjects(&repo), "fourth second base");
+
+            d.settle();
+            d.click_label("Undo");
+            d.run_until("the undo", |app| {
+                idle(app) && status_text(app).starts_with("Undid")
+            });
+            assert!(
+                status_text(&d.app).starts_with("Undid the drop"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(super::rewrite::rev(&repo, "HEAD"), tip);
+        }
+    );
+}
+
+/// A reword of the rebase editor refused by `prepare-commit-msg` (it runs with `--no-verify`
+/// too): said at once, and *Continue without hooks* gives the commit the message typed, not
+/// the old one.
+#[test]
+fn e2e_a_reword_refused_by_prepare_commit_msg_keeps_the_message_typed() {
+    run_isolated!(
+        "e2e_a_reword_refused_by_prepare_commit_msg_keeps_the_message_typed",
+        |area| {
+            let repo = fixture_repo(area);
+            hook(
+                &repo,
+                "prepare-commit-msg",
+                "grep -q reworded \"$1\" && { echo 'JIRA: no ticket key' >&2; exit 1; }\nexit 0",
+            );
+            let mut d = Driver::open_trusted(&repo);
+            d.app.selected_hashes = ["HEAD", "HEAD~1"]
+                .iter()
+                .map(|rev| super::rewrite::rev(&repo, rev))
+                .collect();
+            d.context_click_label("second");
+            d.click_label("\u{E3B4} Edit messages of 2 commits...");
+            d.target("Start Rebase").expect("the editor is shown");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("second, reworded");
+            d.click_label("Start Rebase");
+            d.run_until("the reword to stop", |app| {
+                idle(app) && app.inspector_state.hook_stop.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'prepare-commit-msg' hook stopped the rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("JIRA: no ticket key"));
+            assert_eq!(
+                d.app.inspector_state.operation_summary, "second, reworded",
+                "the message typed is in the panel, to change or keep"
+            );
+
+            d.click_label("Continue without hooks");
+            d.run_until("the rebase to finish", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s"]).trim(),
+                "second, reworded\nbase"
+            );
+        }
+    );
+}
+
+/// The last commit's message changed from its dialog is a `git commit --amend`: a `commit-msg`
+/// hook that refuses it is said with *Retry without hooks*, which keeps the message typed.
+#[test]
+fn e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks() {
+    run_isolated!(
+        "e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks",
+        |area| {
+            let repo = fixture_repo(area);
+            hook(
+                &repo,
+                "commit-msg",
+                "echo 'commitlint: subject may not be sentence-case' >&2\nexit 1",
+            );
+            let mut d = Driver::open_trusted(&repo);
+            d.context_click_label("second");
+            d.click_label("\u{E3B4} Edit commit message...");
+            d.run_until("the dialog", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::RewordCommit {
+                        impact: RewordScope::Head,
+                        ..
+                    })
+                )
+            });
+            if let Some(PromptModal::RewordCommit { message, .. }) = d.app.prompt_modal.as_mut() {
+                *message = "Second, reworded".into();
+            }
+            d.settle();
+            d.click_label("Save Message");
+            d.run_until("the reword to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'commit-msg' hook stopped the reword"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "second"
+            );
+            d.click_label("Retry without hooks");
+            d.run_until("the reword", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "Second, reworded"
+            );
+        }
+    );
+}
+
+/// A drop whose uncommitted changes conflict on the way back is done in part: git's words stay
+/// in the status bar, never a conflict stop to continue nor a hook's refusal.
+#[test]
+fn e2e_a_drop_whose_changes_conflict_on_the_way_back_says_it_was_done() {
+    run_isolated!(
+        "e2e_a_drop_whose_changes_conflict_on_the_way_back_says_it_was_done",
+        |area| {
+            let repo = super::rewrite::drop_fixture(area);
+            hook(&repo, "pre-commit", "exit 0");
+            // `third.txt` edited and not committed: the drop removes it.
+            fs::write(repo.join("third.txt"), "third, edited\n").expect("edit third.txt");
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            drop_third(&mut d, &repo);
+            d.run_until("the drop", |app| {
+                idle(app) && status_text(app).starts_with("The commits were rewritten")
+            });
+            let status = status_text(&d.app);
+            assert!(status.contains("'third.txt'"), "{status}");
+            assert!(status.contains("autostash"), "{status}");
+            assert!(!status.contains("Stopped on"), "{status}");
+            assert!(d.app.hook_notice.is_none());
+            assert!(d.app.inspector_state.hook_stop.is_none());
+            assert_eq!(super::rewrite::subjects(&repo), "fourth second base");
+        }
+    );
+}
+
+/// An operation a hook stopped, then aborted in a terminal (which moves no ref, so only the
+/// working-tree read sees it): the note goes with it, and never shows on a later operation.
+#[test]
+fn e2e_a_hook_note_goes_with_an_operation_aborted_in_a_terminal() {
+    run_isolated!(
+        "e2e_a_hook_note_goes_with_an_operation_aborted_in_a_terminal",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+            fs::write(repo.join("s.txt"), "s\n").expect("write s.txt");
+            git(&repo, &["add", "s.txt"]);
+            git(&repo, &["commit", "-qm", "side work"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            hook(
+                &repo,
+                "prepare-commit-msg",
+                "echo 'GEN: refused' >&2\nexit 1",
+            );
+            let out = Command::new("git")
+                .args(["cherry-pick", "side"])
+                .current_dir(&repo)
+                .output()
+                .expect("run git cherry-pick");
+            assert!(!out.status.success(), "the hook stops it");
+            let mut d = Driver::open_trusted(&repo);
+            d.run_until("the cherry-pick to be detected", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.operation.as_deref() == Some("cherry-pick"))
+            });
+            d.settle();
+            d.click_label("Continue Cherry-pick");
+            d.run_until("Continue to fail", |app| {
+                idle(app) && app.inspector_state.hook_stop.is_some()
+            });
+
+            git(&repo, &["cherry-pick", "--abort"]);
+            d.app.refresh_incremental();
+            d.run_until("the abort to be seen", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert!(d.app.inspector_state.hook_stop.is_none());
+
+            // A merge started in a terminal has nothing to do with that hook.
+            git(&repo, &["merge", "--no-commit", "--no-ff", "side"]);
+            d.app.refresh_incremental();
+            d.run_until("the merge to be seen", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.as_deref() == Some("merge"))
+            });
+            d.settle();
+            assert!(
+                !d.has("The 'prepare-commit-msg' hook stopped the merge"),
+                "{:?}",
+                d.visible_labels()
+            );
+            git(&repo, &["merge", "--abort"]);
+        }
+    );
+}

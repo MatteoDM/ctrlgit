@@ -229,9 +229,10 @@ impl CtrlGitApp {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             let label = self.repo_work.answered(&root).unwrap_or_default();
             let hooks_off = self.ran_without_hooks(&root, &label);
-            if result.is_ok()
-                && root == self.repo_root
-                && hooks::hooked_operation_of(&label).is_some()
+            // A hooked action of the repository that ended replaces the note of an earlier
+            // one: a hook that stopped this one puts up its own, with this action to retry.
+            if hooks::hooked_operation_of(&label).is_some()
+                && self.hook_notice.as_ref().is_some_and(|n| n.root == root)
             {
                 self.hook_notice = None;
             }
@@ -317,6 +318,12 @@ impl CtrlGitApp {
                         .then(|| self.hook_stop_for("Committing", &message, conflicts.as_deref()))
                         .flatten();
                     self.inspector_state.commit_error = Some(message.clone());
+                    self.set_status(message)
+                }
+                // Done in part (the commits rewritten but the stashed changes conflicted on the
+                // way back, a checkout whose post-checkout hook failed): git's words, as they
+                // are, never a conflict stop or a hook's refusal.
+                (Err(message), _) if ctrlgit_core::ops::is_partly_done(&message) => {
                     self.set_status(message)
                 }
                 (Err(message), _)
@@ -686,6 +693,9 @@ impl CtrlGitApp {
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
                     if let Some(mut repo) = self.repo_state.take() {
                         repo.apply_working(snapshot);
+                        // An operation aborted in a terminal moves no ref: only this read says
+                        // it is over, and what stopped it goes with it.
+                        self.forget_hook_stop_when_over(&repo);
                         self.refresh_cursor = Some(cursor);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         self.repo_state = Some(natural_order(repo));
@@ -720,6 +730,10 @@ impl CtrlGitApp {
                 }
             };
             if let Some(new_state) = maybe_state {
+                // What stopped an operation is gone with it: read here, once git says so, not
+                // from the state drawn before this read (an operation a hook stopped as it
+                // started is not in that one yet).
+                self.forget_hook_stop_when_over(&new_state);
                 if let Some(solo) = self.solo_ref.clone() {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
@@ -873,7 +887,10 @@ impl CtrlGitApp {
                 .err()
                 .filter(|_| !hooks_off)
                 .and_then(|error| self.hook_stop_for(&label, error, conflicts.as_deref()));
-            if hook_stop.is_some() || result.is_ok() && hooks::hooked_operation_of(&label).is_some()
+            // A hooked action of the repository that ended replaces the note of an earlier
+            // one: a hook that stopped this one puts up its own, with this action to retry.
+            if hooks::hooked_operation_of(&label).is_some()
+                && self.hook_notice.as_ref().is_some_and(|n| n.root == root)
             {
                 self.hook_notice = None;
             }

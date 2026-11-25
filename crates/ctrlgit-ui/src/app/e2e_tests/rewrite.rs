@@ -1322,7 +1322,7 @@ fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {
 
 /// `fixture_repo` with two more commits, "third" (`third.txt`) and "fourth" (`fourth.txt`), and
 /// its unstaged edit of `dir/b.txt`.
-fn drop_fixture(area: &Path) -> PathBuf {
+pub(super) fn drop_fixture(area: &Path) -> PathBuf {
     let repo = fixture_repo(area);
     for name in ["third", "fourth"] {
         fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
@@ -1332,23 +1332,23 @@ fn drop_fixture(area: &Path) -> PathBuf {
     repo
 }
 
-fn rev(repo: &Path, rev: &str) -> String {
+pub(super) fn rev(repo: &Path, rev: &str) -> String {
     git_stdout(repo, &["rev-parse", rev]).trim().to_string()
 }
 
-fn subjects(repo: &Path) -> String {
+pub(super) fn subjects(repo: &Path) -> String {
     git_stdout(repo, &["log", "--format=%s"])
         .trim()
         .replace('\n', " ")
 }
 
-fn drop_asked(app: &CtrlGitApp) -> bool {
+pub(super) fn drop_asked(app: &CtrlGitApp) -> bool {
     matches!(app.prompt_modal, Some(PromptModal::DropCommits(_)))
 }
 
 /// Selects the commits of `revs` in the graph by clicking their rows (Ctrl+click after the
 /// first).
-fn select_rows(d: &mut Driver, repo: &Path, revs: &[(&str, &str)]) {
+pub(super) fn select_rows(d: &mut Driver, repo: &Path, revs: &[(&str, &str)]) {
     for (index, (revision, subject)) in revs.iter().enumerate() {
         let hash = rev(repo, revision);
         let row = d

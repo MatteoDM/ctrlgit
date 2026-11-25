@@ -84,13 +84,20 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
     let lower = label.to_ascii_lowercase();
     Some(match label {
         "Push" | "Committing and pushing" => HookedOperation::Push,
-        "Committing" => HookedOperation::Commit,
+        // The last commit's message changed with `git commit --amend` (an older one's is
+        // rewritten without git running a hook).
+        "Committing" | "Rewording the last commit" => HookedOperation::Commit,
         "Continue rebase" => HookedOperation::RebaseContinue,
         "Continue cherry-pick" | "Continue revert" | "Commit merge" => {
             HookedOperation::ReplayContinue
         }
         "Continue patch" => HookedOperation::Am,
         _ if lower.starts_with("pull") => HookedOperation::Pull,
+        // A drop of commits from the graph is a rebase (`pre-rebase`, then `prepare-commit-msg`
+        // for each commit replayed); one that only resets the branch runs no hook.
+        _ if lower.starts_with("dropping ") && lower.contains("commit") => {
+            HookedOperation::RebaseStart
+        }
         _ if lower.starts_with("rebas") || lower.starts_with("interactive ") => {
             HookedOperation::RebaseStart
         }
@@ -109,8 +116,10 @@ fn noun(operation: HookedOperation, label: &str) -> String {
     match operation {
         HookedOperation::Push => "the push".into(),
         HookedOperation::Pull => "the pull".into(),
+        HookedOperation::Commit if label.starts_with("Reword") => "the reword".into(),
         HookedOperation::Commit => "the commit".into(),
         HookedOperation::Merge => "the merge".into(),
+        HookedOperation::RebaseStart if lower.starts_with("dropping ") => "the drop".into(),
         HookedOperation::RebaseStart | HookedOperation::RebaseContinue => "the rebase".into(),
         HookedOperation::Am => "the patch".into(),
         HookedOperation::Checkout => "the checkout".into(),
@@ -195,6 +204,15 @@ impl CtrlGitApp {
         let repo = self.repo_state.as_ref()?;
         let conflicted = conflicts.is_some_and(|paths| !paths.is_empty());
         ctrlgit_core::hooks::hook_stop(operation, error, &repo.hooks, conflicted)
+    }
+
+    /// Forgets the hook that stopped the operation in progress once a read of the repository
+    /// (`repo`, just read) says no operation is: from a read, never from the state drawn, which
+    /// may predate an operation a hook stopped as it started.
+    pub(crate) fn forget_hook_stop_when_over(&mut self, repo: &ctrlgit_core::types::RepoState) {
+        if repo.operation.is_none() {
+            self.inspector_state.hook_stop = None;
+        }
     }
 
     /// Notes that the action `label` of this repository runs without hooks: a failure of it is
@@ -450,6 +468,7 @@ mod tests {
         for (label, operation) in [
             ("Push", HookedOperation::Push),
             ("Committing", HookedOperation::Commit),
+            ("Rewording the last commit", HookedOperation::Commit),
             ("Continue rebase", HookedOperation::RebaseContinue),
             ("Continue cherry-pick", HookedOperation::ReplayContinue),
             ("Commit merge", HookedOperation::ReplayContinue),
@@ -464,13 +483,21 @@ mod tests {
             ("\u{E026} Merge 'topic' into 'main'", HookedOperation::Merge),
             ("Merge branch", HookedOperation::Merge),
             ("Reverting", HookedOperation::Replay),
+            ("Dropping 1 commit(s)", HookedOperation::RebaseStart),
+            ("Dropping 3 commit(s)", HookedOperation::RebaseStart),
         ] {
             assert_eq!(hooked_operation_of(label), Some(operation), "{label}");
         }
         assert_eq!(hooked_operation_of("Fetch all remotes"), None);
         assert_eq!(hooked_operation_of("Stash"), None);
         assert_eq!(hooked_operation_of("Drop stash"), None);
+        // An older commit's message is rewritten without git running a hook.
+        assert_eq!(hooked_operation_of("Rewording commit"), None);
         assert_eq!(noun(HookedOperation::Replay, "Reverting"), "the revert");
+        assert_eq!(
+            noun(HookedOperation::RebaseStart, "Dropping 2 commit(s)"),
+            "the drop"
+        );
         assert_eq!(
             noun(HookedOperation::ReplayContinue, "Commit merge"),
             "the merge"

@@ -530,3 +530,118 @@ fn undo_of_a_drop_refuses_to_lose_uncommitted_changes() {
     assert_eq!(repo.read("one.txt").as_deref(), Some("mine\n"));
     assert_ne!(repo.head(), two);
 }
+
+/// Writes the hook `name` of `repo`: `body` after a `#!/bin/sh` line.
+fn hook(repo: &TestRepo, name: &str, body: &str) {
+    let path = repo.path().join(".git/hooks").join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make executable");
+    }
+}
+
+/// A drop that stopped (a `prepare-commit-msg` hook, a conflict) and was then continued, or
+/// skipped to its end, is still a drop: its `(finish)` reflog entry says so, and Undo puts the
+/// commits back.
+#[test]
+fn a_drop_continued_or_skipped_to_its_end_is_undone_as_a_drop() {
+    // Stopped by a hook (HEAD is detached while git replays), continued without hooks.
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let tip = repo.head();
+    hook(
+        &repo,
+        "prepare-commit-msg",
+        "git symbolic-ref -q HEAD >/dev/null || { echo 'no branch, no ticket' >&2; exit 1; }",
+    );
+    let error = drop_commits(repo.root(), &[repo.hash("one")]).expect_err("the hook stops it");
+    assert!(error.to_string().contains("prepare-commit-msg"), "{error}");
+    assert_eq!(repo.operation().as_deref(), Some("rebase"));
+    ctrlgit_core::ops::continue_operation_without_hooks(repo.root(), "rebase", None)
+        .expect("continue without hooks");
+    assert_eq!(repo.subjects(), "three two root");
+    let finish = repo.git(&["reflog", "-1", "--format=%gs", "main"]);
+    assert!(finish.starts_with("ctrlgit-drop (finish)"), "{finish}");
+    let message = undo(repo.root()).expect("undo the continued drop");
+    assert!(message.starts_with("Undid the drop"), "{message}");
+    assert_eq!(repo.head(), tip);
+    drop(repo);
+
+    // Stopped by a conflict, resolved, continued; and skipped past the conflicting commit.
+    for skip in [false, true] {
+        let repo = TestRepo::new(&[]);
+        repo.commit("f.txt", "1\n", "one");
+        repo.commit("f.txt", "2\n", "two");
+        repo.commit("f.txt", "3\n", "three");
+        let tip = repo.head();
+        drop_commits(repo.root(), &[repo.hash("two")]).expect_err("conflict");
+        if skip {
+            ctrlgit_core::ops::skip_operation(repo.root(), "rebase").expect("skip");
+            assert_eq!(repo.subjects(), "one root");
+        } else {
+            fs::write(repo.path().join("f.txt"), "3\n").expect("resolve");
+            repo.git(&["add", "f.txt"]);
+            ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None).expect("continue");
+            assert_eq!(repo.subjects(), "three one root");
+        }
+        let finish = repo.git(&["reflog", "-1", "--format=%gs", "main"]);
+        assert!(finish.starts_with("ctrlgit-drop (finish)"), "{finish}");
+        undo(repo.root()).expect("undo the drop");
+        assert_eq!(repo.head(), tip, "skip: {skip}");
+    }
+
+    // A plain rebase continued keeps git's name.
+    let repo = TestRepo::new(&[]);
+    repo.commit("f.txt", "1\n", "one");
+    repo.commit("f.txt", "2\n", "two");
+    repo.git(&["branch", "side", &repo.hash("one")]);
+    repo.git(&["switch", "-q", "side"]);
+    repo.commit("f.txt", "side\n", "side");
+    let output = common::git()
+        .args(["rebase", "main"])
+        .current_dir(repo.path())
+        .output()
+        .expect("rebase");
+    assert!(!output.status.success(), "a conflict");
+    fs::write(repo.path().join("f.txt"), "both\n").expect("resolve");
+    repo.git(&["add", "f.txt"]);
+    ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None).expect("continue");
+    let finish = repo.git(&["reflog", "-1", "--format=%gs", "side"]);
+    assert!(finish.starts_with("rebase (finish)"), "{finish}");
+}
+
+/// A drop aborted in a terminal leaves nothing behind that would make a later rebase of the same
+/// commits a drop: its marker is in git's `rebase-merge` folder, gone with the rebase.
+#[test]
+fn a_rebase_after_a_drop_aborted_in_a_terminal_is_not_a_drop() {
+    let repo = TestRepo::new(&[]);
+    let one = repo.commit("f.txt", "1\n", "one");
+    let two = repo.commit("f.txt", "2\n", "two");
+    let three = repo.commit("f.txt", "3\n", "three");
+    drop_commits(repo.root(), std::slice::from_ref(&two)).expect_err("conflict");
+    let detail = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").expect("detail");
+    assert!(detail.dropping);
+    repo.git(&["rebase", "--abort"]);
+
+    // The same commits rebased in a terminal, stopped at an edit, continued in CtrlGit.
+    let todo = repo.path().join("todo");
+    fs::write(&todo, format!("edit {two}\npick {three}\n")).expect("todo");
+    let output = common::git()
+        .args(["rebase", "-i", &one])
+        .env(
+            "GIT_SEQUENCE_EDITOR",
+            format!("cp '{}'", todo.to_string_lossy().replace('\\', "/")),
+        )
+        .current_dir(repo.path())
+        .output()
+        .expect("rebase -i");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(repo.operation().as_deref(), Some("rebase"));
+    let detail = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").expect("detail");
+    assert!(!detail.dropping, "a plain rebase");
+    repo.git(&["commit", "--amend", "-q", "-m", "two, edited"]);
+    ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None).expect("continue");
+    let finish = repo.git(&["reflog", "-1", "--format=%gs", "main"]);
+    assert!(finish.starts_with("rebase (finish)"), "{finish}");
+}

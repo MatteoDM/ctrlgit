@@ -4932,6 +4932,9 @@ impl eframe::App for CtrlGitApp {
                 self.queue_local_job(&label, follow_up, job);
             }
             Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
+            Some(DialogRun::RetryableJob { label, job }) => {
+                self.queue_retryable_job(&label, move |root| job(root));
+            }
             Some(DialogRun::CreateBranch { name, at }) => {
                 if let Some(QueuedJob {
                     label,

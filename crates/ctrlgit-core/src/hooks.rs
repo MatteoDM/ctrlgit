@@ -268,7 +268,12 @@ const OTHER_CAUSES: &[&str] = &[
     "not something we can merge",
     "bad revision",
     "is a merge but no -m option",
+    HEAD_MOVED_BEFORE_REWORD,
 ];
+
+/// Why the last commit's reword asked from its dialog did not run: another commit or checkout
+/// came first. Nothing ran, so no hook is named for it.
+pub const HEAD_MOVED_BEFORE_REWORD: &str = "the last commit changed since the dialog opened (a commit or a checkout elsewhere), and nothing was reworded: open it again.";
 
 /// The hook that most likely stopped `operation`, which failed with `error`: one git named
 /// (`'prepare-commit-msg' hook failed`, `The pre-rebase hook refused`), else the hooks of the
@@ -319,7 +324,8 @@ pub fn hook_stop(
 
 /// Whether `error` is what git leaves when its hook `hook` refused `operation` without git naming
 /// it (checked with git 2.56): a commit's hooks leave only their own output; a merge's, `Not
-/// committing merge`; a rebase continued, `could not commit staged changes`; `pre-push`, `failed
+/// committing merge`; a rebase continued, `could not commit staged changes`; a reword's amend,
+/// its `exec` line failed ([`reword_failed`]); `pre-push`, `failed
 /// to push some refs` with no ref the remote refused; `post-checkout`, a checkout done. A rebase
 /// start, a cherry-pick and a revert have git name the hook itself ([`named_hook`]).
 fn leaves_a_trace(operation: HookedOperation, hook: &str, error: &str) -> bool {
@@ -329,11 +335,24 @@ fn leaves_a_trace(operation: HookedOperation, hook: &str, error: &str) -> bool {
         (Merge | Pull, "pre-merge-commit" | "prepare-commit-msg" | "commit-msg") => {
             error.contains("Not committing merge")
         }
-        (RebaseContinue, "prepare-commit-msg") => error.contains("could not commit staged changes"),
+        (RebaseContinue, "prepare-commit-msg") => {
+            error.contains("could not commit staged changes") || reword_failed(error)
+        }
+        (RebaseStart, "prepare-commit-msg") => reword_failed(error),
         (Push, "pre-push") => error.contains("failed to push some refs") && !error.contains("! ["),
         (Checkout, "post-checkout") => checked_out(error),
         _ => false,
     }
+}
+
+/// Whether `error` is a rebase stopped at the `exec` line of a reword of CtrlGit's
+/// (`warning: execution failed: git commit --amend … --no-verify -F …`): with `--no-verify`, only
+/// `prepare-commit-msg` can make that amend fail, and git does not name it.
+fn reword_failed(error: &str) -> bool {
+    error.contains(&format!(
+        "execution failed: {}",
+        crate::interactive_rebase::REWORD_EXEC
+    ))
 }
 
 /// The hook git names in `error`: `error: 'prepare-commit-msg' hook failed` (the sequencer),
@@ -427,6 +446,10 @@ fn is_gits_own_line(line: &str) -> bool {
         "error: could not apply ",
         "error: The pre-rebase hook refused",
         "Rebasing (",
+        "Executing: ",
+        "warning: execution failed: ",
+        "You can fix the problem, and then run",
+        "The rebase stopped; ",
         "Could not apply ",
         "You can amend the commit now",
         "git commit --amend",
@@ -776,6 +799,10 @@ mod tests {
                 "fatal: refusing to merge unrelated histories",
             ),
             (HookedOperation::Replay, "fatal: bad revision 'nope'"),
+            (
+                HookedOperation::Commit,
+                &format!("Reword failed: {HEAD_MOVED_BEFORE_REWORD}"),
+            ),
             (
                 HookedOperation::Push,
                 "Cannot push from detached HEAD; check out a local branch first.",

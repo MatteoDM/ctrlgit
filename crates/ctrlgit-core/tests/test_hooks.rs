@@ -621,3 +621,212 @@ fn a_checkout_of_the_branch_checked_out_says_it_was_already_there() {
         "{message}"
     );
 }
+
+/// A reword of the rebase editor is a `pick` then `exec git commit --amend --no-verify -F
+/// <message>`: `prepare-commit-msg` still runs, and when it refuses, git says only that the
+/// command failed. The hook is named, and continuing — without hooks, or with the hook fixed —
+/// gives the commit its new message instead of going on past it with the old one. The panel
+/// shows that message, and one corrected there is the one committed.
+#[test]
+fn a_reword_refused_by_prepare_commit_msg_keeps_its_message() {
+    use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget};
+    for way_on in ["without hooks", "hook fixed", "message corrected"] {
+        let area = TestArea::new("reword_refused");
+        let repo = area.repo();
+        let base = git(&repo, &["rev-parse", "main"]);
+        let first = commit_file(&repo, "x.txt", "x\n", "first");
+        let second = commit_file(&repo, "y.txt", "y\n", "second");
+        // Refuses only the new message: the picks before it go through.
+        let path = repo.join(".git/hooks/prepare-commit-msg");
+        fs::write(
+            &path,
+            "#!/bin/sh\ngrep -q reworded \"$1\" && { echo 'JIRA: no ticket key' >&2; exit 1; }\nexit 0\n",
+        )
+        .unwrap();
+        make_executable(&path);
+        let step = |hash: &str, action, message: Option<&str>| PlanStep {
+            hash: hash.to_string(),
+            action,
+            message: message.map(str::to_string),
+            exec: None,
+        };
+        let error = ctrlgit_core::interactive_rebase::run_interactive_rebase(
+            root(&repo),
+            &RebaseTarget::Branch { base: Some(base) },
+            &[
+                step(&first, RebaseAction::Reword, Some("first, reworded")),
+                step(&second, RebaseAction::Pick, None),
+            ],
+        )
+        .expect_err("the hook refuses the amend")
+        .to_string();
+        let hooks = active_hooks(root(&repo));
+        for operation in [
+            HookedOperation::RebaseStart,
+            HookedOperation::RebaseContinue,
+        ] {
+            let stop = hook_stop(operation, &error, &hooks, false)
+                .unwrap_or_else(|| panic!("named from: {error}"));
+            assert_eq!(stop.hooks, ["prepare-commit-msg"]);
+            assert_eq!(stop.tail, ["JIRA: no ticket key"], "{error}");
+        }
+        let detail = ctrlgit_core::ops::operation_detail(root(&repo), "rebase").expect("detail");
+        assert_eq!(detail.message.as_deref(), Some("first, reworded"));
+        let expected = match way_on {
+            "without hooks" => {
+                ctrlgit_core::ops::continue_operation_without_hooks(root(&repo), "rebase", None)
+                    .expect("continue without hooks");
+                "first, reworded"
+            }
+            "hook fixed" => {
+                // Fixed in its folder: continuing runs the amend again, with the hook.
+                fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+                ctrlgit_core::ops::continue_operation(root(&repo), "rebase", None)
+                    .expect("continue");
+                "first, reworded"
+            }
+            _ => {
+                // What the hook asks for, typed in the panel: committed with the hook.
+                ctrlgit_core::ops::continue_operation(
+                    root(&repo),
+                    "rebase",
+                    Some("ABC-12 first, renamed"),
+                )
+                .expect("continue");
+                "ABC-12 first, renamed"
+            }
+        };
+        assert_eq!(
+            git(&repo, &["log", "--format=%s", "-2"]),
+            format!("second\n{expected}"),
+            "{way_on}"
+        );
+        assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_none());
+    }
+}
+
+/// A reword whose amend went through is never run again on continue: here the hook let it
+/// through but left a file changed, and git stopped right after the `exec` line for that.
+#[test]
+fn a_reword_done_is_not_run_again_on_continue() {
+    use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget};
+    let area = TestArea::new("reword_done");
+    let repo = area.repo();
+    let base = git(&repo, &["rev-parse", "main"]);
+    let first = commit_file(&repo, "x.txt", "x\n", "first");
+    let second = commit_file(&repo, "y.txt", "y\n", "second");
+    let path = repo.join(".git/hooks/prepare-commit-msg");
+    fs::write(&path, "#!/bin/sh\necho touched >> x.txt\nexit 0\n").unwrap();
+    make_executable(&path);
+    let step = |hash: &str, action, message: Option<&str>| PlanStep {
+        hash: hash.to_string(),
+        action,
+        message: message.map(str::to_string),
+        exec: None,
+    };
+    let error = ctrlgit_core::interactive_rebase::run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::Branch { base: Some(base) },
+        &[
+            step(&first, RebaseAction::Reword, Some("first, reworded")),
+            step(&second, RebaseAction::Pick, None),
+        ],
+    )
+    .expect_err("git stops on the changed file")
+    .to_string();
+    assert!(
+        hook_stop(
+            HookedOperation::RebaseStart,
+            &error,
+            &active_hooks(root(&repo)),
+            false
+        )
+        .is_none(),
+        "the amend went through: {error}"
+    );
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "first, reworded");
+    fs::remove_file(&path).unwrap();
+    git(&repo, &["checkout", "--", "x.txt"]);
+    let before = git(&repo, &["rev-parse", "HEAD"]);
+    ctrlgit_core::ops::continue_operation(root(&repo), "rebase", None).expect("continue");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s", "-2"]),
+        "second\nfirst, reworded"
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD~1"]),
+        before,
+        "the reworded commit is not amended again"
+    );
+}
+
+/// What the user did at a reword's stop is theirs: a commit of their own, an amend with a
+/// message of their own, or an amend a hook went through (adding a ticket key) and git stopped
+/// after for a changed file — continuing never renames it with the reword's message, nor runs the
+/// amend again for ever.
+#[test]
+fn a_commit_made_at_a_reword_stop_is_never_renamed() {
+    use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget};
+    for case in ["own commit", "own amend", "amend went through"] {
+        let area = TestArea::new("reword_own");
+        let repo = area.repo();
+        let base = git(&repo, &["rev-parse", "main"]);
+        let first = commit_file(&repo, "x.txt", "x\n", "first");
+        let second = commit_file(&repo, "y.txt", "y\n", "second");
+        let path = repo.join(".git/hooks/prepare-commit-msg");
+        let body = if case == "amend went through" {
+            // Adds a ticket key, and leaves a file changed: git stops after the `exec`.
+            "#!/bin/sh\ngrep -q '^ABC-1' \"$1\" || { printf 'ABC-1 ' > \"$1.k\"; cat \"$1\" >> \"$1.k\"; mv \"$1.k\" \"$1\"; }\necho touched >> x.txt\nexit 0\n"
+        } else {
+            "#!/bin/sh\ngrep -q reworded \"$1\" && { echo 'JIRA: no ticket key' >&2; exit 1; }\nexit 0\n"
+        };
+        fs::write(&path, body).unwrap();
+        make_executable(&path);
+        let step = |hash: &str, action, message: Option<&str>| PlanStep {
+            hash: hash.to_string(),
+            action,
+            message: message.map(str::to_string),
+            exec: None,
+        };
+        ctrlgit_core::interactive_rebase::run_interactive_rebase(
+            root(&repo),
+            &RebaseTarget::Branch { base: Some(base) },
+            &[
+                step(&first, RebaseAction::Reword, Some("first, reworded")),
+                step(&second, RebaseAction::Pick, None),
+            ],
+        )
+        .expect_err("stopped");
+        let expected = match case {
+            "own commit" => {
+                commit_file(&repo, "z.txt", "z\n", "my own commit");
+                "second\nmy own commit\nfirst"
+            }
+            "own amend" => {
+                fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+                git(&repo, &["commit", "--amend", "-q", "-m", "ABC-1 mine"]);
+                "second\nABC-1 mine"
+            }
+            _ => {
+                fs::remove_file(&path).unwrap();
+                git(&repo, &["checkout", "--", "x.txt"]);
+                "second\nABC-1 first, reworded"
+            }
+        };
+        // As the panel continues: with the message it shows.
+        let detail = ctrlgit_core::ops::operation_detail(root(&repo), "rebase").expect("detail");
+        assert_ne!(detail.message.as_deref(), Some("first, reworded"), "{case}");
+        ctrlgit_core::ops::continue_operation(root(&repo), "rebase", detail.message.as_deref())
+            .expect("continue");
+        assert!(
+            ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(),
+            "{case}"
+        );
+        let count = expected.lines().count().to_string();
+        assert_eq!(
+            git(&repo, &["log", "--format=%s", "-n", &count]),
+            expected,
+            "{case}"
+        );
+    }
+}

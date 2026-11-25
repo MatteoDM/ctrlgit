@@ -2034,7 +2034,7 @@ solo `rebase -i --autostash`, i rami impilati si spostano con `update-ref`); pun
 fino a HEAD: niente da ripetere, `git reset --keep` alla base (tiene le modifiche locali, rifiuta
 senza cambiare nulla quando toccano gli stessi file; quel che era in stage torna fuori stage, come
 con `--autostash`); conflitto: il rebase resta in corso e il pannello dice *Drop Conflicts*
-(marcatore `ctrlgit-rebase/drop`); tutti i commit del ramo, HEAD staccato, operazione in corso,
+(marcatore `rebase-merge/ctrlgit-drop`, rimosso da git con il rebase); tutti i commit del ramo, HEAD staccato, operazione in corso,
 commit non sul ramo: rifiuto. Le voci del reflog si chiamano `ctrlgit-drop` (`GIT_REFLOG_ACTION`):
 Undo riconosce il drop e rimette il ramo dov'era con `reset --keep` (mai `--mixed`, che lascerebbe
 le modifiche dei commit tolti nella working tree come se fossero dell'utente), Redo lo rifà.

@@ -120,6 +120,10 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
     let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
     // A rebase commits the replayed commit with `rebase-merge/message`; am uses `rebase-apply/final-commit` or `rebase-apply/msg`; the others use MERGE_MSG.
+    // Stopped after a reword's amend failed: the new message, which continuing commits.
+    let reword = (kind == "rebase")
+        .then(|| crate::interactive_rebase::failed_reword(root, &git_dir.join("rebase-merge")))
+        .flatten();
     let message_file = if kind == "rebase" && git_dir.join("rebase-merge/message").is_file() {
         "rebase-merge/message"
     } else if kind == "am"
@@ -134,9 +138,12 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     } else {
         "MERGE_MSG"
     };
-    let message = read(message_file)
-        .map(|text| without_conflicts_comment(&text, &comment_string(root)))
-        .filter(|text| !text.is_empty());
+    let message = match &reword {
+        Some((_, file)) => std::fs::read_to_string(file).ok(),
+        None => read(message_file),
+    }
+    .map(|text| without_conflicts_comment(&text, &comment_string(root)))
+    .filter(|text| !text.is_empty());
     let current = || current_branch_name(root).unwrap_or_else(|| "HEAD".to_string());
     let (source, target) = match kind {
         "merge" => (
@@ -408,11 +415,18 @@ fn continue_operation_with(
     // "Skip hooks when replaying commits" covers the commit of the stopped step too, which a
     // continue with a typed message makes with `git commit`.
     let skip_hooks = skip_hooks || crate::git::exec::skip_hooks_when_replaying();
-    let no_editor = [("GIT_EDITOR", "true")];
-    if kind == "rebase"
-        && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
-    {
-        stop_rescheduled_rebase_step(root, &dirs.git_dir.join("rebase-merge"));
+    // A drop continued is still a drop: its `(finish)` reflog entry is what Undo knows.
+    let mut no_editor = vec![("GIT_EDITOR", "true")];
+    if kind == "rebase" {
+        no_editor.extend(crate::interactive_rebase::drop_reflog_action(root));
+    }
+    let no_editor = no_editor.as_slice();
+    let rebase_dir = (kind == "rebase")
+        .then(|| crate::git::gitdir::resolve_git_dirs(Path::new(root)))
+        .flatten()
+        .map(|dirs| dirs.git_dir.join("rebase-merge"));
+    if let Some(rebase_dir) = &rebase_dir {
+        stop_rescheduled_rebase_step(root, rebase_dir);
     }
     if let (Some(message), true) = (
         message.map(str::trim).filter(|message| !message.is_empty()),
@@ -421,7 +435,13 @@ fn continue_operation_with(
         let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
             .ok_or_else(|| AppError::GitError("Could not find the .git directory".to_string()))?
             .git_dir;
-        let file = if kind == "rebase" {
+        let reword = rebase_dir
+            .as_deref()
+            .and_then(|dir| crate::interactive_rebase::failed_reword(root, dir));
+        let file = if let Some((_, reword)) = reword {
+            // The reword's new message, as edited in the panel: its amend runs again below.
+            reword
+        } else if kind == "rebase" {
             git_dir.join("rebase-merge/message")
         } else if kind == "am" {
             let _ = std::fs::write(
@@ -435,6 +455,9 @@ fn continue_operation_with(
         if (kind != "rebase" && kind != "am") || file.is_file() {
             std::fs::write(&file, format!("{message}\n"))?;
         }
+    }
+    if let Some(rebase_dir) = &rebase_dir {
+        crate::interactive_rebase::reschedule_failed_reword(root, rebase_dir);
     }
     match kind {
         "merge" => {
@@ -450,7 +473,7 @@ fn continue_operation_with(
                 }
                 None => {
                     args.extend(["commit", "--no-edit"]);
-                    git_exec_env(root, &args, &no_editor)?;
+                    git_exec_env(root, &args, no_editor)?;
                 }
             }
         }
@@ -468,7 +491,7 @@ fn continue_operation_with(
                 None => Vec::new(),
             };
             args.extend(["am", "--continue"]);
-            git_exec_env(root, &args, &no_editor)?;
+            git_exec_env(root, &args, no_editor)?;
         }
         "rebase" | "cherry-pick" | "revert" => {
             let hooks_path = if skip_hooks {
@@ -493,7 +516,7 @@ fn continue_operation_with(
             let result = if typed && kind != "rebase" {
                 let mut commit = hooks.clone();
                 commit.extend(["commit", "--no-edit", "--cleanup=whitespace"]);
-                git_exec_env(root, &commit, &no_editor).and_then(|_| {
+                git_exec_env(root, &commit, no_editor).and_then(|_| {
                     if crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
                         != Some(kind)
                     {
@@ -501,7 +524,7 @@ fn continue_operation_with(
                     }
                     let mut next = hooks.clone();
                     next.extend([kind, "--continue"]);
-                    git_exec_env(root, &next, &no_editor)
+                    git_exec_env(root, &next, no_editor)
                 })
             } else {
                 let mut args = hooks.clone();
@@ -509,12 +532,12 @@ fn continue_operation_with(
                     args.extend(["-c", "commit.cleanup=scissors"]);
                 }
                 args.extend([kind, "--continue"]);
-                git_exec_env(root, &args, &no_editor)
+                git_exec_env(root, &args, no_editor)
             };
             if let Err(ref e) = result
                 && e.to_string().contains("'git am' is in progress")
             {
-                git_exec_env(root, &["am", "--continue"], &no_editor)?;
+                git_exec_env(root, &["am", "--continue"], no_editor)?;
                 return Ok(());
             }
             if kind == "rebase" {
@@ -672,7 +695,12 @@ pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
 
     match actual_kind {
         "rebase" | "cherry-pick" | "revert" | "am" => {
-            let res = git_exec_env(root, &[actual_kind, "--skip"], &[("GIT_EDITOR", "true")]);
+            let mut env = vec![("GIT_EDITOR", "true")];
+            if actual_kind == "rebase" {
+                // A drop skipped to its end is still a drop, for Undo.
+                env.extend(crate::interactive_rebase::drop_reflog_action(root));
+            }
+            let res = git_exec_env(root, &[actual_kind, "--skip"], &env);
             if let Err(ref e) = res
                 && e.to_string().contains("'git am' is in progress")
                 && actual_kind != "am"

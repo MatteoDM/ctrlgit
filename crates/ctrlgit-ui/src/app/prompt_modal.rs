@@ -389,6 +389,12 @@ pub(super) enum DialogRun {
     /// A confirmed destructive action, queued like the others.
     Destructive(DestructiveAction),
     Job(QueuedJob),
+    /// A job a hook may refuse before anything is in progress (`pre-rebase` on a drop): kept, to
+    /// run it again without hooks (`CtrlGitApp::queue_retryable_job`).
+    RetryableJob {
+        label: String,
+        job: super::hooks::JobAction,
+    },
     /// Create branch `name` at `at` and check it out, with the configured autostash.
     CreateBranch {
         name: String,
@@ -1778,10 +1784,11 @@ pub(super) fn render_prompt_modal(
                                 if ui.add(solid_button(label, Tone::Danger)).clicked() {
                                     let plan = plan.clone();
                                     let branch = branch.clone();
-                                    *run = DialogRun::job(queue(
-                                        format!("Dropping {count} commit(s)"),
-                                        None,
-                                        move |root| {
+                                    // Run again as asked when a hook refused it: the plan
+                                    // is checked against the branch each time.
+                                    *run = Some(DialogRun::RetryableJob {
+                                        label: format!("Dropping {count} commit(s)"),
+                                        job: std::sync::Arc::new(move |root: &str| {
                                             ctrlgit_core::interactive_rebase::drop_planned(root, &plan)
                                                 .map(|outcome| {
                                                     let moved = match outcome {
@@ -1799,8 +1806,8 @@ pub(super) fn render_prompt_modal(
                                                     )
                                                 })
                                                 .map_err(|error| super::failed("Drop failed", error))
-                                        },
-                                    ));
+                                        }),
+                                    });
                                     close = true;
                                 }
                                 if ui
@@ -2637,11 +2644,30 @@ Commits on your local branches will not be affected."
                                         _ => "Reworded commit message".to_string(),
                                     };
                                     let (hash, message) = (hash.clone(), message.trim().to_string());
-                                    *run = DialogRun::job(queue("Rewording commit", None, move |root| {
-                                        reword_commit(root, &hash, &message)
-                                            .map(|_| done)
-                                            .map_err(|e| format!("Reword failed: {e}"))
-                                    }));
+                                    if *impact == RewordScope::Head {
+                                        // `git commit --amend`: the repository's commit hooks
+                                        // run, and one that refuses it is said with *Retry
+                                        // without hooks*, the message kept.
+                                        *run = Some(DialogRun::RetryableJob {
+                                            label: "Rewording the last commit".to_string(),
+                                            job: std::sync::Arc::new(move |root: &str| {
+                                                // Still the last commit, or not reworded here: an
+                                                // older one's rewrite runs no hook to blame.
+                                                if !ctrlgit_core::ops::is_head(root, &hash) {
+                                                    return Err(format!("Reword failed: {}", ctrlgit_core::hooks::HEAD_MOVED_BEFORE_REWORD));
+                                                }
+                                                reword_commit(root, &hash, &message)
+                                                    .map(|_| done.clone())
+                                                    .map_err(|e| format!("Reword failed: {e}"))
+                                            }),
+                                        });
+                                    } else {
+                                        *run = DialogRun::job(queue("Rewording commit", None, move |root| {
+                                            reword_commit(root, &hash, &message)
+                                                .map(|_| done)
+                                                .map_err(|e| format!("Reword failed: {e}"))
+                                        }));
+                                    }
                                     close = true;
                                 }
                             });
