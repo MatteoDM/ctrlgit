@@ -63,6 +63,14 @@ mostra la prima riga di `glab` e, tra parentesi, quello delle API REST.
 - Git LFS con il git-lfs di Git for Windows / Homebrew: pagina *Settings → Git LFS*, Prune,
   Pull, lock;
 - hook git (su Windows *Skip hooks when replaying* usa una cartella vuota dell'app);
+- hook che bloccano (piano `PIANO_DISCARD_DROP_HOOKS.md`, 2026-11-25), con hook `sh` eseguiti dal
+  git di Git for Windows e con husky in un progetto Node: un `prepare-commit-msg` che fallisce
+  senza branch ferma un *Drop 2 Commits…* → nota nel pannello e titolo *Drop Stopped by a Hook*,
+  *Continue without hooks* lo finisce, Undo rimette i commit; un `pre-commit` che rifiuta →
+  *Commit without hooks*; un `pre-push` → *Push without hooks*; un `post-checkout` che esce con 1
+  → checkout riportato come fatto; *Open Hooks Folder* apre `.husky` in Esplora file;
+- `Delete` sul grafo con commit selezionati apre *Drop Commits* (su macOS `⌫`), mai mentre si
+  scrive in un campo;
 - scorciatoie con `Cmd` su macOS (la multi-selezione nella sidebar accetta `Cmd+Click` e
   `Ctrl+Click`).
 

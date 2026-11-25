@@ -236,6 +236,15 @@ impl CtrlGitApp {
             {
                 self.hook_notice = None;
             }
+            // A skipped commit takes the panel's note of the hook that stopped it along: the
+            // next stop (a conflict, an `edit`) is not that hook's; a hook that stops the next
+            // commit puts up its own note below.
+            if label.starts_with("Skipping ")
+                && hooks::hooked_operation_of(&label).is_some()
+                && root == self.repo_root
+            {
+                self.inspector_state.hook_stop = None;
+            }
             let stopped = result.as_ref().err().cloned();
             let result = result.map_err(cancelled_message);
             let cancelled = result.as_ref().err().cloned().unwrap_or_default();

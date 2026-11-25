@@ -155,8 +155,17 @@ pub fn render_operation_panel(
     kind: &str,
 ) -> Option<InspectorAction> {
     let mut action = None;
-    let (title, subtitle, finish_label) = operation_texts(repo, kind);
+    let (mut title, subtitle, finish_label) = operation_texts(repo, kind);
     let conflicts = &repo.working.conflicts;
+    // Stopped by a hook, with nothing in conflict: the title says so, not "Conflicts" (user
+    // report 2026-11-25: nothing said a hook was the reason). "Abort Drop" keeps its first word.
+    if state.hook_stop.is_some() && conflicts.is_empty() {
+        if let Some(what) = title.strip_suffix(" Conflicts") {
+            title = format!("{what} Stopped by a Hook");
+        } else if let Some(what) = title.strip_suffix(" Conflicts (am)") {
+            title = format!("{what} Stopped by a Hook (am)");
+        }
+    }
     let selected_path = state.selected_file.as_ref().map(|f| f.path.clone());
 
     // The message git prepared, kept while the same operation is shown so edits survive refreshes.
@@ -176,7 +185,10 @@ pub fn render_operation_panel(
         let (icon, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
         paint_codicon(ui.painter(), icon, Codicon::Warning, warning());
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new(&title).font(font_heading()).strong());
+            // Wraps: "Cherry-pick Stopped by a Hook" is wider than a narrow inspector.
+            ui.add(
+                egui::Label::new(egui::RichText::new(&title).font(font_heading()).strong()).wrap(),
+            );
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&subtitle)

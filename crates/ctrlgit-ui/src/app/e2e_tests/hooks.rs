@@ -520,7 +520,10 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
                 d.visible_labels()
             );
             assert!(d.has("GEN: no branch name, no ticket"));
-            assert!(d.has("Drop Conflicts"));
+            // Nothing is in conflict: the title names the hook as the reason, not conflicts.
+            assert!(d.has("Drop Stopped by a Hook"), "{:?}", d.visible_labels());
+            assert!(!d.has("Drop Conflicts"));
+            assert!(d.has("Abort Drop"));
 
             d.click_label("Continue without hooks");
             d.run_until("the drop to finish", |app| {
@@ -545,6 +548,66 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
             assert_eq!(super::rewrite::rev(&repo, "HEAD"), tip);
         }
     );
+}
+
+/// A commit a hook stopped, skipped: the note of that stop goes with it, and the hook that stops
+/// the next commit replayed puts up its own (a skip is a continue for the hooks), so the panel
+/// never shows a note of a commit already gone.
+#[test]
+fn e2e_a_skipped_commit_takes_its_hook_note_along() {
+    run_isolated!("e2e_a_skipped_commit_takes_its_hook_note_along", |area| {
+        let repo = clean_drop_fixture(area);
+        hook(
+            &repo,
+            "prepare-commit-msg",
+            "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name' >&2; exit 1; }",
+        );
+        let mut d = Driver::open_trusted(&repo);
+        d.settle();
+        // "second" dropped: "third" and "fourth" are replayed, and the hook stops each one.
+        super::rewrite::select_rows(&mut d, &repo, &[("HEAD~2", "second")]);
+        d.key(Key::Delete, Modifiers::NONE);
+        d.run_until("the question", super::rewrite::drop_asked);
+        d.click_label("Drop Commit");
+        let stopped_at = |app: &CtrlGitApp| {
+            app.repo_state
+                .as_ref()
+                .and_then(|r| r.operation_detail.as_ref())
+                .and_then(|o| o.commit.clone())
+        };
+        d.run_until("the drop to stop", |app| {
+            idle(app) && app.inspector_state.hook_stop.is_some()
+        });
+        d.settle();
+        let first = stopped_at(&d.app).expect("the stopped commit");
+        assert!(d.has("Drop Stopped by a Hook"), "{:?}", d.visible_labels());
+
+        d.click_label(&format!("Skip commit {first}"));
+        d.settle();
+        d.click_label("Skip commit");
+        d.run_until("the next commit stopped", |app| {
+            idle(app)
+                && stopped_at(app).is_some_and(|commit| commit != first)
+                && app.inspector_state.hook_stop.is_some()
+        });
+        d.settle();
+        assert!(
+            d.has("The 'prepare-commit-msg' hook stopped the drop"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        d.click_label("Continue without hooks");
+        d.run_until("the drop to finish", |app| {
+            idle(app)
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.operation.is_none())
+        });
+        assert_eq!(super::rewrite::subjects(&repo), "fourth base");
+        assert!(d.app.inspector_state.hook_stop.is_none());
+    });
 }
 
 /// A reword of the rebase editor refused by `prepare-commit-msg` (it runs with `--no-verify`

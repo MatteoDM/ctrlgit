@@ -93,6 +93,19 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
         }
         "Continue patch" => HookedOperation::Am,
         _ if lower.starts_with("pull") => HookedOperation::Pull,
+        // A skipped commit, then git goes on with the next one, which a hook may stop as a
+        // continue's (`Skipping commit 1a2b3c4 of the rebase`).
+        _ if lower.starts_with("skipping ") && lower.ends_with(" of the rebase") => {
+            HookedOperation::RebaseContinue
+        }
+        _ if lower.starts_with("skipping ")
+            && (lower.ends_with(" of the cherry-pick") || lower.ends_with(" of the revert")) =>
+        {
+            HookedOperation::ReplayContinue
+        }
+        _ if lower.starts_with("skipping ") && lower.ends_with(" of the patch") => {
+            HookedOperation::Am
+        }
         // A drop of commits from the graph is a rebase (`pre-rebase`, then `prepare-commit-msg`
         // for each commit replayed); one that only resets the branch runs no hook.
         _ if lower.starts_with("dropping ") && lower.contains("commit") => {
@@ -485,12 +498,26 @@ mod tests {
             ("Reverting", HookedOperation::Replay),
             ("Dropping 1 commit(s)", HookedOperation::RebaseStart),
             ("Dropping 3 commit(s)", HookedOperation::RebaseStart),
+            (
+                "Skipping commit 1a2b3c4 of the rebase",
+                HookedOperation::RebaseContinue,
+            ),
+            (
+                "Skipping this commit of the cherry-pick",
+                HookedOperation::ReplayContinue,
+            ),
+            (
+                "Skipping commit 1a2b3c4 of the revert",
+                HookedOperation::ReplayContinue,
+            ),
+            ("Skipping this commit of the patch", HookedOperation::Am),
         ] {
             assert_eq!(hooked_operation_of(label), Some(operation), "{label}");
         }
         assert_eq!(hooked_operation_of("Fetch all remotes"), None);
         assert_eq!(hooked_operation_of("Stash"), None);
         assert_eq!(hooked_operation_of("Drop stash"), None);
+        assert_eq!(hooked_operation_of("Skipping worktree"), None);
         // An older commit's message is rewritten without git running a hook.
         assert_eq!(hooked_operation_of("Rewording commit"), None);
         assert_eq!(noun(HookedOperation::Replay, "Reverting"), "the revert");

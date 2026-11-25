@@ -36,7 +36,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A hook that stops an operation is said where you look, with the way on.** When a repository
   hook (husky, lefthook, commitlint, a JIRA `commit-msg`...) stops a Continue, a commit, a push
   or a rebase, a warning-coloured note in line (never a dialog) names it — *The 'commit-msg'
-  hook (husky) stopped the rebase* — with the last lines it printed, *Open Hooks Folder* and
+  hook (husky) stopped the rebase* (the panel's title then reads *Rebase Stopped by a Hook*,
+  not *Rebase Conflicts*) — with the last lines it printed, *Open Hooks Folder* and
   *Show Output*. The operation panel's **Continue without hooks** is a real button there (it was
   a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
   commit gets **Commit without hooks** (`git commit --no-verify`), a push refused by `pre-push`
