@@ -136,6 +136,11 @@ pub(crate) fn replace_failed(root: &str, branch: &str, remote_branch: &str, erro
 /// the generic "Stopped on N conflicted files", which would leave out the push that follows.
 pub(crate) const INTEGRATE_STOPPED: &str = "Integrating stopped on a conflict";
 
+/// How the message of *Integrate and Replace* starts when the commits are re-applied but the
+/// force push failed: a `pre-push` hook that refused it is then the push's, not the
+/// cherry-pick's (`hooks::CtrlGitApp::hook_stop_for`).
+pub(crate) const INTEGRATED_NOT_PUSHED: &str = "Their commits are re-applied on '";
+
 /// *Integrate and Replace* on the push's thread: `commits` re-applied on `branch`, then
 /// `remote_branch` replaced, leased on `tip`. A conflict leaves the cherry-pick to resolve and
 /// continue as any other; the next push then offers to replace (the commits are known as
@@ -153,19 +158,32 @@ pub(crate) fn integrate(
             "Re-applied {} commit(s) on '{branch}' and replaced '{remote_branch}' with it (force push with lease)",
             commits.len()
         )),
-        Err(IntegrateError::Picking(error)) => Err(
-            if ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root)).as_deref()
-                == Some("cherry-pick")
-            {
+        Err(IntegrateError::Picking(error)) => Err({
+            let picking = ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))
+                .as_deref()
+                == Some("cherry-pick");
+            let conflicted = || {
+                ctrlgit_core::git::exec::git_exec(root, &["diff", "--name-only", "--diff-filter=U"])
+                    .is_ok_and(|paths| !paths.trim().is_empty())
+            };
+            if picking && conflicted() {
                 format!(
                     "{INTEGRATE_STOPPED}: resolve it (Resolve Conflicts) and continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'"
                 )
+            } else if picking {
+                // Stopped with nothing in conflict (a `prepare-commit-msg` hook): git's words,
+                // for the hook note.
+                // CtrlGit's sentence, then git's after ": ": the hook note shows only the
+                // hook's lines (`hooks::output_tail`).
+                format!(
+                    "Integrate and Replace stopped while re-applying their commits (continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'): {error}"
+                )
             } else {
                 format!("Integrate and Replace failed: {error}")
-            },
-        ),
+            }
+        }),
         Err(IntegrateError::Pushing(error)) => Err(format!(
-            "Their commits are re-applied on '{branch}', but: {}",
+            "{INTEGRATED_NOT_PUSHED}{branch}', but: {}",
             replace_failed(root, branch, remote_branch, &error.to_string())
         )),
     }

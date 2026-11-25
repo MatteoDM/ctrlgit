@@ -126,6 +126,9 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
             HookedOperation::ReplayContinue
         }
         "Continue patch" => HookedOperation::Am,
+        // *Integrate and Replace*: their commits cherry-picked, then a force push (a refusal
+        // of the push is told by its message, `CtrlGitApp::hook_stop_for`).
+        "Integrating" => HookedOperation::Replay,
         _ if lower.starts_with("pull") => HookedOperation::Pull,
         // A skipped commit, then git goes on with the next one, which a hook may stop as a
         // continue's (`Skipping commit 1a2b3c4 of the rebase`).
@@ -198,7 +201,7 @@ fn push_noun(label: &str) -> String {
     if label.starts_with("Pushing ") && label.ends_with(" tags") {
         return "the push of the tags".into();
     }
-    if label.to_ascii_lowercase().starts_with("force push") {
+    if label.to_ascii_lowercase().starts_with("force push") || label == "Integrating" {
         return "the force push".into();
     }
     match label.strip_prefix("Push to ") {
@@ -276,7 +279,16 @@ impl CtrlGitApp {
         error: &str,
         conflicts: Option<&[String]>,
     ) -> Option<HookStop> {
-        let operation = hooked_operation_of(label)?;
+        let operation = match hooked_operation_of(label)? {
+            // *Integrate and Replace* re-applied the commits, then the force push failed.
+            HookedOperation::Replay
+                if label == "Integrating"
+                    && error.contains(super::push_refusal::INTEGRATED_NOT_PUSHED) =>
+            {
+                HookedOperation::Push
+            }
+            operation => operation,
+        };
         // *Skip hooks when replaying commits* ran it without them.
         let replayed = matches!(
             operation,
@@ -328,10 +340,15 @@ impl CtrlGitApp {
     /// status line.
     pub(crate) fn show_hook_stop(&mut self, label: &str, stop: HookStop) -> String {
         let what = noun(stop.operation, label);
-        let status = format!(
+        let mut status = format!(
             "{} stopped {what}: skip the hooks this once, or change them in their folder",
             stop.who()
         );
+        if label == "Integrating" && stop.operation != HookedOperation::Push {
+            status.push_str(
+                "; once the cherry-pick is continued, push again to replace the remote branch",
+            );
+        }
         // One look at the disk, once, after the failure: is something left in progress?
         let in_progress =
             ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(&self.repo_root))
@@ -346,7 +363,29 @@ impl CtrlGitApp {
         let retry = match stop.operation {
             HookedOperation::Push => match &self.last_push {
                 Some(last) if last.root == self.repo_root && last.label == label => {
-                    HookRetry::Push(last.again.clone())
+                    HookRetry::Push(match last.again.clone() {
+                        // Their commits are re-applied: only the force push, with its lease.
+                        PushAgain::Branch {
+                            request:
+                                PushRequest::Integrate {
+                                    branch,
+                                    remote_branch,
+                                    tip,
+                                    ..
+                                },
+                            checked_out,
+                            ..
+                        } => PushAgain::Branch {
+                            request: PushRequest::Replace {
+                                branch,
+                                remote_branch,
+                                tip,
+                            },
+                            first: SubmodulesFirst::Skip,
+                            checked_out,
+                        },
+                        again => again,
+                    })
                 }
                 _ => HookRetry::Nothing,
             },

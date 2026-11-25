@@ -101,6 +101,8 @@ pub struct PaletteContext {
     pub removable_worktrees: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
+    /// The rebase in progress is a drop of commits from the graph: the commands say "Drop".
+    pub dropping: bool,
     pub has_conflicts: bool,
     /// The repository has hooks git runs (`RepoState::hooks`).
     pub has_hooks: bool,
@@ -542,6 +544,31 @@ impl PaletteCommand {
         PaletteCommand::LfsPrune,
         PaletteCommand::LfsOpenSettings,
     ];
+
+    /// [`Self::title`], naming the operation in progress for the commands that finish, skip or
+    /// abort it ("Git: Continue Drop", "Git: Abort Rebase…"): what is listed is what runs.
+    pub fn title_in(&self, context: &PaletteContext) -> std::borrow::Cow<'static, str> {
+        let operation = match context.operation.as_deref() {
+            Some("rebase") if context.dropping => "Drop",
+            Some("rebase") => "Rebase",
+            Some("merge") => "Merge",
+            Some("cherry-pick") => "Cherry-pick",
+            Some("revert") => "Revert",
+            Some("am") => "Patch",
+            _ => return self.title().into(),
+        };
+        match self {
+            PaletteCommand::ContinueOperation => format!("Git: Continue {operation}").into(),
+            PaletteCommand::ContinueWithoutHooks => {
+                format!("Git: Continue {operation} Without Hooks").into()
+            }
+            PaletteCommand::SkipCommit => {
+                format!("Git: Skip the Commit the {operation} Stopped At…").into()
+            }
+            PaletteCommand::AbortOperation => format!("Git: Abort {operation}…").into(),
+            _ => self.title().into(),
+        }
+    }
 
     pub fn title(&self) -> &'static str {
         match self {
@@ -1388,11 +1415,36 @@ impl CommandPaletteModal {
                 .filter(|row| row.unavailable.is_none())
                 .collect();
         }
-        let matches: Vec<CommandRow> =
-            ctrlgit_core::fuzzy_search(PaletteCommand::ALL, pattern, |cmd| cmd.title())
+        // Found by what is listed ("continue drop"), and by the general title ("rebase") with
+        // the better of the two scores: each ranked as its own title is.
+        let listed: Vec<(PaletteCommand, std::borrow::Cow<'static, str>)> = PaletteCommand::ALL
+            .iter()
+            .map(|&command| (command, command.title_in(context)))
+            .collect();
+        let mut scored: Vec<(i32, PaletteCommand, std::borrow::Cow<'static, str>)> =
+            ctrlgit_core::fuzzy_search(&listed, pattern, |(_, title)| title.as_ref())
                 .into_iter()
-                .map(|(_, &cmd)| row(cmd))
+                .map(|(score, (command, title))| (score, *command, title.clone()))
                 .collect();
+        let renamed: Vec<(PaletteCommand, std::borrow::Cow<'static, str>)> = listed
+            .into_iter()
+            .filter(|(command, title)| title.as_ref() != command.title())
+            .collect();
+        for (score, (command, title)) in
+            ctrlgit_core::fuzzy_search(&renamed, pattern, |(command, _)| command.title())
+        {
+            match scored.iter_mut().find(|(_, found, _)| found == command) {
+                Some(found) => found.0 = found.0.max(score),
+                None => scored.push((score, *command, title.clone())),
+            }
+        }
+        scored.sort_by(|(score_a, _, title_a), (score_b, _, title_b)| {
+            score_b.cmp(score_a).then_with(|| title_a.cmp(title_b))
+        });
+        let matches: Vec<CommandRow> = scored
+            .into_iter()
+            .map(|(_, command, _)| row(command))
+            .collect();
         let (mut rows, dimmed): (Vec<_>, Vec<_>) = matches
             .into_iter()
             .partition(|row| row.unavailable.is_none());
@@ -1638,18 +1690,21 @@ impl CommandPaletteModal {
                             let (row_rect, row_resp) =
                                 ui.allocate_exact_size(vec2(available_w, row_h), Sense::click());
                             // Painted rows, named for a screen reader: what the row runs or opens.
-                            let name = if is_pick {
-                                self.pick_items[self.matching_picks[idx]].label.as_str()
+                            let name: std::borrow::Cow<str> = if is_pick {
+                                self.pick_items[self.matching_picks[idx]]
+                                    .label
+                                    .as_str()
+                                    .into()
                             } else if is_commands_mode {
-                                self.matching_commands[idx].command.title()
+                                self.matching_commands[idx].command.title_in(&self.context)
                             } else {
-                                self.matching_files[idx].as_str()
+                                self.matching_files[idx].as_str().into()
                             };
                             let row_resp = crate::icons::accessible(
                                 row_resp,
                                 egui::Role::Button,
                                 Some(is_selected),
-                                name,
+                                &name,
                             );
                             paint_row_bg(ui.painter(), row_rect, is_selected, row_resp.hovered());
                             if row_resp.clicked() {
@@ -1686,6 +1741,7 @@ impl CommandPaletteModal {
                                     row_rect,
                                     icon_rect,
                                     row,
+                                    &row.command.title_in(&self.context),
                                     row.command.state(&self.context),
                                     is_selected,
                                 );
@@ -1781,6 +1837,7 @@ fn paint_command_row(
     row_rect: Rect,
     icon_rect: Rect,
     row: CommandRow,
+    title: &str,
     state: Option<bool>,
     is_selected: bool,
 ) {
@@ -1829,7 +1886,7 @@ fn paint_command_row(
         ui.painter(),
         pos2(title_left, row_rect.center().y),
         egui::Align::Min,
-        row.command.title(),
+        title,
         font_body(),
         if dimmed { text_dim() } else { text_primary() },
         right - title_left,
@@ -1902,6 +1959,7 @@ mod tests {
             drifting_submodules: true,
             removable_worktrees: true,
             operation: Some("rebase".to_string()),
+            dropping: false,
             has_conflicts: false,
             has_hooks: true,
             bisecting: false,
@@ -1948,6 +2006,67 @@ mod tests {
             working_file_shown: true,
             merge_tool_missing: false,
         }
+    }
+
+    #[test]
+    fn the_commands_that_finish_an_operation_name_it() {
+        let mut context = everything();
+        context.operation = Some("rebase".into());
+        assert_eq!(
+            PaletteCommand::ContinueOperation.title_in(&context),
+            "Git: Continue Rebase"
+        );
+        context.dropping = true;
+        assert_eq!(
+            PaletteCommand::ContinueOperation.title_in(&context),
+            "Git: Continue Drop"
+        );
+        assert_eq!(
+            PaletteCommand::AbortOperation.title_in(&context),
+            "Git: Abort Drop…"
+        );
+        assert_eq!(
+            PaletteCommand::SkipCommit.title_in(&context),
+            "Git: Skip the Commit the Drop Stopped At…"
+        );
+        context.operation = Some("am".into());
+        assert_eq!(
+            PaletteCommand::ContinueWithoutHooks.title_in(&context),
+            "Git: Continue Patch Without Hooks"
+        );
+        context.operation = None;
+        assert_eq!(
+            PaletteCommand::ContinueOperation.title_in(&context),
+            PaletteCommand::ContinueOperation.title()
+        );
+        assert_eq!(
+            PaletteCommand::Fetch.title_in(&context),
+            "Git: Fetch All Remotes"
+        );
+    }
+
+    /// A command renamed for the operation in progress is found by its new title as high as
+    /// any title is, and still by its general one.
+    #[test]
+    fn a_renamed_command_ranks_by_what_is_listed() {
+        let mut palette = CommandPaletteModal::new();
+        let mut context = everything();
+        context.operation = Some("rebase".into());
+        context.dropping = true;
+        palette.set_context(context);
+        let at = |palette: &CommandPaletteModal, pattern: &str| {
+            palette
+                .command_rows(pattern)
+                .iter()
+                .position(|row| row.command == PaletteCommand::ContinueOperation)
+        };
+        assert_eq!(at(&palette, "continue drop"), Some(0));
+        assert!(
+            at(&palette, "drop").is_some_and(|at| at < 4),
+            "{:?}",
+            at(&palette, "drop")
+        );
+        assert!(at(&palette, "continue rebase").is_some_and(|at| at < 3));
     }
 
     /// Pull requests, the AI and the external tools turned off or missing: their commands say

@@ -818,6 +818,7 @@ impl CtrlGitApp {
                     .any(|w| !w.main && !w.current && !w.prunable)
             }),
             operation: repo.and_then(|r| r.operation.clone()),
+            dropping: self.drop_in_progress(),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),

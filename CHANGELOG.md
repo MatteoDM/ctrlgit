@@ -19,7 +19,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   they are not next to each other, as `git rebase -i` with `drop` on their lines does: the commits
   after them are replayed (uncommitted changes put aside and back), a conflict stops it like any
   rebase (the panel says *Drop Conflicts*, the bar *Drop in progress*, the buttons *Continue Drop*
-  and *Abort Drop*), and when nothing comes after them the branch is reset
+  and *Abort Drop*, the palette *Git: Continue Drop*), and when nothing comes after them the branch is reset
   to before them with `git reset --keep`. It asks first, listing the commits, how many get new
   ids, whether a force push will be needed and what happens to uncommitted changes, with *Review
   in Rebase Editor…* to open the editor with them already set to *Drop*. A merge among them or
@@ -43,7 +43,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
   commit gets **Commit without hooks** (`git commit --no-verify`), any push refused by `pre-push`
   — the toolbar's, *Force Push…* (the flag chosen, a `--force-with-lease` with its lease),
-  *Push To…*, a branch dropped on a remote one, tags — the same push again with **Push / Force
+  *Push To…*, *Integrate and Replace* (only its force push again; a `prepare-commit-msg` that
+  stops its cherry-pick is said in the panel), a branch dropped on a remote one, tags — the same
+  push again with **Push / Force
   push / Push tag without hooks**, only from the branch refused (Git LFS files uploaded first, to
   where it goes), a rebase, pull
   or drop refused by `pre-rebase` **Retry without hooks**, and so does the last commit's message

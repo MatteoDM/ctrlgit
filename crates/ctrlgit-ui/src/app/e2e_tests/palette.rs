@@ -6,7 +6,7 @@ use super::*;
 use crate::modals::{PaletteCommand, PaletteMode, PickKind};
 
 /// Ctrl+Shift+P with `query` typed.
-fn palette_with(d: &mut Driver, query: &str) {
+pub(super) fn palette_with(d: &mut Driver, query: &str) {
     d.key(
         Key::P,
         Modifiers {

@@ -572,6 +572,13 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
             );
             d.key(Key::Escape, Modifiers::NONE);
             d.settle();
+            // The palette names it too: what is listed is what runs.
+            super::palette::palette_with(&mut d, "continue");
+            assert!(d.has("Git: Continue Drop"), "{:?}", d.visible_labels());
+            assert!(d.has("Git: Continue Drop Without Hooks"));
+            assert!(!d.has("Git: Continue Merge / Rebase / Cherry-pick / Revert"));
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
             d.app.execute_palette_command(PaletteCommand::DiscardAll);
             d.settle_until_still();
             assert!(
@@ -1326,6 +1333,135 @@ fn e2e_a_branch_dropped_on_a_remote_refused_by_pre_push_is_pushed_without_hooks(
             assert_eq!(
                 git_stdout(&remote, &["rev-parse", "feature"]),
                 git_stdout(&repo, &["rev-parse", "feature"])
+            );
+        }
+    );
+}
+
+/// `pushed_and_amended`, with a commit of someone else's pushed on top of the old `main`:
+/// *Integrate and Replace* re-applies it on the amended `main`, then replaces `origin/main`.
+fn someone_elses_commit_on_top(area: &Path) -> (PathBuf, PathBuf, String, String) {
+    let (repo, remote) = pushed_and_amended(area);
+    git(&repo, &["checkout", "-q", "-b", "theirs", "origin/main"]);
+    fs::write(repo.join("their.txt"), "theirs\n").expect("write their.txt");
+    git(&repo, &["add", "their.txt"]);
+    git(&repo, &["commit", "-qm", "their work"]);
+    git(
+        &repo,
+        &["push", "-q", "--no-verify", "origin", "theirs:main"],
+    );
+    let theirs = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["branch", "-q", "-D", "theirs"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+    let tip = git_stdout(&remote, &["rev-parse", "main"])
+        .trim()
+        .to_string();
+    (repo, remote, tip, theirs)
+}
+
+fn integrate(tip: &str, theirs: &str) -> PushRequest {
+    PushRequest::Integrate {
+        branch: "main".into(),
+        remote_branch: "origin/main".into(),
+        tip: tip.to_string(),
+        commits: vec![theirs.to_string()],
+    }
+}
+
+/// *Integrate and Replace* whose force push `pre-push` refused: their commits are re-applied,
+/// and *Force push without hooks* pushes only, with the lease (never re-applies them again).
+#[test]
+fn e2e_integrate_and_replace_refused_by_pre_push_is_pushed_without_hooks() {
+    run_isolated!(
+        "e2e_integrate_and_replace_refused_by_pre_push_is_pushed_without_hooks",
+        |area| {
+            let (repo, remote, tip, theirs) = someone_elses_commit_on_top(area);
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app
+                .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
+            d.run_until("the push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-push' hook stopped the force push"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "their work",
+                "re-applied"
+            );
+            d.click_label("Force push without hooks");
+            d.run_until("the push", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&remote, &["rev-parse", "main"]),
+                git_stdout(&repo, &["rev-parse", "main"])
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s", "-3"]).trim(),
+                "their work\nsecond, amended\nbase",
+                "re-applied once"
+            );
+        }
+    );
+}
+
+/// *Integrate and Replace* whose cherry-pick `prepare-commit-msg` stopped: the panel names the
+/// hook (not a conflict), and the status says to push again once it is continued.
+#[test]
+fn e2e_integrate_and_replace_stopped_by_prepare_commit_msg_is_said_in_the_panel() {
+    run_isolated!(
+        "e2e_integrate_and_replace_stopped_by_prepare_commit_msg_is_said_in_the_panel",
+        |area| {
+            let (repo, _remote, tip, theirs) = someone_elses_commit_on_top(area);
+            hook(
+                &repo,
+                "prepare-commit-msg",
+                "echo 'JIRA: no ticket key' >&2\nexit 1",
+            );
+            let mut d = Driver::open_trusted(&repo);
+            d.settle();
+            d.app
+                .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
+            d.run_until("the cherry-pick to stop", |app| {
+                idle(app) && app.inspector_state.hook_stop.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'prepare-commit-msg' hook stopped the cherry-pick"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The hook's own words only, never CtrlGit's sentence.
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .hook_stop
+                    .as_ref()
+                    .map(|stop| stop.tail.clone()),
+                Some(vec!["JIRA: no ticket key".to_string()])
+            );
+            assert!(
+                status_text(&d.app).contains("push again to replace the remote branch"),
+                "{}",
+                status_text(&d.app)
+            );
+            d.click_label("Continue without hooks");
+            d.run_until("the cherry-pick", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "their work"
             );
         }
     );
