@@ -42,8 +42,24 @@ fn rebase_stopped_by_a_hook(area: &Path) -> PathBuf {
     repo
 }
 
+/// Nothing runs in the repository: no Git action, read, local job or background fetch. The
+/// note's *… without hooks* buttons are disabled while any of them runs, and a click on a
+/// disabled button is lost.
 fn idle(app: &CtrlGitApp) -> bool {
-    !app.git_action_running() && !app.is_refreshing && app.local_jobs_pending == 0
+    !app.git_action_running()
+        && !app.is_refreshing
+        && app.local_jobs_pending == 0
+        && !app.auto_fetch_running
+}
+
+/// Opens `repo` trusted, with its first background fetch put off an hour. The fetch starts
+/// three seconds after the open, which on a slow machine (Windows, an antivirus, the whole
+/// suite running) is when a test clicks a note's button: the fetch disables it and the click is
+/// lost. A fetch already running is waited for by [`idle`].
+fn open(repo: &Path) -> Driver {
+    let mut d = Driver::open_trusted(repo);
+    d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+    d
 }
 
 /// Continue stopped by the hook: the panel says which hook, with its words, and *Continue
@@ -55,7 +71,7 @@ fn e2e_a_hook_that_stops_continue_is_said_in_the_panel_with_the_way_on() {
         "e2e_a_hook_that_stops_continue_is_said_in_the_panel_with_the_way_on",
         |area| {
             let repo = rebase_stopped_by_a_hook(area);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.run_until("the rebase to be detected", |app| {
                 app.repo_state
                     .as_ref()
@@ -122,7 +138,7 @@ fn e2e_continue_without_hooks_and_the_hooks_folder_are_in_the_palette() {
         "e2e_continue_without_hooks_and_the_hooks_folder_are_in_the_palette",
         |area| {
             let repo = rebase_stopped_by_a_hook(area);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.run_until("the rebase to be detected", |app| {
                 app.repo_state
                     .as_ref()
@@ -180,7 +196,7 @@ fn e2e_a_commit_refused_by_a_hook_can_be_made_without_hooks() {
                 "echo 'lint-staged: 3 problems' >&2\nexit 1",
             );
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.click_label("Changes");
             d.settle();
             d.click_label("Stage all");
@@ -232,7 +248,7 @@ fn e2e_a_push_refused_by_pre_push_can_be_pushed_without_hooks() {
                 "pre-push",
                 "echo 'tests failed: 2 of 40' >&2\nexit 1",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app.execute_palette_command(PaletteCommand::Push);
             d.run_until("the push to be refused", |app| {
@@ -275,7 +291,7 @@ fn e2e_a_rebase_refused_by_pre_rebase_is_retried_without_hooks() {
             );
             // The driver waits for a change to show; an untracked file is in no rebase's way.
             fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app.handle_branch_action(
                 &d.ctx.clone(),
@@ -321,7 +337,7 @@ fn e2e_no_hook_warning_without_a_hook_or_at_a_conflict() {
                 .output()
                 .expect("run git rebase");
             assert!(!out.status.success(), "a conflict stops the rebase");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.run_until("the rebase to be detected", |app| {
                 app.repo_state
                     .as_ref()
@@ -381,7 +397,7 @@ fn e2e_an_error_of_gits_own_is_not_put_on_a_hook() {
         for name in ["pre-commit", "commit-msg", "prepare-commit-msg", "pre-push"] {
             hook(&repo, name, "exit 0");
         }
-        let mut d = Driver::open_trusted(&repo);
+        let mut d = open(&repo);
         d.settle();
         d.app.handle_branch_action(
             &d.ctx.clone(),
@@ -452,7 +468,7 @@ fn e2e_a_drop_refused_by_pre_rebase_is_retried_without_hooks() {
             git(&repo, &["branch", "other", other.trim()]);
             hook(&repo, "pre-rebase", "echo 'never rewrite main' >&2\nexit 1");
             let tip = super::rewrite::rev(&repo, "HEAD");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app.handle_branch_action(
                 &d.ctx.clone(),
@@ -521,7 +537,7 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
                 "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name, no ticket' >&2; exit 1; }",
             );
             let tip = super::rewrite::rev(&repo, "HEAD");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             drop_third(&mut d, &repo);
             d.run_until("the drop to stop", |app| {
@@ -629,7 +645,7 @@ fn e2e_a_skipped_commit_takes_its_hook_note_along() {
             "prepare-commit-msg",
             "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name' >&2; exit 1; }",
         );
-        let mut d = Driver::open_trusted(&repo);
+        let mut d = open(&repo);
         d.settle();
         // "second" dropped: "third" and "fourth" are replayed, and the hook stops each one.
         super::rewrite::select_rows(&mut d, &repo, &[("HEAD~2", "second")]);
@@ -691,7 +707,7 @@ fn e2e_a_reword_refused_by_prepare_commit_msg_keeps_the_message_typed() {
                 "prepare-commit-msg",
                 "grep -q reworded \"$1\" && { echo 'JIRA: no ticket key' >&2; exit 1; }\nexit 0",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.app.selected_hashes = ["HEAD", "HEAD~1"]
                 .iter()
                 .map(|rev| super::rewrite::rev(&repo, rev))
@@ -751,7 +767,7 @@ fn e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks() {
                 "commit-msg",
                 "echo 'commitlint: subject may not be sentence-case' >&2\nexit 1",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.context_click_label("second");
             d.click_label("\u{E3B4} Edit commit message...");
             d.run_until("the dialog", |app| {
@@ -807,7 +823,7 @@ fn e2e_a_drop_whose_changes_conflict_on_the_way_back_says_it_was_done() {
             hook(&repo, "pre-commit", "exit 0");
             // `third.txt` edited and not committed: the drop removes it.
             fs::write(repo.join("third.txt"), "third, edited\n").expect("edit third.txt");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             drop_third(&mut d, &repo);
             d.run_until("the drop", |app| {
@@ -849,7 +865,7 @@ fn e2e_a_hook_note_goes_with_an_operation_aborted_in_a_terminal() {
                 .output()
                 .expect("run git cherry-pick");
             assert!(!out.status.success(), "the hook stops it");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.run_until("the cherry-pick to be detected", |app| {
                 app.repo_state
                     .as_ref()
@@ -923,7 +939,7 @@ fn e2e_a_force_push_a_push_to_and_a_tag_refused_by_pre_push_are_pushed_without_h
         |area| {
             let (repo, remote) = pushed_and_amended(area);
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
 
             // A force push, with the lease.
@@ -1011,7 +1027,7 @@ fn e2e_a_post_checkout_hook_that_fails_is_said_after_the_checkout() {
                 "post-checkout",
                 "echo 'npm install failed (offline)' >&2\nexit 1",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app.checkout_branch("feature");
             d.run_until("the checkout", |app| idle(app) && app.hook_notice.is_some());
@@ -1055,7 +1071,7 @@ fn e2e_a_push_retry_never_pushes_a_branch_checked_out_since() {
             git(&repo, &["checkout", "-q", "main"]);
             // The driver waits for a change to show; an untracked file is in nobody's way.
             fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
 
             // A plain force push of main, refused; release checked out in a terminal.
@@ -1141,7 +1157,7 @@ fn e2e_a_push_of_a_missing_tag_is_not_put_on_a_passing_hook() {
             let (repo, _remote) = pushed_and_amended(area);
             hook(&repo, "pre-push", "exit 0");
             git(&repo, &["tag", "-d", "v1"]);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app.push_tags(vec!["v1".into()], false);
             d.run_until("the push", |app| {
@@ -1177,7 +1193,7 @@ fn e2e_a_post_checkout_failure_before_a_reset_says_the_reset_was_not_done() {
                 "post-checkout",
                 "echo 'npm install failed (offline)' >&2\nexit 1",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             let QueuedJob {
                 label,
@@ -1204,7 +1220,7 @@ fn e2e_the_editor_says_no_hooks_run_when_they_are_skipped() {
         |area| {
             let repo = fixture_repo(area);
             hook(&repo, "prepare-commit-msg", "exit 1");
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.app.config.git_skip_hooks_when_replaying = true;
             ctrlgit_core::git::exec::set_skip_hooks_when_replaying(true);
             d.app.selected_hashes = ["HEAD", "HEAD~1"]
@@ -1230,7 +1246,7 @@ fn e2e_a_replace_refused_by_pre_push_keeps_its_lease_without_hooks() {
             let seen = git_stdout(&remote, &["rev-parse", "main"])
                 .trim()
                 .to_string();
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             let replace = PushRequest::Replace {
                 branch: "main".into(),
@@ -1306,7 +1322,7 @@ fn e2e_a_branch_dropped_on_a_remote_refused_by_pre_push_is_pushed_without_hooks(
         |area| {
             let (repo, remote) = pushed_and_amended(area);
             git(&repo, &["branch", "feature", "HEAD~1"]);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app.start_push(
                 PushRequest::Branch {
@@ -1378,7 +1394,7 @@ fn e2e_integrate_and_replace_refused_by_pre_push_is_pushed_without_hooks() {
         "e2e_integrate_and_replace_refused_by_pre_push_is_pushed_without_hooks",
         |area| {
             let (repo, remote, tip, theirs) = someone_elses_commit_on_top(area);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app
                 .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
@@ -1423,7 +1439,7 @@ fn e2e_integrate_and_replace_stopped_on_an_empty_pick_says_to_skip_it() {
             fs::write(repo.join("their.txt"), "theirs\n").expect("write their.txt");
             git(&repo, &["add", "their.txt"]);
             git(&repo, &["commit", "-qm", "the same change, made here"]);
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app
                 .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
@@ -1461,7 +1477,7 @@ fn e2e_integrate_and_replace_refused_by_lfs_locks_says_the_locks() {
                  echo 'ERROR: Cannot update locked files.' >&2\n\
                  exit 1",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app
                 .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
@@ -1505,7 +1521,7 @@ fn e2e_integrate_and_replace_stopped_by_prepare_commit_msg_is_said_in_the_panel(
                 "prepare-commit-msg",
                 "echo 'JIRA: no ticket key' >&2\nexit 1",
             );
-            let mut d = Driver::open_trusted(&repo);
+            let mut d = open(&repo);
             d.settle();
             d.app
                 .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
