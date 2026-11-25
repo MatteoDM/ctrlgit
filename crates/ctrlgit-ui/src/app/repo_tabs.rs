@@ -364,8 +364,12 @@ impl CtrlGitApp {
     /// found this session to run nothing of its own. `None` when it is no repository.
     pub(super) fn trust_known(&self, path: &str) -> Option<(String, bool)> {
         let key = ctrlgit_core::trust::trust_key(path)?;
-        let known = self.trust_checked.contains(&key)
-            || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key);
+        // Found to run nothing: that working tree, by its own Git folder (a linked worktree
+        // has settings of its own, code review 2026-11-25, C1).
+        let checked = ctrlgit_core::trust::check_key(path)
+            .is_some_and(|checked| self.trust_checked.contains(&checked));
+        let known =
+            checked || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key);
         Some((key, known))
     }
 
@@ -422,7 +426,9 @@ impl CtrlGitApp {
         self.reads_pending = self.reads_pending.saturating_sub(1);
         let at_startup = std::mem::take(&mut self.trust_at_startup);
         if commands.is_empty() {
-            self.trust_checked.insert(key);
+            if let Some(checked) = ctrlgit_core::trust::check_key(&path) {
+                self.trust_checked.insert(checked);
+            }
             if at_startup && self.repo_root.is_empty() {
                 self.open_at_startup(path);
             } else {

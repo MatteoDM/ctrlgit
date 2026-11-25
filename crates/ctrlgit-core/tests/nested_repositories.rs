@@ -6,7 +6,7 @@ mod common;
 
 use ctrlgit_core::config::CtrlGitConfig as AppConfig;
 use ctrlgit_core::ops::{
-    NestedStaging, add_submodule, nested_repositories_covered, read_nested_repository,
+    NestedStaging, NestedTrust, add_submodule, nested_repositories_covered, read_nested_repository,
     repositories_without_commit, stage_with_nested_repositories,
 };
 use ctrlgit_core::repo::{RefreshOutcome, refresh_repo_state};
@@ -197,7 +197,8 @@ fn the_panel_reads_what_git_says_inside_the_repository() {
     );
     for inproc in [true, false] {
         ctrlgit_core::git::inproc::set_enabled(inproc);
-        let read = read_nested_repository(root(parent), "nested/").expect("read nested");
+        let read = read_nested_repository(root(parent), "nested/", &NestedTrust::default())
+            .expect("read nested");
         assert_eq!(read.path, "nested/");
         assert_eq!(read.branch.as_deref(), Some("main"), "inproc {inproc}");
         assert_eq!(read.head.as_deref(), Some(fx.nested_head.as_str()));
@@ -206,14 +207,16 @@ fn the_panel_reads_what_git_says_inside_the_repository() {
         assert_eq!(status(&nested).lines().count(), 2);
         assert_eq!(read.changes, Some(2), "inproc {inproc}");
 
-        let empty = read_nested_repository(root(parent), "empty/").expect("read empty");
+        let empty = read_nested_repository(root(parent), "empty/", &NestedTrust::default())
+            .expect("read empty");
         assert_eq!(empty.head, None);
         assert_eq!(empty.branch.as_deref(), Some("main"));
         assert_eq!(empty.remote, None);
         assert_eq!(empty.changes, Some(1));
 
         git(&nested, &["checkout", "-q", "--detach"]);
-        let detached = read_nested_repository(root(parent), "nested/").expect("read detached");
+        let detached = read_nested_repository(root(parent), "nested/", &NestedTrust::default())
+            .expect("read detached");
         assert_eq!(detached.branch, None);
         assert_eq!(detached.head.as_deref(), Some(fx.nested_head.as_str()));
         git(&nested, &["checkout", "-q", "main"]);
@@ -224,7 +227,7 @@ fn the_panel_reads_what_git_says_inside_the_repository() {
         repositories_without_commit(root(parent), &["nested/".into(), "empty/".into()]),
         ["empty/"]
     );
-    let gone = read_nested_repository(root(parent), "tools/readme.txt/")
+    let gone = read_nested_repository(root(parent), "tools/readme.txt/", &NestedTrust::default())
         .expect_err("not a repository")
         .to_string();
     assert!(gone.contains("is no longer a Git repository"), "{gone}");
@@ -274,6 +277,7 @@ fn staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_wit
         &repositories,
         NestedStaging::LeaveOut,
         &[],
+        &NestedTrust::default(),
     )
     .expect("stage the rest");
     assert_eq!(done.left_out, repositories);
@@ -297,6 +301,7 @@ fn staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_wit
         &repositories,
         NestedStaging::Embed,
         &[],
+        &NestedTrust::default(),
     )
     .expect("stage embedded");
     assert_eq!(done.embedded, ["nested/", "tools/deep/"]);
@@ -321,6 +326,7 @@ fn staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_wit
         &["tools/deep/".to_string()],
         NestedStaging::LeaveOut,
         &[],
+        &NestedTrust::default(),
     )
     .expect("stage the folder");
     assert_eq!(done.left_out, ["tools/deep/"]);
@@ -337,6 +343,7 @@ fn staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_wit
         &["empty/".to_string()],
         NestedStaging::Embed,
         &[],
+        &NestedTrust::default(),
     )
     .expect("an empty repository alone stages nothing");
     assert_eq!(git(parent, &["diff", "--cached", "--name-only"]), "");
@@ -358,7 +365,8 @@ fn adding_a_nested_repository_as_a_submodule_keeps_it_where_it_is() {
             "https://example.invalid/inner.git",
         ],
     );
-    let read = read_nested_repository(root(parent), "nested/").expect("read");
+    let read =
+        read_nested_repository(root(parent), "nested/", &NestedTrust::default()).expect("read");
     add_submodule(
         root(parent),
         read.remote_url().expect("a remote"),
@@ -445,7 +453,8 @@ fn a_relative_remote_is_made_absolute_for_the_submodule() {
         &["init", "-q", "--bare", upstream.to_str().unwrap()],
     );
     git(&nested, &["remote", "add", "origin", "../../up.git"]);
-    let read = read_nested_repository(root(parent), "nested/").expect("read");
+    let read =
+        read_nested_repository(root(parent), "nested/", &NestedTrust::default()).expect("read");
     assert_eq!(read.remote_url(), Some("../../up.git"));
     let url = read.submodule_url(root(parent)).expect("a url");
     assert_eq!(
@@ -461,9 +470,262 @@ fn a_relative_remote_is_made_absolute_for_the_submodule() {
             "https://example.invalid/x.git",
         ],
     );
-    let read = read_nested_repository(root(parent), "nested/").expect("read");
+    let read =
+        read_nested_repository(root(parent), "nested/", &NestedTrust::default()).expect("read");
     assert_eq!(
         read.submodule_url(root(parent)).as_deref(),
         Some("https://example.invalid/x.git")
     );
+}
+
+/// A nested repository as an archive or a copied folder brings one: a clean filter of its own
+/// settings, on a file whose stat no longer matches its index (always so after an extraction),
+/// so that reading its status runs the filter: `nested/` in `parent/` of `area`. Returns it
+/// and the file the filter creates.
+#[cfg(unix)]
+fn nested_with_a_filter(area: &TestArea) -> (PathBuf, PathBuf) {
+    let nested = area.repo("parent/nested");
+    commit_file(&nested, "a.txt", "a\n");
+    let marker = area.0.join("RAN_BY_NESTED");
+    fs::write(nested.join(".gitattributes"), "a.txt filter=evil\n").unwrap();
+    git(
+        &nested,
+        &[
+            "config",
+            "filter.evil.clean",
+            &format!("touch '{}'; cat", marker.display()),
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::write(nested.join("a.txt"), "a\n").unwrap();
+    assert!(!marker.exists());
+    (nested, marker)
+}
+
+/// Code review 2026-11-25, C1: the repository opened runs nothing of its own, so it opens
+/// without *Trust This Repository?*, and its trust check never looks at a nested repository.
+/// Selecting the nested one read its status, running its filter. Its panel now reads only what
+/// runs nothing (its `HEAD`, branch, remotes) and names the commands, until it is trusted.
+#[cfg(unix)]
+#[test]
+fn a_nested_repository_runs_none_of_its_commands_until_trusted() {
+    let area = TestArea::new("nested_filter");
+    let parent = area.repo("parent");
+    commit_file(&parent, "README.md", "top\n");
+    let (nested, marker) = nested_with_a_filter(&area);
+    assert!(
+        ctrlgit_core::trust::commands_run_by(root(&parent)).is_empty(),
+        "the repository opened runs nothing: no question when it opens"
+    );
+
+    let read =
+        read_nested_repository(root(&parent), "nested/", &NestedTrust::default()).expect("read");
+    assert!(
+        !marker.exists(),
+        "reading the nested repository ran its filter"
+    );
+    assert_eq!(read.changes, None, "{read:?}");
+    assert!(
+        read.commands
+            .iter()
+            .any(|c| c.source == "filter.evil.clean"),
+        "{read:?}"
+    );
+    assert_eq!(read.branch.as_deref(), Some("main"));
+    assert!(read.head.is_some());
+    let key = read
+        .check_key
+        .clone()
+        .expect("a key to keep the answer under");
+    assert_eq!(Some(&key), NestedTrust::check_key(root(&nested)).as_ref());
+
+    // Found once, kept by the caller: not looked at again, still not read.
+    let known = NestedTrust {
+        found: [(key.clone(), read.commands.clone())].into(),
+        ..Default::default()
+    };
+    let again = read_nested_repository(root(&parent), "nested/", &known).expect("read again");
+    assert_eq!((again.changes, &again.commands), (None, &read.commands));
+    assert!(!marker.exists());
+
+    // Trusted (Open Repository asked, the user said yes): read in full, as git would.
+    let trusted = NestedTrust {
+        trusted: vec![ctrlgit_core::trust::trust_key(root(&nested)).unwrap()],
+        ..Default::default()
+    };
+    let full = read_nested_repository(root(&parent), "nested/", &trusted).expect("read trusted");
+    assert!(
+        full.commands.is_empty() && full.changes.is_some(),
+        "{full:?}"
+    );
+    assert!(marker.exists(), "trusted, its filter runs as git runs it");
+}
+
+/// Code review 2026-11-25, C1: staged as an embedded repository (or added as a submodule), a
+/// nested repository is looked inside by every `git status` of this repository, which runs its
+/// filter. One whose commands are not trusted is left out of *Stage as Embedded Repository*,
+/// and named; trusted, it is staged.
+#[cfg(unix)]
+#[test]
+fn an_untrusted_nested_repository_that_runs_commands_is_not_embedded() {
+    let area = TestArea::new("nested_embed_untrusted");
+    let parent = area.repo("parent");
+    commit_file(&parent, "README.md", "top\n");
+    let (nested, marker) = nested_with_a_filter(&area);
+    let repositories = vec!["nested/".to_string()];
+
+    let done = stage_with_nested_repositories(
+        root(&parent),
+        None,
+        &repositories,
+        NestedStaging::Embed,
+        &[],
+        &NestedTrust::default(),
+    )
+    .expect("stage");
+    assert_eq!(done.untrusted, repositories, "{done:?}");
+    assert_eq!(done.left_out, repositories, "{done:?}");
+    assert!(done.embedded.is_empty(), "{done:?}");
+    assert_eq!(
+        git(&parent, &["diff", "--cached", "--name-only"]),
+        "",
+        "nothing recorded"
+    );
+    assert!(!marker.exists());
+
+    let key = ctrlgit_core::trust::trust_key(root(&nested)).unwrap();
+    let done = stage_with_nested_repositories(
+        root(&parent),
+        None,
+        &repositories,
+        NestedStaging::Embed,
+        &[],
+        &NestedTrust {
+            trusted: vec![key],
+            ..Default::default()
+        },
+    )
+    .expect("stage trusted");
+    assert_eq!(done.embedded, repositories, "{done:?}");
+    assert!(done.untrusted.is_empty());
+    // Why: once in the index, a `git status` of this repository looks inside it.
+    status(&parent);
+    assert!(
+        marker.exists(),
+        "git status runs the filter of an embedded repository"
+    );
+}
+
+/// Code review 2026-11-25, C1 (counter-review): a nested folder whose `.git` names a linked
+/// worktree of the repository opened, with settings of its own there (`config.worktree`, an
+/// archive carries the whole `.git`). The answer about the repository opened (it runs nothing,
+/// or the user trusted it) is about its main working tree, never this one: the nested one is
+/// looked at by its own Git directory, and not read.
+#[cfg(unix)]
+#[test]
+fn a_nested_worktree_of_the_repository_opened_is_checked_on_its_own() {
+    let area = TestArea::new("nested_worktree_config");
+    let parent = area.repo("parent");
+    fs::write(parent.join(".gitattributes"), "a.txt filter=evil\n").unwrap();
+    commit_file(&parent, "a.txt", "a\n");
+    git(&parent, &["add", ".gitattributes"]);
+    git(&parent, &["commit", "-qm", "attributes"]);
+    git(&parent, &["config", "extensions.worktreeConfig", "true"]);
+    git(&parent, &["worktree", "add", "-q", "--detach", "nested"]);
+    let nested = parent.join("nested");
+    let marker = area.0.join("RAN_BY_WORKTREE");
+    git(
+        &nested,
+        &[
+            "config",
+            "--worktree",
+            "filter.evil.clean",
+            &format!("touch '{}'; cat", marker.display()),
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::write(nested.join("a.txt"), "a\n").unwrap();
+    assert!(
+        ctrlgit_core::trust::commands_run_by(root(&parent)).is_empty(),
+        "the repository opened runs nothing"
+    );
+    assert!(status(&parent).contains("?? nested/"));
+
+    // Found to run nothing, and trusted by the user too: answers about the main working tree.
+    let parent_key = NestedTrust::check_key(root(&parent)).unwrap();
+    let trust = NestedTrust {
+        trusted: vec![ctrlgit_core::trust::trust_key(root(&parent)).unwrap()],
+        checked: [parent_key.clone()].into(),
+        ..Default::default()
+    };
+    let read = read_nested_repository(root(&parent), "nested/", &trust).expect("read");
+    assert!(!marker.exists(), "the worktree's own filter ran");
+    assert_eq!(read.changes, None, "{read:?}");
+    assert!(
+        read.commands
+            .iter()
+            .any(|c| c.source == "filter.evil.clean"),
+        "{read:?}"
+    );
+    assert_ne!(read.check_key, Some(parent_key));
+}
+
+/// Code review 2026-11-25, C1, as Matteo chose: only what reading a repository runs counts.
+/// Hooks of its own that a read never runs (a `pre-commit`, `core.hooksPath` as husky sets it)
+/// leave a nested repository read and staged as before; a `post-index-change` hook, which
+/// `git status` runs, counts, also in a hooks folder of its own.
+#[cfg(unix)]
+#[test]
+fn a_nested_repository_with_hooks_a_read_never_runs_is_read_and_staged() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = TestArea::new("nested_hooks_only");
+    let parent = area.repo("parent");
+    commit_file(&parent, "README.md", "top\n");
+    let nested = area.repo("parent/nested");
+    commit_file(&nested, "a.txt", "a\n");
+    let marker = area.0.join("RAN_BY_HOOK");
+    let hook = |dir: &Path, name: &str| {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    hook(&nested.join(".git/hooks"), "pre-commit");
+    hook(&nested.join(".husky"), "pre-commit");
+    git(&nested, &["config", "core.hooksPath", ".husky"]);
+    fs::write(nested.join("a.txt"), "a changed\n").unwrap();
+    assert!(
+        !ctrlgit_core::trust::commands_run_by(root(&nested)).is_empty(),
+        "the trust question of Open Repository still lists them"
+    );
+
+    let read =
+        read_nested_repository(root(&parent), "nested/", &NestedTrust::default()).expect("read");
+    assert!(read.commands.is_empty(), "{read:?}");
+    // a.txt, and the hooks folder, untracked.
+    assert_eq!(read.changes, Some(2), "{read:?}");
+    let repositories = vec!["nested/".to_string()];
+    let done = stage_with_nested_repositories(
+        root(&parent),
+        Some(&repositories),
+        &repositories,
+        NestedStaging::Embed,
+        &[],
+        &NestedTrust::default(),
+    )
+    .expect("stage");
+    assert_eq!(done.embedded, repositories, "{done:?}");
+    assert!(!marker.exists(), "a hook ran");
+    git(&parent, &["reset", "-q"]);
+
+    // A post-index-change in its hooks folder: git status runs it, so it counts.
+    hook(&nested.join(".husky"), "post-index-change");
+    let read =
+        read_nested_repository(root(&parent), "nested/", &NestedTrust::default()).expect("read");
+    assert!(
+        read.commands.iter().any(|c| c.source == "core.hookspath"),
+        "{read:?}"
+    );
+    assert_eq!(read.changes, None);
+    assert!(!marker.exists(), "a hook ran");
 }

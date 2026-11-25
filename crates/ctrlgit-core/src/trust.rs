@@ -28,11 +28,33 @@ pub struct RepoCommand {
 }
 
 /// The name a repository is trusted under: its shared Git folder (`.git`, the same for all its
-/// linked worktrees), canonical. `None` when `root` is not a working tree.
+/// linked worktrees), canonical. When its worktrees have settings of their own
+/// (`config.worktree`, of the main one or of a linked one), what the question listed in one is
+/// not what the other runs (code review 2026-11-25, C1): then a linked worktree is trusted on
+/// its own, under its own Git folder. `None` when `root` is not a working tree.
 pub fn trust_key(root: &str) -> Option<String> {
     let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))?;
-    let common = dunce_canonical(&dirs.common_dir);
-    Some(common.to_string_lossy().into_owned())
+    let linked = dirs.git_dir != dirs.common_dir;
+    let per_worktree = has_settings(&dirs.git_dir.join("config.worktree"))
+        || has_settings(&dirs.common_dir.join("config.worktree"));
+    let key = if linked && per_worktree {
+        dunce_canonical(&dirs.git_dir)
+    } else {
+        dunce_canonical(&dirs.common_dir)
+    };
+    Some(key.to_string_lossy().into_owned())
+}
+
+/// The name what was found of the commands of the working tree at `root` is kept under for the
+/// session: its own Git folder, canonical (each worktree has settings of its own). `None` when
+/// `root` is not a working tree.
+pub fn check_key(root: &str) -> Option<String> {
+    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))?;
+    Some(
+        dunce_canonical(&dirs.git_dir)
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// Whether `key` (a [`trust_key`]) is among the trusted ones.
@@ -68,12 +90,32 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
         Some(prefix) => format!("{prefix}{source}"),
         None => source,
     };
-    let listing = crate::git::exec::git_exec_bytes(
-        dir,
-        &["config", "--list", "--show-scope", "--includes", "-z"],
-    )
-    .unwrap_or_default();
-    let entries = parse_scoped_listing(&listing);
+    // The Git folder named, never found by looking up from `dir`: git would go on to a
+    // repository holding it (the one opened) when it refuses this one (its folders not
+    // readable, as an archive can leave them), and would skip it when its owner is another user
+    // (`safe.directory`), listing settings that are not its own.
+    // Without Windows' `\\?\` prefix, which git may not take.
+    let git_dir = crate::git::gitdir::resolve_git_dirs(dir).map(|dirs| {
+        format!(
+            "--git-dir={}",
+            crate::git::discover::simplify_verbatim_path(dirs.git_dir).display()
+        )
+    });
+    let mut args: Vec<&str> = git_dir.iter().map(String::as_str).collect();
+    args.extend(["config", "--list", "--show-scope", "--includes", "-z"]);
+    let listing = crate::git::exec::git_exec_bytes(dir, &args);
+    let listed = listing.is_ok();
+    let entries = parse_scoped_listing(&listing.unwrap_or_default());
+    // Not read is not safe (code review 2026-11-25, C1): git may skip a Git directory it cannot
+    // use (`core.repositoryformatversion=1` with an unknown `extensions.*`), listing none of its
+    // settings and still exiting 0, while the in-process reads open it and its filters run.
+    let own_listed = entries.iter().any(|e| e.scope == "local");
+    if !listed || (!own_listed && has_own_settings(dir)) {
+        found.push(RepoCommand {
+            source: named("settings".to_string()),
+            command: "(could not be read)".to_string(),
+        });
+    }
 
     found.extend(
         entries
@@ -163,6 +205,30 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
         });
         found.extend(results.into_iter().flatten());
     }
+}
+
+/// Whether the repository at `dir` has a settings file of its own with a setting in it.
+/// One file read.
+fn has_own_settings(dir: &Path) -> bool {
+    crate::git::gitdir::resolve_git_dirs(dir)
+        .is_some_and(|dirs| has_settings(&dirs.common_dir.join("config")))
+}
+
+/// Whether the settings file at `path` sets anything: a line that is not blank, a comment or a
+/// section header alone.
+fn has_settings(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        String::from_utf8_lossy(&bytes).lines().any(|line| {
+            let line = line.trim();
+            let after_section = match line.strip_prefix('[') {
+                Some(rest) => rest.split_once(']').map_or("", |(_, after)| after.trim()),
+                None => line,
+            };
+            !after_section.is_empty()
+                && !after_section.starts_with('#')
+                && !after_section.starts_with(';')
+        })
+    })
 }
 
 /// How many submodules [`collect_commands`] reads at the same time.
@@ -275,6 +341,9 @@ fn runs_a_command(key: &str, value: &str) -> bool {
             value.starts_with('-')
         }
         ("submodule", true, "update") => value.starts_with('!'),
+        // A hook set in the settings (`hook.<name>.command`, with `hook.<name>.event`): git
+        // runs it as it runs a hook's file, `post-index-change` on `git status` included.
+        ("hook", true, "command") => true,
         ("credential", _, "helper") => {
             value.starts_with('!') || value.contains('/') || value.contains('\\')
         }

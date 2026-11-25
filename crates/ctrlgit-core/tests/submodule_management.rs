@@ -936,6 +936,136 @@ fn delete_removes_the_submodule_and_its_clone_only_when_asked() {
     );
 }
 
+/// Code review 2026-11-25, C3: the clone deleted was `.git/modules` joined with the name in
+/// `.gitmodules`, a file of the repository, checked only for `..` and empty parts. Through a
+/// link in `.git/modules` (an archive can carry one) a folder outside the repository was
+/// deleted. Now refused before anything is done: the submodule is still there too.
+#[cfg(unix)]
+#[test]
+fn deleting_a_submodules_clone_never_deletes_outside_its_modules_folder() {
+    let area = TestArea::new("delete_clone_link");
+    let victim = area.0.join("victim").join("important");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("thesis.txt"), "years of work\n").unwrap();
+    let top = area.repo("top");
+    std::fs::write(top.join("README.md"), "top\n").unwrap();
+    std::fs::write(
+        top.join(".gitmodules"),
+        "[submodule \"link/important\"]\n\tpath = lib\n\turl = https://example.invalid/lib.git\n",
+    )
+    .unwrap();
+    git(&top, &["add", "README.md", ".gitmodules"]);
+    git(&top, &["commit", "-qm", "top"]);
+    let commit = head(&top);
+    git(
+        &top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{commit},lib"),
+        ],
+    );
+    git(&top, &["commit", "-qm", "lib"]);
+    std::fs::create_dir_all(top.join(".git/modules")).unwrap();
+    std::os::unix::fs::symlink(area.0.join("victim"), top.join(".git/modules/link")).unwrap();
+    let subs = read_submodules(root(&top), &WorkingState::default(), false, None);
+    let sub = subs.iter().find(|sub| sub.path == "lib").expect("listed");
+    assert_eq!(sub.name, "link/important");
+
+    let refused = ctrlgit_core::ops::submodule_clone_dir(root(&top), &sub.name)
+        .expect_err("a clone reached through a link");
+    assert!(refused.to_string().contains("link"), "{refused}");
+    let result = delete_submodule(root(&top), &sub.path, &sub.name, true);
+    assert!(
+        victim.join("thesis.txt").exists(),
+        "Delete Submodule removed '{}', outside the repository ({result:?})",
+        victim.display()
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(
+        git(&top, &["ls-files", "--stage", "--", "lib"])
+            .split_whitespace()
+            .next(),
+        Some("160000"),
+        "refused before anything was done"
+    );
+}
+
+/// Code review 2026-11-25, C3: on Windows a name such as `C:\Users\Public` or `D:/x` passes
+/// git's check of submodule names, and `Path::join` with a drive replaces the base. A name that
+/// is not a plain relative path (a root, a drive, `:`, `\`, `.`, `..`, an empty part) has its
+/// clone refused everywhere, before the submodule is touched.
+#[test]
+fn a_submodule_named_with_a_root_or_a_drive_has_its_clone_refused() {
+    let f = Fixture::new("delete_clone_names");
+    for name in [
+        "C:\\Users\\Public",
+        "D:/x",
+        "/etc",
+        "\\\\host\\share",
+        "deps/../..",
+        "deps//lib",
+        "./deps",
+        "deps/lib/",
+        "",
+    ] {
+        let refused = ctrlgit_core::ops::submodule_clone_dir(root(&f.parent), name);
+        assert!(refused.is_err(), "{name:?}: {refused:?}");
+        assert!(
+            delete_submodule(root(&f.parent), "deps/lib", name, true).is_err(),
+            "{name:?}"
+        );
+        assert!(f.sub().join(".git").exists(), "{name:?}: nothing was done");
+    }
+    assert_eq!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&f.parent), "deps/lib")
+            .expect("a plain name")
+            .map(|dir| dir.canonicalize().unwrap()),
+        Some(
+            f.parent
+                .join(".git/modules/deps/lib")
+                .canonicalize()
+                .unwrap()
+        )
+    );
+}
+
+/// Code review 2026-11-25, A1: *Delete Submodule…* with its clone, run from a linked worktree,
+/// deleted the clone of the main checkout (`$GIT_COMMON_DIR/modules/<name>`), with its commits,
+/// and left the worktree's own (`.git/worktrees/<wt>/modules/<name>`, where git puts it).
+#[test]
+fn deleting_a_submodule_with_its_clone_in_a_worktree_keeps_the_main_checkouts_clone() {
+    let f = Fixture::new("delete_clone_worktree");
+    // A commit only the main checkout's clone has.
+    commit_file(&f.sub(), "only-here.txt", "precious\n", "only here");
+    let precious = head(&f.sub());
+    let wt = f.area.0.join("wt");
+    git(&f.parent, &["worktree", "add", "-q", "-b", "wt", root(&wt)]);
+    git(&wt, &["submodule", "update", "--init", "-q"]);
+    let wt_clone = f.parent.join(".git/worktrees/wt/modules/deps/lib");
+    assert!(wt_clone.is_dir(), "git puts the worktree's clone there");
+    // What the dialog names.
+    assert_eq!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&wt), "deps/lib")
+            .expect("found")
+            .map(|dir| dir.canonicalize().unwrap()),
+        Some(wt_clone.canonicalize().unwrap())
+    );
+
+    delete_submodule(root(&wt), "deps/lib", "deps/lib", true).expect("delete");
+
+    assert!(
+        f.parent.join(".git/modules/deps/lib").is_dir(),
+        "the main checkout's clone was deleted by a Delete Submodule run in the worktree"
+    );
+    git(&f.sub(), &["cat-file", "-e", &precious]);
+    assert!(
+        !wt_clone.exists(),
+        "the worktree's own clone, the one asked for, is still there"
+    );
+}
+
 #[test]
 fn a_submodule_never_checked_out_is_deleted_too() {
     let f = Fixture::new("delete_uninit");

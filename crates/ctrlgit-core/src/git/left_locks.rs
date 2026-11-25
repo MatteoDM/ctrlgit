@@ -51,8 +51,9 @@ pub(crate) fn writes_index(subcommand: &str, rest: &[&str]) -> bool {
 /// The lock files that were there before a command that writes the index started.
 #[derive(Debug)]
 pub(crate) struct LocksBefore {
+    /// The Git directory of the working tree the command runs in: in a linked worktree
+    /// `.git/worktrees/<wt>`, where its submodules' clones are too (`modules/`).
     git_dir: PathBuf,
-    common_dir: PathBuf,
     /// Which of [`LOCKS`] were already in `git_dir`.
     present: [bool; 2],
     /// When the command started: a submodule's lock older than this was not left by it.
@@ -105,7 +106,6 @@ pub(crate) fn before(repo_path: &Path, args: &[&str]) -> Option<LocksBefore> {
     let present = LOCKS.map(|name| probe(|| dirs.git_dir.join(name).exists()));
     Some(LocksBefore {
         git_dir: dirs.git_dir,
-        common_dir: dirs.common_dir,
         present,
         started: SystemTime::now(),
         submodules: may_update_submodules(args[at]),
@@ -130,7 +130,9 @@ pub(crate) fn remove_left(before: &LocksBefore, stopped_by_force: bool) -> Vec<P
         .map(|(name, _)| before.git_dir.join(name))
         .filter(|path| path.exists())
         .collect();
-    let modules = before.common_dir.join("modules");
+    // The submodules of the working tree the command ran in: in a linked worktree git clones
+    // them under its own Git directory, never the main checkout's (code review 2026-11-25, B7).
+    let modules = before.git_dir.join("modules");
     if before.submodules && modules.is_dir() {
         submodule_locks(&modules, before.started, &mut left, 0);
     }
@@ -365,6 +367,55 @@ mod tests {
         assert!(lock.exists());
         assert_eq!(remove_left(&update, true), vec![lock.clone()]);
         assert!(!lock.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Code review 2026-11-25, B7: in a linked worktree git clones the submodules under the
+    /// worktree's own Git directory (`.git/worktrees/<wt>/modules`). An update stopped there
+    /// leaves its locks in those clones, and never touches the main checkout's
+    /// (`.git/modules`), where a lock written meanwhile is a git of the main checkout's.
+    #[test]
+    fn a_submodule_update_stopped_in_a_linked_worktree_removes_the_worktrees_locks_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_left_locks_worktree_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let main_git = dir.join("main").join(".git");
+        let wt_git = main_git.join("worktrees").join("wt");
+        let wt = dir.join("wt");
+        std::fs::create_dir_all(main_git.join("refs")).unwrap();
+        std::fs::create_dir_all(&wt_git).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(main_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(wt_git.join("HEAD"), "ref: refs/heads/wt\n").unwrap();
+        std::fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+        let mut locks = Vec::new();
+        for git_dir in [&main_git, &wt_git] {
+            let module = git_dir.join("modules").join("lib");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            locks.push(module.join("index.lock"));
+        }
+        let update = before(&wt, &["submodule", "update", "--", "lib"]).expect("an update");
+        for lock in &locks {
+            std::fs::write(lock, "").unwrap();
+        }
+        let [main_lock, wt_lock] = [&locks[0], &locks[1]];
+        let removed = remove_left(&update, true);
+        assert!(
+            main_lock.exists(),
+            "the main checkout's submodule lock was removed by a stop in the worktree"
+        );
+        assert!(
+            !wt_lock.exists(),
+            "the worktree's own submodule lock, left by the update, is still there"
+        );
+        assert_eq!(removed.len(), 1, "{removed:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,7 +5,7 @@
 //! the list: their state is read for the panel only, for the one selected.
 
 use super::*;
-use ctrlgit_core::ops::{NestedRepository, NestedStaging};
+use ctrlgit_core::ops::{NestedRepository, NestedStaging, NestedTrust};
 
 /// How often the panel of the nested repository selected reads it again while it stays
 /// selected (it is read on a thread, one repository; never per refresh of the list).
@@ -41,6 +41,31 @@ impl CtrlGitApp {
             .unwrap_or_default()
     }
 
+    /// What is known of which repositories may run their own commands, for a read of nested
+    /// repositories on a thread: those trusted, and what earlier reads found. In memory.
+    pub(crate) fn nested_trust(&self) -> NestedTrust {
+        NestedTrust {
+            trusted: self.config.trusted_repositories.clone(),
+            ..self.nested_answers.clone()
+        }
+    }
+
+    /// Keeps what a read of a nested repository found of its commands, by its own Git directory
+    /// (never as an answer about the repository it may be a worktree of): not looked at again
+    /// this session.
+    pub(crate) fn note_nested_trust(&mut self, repository: &NestedRepository) {
+        let Some(key) = repository.check_key.clone() else {
+            return;
+        };
+        if repository.commands.is_empty() {
+            self.nested_answers.checked.insert(key);
+        } else {
+            self.nested_answers
+                .found
+                .insert(key, repository.commands.clone());
+        }
+    }
+
     /// Opens the nested repository listed as `path` in a CtrlGit tab, as a submodule opens.
     pub(crate) fn open_nested_repository(&mut self, path: &str) {
         let full = std::path::Path::new(&self.repo_root)
@@ -52,14 +77,24 @@ impl CtrlGitApp {
 
     /// *Add as Submodule…* of a nested repository: reads it on a thread (its remote's URL, and
     /// whether it has a commit, which `git submodule add` needs), then opens *Add Submodule*
-    /// filled in for it.
+    /// filled in for it. One whose own settings run commands is refused until it is trusted:
+    /// once a submodule, every refresh of this repository reads its status, which runs them.
     pub(crate) fn add_nested_as_submodule(&mut self, path: String) {
+        let trust = self.nested_trust();
         self.read_then(
             "nested repository",
             move |root| {
-                ctrlgit_core::ops::read_nested_repository(root, &path).map_err(|e| e.to_string())
+                ctrlgit_core::ops::read_nested_repository(root, &path, &trust)
+                    .map_err(|e| e.to_string())
             },
             |app, read| match read {
+                Ok(repository) if !repository.commands.is_empty() => {
+                    app.note_nested_trust(&repository);
+                    app.set_status(format!(
+                        "Not added as a submodule: {} (open it and trust it first)",
+                        untrusted_words(&repository)
+                    ));
+                }
                 Ok(repository) => app.offer_modal(PromptModal::AddSubmodule {
                     url: repository.submodule_url(&app.repo_root).unwrap_or_default(),
                     path: repository.path.trim_end_matches('/').to_string(),
@@ -128,13 +163,19 @@ impl CtrlGitApp {
             panel.in_flight = Some(path.to_string());
             let asked = path.to_string();
             let answered = asked.clone();
+            // Its trust is looked at on the thread, before its status: once per repository
+            // (the answer is kept by `note_nested_trust`), never on the UI thread.
+            let trust = self.nested_trust();
             self.read_then(
                 "nested repository",
                 move |root| {
-                    ctrlgit_core::ops::read_nested_repository(root, &asked)
+                    ctrlgit_core::ops::read_nested_repository(root, &asked, &trust)
                         .map_err(|e| e.to_string())
                 },
                 move |app, read| {
+                    if let Ok(repository) = &read {
+                        app.note_nested_trust(repository);
+                    }
                     let Some(panel) = app
                         .nested_panel
                         .as_mut()
@@ -193,6 +234,9 @@ pub(crate) fn render_nested_repository(
     let mut action = None;
     let name = path.trim_end_matches('/');
     let no_commit = matches!(read, Some(Ok(repository)) if repository.head.is_none());
+    // Its own settings run commands and it is not trusted: what would make this repository's
+    // reads look inside it (a submodule, or staged) waits until it is.
+    let untrusted = matches!(read, Some(Ok(repository)) if !repository.commands.is_empty());
     ui.add_space(24.0);
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
@@ -267,6 +311,19 @@ pub(crate) fn render_nested_repository(
                 warning(),
             );
         }
+        if let Some(Ok(repository)) = read.filter(|_| untrusted) {
+            sentence(
+                ui,
+                &format!(
+                    "{} {}: its changes are not read. Open it to see the commands and choose \
+                     whether to trust it: then its changes are read, and it can be staged or \
+                     added as a submodule.",
+                    Codicon::Warning.glyph(),
+                    capitalized(&untrusted_words(repository))
+                ),
+                warning(),
+            );
+        }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -280,7 +337,7 @@ pub(crate) fn render_nested_repository(
             }
             if ui
                 .add_enabled(
-                    !no_commit,
+                    !no_commit && !untrusted,
                     egui::Button::new(format!(
                         "{} Add as Submodule\u{2026}",
                         Codicon::Stack.glyph()
@@ -290,6 +347,7 @@ pub(crate) fn render_nested_repository(
                     "Record it as a submodule (git submodule add): its commit and the URL it is \
                      cloned from",
                 )
+                .on_disabled_hover_text(disabled_hover(untrusted))
                 .clicked()
             {
                 action = Some(InspectorAction::AddNestedAsSubmodule(path.to_string()));
@@ -304,10 +362,11 @@ pub(crate) fn render_nested_repository(
             }
             if ui
                 .add_enabled(
-                    !no_commit,
+                    !no_commit && !untrusted,
                     egui::Button::new("Stage as Embedded Repository\u{2026}"),
                 )
                 .on_hover_text("What git add does: records its commit only, after asking")
+                .on_disabled_hover_text(disabled_hover(untrusted))
                 .clicked()
             {
                 action = Some(InspectorAction::StageFiles(vec![path.to_string()]));
@@ -315,6 +374,48 @@ pub(crate) fn render_nested_repository(
         });
     });
     action
+}
+
+/// Why *Add as Submodule…* and *Stage as Embedded Repository…* are off in a nested
+/// repository's panel.
+fn disabled_hover(untrusted: bool) -> &'static str {
+    if untrusted {
+        "Its own settings run commands: open it and trust it first, or reading this \
+         repository would run them"
+    } else {
+        "It has no commit yet: open it and commit there first"
+    }
+}
+
+/// What a nested repository whose own settings run commands is told: which, and that its
+/// status is not read for them.
+pub(crate) fn untrusted_words(repository: &NestedRepository) -> String {
+    let name = repository.path.trim_end_matches('/');
+    let sources: Vec<&str> = repository
+        .commands
+        .iter()
+        .map(|command| command.source.as_str())
+        .take(3)
+        .collect();
+    let more = repository.commands.len().saturating_sub(sources.len());
+    let listed = if more > 0 {
+        format!("{} and {more} more", sources.join(", "))
+    } else {
+        sources.join(", ")
+    };
+    format!(
+        "'{name}' has settings of its own that run commands when git reads it ({listed}), \
+         and it is not trusted"
+    )
+}
+
+/// `sentence` with its first letter capital.
+pub(crate) fn capitalized(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// A nested repository's state in a line: its branch and commit, its uncommitted changes and
@@ -331,6 +432,7 @@ pub(crate) fn state_words(repository: &NestedRepository) -> String {
         Some(0) => "no uncommitted changes".to_string(),
         Some(1) => "1 uncommitted change".to_string(),
         Some(n) => format!("{n} uncommitted changes"),
+        None if !repository.commands.is_empty() => "changes not read (not trusted)".to_string(),
         None => "uncommitted changes not read".to_string(),
     });
     parts.push(match (&repository.remote, repository.remote_url()) {
@@ -391,7 +493,10 @@ pub(crate) fn nested_staged_message(
     let asked_out: Vec<String> = done
         .left_out
         .iter()
-        .filter(|r| how == NestedStaging::LeaveOut || !done.without_commit.contains(r))
+        .filter(|r| {
+            how == NestedStaging::LeaveOut
+                || (!done.without_commit.contains(r) && !done.untrusted.contains(r))
+        })
         .cloned()
         .collect();
     if !asked_out.is_empty() {
@@ -404,6 +509,27 @@ pub(crate) fn nested_staged_message(
         .cloned()
         .collect();
     message.push_str(&refused_note(&refused));
+    if !done.untrusted.is_empty() {
+        message.push_str(&format!(
+            "; {} not staged: {} settings that run commands and {} not trusted (open {} first)",
+            quoted(&done.untrusted),
+            if done.untrusted.len() == 1 {
+                "it has"
+            } else {
+                "they have"
+            },
+            if done.untrusted.len() == 1 {
+                "is"
+            } else {
+                "are"
+            },
+            if done.untrusted.len() == 1 {
+                "it"
+            } else {
+                "them"
+            },
+        ));
+    }
     message
 }
 

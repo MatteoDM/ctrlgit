@@ -950,9 +950,14 @@ pub struct CtrlGitApp {
     /// The commit message edited in the operation panel of a repository left meanwhile, by root:
     /// the operation's key, summary and description, given back on return.
     operation_messages: HashMap<String, (String, String, String)>,
-    /// The repositories (by `trust::trust_key`) found this session to run no command of their
-    /// own: not looked at again until CtrlGit restarts.
+    /// The working trees (by `trust::check_key`, their own Git folder) found this session to run
+    /// no command of their own: not looked at again until CtrlGit restarts.
     trust_checked: HashSet<String>,
+    /// What the reads of nested repositories found this session of their commands
+    /// (`ops::NestedTrust`, without the trusted ones, taken from the settings when read): those
+    /// that run none, and the commands of the others, whose panel reads no status. Not looked
+    /// at again until CtrlGit restarts.
+    nested_answers: ctrlgit_core::ops::NestedTrust,
     /// The repository whose commands are being looked at before it opens
     /// ([`Self::start_trust_check`]): its path, its trust key and the answer to come.
     trust_check: Option<(
@@ -1512,6 +1517,7 @@ impl CtrlGitApp {
             quit_when_idle: false,
             operation_messages: HashMap::new(),
             trust_checked: HashSet::new(),
+            nested_answers: Default::default(),
             trust_check: None,
             trust_at_startup: false,
             last_auto_opened_conflict_key: None,

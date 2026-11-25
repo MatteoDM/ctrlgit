@@ -193,6 +193,11 @@ fn preview_id(path: &str) -> egui::Id {
 /// What deleting a submodule loses, read when its dialog opens: changed and untracked files.
 type LostAnswer = Option<Result<(usize, usize), String>>;
 
+/// Where a submodule's clone is, read when its *Delete Submodule* dialog opens
+/// (`ops::submodule_clone_dir`): `Ok(None)` when it has none, an error when it cannot be
+/// deleted safely.
+type CloneAnswer = Option<Result<Option<String>, String>>;
+
 /// Where what deleting `path` loses waits for its dialog.
 fn lost_id(path: &str) -> egui::Id {
     egui::Id::unique(("ctrlgit-submodule-delete-lost", path))
@@ -207,6 +212,8 @@ pub struct SubmoduleDeleteForm {
     /// dialog opens (`ops::submodule_uncommitted`), whatever `submodule.<name>.ignore` says:
     /// `None` while it is read.
     pub lost: LostAnswer,
+    /// The folder of its clone, read with `lost`: `None` while it is read.
+    pub clone: CloneAnswer,
     pub remove_clone: bool,
 }
 
@@ -284,23 +291,33 @@ impl CtrlGitApp {
         };
         let (path, name) = (sub.path.clone(), sub.name.clone());
         let id = lost_id(&path);
-        self.repaint.data_mut(|d| d.remove_temp::<LostAnswer>(id));
+        self.repaint
+            .data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(id));
         self.prompt_modal = Some(PromptModal::DeleteSubmodule(Box::new(
             SubmoduleDeleteForm {
                 path: path.clone(),
-                name,
+                name: name.clone(),
                 lost: None,
+                clone: None,
                 remove_clone: false,
             },
         )));
         self.read_then(
             "submodule's changes",
             move |root| {
-                ctrlgit_core::ops::submodule_uncommitted(root, &path).map_err(|e| e.to_string())
+                let lost = ctrlgit_core::ops::submodule_uncommitted(root, &path)
+                    .map_err(|e| e.to_string());
+                // The clone of this working tree, as the deletion finds it (in a linked
+                // worktree under its own Git directory), named as it is.
+                let clone = ctrlgit_core::ops::submodule_clone_dir(root, &name)
+                    .map(|dir| dir.map(|dir| shown_clone_dir(root, &dir)))
+                    .map_err(|e| e.to_string());
+                (lost, clone)
             },
-            move |app, lost| {
-                app.repaint
-                    .data_mut(|d| d.insert_temp::<LostAnswer>(id, Some(lost)));
+            move |app, (lost, clone)| {
+                app.repaint.data_mut(|d| {
+                    d.insert_temp::<(LostAnswer, CloneAnswer)>(id, (Some(lost), Some(clone)))
+                });
                 app.repaint.request_repaint();
             },
         );
@@ -1046,6 +1063,18 @@ fn discard_note() -> String {
     }
 }
 
+/// A submodule's clone folder as its dialog names it: from the working tree when inside it
+/// (`.git/modules/lib`), else in full (a linked worktree's is in the main checkout's Git
+/// directory).
+fn shown_clone_dir(root: &str, dir: &std::path::Path) -> String {
+    match dir.strip_prefix(root) {
+        Ok(inside) => inside.to_string_lossy().replace('\\', "/"),
+        Err(_) => ctrlgit_core::git::discover::simplify_verbatim_path(dir.to_path_buf())
+            .display()
+            .to_string(),
+    }
+}
+
 /// *Delete Submodule*.
 pub(super) fn render_delete_submodule(
     ui: &mut egui::Ui,
@@ -1065,10 +1094,12 @@ pub(super) fn render_delete_submodule(
         ),
         text_bright(),
     );
-    if form.lost.is_none() {
-        form.lost = ui
-            .data_mut(|d| d.remove_temp::<LostAnswer>(lost_id(&form.path)))
-            .flatten();
+    if form.lost.is_none()
+        && let Some((lost, clone)) =
+            ui.data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(lost_id(&form.path)))
+    {
+        form.lost = lost;
+        form.clone = clone;
     }
     match &form.lost {
         None => {
@@ -1108,18 +1139,46 @@ pub(super) fn render_delete_submodule(
         }
     }
     ui.add_space(6.0);
-    sentence(
-        ui,
-        format!(
-            "Its clone in .git/modules/{} is kept, as git keeps it, so checking out an older commit brings the submodule back.",
-            form.name
-        ),
-        text_secondary(),
-    );
-    ui.add(crate::toggles::CheckBox::new(
-        &mut form.remove_clone,
-        "Also delete its clone (commits found only there are lost)",
-    ));
+    match &form.clone {
+        Some(Ok(Some(dir))) => {
+            sentence(
+                ui,
+                format!(
+                    "Its clone in {dir} is kept, as git keeps it, so checking out an older commit brings the submodule back."
+                ),
+                text_secondary(),
+            );
+            ui.add(crate::toggles::CheckBox::new(
+                &mut form.remove_clone,
+                "Also delete its clone (commits found only there are lost)",
+            ));
+        }
+        None => {
+            form.remove_clone = false;
+            sentence(ui, "Looking for its clone\u{2026}", text_secondary());
+        }
+        // Nothing to delete: the box is not offered.
+        Some(Ok(None)) => {
+            form.remove_clone = false;
+            sentence(
+                ui,
+                "It has no clone in this working tree's Git directory.",
+                text_secondary(),
+            );
+        }
+        Some(Err(error)) => {
+            form.remove_clone = false;
+            sentence(
+                ui,
+                format!(
+                    "{} {}.",
+                    Codicon::Warning.glyph(),
+                    super::nested_repos::capitalized(error)
+                ),
+                warning(),
+            );
+        }
+    }
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if safe_choice(ui, "Cancel", focus_now) {

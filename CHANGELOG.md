@@ -192,6 +192,34 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **A repository inside the repository runs none of its own commands until you trust it.** A
+  folder with its own `.git` that is not a submodule (from an archive or a copied folder) was
+  read when its row was selected, status included, which runs the filters, `core.fsmonitor` and
+  `post-index-change` hook of its own settings with no *Trust This Repository?*. Its panel now
+  checks what that read would run first (on a thread, once per repository; other hooks, which a
+  read never runs, do not count): one that would run something and is not trusted shows its
+  branch, commit and remote, names the commands and offers *Open
+  Repository*, which asks; its changes are read once you trust it. *Add as Submodule…* (after
+  which every refresh reads its status) and *Stage as Embedded Repository* (after which any `git
+  status` of the repository does) leave it out until then and say why.
+- **A worktree with settings of its own is asked about on its own.** The answer to *Trust This
+  Repository?* (or a repository found to run nothing) covered all its worktrees, also when one of
+  them had its own `config.worktree`, which the question never listed: opening the other ran
+  those commands without asking. Each linked worktree is now asked about on its own once the
+  worktrees have such settings (so, once the main worktree or a linked one is sparse, a linked
+  worktree of a trusted repository that runs commands asks once more).
+  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too. A
+  repository git skips (its folders not readable, owned by another user, an unknown extension) is
+  read as it is, or said not read, instead of being taken as running nothing.
+- **Delete Submodule… deletes only that submodule's own clone.** With *Also delete its clone*,
+  it deleted `.git/modules` joined with the name in `.gitmodules`: from a linked worktree that was
+  the main checkout's clone (with its unpushed commits), not the worktree's, and a name with a
+  drive (`C:\Users\Public`, on Windows) or a link inside `.git/modules` reached a folder outside
+  the repository. The clone is now the one git uses for that working tree, named so in the
+  dialog, and a name that is not a plain folder name or a clone reached through a link is
+  refused before anything is deleted.
+- **Cancel in a linked worktree removes its own submodules' leftover locks**, not those of the
+  main checkout's submodules, which a git there may be holding.
 - **A commit skipped at a conflict, or continued without hooks, leaves a clean conflicts
   panel.** When the next commit stopped on the same file in conflict, the merge tool kept the
   conflict of the commit before (and its picks); it now shows the new one. When it stopped on a

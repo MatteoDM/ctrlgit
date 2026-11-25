@@ -3632,3 +3632,261 @@ fn e2e_the_panel_of_a_nested_repository_survives_a_dropped_read_and_the_file_mod
         }
     );
 }
+
+/// Code review 2026-11-25, C1: a repository that runs nothing of its own opens without *Trust
+/// This Repository?*, and holds a nested repository (as an archive or a copied folder brings
+/// one) whose own settings run a command on `git status`: a clean filter, on a file whose stat
+/// no longer matches its index. Clicking its row read its panel, its status included, running
+/// the filter with no question asked. The panel now reads only what runs nothing, names the
+/// commands, and leaves *Open Repository* (which asks) as the way on: adding it as a submodule
+/// (every refresh then reads its status) or staging it (any `git status` then looks inside it)
+/// waits until it is trusted.
+#[cfg(unix)]
+#[test]
+fn e2e_selecting_a_nested_repository_runs_none_of_its_commands() {
+    run_isolated!(
+        "e2e_selecting_a_nested_repository_runs_none_of_its_commands",
+        |area| {
+            let repo = fixture_repo(area);
+            let nested = repo.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "-q", "-b", "main"]);
+            git(&nested, &["config", "user.name", "Nested"]);
+            git(&nested, &["config", "user.email", "nested@example.invalid"]);
+            fs::write(nested.join("a.txt"), "a\n").unwrap();
+            git(&nested, &["add", "a.txt"]);
+            git(&nested, &["commit", "-qm", "a"]);
+            let marker = area.join("RAN_BY_NESTED");
+            fs::write(nested.join(".gitattributes"), "a.txt filter=evil\n").unwrap();
+            git(
+                &nested,
+                &[
+                    "config",
+                    "filter.evil.clean",
+                    &format!("touch '{}'; cat", marker.display()),
+                ],
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            fs::write(nested.join("a.txt"), "a\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("nested/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            assert!(!marker.exists(), "ran on open");
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("nested");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                !marker.exists(),
+                "selecting the nested repository ran its filter: {:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has_text_starting_with("On branch main at "),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("changes not read (not trusted)")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels().iter().any(|label| label.contains(
+                    "'nested' has settings of its own that run commands when git reads it \
+                     (filter.evil.clean)"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // Adding it as a submodule, or staging it, would have this repository's reads run
+            // its filter: both wait until it is trusted.
+            d.click_label("Stage as Embedded Repository\u{2026}");
+            d.settle();
+            assert_eq!(d.dialog_title(), None);
+            d.app.add_nested_as_submodule("nested/".to_string());
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert_eq!(d.dialog_title(), None);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Not added as a submodule: 'nested' has settings"),
+                "{status}"
+            );
+            assert!(!marker.exists(), "ran on Add as Submodule");
+
+            // Read again later: from the answer kept, still no status.
+            assert_eq!(d.app.nested_answers.found.len(), 1);
+            d.app.nested_panel = None;
+            d.settle();
+            d.run_until("the repository read again", |app| {
+                app.reads_pending == 0
+                    && app
+                        .nested_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.read.is_some())
+            });
+            d.settle();
+            assert!(!marker.exists(), "ran on a read again");
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("changes not read (not trusted)")),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-25, C1, as Matteo chose: only what reading a repository runs keeps a
+/// nested one from being read. Hooks of its own (here a `pre-commit`, and `core.hooksPath` as
+/// husky sets it), which only a commit runs there, change nothing: its panel counts its changes
+/// and staging it is offered, as before.
+#[cfg(unix)]
+#[test]
+fn e2e_a_nested_repository_with_hooks_only_is_read_and_staged_as_before() {
+    run_isolated!(
+        "e2e_a_nested_repository_with_hooks_only_is_read_and_staged_as_before",
+        |area| {
+            let repo = fixture_repo(area);
+            let nested = repo.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "-q", "-b", "main"]);
+            git(&nested, &["config", "user.name", "Nested"]);
+            git(&nested, &["config", "user.email", "nested@example.invalid"]);
+            fs::write(nested.join("a.txt"), "a\n").unwrap();
+            git(&nested, &["add", "a.txt"]);
+            git(&nested, &["commit", "-qm", "a"]);
+            let marker = area.join("RAN_BY_HOOK");
+            for hooks in [nested.join(".git/hooks"), nested.join(".husky")] {
+                fs::create_dir_all(&hooks).unwrap();
+                let hook = hooks.join("pre-commit");
+                fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            git(&nested, &["config", "core.hooksPath", ".husky"]);
+            fs::write(nested.join("a.txt"), "a changed\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("nested/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("nested");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                d.visible_labels().iter().any(
+                    |label| label.contains("uncommitted change") && !label.contains("not read")
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("run commands when git reads it")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Stage as Embedded Repository\u{2026}");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage a Git Repository"));
+            assert!(!marker.exists());
+        }
+    );
+}
+
+/// Code review 2026-11-25, C1 (second counter-review): a nested folder whose `.git` names a
+/// linked worktree of the repository opened, with settings of its own there
+/// (`.git/worktrees/<wt>/config.worktree`, an archive carries the whole `.git`). The repository
+/// opened runs nothing and opens without a question; its answer is about its main working tree,
+/// never this one. The panel does not read it, and *Open Repository* asks before it opens,
+/// listing the worktree's own filter.
+#[cfg(unix)]
+#[test]
+fn e2e_a_nested_worktree_with_settings_of_its_own_asks_before_it_opens() {
+    run_isolated!(
+        "e2e_a_nested_worktree_with_settings_of_its_own_asks_before_it_opens",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join(".gitattributes"), "a.txt filter=evil\n").unwrap();
+            git(&repo, &["add", ".gitattributes"]);
+            git(&repo, &["commit", "-qm", "attributes"]);
+            git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+            git(&repo, &["worktree", "add", "-q", "--detach", "nested"]);
+            let nested = repo.join("nested");
+            let marker = area.join("RAN_BY_WORKTREE");
+            git(
+                &nested,
+                &[
+                    "config",
+                    "--worktree",
+                    "filter.evil.clean",
+                    &format!("touch '{}'; cat", marker.display()),
+                ],
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            fs::write(
+                nested.join("a.txt"),
+                fs::read(nested.join("a.txt")).unwrap(),
+            )
+            .unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("nested/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("nested");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(!marker.exists(), "the panel ran the worktree's filter");
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("changes not read (not trusted)")),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            let tabs_before = d.app.open_repo_tabs.len();
+            d.app.open_nested_repository("nested/");
+            d.run_until("the trust question", |app| {
+                matches!(&app.prompt_modal, Some(PromptModal::TrustRepository { .. }))
+            });
+            d.settle();
+            assert!(
+                matches!(&d.app.prompt_modal, Some(PromptModal::TrustRepository { commands, .. })
+                    if commands.iter().any(|c| c.source == "filter.evil.clean")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(
+                d.app.open_repo_tabs.len(),
+                tabs_before,
+                "opened before asking"
+            );
+            assert!(!marker.exists(), "ran before the answer");
+            d.click_label("Don't Open");
+            d.settle();
+            assert!(!marker.exists());
+        }
+    );
+}

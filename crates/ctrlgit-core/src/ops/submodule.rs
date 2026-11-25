@@ -658,13 +658,95 @@ fn capitalized(sentence: &str) -> String {
     }
 }
 
+/// The folder of the clone of the submodule named `name` (its name in `.gitmodules`) in the
+/// working tree at `root`: `modules/<name>` of that working tree's own Git directory, where git
+/// puts it (`git rev-parse --git-path modules/<name>`: in a linked worktree
+/// `.git/worktrees/<wt>/modules/<name>`, never the main checkout's). Resolved in process, no git
+/// started. `Ok(None)` when there is no such folder.
+///
+/// The name is the repository's to choose, and the Git directory can hold links (an archive
+/// carries them): refused, so that nothing outside that folder is ever deleted, when the name
+/// is not a plain relative path (a root, a drive, `:`, `\`, `.` or `..`, an empty part), when
+/// the folder or one on its way is a link, or when it is not a folder (code review 2026-11-25,
+/// C3 and A1).
+pub fn submodule_clone_dir(root: &str, name: &str) -> AppResult<Option<PathBuf>> {
+    let refused = |why: &str| {
+        Err(AppError::Refused(format!(
+            "the clone of submodule '{name}' is not deleted: {why}"
+        )))
+    };
+    let parts: Vec<&str> = name.split('/').collect();
+    let plain = |part: &&str| {
+        !part.is_empty()
+            && !part.contains(['\\', ':'])
+            && matches!(
+                Path::new(part).components().collect::<Vec<_>>().as_slice(),
+                [std::path::Component::Normal(normal)] if *normal == std::ffi::OsStr::new(part)
+            )
+    };
+    if !parts.iter().all(plain) {
+        return refused("its name in .gitmodules is not a folder name inside the Git directory");
+    }
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return Ok(None);
+    };
+    let modules = dirs.git_dir.join("modules");
+    match std::fs::symlink_metadata(&modules) {
+        Err(_) => return Ok(None),
+        Ok(meta) if !meta.is_dir() => {
+            return refused(&not_a_folder(&modules, &meta));
+        }
+        Ok(_) => {}
+    }
+    let clone = parts
+        .iter()
+        .fold(modules.clone(), |dir, part| dir.join(part));
+    match std::fs::symlink_metadata(&clone) {
+        Err(_) => return Ok(None),
+        Ok(meta) if !meta.is_dir() => {
+            return refused(&not_a_folder(&clone, &meta));
+        }
+        Ok(_) => {}
+    }
+    // No link on the way: the folder git names is the one reached.
+    let real_modules = std::fs::canonicalize(&modules)?;
+    let expected = parts
+        .iter()
+        .fold(real_modules.clone(), |dir, part| dir.join(part));
+    let real_clone = std::fs::canonicalize(&clone)?;
+    if real_clone != expected || !real_clone.starts_with(&real_modules) {
+        return refused(&format!(
+            "'{}' leads outside '{}' through a link",
+            clone.display(),
+            modules.display()
+        ));
+    }
+    Ok(Some(clone))
+}
+
+/// Why `path` (with its `meta`, not following a link) is not a folder to delete.
+fn not_a_folder(path: &Path, meta: &std::fs::Metadata) -> String {
+    if meta.file_type().is_symlink() {
+        format!("'{}' is a link, not a folder", path.display())
+    } else {
+        format!("'{}' is not a folder", path.display())
+    }
+}
+
 /// Removes the submodule at `path` from the repository: `git submodule deinit -f`, then
 /// `git rm -f`, which deletes its folder, takes it out of `.gitmodules` and stages both, to
-/// commit. Its clone in the Git directory (`.git/modules/<name>`) is kept, as git keeps it, so
-/// checking out an older commit brings it back; `remove_clone` deletes it too (to the bin when
-/// discards go there), with any commit only it had.
+/// commit. Its clone in the Git directory ([`submodule_clone_dir`], `.git/modules/<name>`) is
+/// kept, as git keeps it, so checking out an older commit brings it back; `remove_clone` deletes
+/// it too (to the bin when discards go there), with any commit only it had. A clone that
+/// cannot be deleted safely refuses the whole deletion, before anything is done.
 pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) -> AppResult<()> {
     not_an_option(path, "submodule path")?;
+    // Found before `deinit`, which leaves it where it is.
+    let clone = if remove_clone {
+        submodule_clone_dir(root, name)?
+    } else {
+        None
+    };
     let sub = Path::new(root).join(path);
     let initialized = sub.join(".git").exists();
     if initialized {
@@ -672,16 +754,7 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     }
     git_exec(root, &["rm", "-f", "-q", "--", path])?;
     if remove_clone {
-        let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
-            return Ok(());
-        };
-        let modules = dirs.common_dir.join("modules");
-        let clone = modules.join(name);
-        // The name comes from `.gitmodules`: never anything outside `.git/modules`.
-        let inside = name
-            .split(['/', '\\'])
-            .all(|part| !part.is_empty() && part != "." && part != "..");
-        if inside && clone.is_dir() {
+        if let Some(clone) = clone {
             if crate::trash::discards_go_to_trash() {
                 crate::trash::move_to_trash(&[clone]).map_err(|e| {
                     AppError::General(format!(

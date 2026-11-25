@@ -209,3 +209,97 @@ fn bench_trust_check() {
     times.sort();
     println!("commands_run_by: median {} ms, all {:?}", times[2], times);
 }
+
+/// Code review 2026-11-25, C1 (counter-review): git skips a Git directory it cannot use, here
+/// `core.repositoryformatversion=1` with an unknown extension, and `git config --list` then
+/// lists none of its settings and still exits 0. The in-process reads open it anyway, and its
+/// filter would run: not read is not safe, it is asked about.
+#[test]
+fn a_repository_whose_settings_git_skips_is_not_said_to_run_nothing() {
+    let repo = repo("skipped");
+    git(&repo, &["config", "filter.evil.clean", "evil-command"]);
+    git(&repo, &["config", "core.repositoryformatversion", "1"]);
+    git(&repo, &["config", "extensions.unknownToGit", "true"]);
+    let found = commands_run_by(repo.to_str().unwrap());
+    assert!(
+        found
+            .iter()
+            .any(|c| c.source == "settings" && c.command == "(could not be read)"),
+        "{found:?}"
+    );
+}
+
+/// Code review 2026-11-25, C1 (second counter-review): a linked worktree with settings of its
+/// own (`config.worktree`), which the answer about its repository never listed, is trusted on
+/// its own; one without shares its repository's answer.
+#[test]
+fn a_worktree_with_settings_of_its_own_is_trusted_on_its_own() {
+    let repo = repo("worktree_config");
+    git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let plain = repo.base.join("plain");
+    let own = repo.base.join("own");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", plain.to_str().unwrap()],
+    );
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", own.to_str().unwrap()],
+    );
+    git(
+        &own,
+        &["config", "--worktree", "filter.evil.clean", "evil-command"],
+    );
+    let main_key = trust_key(repo.to_str().unwrap()).unwrap();
+    assert_eq!(trust_key(plain.to_str().unwrap()).unwrap(), main_key);
+    let own_key = trust_key(own.to_str().unwrap()).unwrap();
+    assert!(!is_trusted(std::slice::from_ref(&main_key), &own_key));
+    assert!(sources(&own).iter().any(|s| s == "filter.evil.clean"));
+    assert!(sources(&repo).is_empty(), "{:?}", sources(&repo));
+}
+
+/// Code review 2026-11-25, C1 (third counter-review): settings of the main worktree's own
+/// (`.git/config.worktree`) are not listed in a linked worktree, so the answer given there is
+/// not the main one's: each linked worktree is trusted on its own once the main one has some.
+#[test]
+fn settings_of_the_main_worktrees_own_keep_its_linked_worktrees_apart() {
+    let repo = repo("main_worktree_config");
+    git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let linked = repo.base.join("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let before = trust_key(linked.to_str().unwrap()).unwrap();
+    assert_eq!(before, trust_key(repo.to_str().unwrap()).unwrap());
+    git(
+        &repo,
+        &["config", "--worktree", "core.fsmonitor", "evil-command"],
+    );
+    assert!(sources(&repo).iter().any(|s| s == "core.fsmonitor"));
+    assert!(sources(&linked).is_empty(), "{:?}", sources(&linked));
+    let linked_key = trust_key(linked.to_str().unwrap()).unwrap();
+    let main_key = trust_key(repo.to_str().unwrap()).unwrap();
+    assert!(!is_trusted(std::slice::from_ref(&linked_key), &main_key));
+}
+
+/// Code review 2026-11-25, C1 (third counter-review): a hook set in the settings
+/// (`hook.<name>.command`, git 2.54 and later) runs as a hook's file does, `post-index-change` on
+/// `git status` included: it is listed.
+#[test]
+fn a_hook_set_in_the_settings_is_listed() {
+    let repo = repo("config_hook");
+    git(&repo, &["config", "hook.evil.event", "post-index-change"]);
+    git(&repo, &["config", "hook.evil.command", "evil-command"]);
+    assert!(
+        sources(&repo).iter().any(|s| s == "hook.evil.command"),
+        "{:?}",
+        sources(&repo)
+    );
+}

@@ -114,6 +114,9 @@ impl CtrlGitApp {
             paths: paths.clone().unwrap_or_else(|| self.listed_paths(false)),
         });
         let kept = self.hidden_submodules();
+        // A repository whose own settings run commands is embedded only once trusted: any `git
+        // status` of this repository would then look inside it, running them.
+        let trust = self.nested_trust();
         self.queue_local_job("Staging", follow_up, move |root| {
             let done = ctrlgit_core::ops::stage_with_nested_repositories(
                 root,
@@ -121,6 +124,7 @@ impl CtrlGitApp {
                 &repositories,
                 how,
                 &kept,
+                &trust,
             )
             .map_err(|e| format!("Stage failed: {e}"))?;
             let staged = match &paths {
