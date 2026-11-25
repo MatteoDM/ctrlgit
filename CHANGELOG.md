@@ -36,7 +36,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A hook that stops an operation is said where you look, with the way on.** When a repository
   hook (husky, lefthook, commitlint, a JIRA `commit-msg`...) stops a Continue, a commit, a push
   or a rebase, a warning-coloured note in line (never a dialog) names it — *The 'commit-msg'
-  hook (husky) stopped the rebase* — with the last lines it printed, *Open Hooks Folder* and
+  hook (husky) stopped the rebase* (the panel's title then reads *Rebase Stopped by a Hook*,
+  not *Rebase Conflicts*) — with the last lines it printed, *Open Hooks Folder* and
   *Show Output*. The operation panel's **Continue without hooks** is a real button there (it was
   a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
   commit gets **Commit without hooks** (`git commit --no-verify`), any push refused by `pre-push`
@@ -52,9 +53,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is in conflict, git or the hook left a trace of it, and git's message has no other known
   cause: git's own refusals (unstaged changes, a pull that can't fast-forward) keep their words.
   Before anything runs, the operation panel, the *Drop Commits* question and the rebase editor
-  say discreetly which hooks run there; a stop by a hook titles the panel *Rebase Stopped by a
-  Hook*, not *Conflicts*; a checkout whose `post-checkout` hook failed gets a note saying the
-  checkout is done. The palette has **Git: Continue Without Hooks** and
+  say discreetly which hooks run there; a checkout whose `post-checkout` hook failed gets a note
+  saying the checkout is done. The palette has **Git: Continue Without Hooks** and
   **Git: Open Hooks Folder** (`.husky` for husky). CtrlGit never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph

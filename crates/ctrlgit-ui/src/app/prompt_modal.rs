@@ -2154,7 +2154,11 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Skip commit", Tone::Warning)).clicked() {
                                     let operation = operation.clone();
-                                    *run = DialogRun::job(queue(format!("Skipping {what}"), None, move |root| {
+                                    // The operation in the label: a hook may stop the next commit,
+                                    // and the note names it (`hooks::hooked_operation_of`).
+                                    let noun = if operation == "am" { "patch" } else { operation.as_str() };
+                                    let label = format!("Skipping {what} of the {noun}");
+                                    *run = DialogRun::job(queue(label, None, move |root| {
                                         skip_operation(root, &operation)
                                             .map(|()| format!("Skipped {what}"))
                                             .map_err(|error| format!("Could not skip {what}: {error}"))

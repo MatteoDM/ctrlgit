@@ -63,15 +63,6 @@ pub fn operation_noun(repo: &RepoState, kind: &str) -> &'static str {
     }
 }
 
-/// "Drop", "Cherry-pick": an operation's noun at the start of a title.
-fn title_case(noun: &str) -> String {
-    let mut chars = noun.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
 /// Step counter label ("Commit 1 of 34") when a multi-step operation reports its progress.
 pub fn operation_step_label(repo: &RepoState) -> Option<String> {
     let detail = repo.operation_detail.as_ref()?;
@@ -164,18 +155,19 @@ pub fn render_operation_panel(
     kind: &str,
 ) -> Option<InspectorAction> {
     let mut action = None;
-    let (title, subtitle, finish_label) = operation_texts(repo, kind);
+    let (mut title, subtitle, finish_label) = operation_texts(repo, kind);
     let conflicts = &repo.working.conflicts;
-    // A hook stopped it, not a conflict: the title says so ("Drop Stopped by a Hook").
+    // A hook stopped it, not a conflict.
     let stopped_by_hook = state.hook_stop.is_some() && conflicts.is_empty();
-    let title = if stopped_by_hook {
-        format!(
-            "{} Stopped by a Hook",
-            title_case(operation_noun(repo, kind))
-        )
-    } else {
-        title
-    };
+    // Stopped by a hook, with nothing in conflict: the title says so, not "Conflicts" (user
+    // report 2026-11-25: nothing said a hook was the reason). "Abort Drop" keeps its first word.
+    if stopped_by_hook {
+        if let Some(what) = title.strip_suffix(" Conflicts") {
+            title = format!("{what} Stopped by a Hook");
+        } else if let Some(what) = title.strip_suffix(" Conflicts (am)") {
+            title = format!("{what} Stopped by a Hook (am)");
+        }
+    }
     let selected_path = state.selected_file.as_ref().map(|f| f.path.clone());
 
     // The message git prepared, kept while the same operation is shown so edits survive refreshes.
@@ -195,7 +187,10 @@ pub fn render_operation_panel(
         let (icon, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
         paint_codicon(ui.painter(), icon, Codicon::Warning, warning());
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new(&title).font(font_heading()).strong());
+            // Wraps: "Cherry-pick Stopped by a Hook" is wider than a narrow inspector.
+            ui.add(
+                egui::Label::new(egui::RichText::new(&title).font(font_heading()).strong()).wrap(),
+            );
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&subtitle)

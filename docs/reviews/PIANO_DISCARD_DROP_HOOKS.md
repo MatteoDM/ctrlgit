@@ -12,10 +12,10 @@ Tre feedback degli utenti:
 
 | Fase | Contenuto | Dove | Stato |
 |------|-----------|------|-------|
-| 1 | Discard del sottomodulo nella barra del diff | questa sessione | da fare |
-| 2 | Drop di uno o più commit dal grafo, multiselezione nell'editor di rebase | sessione in worktree | da fare |
-| 3 | Hook: quali ci sono, quale ha fermato cosa, la via d'uscita | sessione in worktree | da fare |
-| 4 | Merge dei rami, verify completo, contro-revisione, checklist Windows | questa sessione | da fare |
+| 1 | Discard del sottomodulo nella barra del diff | questa sessione | fatta (`9c15591`) |
+| 2 | Drop di uno o più commit dal grafo, multiselezione nell'editor di rebase | sessione in worktree | fatta (`9e4d401`) |
+| 3 | Hook: quali ci sono, quale ha fermato cosa, la via d'uscita | sessione in worktree | fatta (`61a96e9`, integrazione `1beb405`) |
+| 4 | Merge dei rami, verify completo, contro-revisione, checklist Windows | questa sessione | fatta, resta la prova su Windows |
 
 Le fasi 2 e 3 sono indipendenti (file in comune: `CHANGELOG.md`, `docs/USER_GUIDE.md`,
 `modals/command_palette.rs`, `app/graph_tab.rs`; i conflitti si risolvono nel merge della fase 4).
@@ -206,3 +206,24 @@ Il bottone è anche un doppione: il pannello subito sotto mostra la spiegazione 
 - Prova dell'app su Xvfb con repository usa e getta (`run-app`): drop multiplo, avviso hook.
 - Voci per la checklist Windows (`VERIFICHE_MANUALI.md`): hook `sh` con Git for Windows, Delete sul
   grafo, `post-checkout`.
+
+---
+
+## Esito (2026-11-25)
+
+- Merge su `main` (locale, nessun push): `8051201` (drop), `dea89bd` (hook), poi `1beb405`
+  (correzioni d'integrazione trovate dalla contro-revisione: il drop non era riconosciuto dagli
+  avvisi degli hook, Retry rilanciava l'azione sbagliata, lo stato dell'autostash veniva
+  riscritto, un reword fermato da `prepare-commit-msg` perdeva il messaggio, Undo rifiutava un
+  drop continuato).
+- Prova dell'app su Xvfb: *Drop 2 Commits…* su due commit non contigui, fermato da un
+  `prepare-commit-msg` in stile husky → nota nel pannello → *Continue without hooks* → commit
+  tolti, reflog `ctrlgit-drop`, Undo li rimette con gli stessi id. Dalla prova: il titolo del
+  pannello diceva *Drop Conflicts* senza conflitti; ora *Drop Stopped by a Hook* (anche per
+  rebase, merge, cherry-pick, revert e am). La contro-revisione di questa rifinitura ha trovato
+  che *Skip commit* lasciava la nota dell'hook del commit saltato: ora uno skip la toglie e,
+  se l'hook ferma il commit dopo, ne mette una nuova.
+- Da rifinire (minori): la barra di stato dice "stopped the rebase" dove il pannello dice "the
+  drop" dopo un Continue o uno Skip; un `git rebase --continue` da terminale che arriva a uno
+  stop senza conflitti lascia la nota precedente.
+- Da fare: la prova su Windows (`VERIFICHE_MANUALI.md`, sezione 4).
