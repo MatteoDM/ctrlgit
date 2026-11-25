@@ -229,8 +229,15 @@ const STASH_SAVED: &str = "The stash was saved, but git could not clean ";
 /// only in part (a checkout that left files behind, a stash that could not clean them): it is
 /// shown as it is, never as "<action> failed: …", and a checkout's follow-up still runs.
 pub fn is_partly_done(message: &str) -> bool {
-    message.contains(CHECKOUT_LEFT_FILES) || message.contains(STASH_SAVED)
+    message.contains(CHECKOUT_LEFT_FILES)
+        || message.contains(STASH_SAVED)
+        || message.contains(AUTOSTASH_CONFLICTED)
 }
+
+/// A rebase that finished but whose `--autostash` conflicted putting the changes back
+/// (`interactive_rebase::run_interactive_rebase`): it says the files in conflict after it.
+pub const AUTOSTASH_CONFLICTED: &str =
+    " but putting your uncommitted changes back ran into conflicts in";
 
 /// Runs a git command that checks out a commit (`checkout`, `switch`, `bisect`) and returns its
 /// output. When git exits 0 but could not update some files, it is an error that names them

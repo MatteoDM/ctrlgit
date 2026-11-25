@@ -38,6 +38,9 @@ pub enum Shortcut {
     SelectAll,
     PreviousFile,
     NextFile,
+    /// Drop the commits selected in the graph, or delete the refs picked in the sidebar (asking
+    /// first): only where the keys are the graph's or the sidebar's ([`delete_pressed`]).
+    Delete,
 }
 
 /// A modifier as the shortcut is written: `Command` is Ctrl, or ⌘ on macOS; `Control` is the
@@ -82,6 +85,7 @@ impl Shortcut {
         Shortcut::SelectAll,
         Shortcut::PreviousFile,
         Shortcut::NextFile,
+        Shortcut::Delete,
     ];
 
     fn parts(self) -> (&'static [Modifier], &'static str) {
@@ -116,6 +120,7 @@ impl Shortcut {
             Shortcut::SelectAll => (&[Command], "A"),
             Shortcut::PreviousFile => (&[Alt], "Up"),
             Shortcut::NextFile => (&[Alt], "Down"),
+            Shortcut::Delete => (&[], "Delete"),
         }
     }
 
@@ -146,6 +151,8 @@ impl Shortcut {
                 "Down" => "↓",
                 "Enter" => "↩",
                 "Tab" => "⇥",
+                // The key Mac keyboards name delete (Backspace): [`delete_pressed`].
+                "Delete" => "⌫",
                 other => other,
             });
             text
@@ -170,6 +177,14 @@ impl Shortcut {
     pub fn hint(self, text: &str) -> String {
         format!("{text} ({})", self.label())
     }
+}
+
+/// Whether the key of [`Shortcut::Delete`] was pressed, with no modifier: Delete, and on macOS
+/// also the key its keyboards name delete (egui's Backspace), as Finder and Mail take it.
+pub fn delete_pressed(input: &egui::InputState) -> bool {
+    input.modifiers.is_none()
+        && (input.key_pressed(egui::Key::Delete)
+            || (cfg!(target_os = "macos") && input.key_pressed(egui::Key::Backspace)))
 }
 
 /// A key written in a free text (the Shortcuts page's keys that are not shortcuts of the
@@ -202,6 +217,8 @@ mod tests {
         assert_eq!(Shortcut::ReturnToParent.label_for(true), "⌥←");
         assert_eq!(Shortcut::Refresh.label_for(true), "F5");
         assert_eq!(Shortcut::Settings.label_for(false), "Ctrl+,");
+        assert_eq!(Shortcut::Delete.label_for(false), "Delete");
+        assert_eq!(Shortcut::Delete.label_for(true), "⌫");
         assert_eq!(
             Shortcut::Find.hint("Find"),
             format!("Find ({})", Shortcut::Find.label())

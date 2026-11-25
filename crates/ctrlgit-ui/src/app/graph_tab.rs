@@ -1374,6 +1374,17 @@ impl CtrlGitApp {
                             && self.code_search.is_none()
                             && self.range_diff.is_none()
                     && !self.command_palette.is_open;
+                // Delete drops the commits selected (asking first) when the keys are the graph's:
+                // not a dialog's, a menu's, a field's, the sidebar's or the file list's.
+                let drop_key = keyboard
+                    && self.sidebar_state.picks.is_empty()
+                    && !self.sidebar_state.keys.active
+                    && !self.inspector_hovered
+                    && !ui.ctx().egui_wants_keyboard_input()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && !self.selected_hashes.contains("WORKTREE")
+                    && !self.selected_hashes.is_empty()
+                    && ui.input(crate::keys::delete_pressed);
                 self.graph_state.show_avatars = self.config.graph_avatars;
                 if let Some(action) = render_graph_canvas(
                     ui,
@@ -1383,7 +1394,10 @@ impl CtrlGitApp {
                     branch_colors,
                     keyboard,
                     (&self.inspector_state.commit_message, &self.inspector_state.commit_description),
-                ) {
+                )
+                .or_else(|| {
+                    drop_key.then(|| GraphAction::DropCommits(self.selected_hashes.iter().cloned().collect()))
+                }) {
                     match action {
                         GraphAction::SelectCommit(hash) => {
                             self.select_commit_in_graph(hash);
@@ -1562,6 +1576,7 @@ impl CtrlGitApp {
                         GraphAction::InteractiveRebase(hash) => {
                             self.open_branch_rebase_editor(&[hash], false);
                         }
+                        GraphAction::DropCommits(hashes) => self.request_drop_commits(hashes),
                         GraphAction::AutosquashRebase(hash) => {
                             self.open_branch_rebase_editor_ext(&[hash], false, true);
                         }

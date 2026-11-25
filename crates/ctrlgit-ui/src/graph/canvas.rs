@@ -1527,6 +1527,8 @@ pub enum GraphAction {
     RewordCommits(Vec<String>),
     /// Open the rebase editor for the current branch from this commit.
     InteractiveRebase(String),
+    /// Drop these commits of the current branch (asking first: *Drop Commits*).
+    DropCommits(Vec<String>),
     OpenWorkingChanges,
     StashChanges,
     StashStaged,
@@ -3423,6 +3425,43 @@ pub fn render_graph_canvas(
                     } else {
                         Vec::new()
                     };
+                    // Drop: the selection when the menu is on one of its rows, else this commit;
+                    // greyed with why when one of them is not on the branch (or not known yet).
+                    let to_drop: Vec<String> = if is_selected && selected_hashes.len() > 1 {
+                        selected_hashes.iter().cloned().collect()
+                    } else {
+                        vec![row.hash.clone()]
+                    };
+                    let drop_shown = repo.branch.is_some() && (maybe_on_branch || to_drop.len() > 1);
+                    let drop_why_not = if drop_shown {
+                        let answers: Vec<Option<bool>> = to_drop
+                            .iter()
+                            .map(|hash| if hash == "WORKTREE" { Some(false) } else { on_head(hash) })
+                            .collect();
+                        let merge = to_drop.iter().any(|hash| {
+                            state
+                                .hash_to_idx
+                                .get(hash.as_str())
+                                .and_then(|&idx| repo.rows.get(idx))
+                                .is_some_and(|r| r.hash == *hash && r.parents.len() > 1)
+                        });
+                        if to_drop.iter().any(|hash| hash == "WORKTREE") {
+                            Some("The working tree row is selected: select only commits".to_string())
+                        } else if answers.contains(&Some(false)) {
+                            Some(format!(
+                                "Some selected commits are not on '{}': select only commits of the branch checked out",
+                                repo.branch.as_deref().unwrap_or_default()
+                            ))
+                        } else if merge {
+                            Some("A merge commit can't be dropped: revert it instead".to_string())
+                        } else if answers.contains(&None) {
+                            Some(CHECKING_ON_HEAD.to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     if selected_on_branch.len() > 1 && selected_on_branch.len() == selected_hashes.len() {
                         if ui
                             .button(format!("\u{E3B4} Edit messages of {} commits...", selected_on_branch.len()))
@@ -3451,6 +3490,24 @@ pub fn render_graph_canvas(
                     {
                         requested_action = Some(GraphAction::InteractiveRebase(row.hash.clone()));
                         crate::popup::close(ui);
+                    }
+                    if drop_shown {
+                        let why_not = drop_why_not;
+                        let label = if to_drop.len() == 1 {
+                            "\u{E4A6} Drop Commit...".to_string()
+                        } else {
+                            format!("\u{E4A6} Drop {} Commits...", to_drop.len())
+                        };
+                        let button = egui::Button::new(egui::RichText::new(label).color(if why_not.is_none() { danger() } else { text_muted() }))
+                            .shortcut_text(crate::keys::Shortcut::Delete.label());
+                        let response = ui
+                            .add_enabled(why_not.is_none(), button)
+                            .on_hover_text("Remove from the branch: the commits after get new ids (git rebase -i with drop). Asks first; Undo puts them back")
+                            .on_disabled_hover_text(why_not.unwrap_or_default());
+                        if response.clicked() {
+                            requested_action = Some(GraphAction::DropCommits(to_drop));
+                            crate::popup::close(ui);
+                        }
                     }
                     if on_branch {
                         if !repo.working.staged.is_empty() {

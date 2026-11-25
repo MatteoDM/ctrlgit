@@ -37,7 +37,8 @@ goes back only outside text. Tests: `e2e_ctrl_enter_in_a_dialog_does_not_commit_
 `e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open`.
 
 **Undo/Redo** (`ops::undo`, `ops::redo`). Undo only what CtrlGit can invert exactly — a commit
-(`reset --soft`, the staging area is kept), an amend, a branch checkout — and refuses everything
+(`reset --soft`, the staging area is kept), an amend, a branch checkout, a drop of commits
+(`reset --keep` to the branch's tip before it, known by its `ctrlgit-drop` reflog entry) — and refuses everything
 else (merge, pull, rebase, reset by hand, an operation in progress) with a sentence saying why.
 A `reset: moving to HEAD` that left HEAD on the same commit (a stash, Unstage All, Discard All)
 is passed over (`last_head_action` returns the entry and its `HEAD@{n}`), never "undone".
@@ -333,6 +334,24 @@ open while the branch can move: a plan whose commits are no longer exactly `base
 (`plan_out_of_date`), since git drops what the todo leaves out. Tests:
 `a_rebase_plan_made_before_the_branch_changed_is_refused`,
 `e2e_a_plan_made_before_the_branch_changed_is_not_applied`.
+
+**Dropping commits** (`interactive_rebase::drop_commits`, the graph's *Drop Commit…*, `Delete`,
+the palette). One `git rebase -i --autostash` with `drop` on the chosen lines, `pick` on the rest
+from the oldest chosen to HEAD; nothing to replay (the tip, or every commit up to it) is `git
+reset --keep` to the base, which refuses rather than lose local changes. A merge among the
+commits or after the oldest is refused with the reason, never flattened (a flat rebase drops the
+merge and replays its side; `--rebase-merges` merges again and changes a `-s ours` or hand-fixed
+merge): Revert is the way. The question is read on a thread (`drop_plan`: a handful of git
+commands whatever the selection) and names what gets new ids and a force push to come. Its reflog
+entries are `ctrlgit-drop` (`DROP_REFLOG_ACTION`), so Undo puts the branch back (`reset --keep`
+only) and Redo drops again; a drop continued after a conflict is a plain rebase to Undo. The
+confirmed drop runs only on the branch and tip the question named (`drop_planned`); stacked
+branches move on both paths (the reset path with `update-ref` to the base); arguments per
+commit go in pieces (`COMMITS_PER_COMMAND`, Windows' command line). A rebase that exits 0 with
+its autostash conflicting is `AppError::PartlyDone`, never "completed". Tests:
+`tests/drop_commits.rs`, `e2e_commits_dropped_from_the_commit_menu_ask_first_and_undo_puts_them_back`
+and the other `e2e_*drop*` tests of `app/e2e_tests/rewrite.rs`; the case in
+`docs/reviews/GIT_SEMANTICS_AUDIT.md`, 49.
 
 **Push destinations.** Leave `push.default` to git. When git refuses a plain push because the
 upstream's name differs (`ops::is_upstream_name_mismatch`), ask where to push (**Where to

@@ -1,7 +1,8 @@
 //! The interactive rebase editor, shown in place of the graph: one row per commit with its
 //! action (pick, reword, edit, squash, fixup, drop) and an optional command run after it
 //! (`exec`), reordered by dragging or with the keyboard, and the new message of each reworded
-//! commit edited in place.
+//! commit edited in place. Several rows can be selected (Ctrl/Cmd+click, Shift+click,
+//! Shift+↑/↓): the action keys, Delete and the action menu of a selected row act on all of them.
 
 use crate::inspector::commit_info::avatar;
 use crate::theme::*;
@@ -51,7 +52,13 @@ pub struct RebaseEditorState {
     /// Newest first, like the graph; the steps run bottom to top.
     pub rows: Vec<RebaseEditorRow>,
     original: Vec<RebaseEditorRow>,
+    /// The row with the cursor: where the arrows move from and what Ctrl+↑/↓ moves.
     pub selected: usize,
+    /// The commits of a selection of several rows, by hash (rows move); empty when only
+    /// [`Self::selected`] is.
+    pub marked: HashSet<String>,
+    /// Where Shift+click and Shift+↑/↓ stretch the selection from.
+    anchor: usize,
     dragging: Option<usize>,
     focus_message: Option<usize>,
     focus_exec: Option<usize>,
@@ -98,6 +105,8 @@ impl RebaseEditorState {
             original: rows.clone(),
             rows,
             selected: first_reword.unwrap_or(0),
+            marked: HashSet::new(),
+            anchor: first_reword.unwrap_or(0),
             dragging: None,
             focus_message: first_reword,
             focus_exec: None,
@@ -144,6 +153,124 @@ impl RebaseEditorState {
     pub fn reset(&mut self) {
         self.rows = self.original.clone();
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.marked.clear();
+        self.anchor = self.selected;
+    }
+
+    /// Sets the commits of `hashes` to Drop, as the plan the editor opens with (Reset comes
+    /// back to it), and selects them: *Review in Rebase Editor…* of *Drop Commits*.
+    pub fn preset_drops(&mut self, hashes: &HashSet<String>) {
+        for row in self.rows.iter_mut().chain(self.original.iter_mut()) {
+            if hashes.contains(&row.commit.hash) {
+                row.action = RebaseAction::Drop;
+            }
+        }
+        let dropped: Vec<usize> = (0..self.rows.len())
+            .filter(|&index| hashes.contains(&self.rows[index].commit.hash))
+            .collect();
+        if let Some(&first) = dropped.first() {
+            self.selected = first;
+            self.anchor = first;
+            self.reveal = true;
+        }
+        self.marked = if dropped.len() > 1 {
+            dropped
+                .iter()
+                .map(|&index| self.rows[index].commit.hash.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+    }
+
+    /// The rows the action keys, Delete and the action menu act on: those of a selection of
+    /// several, or the one with the cursor.
+    pub fn selection(&self) -> Vec<usize> {
+        if self.marked.is_empty() {
+            return (self.selected < self.rows.len())
+                .then_some(self.selected)
+                .into_iter()
+                .collect();
+        }
+        (0..self.rows.len())
+            .filter(|&index| self.marked.contains(&self.rows[index].commit.hash))
+            .collect()
+    }
+
+    fn is_selected(&self, index: usize) -> bool {
+        if self.marked.is_empty() {
+            index == self.selected
+        } else {
+            self.rows
+                .get(index)
+                .is_some_and(|row| self.marked.contains(&row.commit.hash))
+        }
+    }
+
+    /// Selects row `index` alone.
+    fn select_only(&mut self, index: usize) {
+        self.marked.clear();
+        self.selected = index;
+        self.anchor = index;
+    }
+
+    /// Ctrl/Cmd+click: adds row `index` to the selection, or takes it out.
+    fn toggle_selected(&mut self, index: usize) {
+        if index >= self.rows.len() {
+            return;
+        }
+        if self.marked.is_empty()
+            && let Some(row) = self.rows.get(self.selected)
+        {
+            self.marked.insert(row.commit.hash.clone());
+        }
+        let hash = self.rows[index].commit.hash.clone();
+        if !self.marked.remove(&hash) {
+            self.marked.insert(hash);
+        }
+        self.selected = index;
+        self.anchor = index;
+        if self.marked.len() == 1 {
+            // One row left: the cursor's, as a plain click.
+            let only = self.selection();
+            self.marked.clear();
+            if let Some(&row) = only.first() {
+                self.selected = row;
+                self.anchor = row;
+            }
+        }
+    }
+
+    /// Shift+click, Shift+↑/↓: the rows from the anchor to `index`.
+    fn select_range(&mut self, index: usize) {
+        if index >= self.rows.len() {
+            return;
+        }
+        let anchor = self.anchor.min(self.rows.len() - 1);
+        let (from, to) = (anchor.min(index), anchor.max(index));
+        self.marked = self.rows[from..=to]
+            .iter()
+            .map(|row| row.commit.hash.clone())
+            .collect();
+        if self.marked.len() == 1 {
+            self.marked.clear();
+        }
+        self.selected = index;
+    }
+
+    /// Sets `action` on every selected row (a squash or fixup only where it can meld).
+    pub fn set_action_on_selection(&mut self, action: RebaseAction) {
+        for index in self.selection() {
+            self.set_action(index, action);
+        }
+    }
+
+    /// How many commits the plan drops.
+    pub fn dropped(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| row.action == RebaseAction::Drop)
+            .count()
     }
 
     /// Rearranges rows applying git autosquash rules (`fixup!`, `squash!`).
@@ -210,7 +337,7 @@ impl RebaseEditorState {
         }
         let row = self.rows.remove(from);
         self.rows.insert(to, row);
-        self.selected = to;
+        self.select_only(to);
         // A squash or fixup that ended up with nothing below it becomes a pick.
         for index in 0..self.rows.len() {
             if self.rows[index].action.melds() && !self.can_squash(index) {
@@ -328,6 +455,18 @@ pub fn render_rebase_editor(
                     .color(warning()),
             );
         }
+        let dropped = state.dropped();
+        if dropped > 0 {
+            ui.label(
+                RichText::new(if dropped == 1 {
+                    "1 commit will be dropped".to_string()
+                } else {
+                    format!("{dropped} commits will be dropped")
+                })
+                .font(font_small())
+                .color(danger()),
+            );
+        }
     });
     ui.add_space(8.0);
 
@@ -393,7 +532,7 @@ pub fn render_rebase_editor(
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
+                    "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
                 ))
                 .font(font_small())
                 .color(text_secondary()),
@@ -448,6 +587,7 @@ fn handle_keys(
         return;
     }
     let selected = state.selected.min(state.rows.len() - 1);
+    let last = state.rows.len() - 1;
     ui.input_mut(|input| {
         if input.consume_key(Modifiers::COMMAND, Key::ArrowUp) && selected > 0 {
             state.move_row(selected, selected - 1);
@@ -455,12 +595,28 @@ fn handle_keys(
         } else if input.consume_key(Modifiers::COMMAND, Key::ArrowDown) {
             state.move_row(selected, selected + 1);
             state.reveal = true;
+        } else if input.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+            if state.marked.is_empty() {
+                state.anchor = selected;
+            }
+            state.select_range(selected.saturating_sub(1));
+            state.reveal = true;
+        } else if input.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+            if state.marked.is_empty() {
+                state.anchor = selected;
+            }
+            state.select_range((selected + 1).min(last));
+            state.reveal = true;
         } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-            state.selected = selected.saturating_sub(1);
+            state.select_only(selected.saturating_sub(1));
             state.reveal = true;
         } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-            state.selected = (selected + 1).min(state.rows.len() - 1);
+            state.select_only((selected + 1).min(last));
             state.reveal = true;
+        } else if input.consume_key(Modifiers::NONE, Key::Delete)
+            || input.consume_key(Modifiers::NONE, Key::Backspace)
+        {
+            state.set_action_on_selection(RebaseAction::Drop);
         } else if input.consume_key(Modifiers::NONE, Key::Escape) {
             // egui drops the focus of a text box on Escape before this runs: that Escape only
             // leaves the message, it does not throw the whole plan away.
@@ -478,7 +634,7 @@ fn handle_keys(
                 (Key::D, RebaseAction::Drop),
             ] {
                 if input.consume_key(Modifiers::NONE, key) {
-                    state.set_action(selected, action);
+                    state.set_action_on_selection(action);
                 }
             }
             if input.consume_key(Modifiers::NONE, Key::X) {
@@ -490,7 +646,7 @@ fn handle_keys(
 
 /// One commit row; returns its rect for drag-and-drop.
 fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) -> egui::Rect {
-    let selected = state.selected == index;
+    let selected = state.is_selected(index);
     let can_squash = state.can_squash(index);
     let row = &state.rows[index];
     let action = row.action;
@@ -620,8 +776,9 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
 
     let row_response = response.response.on_hover_cursor(egui::CursorIcon::Grab);
     let rect = row_response.rect;
+    let mut click_modifiers = None;
     if row_response.clicked() {
-        select = true;
+        click_modifiers = Some(ui.input(|input| input.modifiers));
     }
     let drag_started = row_response.drag_started();
 
@@ -694,19 +851,29 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
     ui.add_space(2.0);
 
     if toggle_exec {
-        state.selected = index;
+        state.select_only(index);
         state.toggle_exec(index);
     }
-    if select {
-        state.selected = index;
+    match click_modifiers {
+        Some(modifiers) if modifiers.shift => state.select_range(index),
+        Some(modifiers) if modifiers.command || modifiers.ctrl => state.toggle_selected(index),
+        Some(_) => state.select_only(index),
+        None if select && !state.is_selected(index) => state.select_only(index),
+        None => {}
     }
     if drag_started {
         state.dragging = Some(index);
-        state.selected = index;
+        state.select_only(index);
     }
     if let Some(action) = new_action {
-        state.selected = index;
-        state.set_action(index, action);
+        // The menu of a row of the selection sets every selected row; another row's, its own.
+        if state.is_selected(index) {
+            state.selected = index;
+            state.set_action_on_selection(action);
+        } else {
+            state.select_only(index);
+            state.set_action(index, action);
+        }
     }
     rect
 }
@@ -962,6 +1129,130 @@ mod tests {
         // Moving the fixup to the bottom turns it into a pick.
         state.move_row(0, 2);
         assert_eq!(state.rows[2].action, RebaseAction::Pick);
+    }
+
+    #[test]
+    fn rows_selected_with_shift_and_the_arrows_are_dropped_together_with_delete() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::SHIFT);
+        assert_eq!(state.selection(), [0, 1]);
+        press(&ctx, &mut state, Key::Delete, Modifiers::NONE);
+        let actions: Vec<RebaseAction> = state.rows.iter().map(|r| r.action).collect();
+        assert_eq!(
+            actions,
+            [RebaseAction::Drop, RebaseAction::Drop, RebaseAction::Pick]
+        );
+        assert_eq!(state.dropped(), 2);
+        // An action key sets every selected row too.
+        press(&ctx, &mut state, Key::P, Modifiers::NONE);
+        assert_eq!(state.dropped(), 0);
+        press(&ctx, &mut state, Key::D, Modifiers::NONE);
+        assert_eq!(state.dropped(), 2);
+        // A plain arrow leaves one row selected.
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(state.selection(), [2]);
+        press(&ctx, &mut state, Key::Backspace, Modifiers::NONE);
+        assert_eq!(state.dropped(), 3);
+    }
+
+    /// One frame with a click at `pos`, `modifiers` held.
+    fn click_with(
+        ctx: &egui::Context,
+        state: &mut RebaseEditorState,
+        pos: egui::Pos2,
+        modifiers: Modifiers,
+    ) {
+        for events in [
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::ModifiersChanged(modifiers),
+            ],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            }],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            }],
+            vec![egui::Event::ModifiersChanged(Modifiers::NONE)],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        render_rebase_editor(ui, state);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn ctrl_and_shift_click_select_rows_that_the_keys_set_together() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        frame(&ctx, &mut state, Vec::new());
+        let on_subject = |state: &RebaseEditorState, index: usize| {
+            let rect = state.row_rects[index];
+            egui::pos2(rect.center().x, rect.center().y)
+        };
+        // Where a row is now: the header grows a line once a commit is dropped.
+        let (top, bottom) = (0, 2);
+        let pos = on_subject(&state, top);
+        click_with(&ctx, &mut state, pos, Modifiers::NONE);
+        assert_eq!(state.selection(), [0]);
+        let pos = on_subject(&state, bottom);
+        click_with(&ctx, &mut state, pos, Modifiers::COMMAND);
+        assert_eq!(state.selection(), [0, 2], "not the row between them");
+        press(&ctx, &mut state, Key::Delete, Modifiers::NONE);
+        let actions: Vec<RebaseAction> = state.rows.iter().map(|r| r.action).collect();
+        assert_eq!(
+            actions,
+            [RebaseAction::Drop, RebaseAction::Pick, RebaseAction::Drop]
+        );
+        // Ctrl+click on a selected row takes it out; one left is a plain selection.
+        let pos = on_subject(&state, bottom);
+        click_with(&ctx, &mut state, pos, Modifiers::COMMAND);
+        assert_eq!(state.selection(), [0]);
+        assert!(state.marked.is_empty());
+        let pos = on_subject(&state, bottom);
+        click_with(&ctx, &mut state, pos, Modifiers::SHIFT);
+        assert_eq!(state.selection(), [0, 1, 2], "the run from the row clicked");
+        press(&ctx, &mut state, Key::P, Modifiers::NONE);
+        assert_eq!(state.dropped(), 0);
+        let pos = on_subject(&state, top);
+        click_with(&ctx, &mut state, pos, Modifiers::NONE);
+        assert_eq!(state.selection(), [0]);
+    }
+
+    #[test]
+    fn commits_preset_to_drop_are_selected_and_reset_comes_back_to_them() {
+        let mut state = editor(&[]);
+        state.preset_drops(&["a".to_string(), "c".to_string()].into_iter().collect());
+        assert_eq!(state.dropped(), 2);
+        assert_eq!(state.selection(), [0, 2]);
+        assert!(!state.is_modified(), "the plan asked for is not an edit");
+        state.set_action_on_selection(RebaseAction::Pick);
+        assert!(state.is_modified());
+        state.reset();
+        assert_eq!(state.dropped(), 2);
+        let steps = state.steps();
+        assert_eq!(steps[0].action, RebaseAction::Drop);
+        assert_eq!(steps[1].action, RebaseAction::Pick);
     }
 
     #[test]

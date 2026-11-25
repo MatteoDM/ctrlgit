@@ -249,10 +249,10 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Select a contiguous range of commits, files, or sidebar stashes, branches and tags",
     },
     ShortcutDef {
-        keys: Keys::Text("Delete"),
-        action: "Drop / Delete Picked Refs",
-        context: "Sidebar",
-        description: "Drop the stashes, or delete the branches or tags, picked with Ctrl/Shift + Click (asks first); Esc drops the picks",
+        keys: Keys::Of(&[Shortcut::Delete]),
+        action: "Drop Commits / Delete Picked Refs",
+        context: "Graph / Sidebar",
+        description: "In the graph: drop the selected commits from the branch checked out (asks first; Undo puts them back). In the sidebar: drop the stashes, or delete the branches or tags, picked with Ctrl/Shift + Click (asks first); Esc drops the picks",
     },
     ShortcutDef {
         keys: Keys::Text("Right-Click"),
@@ -264,7 +264,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Text("P / R / E / S / F / C / D / X  ·  Ctrl + ↑ / ↓"),
         action: "Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run, Move",
         context: "Rebase Editor",
-        description: "Set the action of the selected row, or move it up and down, in the interactive rebase editor",
+        description: "Set the action of the selected rows (Ctrl/Shift + Click or Shift + ↑ / ↓ select several; Delete drops them), or move the row up and down, in the interactive rebase editor",
     },
     ShortcutDef {
         keys: Keys::Text("G / B / S"),

@@ -224,12 +224,13 @@ ctrlgit-app/
 | **Scroll the Preview** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Markdown preview, under the pointer or after a click in it |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view / Compare |
-| **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X`, `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor |
+| **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X` (`Delete` drops too), `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor, on the selected rows (`Ctrl + Click`, `Shift + Click`, `Shift + ↑` / `↓`) |
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
 | **Select Commit Range** | `Shift + Click`, or `Shift + ↑` / `Shift + ↓` | Commit Graph |
 | **Open the Selected Commit** | `Enter` | Commit Graph: its first file, as a double-click |
+| **Drop the Selected Commits** | `Delete` (`⌫` on macOS) | Commit Graph: commits of the branch checked out, asks first; Undo puts them back |
 | **Move Through the Refs** | `↑` / `↓`, `Enter` to check out, `Esc` to leave | Sidebar, after a click on a branch, tag, worktree or stash |
 | **Pick Several Refs** | `Ctrl + Click` / `Shift + Click`, then `Delete` | Sidebar (Stashes, Local, Remote, Tags) |
 | **Edit a File from Compare** | Pencil in the bar or file header; `Ctrl + S` saves, `Esc` back | Compare |

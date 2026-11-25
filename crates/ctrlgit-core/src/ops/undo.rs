@@ -77,6 +77,67 @@ fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()
     Ok(())
 }
 
+/// `git reset --keep` to `to`, through [`checkout_step`] (a file git could not replace is named),
+/// refused with a sentence when uncommitted changes are in the way.
+fn keep_reset(root: &str, to: &str, env: &[(&str, &str)]) -> AppResult<()> {
+    checkout_step(
+        root,
+        &["reset", "--keep", to],
+        env,
+        || "Moved the branch".to_string(),
+        "branch's",
+        None,
+    )
+    .map_err(|error| match error {
+        AppError::GitError(message) if message.contains("in the middle of a merge") => {
+            AppError::Refused(
+                "Some files are in conflict: resolve them (or discard them) first, then Undo."
+                    .to_string(),
+            )
+        }
+        AppError::GitError(message) if crate::interactive_rebase::keep_refused(&message) => AppError::Refused(format!(
+            "Your uncommitted changes touch files the branch would change back: commit or stash them first. ({})",
+            message.trim()
+        )),
+        other => other,
+    })?;
+    Ok(())
+}
+
+/// Where the branch checked out was before the drop that is its last reflog entry
+/// ([`crate::interactive_rebase::DROP_REFLOG_ACTION`]): the branch's own reflog has one entry
+/// for the whole drop, rebase or reset, and the one before it is the old tip.
+fn before_drop(root: &str) -> AppResult<String> {
+    let cannot = || {
+        AppError::Refused(
+            "Cannot undo the drop: the branch's history of moves no longer says where it was."
+                .to_string(),
+        )
+    };
+    let branch = git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
+        .map(|name| name.trim().to_string())
+        .map_err(|_| cannot())?;
+    let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let log = git_exec(
+        root,
+        &["reflog", "show", "-n", "2", "--format=%H%x00%gs", &branch],
+    )
+    .map_err(|_| cannot())?;
+    let entries: Vec<(&str, &str)> = log
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .collect();
+    match entries[..] {
+        [(tip, subject), (before, _)]
+            if tip == head
+                && subject.starts_with(crate::interactive_rebase::DROP_REFLOG_ACTION) =>
+        {
+            Ok(before.to_string())
+        }
+        _ => Err(cannot()),
+    }
+}
+
 fn was_undo(entry: &str) -> bool {
     entry.ends_with(UNDO_TAG) || entry.starts_with(UNDO_RESET)
 }
@@ -91,6 +152,10 @@ enum HeadMove {
     /// A reset: `reset --keep` restores the working tree a hard reset changed, and refuses
     /// when local changes are in the way; then `reset --mixed`, which never touches the files.
     Reset,
+    /// A drop of commits: `reset --keep` only, refused when local changes are in the way. A
+    /// `--mixed` would leave the commits' changes in the working tree as if they were the
+    /// user's own.
+    Keep,
 }
 
 impl HeadMove {
@@ -98,6 +163,7 @@ impl HeadMove {
         match self {
             HeadMove::Commit => "commit",
             HeadMove::Reset => "reset",
+            HeadMove::Keep => "keep",
         }
     }
 
@@ -109,6 +175,8 @@ impl HeadMove {
             .unwrap_or_default();
         if rest.trim_start().starts_with(HeadMove::Reset.tag()) {
             HeadMove::Reset
+        } else if rest.trim_start().starts_with(HeadMove::Keep.tag()) {
+            HeadMove::Keep
         } else {
             HeadMove::Commit
         }
@@ -125,6 +193,7 @@ impl HeadMove {
             HeadMove::Reset => git_exec_env(root, &["reset", "--keep", &before], &env)
                 .or_else(|_| git_exec_env(root, &["reset", "--mixed", &before], &env))
                 .map(|_| ()),
+            HeadMove::Keep => keep_reset(root, &before, &env),
         }
     }
 }
@@ -171,7 +240,8 @@ fn published_note(root: &str, commit: &str) -> String {
 }
 
 /// Undoes the last thing that moved HEAD, when CtrlGit can put it back exactly: a commit or
-/// amend (its changes come back staged), a reset, or a branch checkout. Anything else — a
+/// amend (its changes come back staged), a reset, a branch checkout, or a drop of commits
+/// (`reset --keep` to the tip before it). Anything else — a
 /// merge, pull, rebase, cherry-pick or revert, the first commit, or anything while one of those
 /// is in progress — is refused with the reason, since moving HEAD back would leave its changes
 /// in the working tree as if they were the user's own.
@@ -187,6 +257,15 @@ pub fn undo(root: &str) -> AppResult<String> {
         reverse_checkout(root, from, to, UNDO_TAG)?;
         return Ok("Undid branch checkout".to_string());
     }
+    if last.starts_with(crate::interactive_rebase::DROP_REFLOG_ACTION) {
+        let before = before_drop(root)?;
+        let reflog = format!("{UNDO_RESET} {}", HeadMove::Keep.tag());
+        keep_reset(root, &before, &[("GIT_REFLOG_ACTION", reflog.as_str())])?;
+        return Ok(format!(
+            "Undid the drop: the branch is back at {}",
+            &before[..7.min(before.len())]
+        ));
+    }
     let head_move = if last.starts_with("commit:") || last.starts_with("commit (amend):") {
         HeadMove::Commit
     } else if last.starts_with("reset:") {
@@ -201,7 +280,7 @@ pub fn undo(root: &str) -> AppResult<String> {
             what
         };
         return Err(AppError::GitError(format!(
-            "Cannot undo \"{what}\": only a commit, an amend, a reset or a checkout can be undone. \
+            "Cannot undo \"{what}\": only a commit, an amend, a reset, a checkout or a drop of commits can be undone. \
              Use Reset on a commit of the graph to move the branch."
         )));
     };
@@ -209,11 +288,11 @@ pub fn undo(root: &str) -> AppResult<String> {
     head_move.run(root, UNDO_RESET, at)?;
     let note = match head_move {
         HeadMove::Commit => published_note(root, &head),
-        HeadMove::Reset => String::new(),
+        HeadMove::Reset | HeadMove::Keep => String::new(),
     };
     Ok(match head_move {
         HeadMove::Commit => format!("Undid the last commit; its changes are staged{note}"),
-        HeadMove::Reset => "Undid the reset".to_string(),
+        HeadMove::Reset | HeadMove::Keep => "Undid the reset".to_string(),
     })
 }
 

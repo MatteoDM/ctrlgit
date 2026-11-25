@@ -181,6 +181,9 @@ pub enum PromptModal {
         /// HEAD, or an older commit and what rewriting it involves.
         impact: RewordScope,
     },
+    /// Drop these commits from the branch checked out? What the plan read on a thread says:
+    /// the commits, what gets new ids, a force push to come (`interactive_rebase::drop_plan`).
+    DropCommits(Box<ctrlgit_core::interactive_rebase::DropPlan>),
     AddWorktree(Box<AddWorktreeForm>),
     LockWorktree {
         path: String,
@@ -441,6 +444,9 @@ pub(super) enum DialogRun {
     },
     /// Run what this entry of a sidebar menu runs (*Edit Submodule*'s buttons).
     Sidebar(crate::sidebar::SidebarAction),
+    /// The rebase editor of the branch, with these commits set to Drop (*Review in Rebase
+    /// Editor…* of *Drop Commits*).
+    ReviewDrop(Vec<String>),
     /// Push, after what the submodules' check asks for (every push goes through
     /// `CtrlGitApp::start_push`).
     Push {
@@ -1328,6 +1334,8 @@ pub(super) fn render_prompt_modal(
             PromptModal::RemoveRemoteConfirm { .. } => "Remove Remote",
             PromptModal::RenameBranch { .. } => "Rename Branch",
             PromptModal::RewordCommit { .. } => "Reword Commit",
+            PromptModal::DropCommits(plan) if plan.dropped.len() == 1 => "Drop Commit",
+            PromptModal::DropCommits(_) => "Drop Commits",
             PromptModal::AddWorktree(_) => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
@@ -1424,7 +1432,9 @@ pub(super) fn render_prompt_modal(
         // past the window's width and its title bar stayed narrower (found in the real window,
         // 24/11/2026).
         let content_w: f32 = match m {
-            PromptModal::ReplaceRemote { .. } | PromptModal::SubmodulesNotPushed { .. } => 460.0,
+            PromptModal::ReplaceRemote { .. }
+            | PromptModal::SubmodulesNotPushed { .. }
+            | PromptModal::DropCommits(_) => 460.0,
             PromptModal::PushRejected { .. } => 440.0,
             PromptModal::RemoveStaleLock { .. } | PromptModal::LeaveConfirm { .. } => 420.0,
             _ => 0.0,
@@ -1656,6 +1666,149 @@ pub(super) fn render_prompt_modal(
                                             .map(|()| format!("{done} {count} commit(s), keeping parent {mainline}"))
                                             .map_err(|error| format!("{verb} failed: {error}"))
                                     }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::DropCommits(plan) => {
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        let count = plan.dropped.len();
+                        let branch = plan.branch.clone();
+                        let (them, commits) = if count == 1 {
+                            ("it", "this commit".to_string())
+                        } else {
+                            ("them", format!("these {count} commits"))
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Remove {commits} from '{branch}'?"))
+                                    .color(text_bright()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        // Newest first, as in the graph; only the rows in view are laid out.
+                        let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                        egui::ScrollArea::vertical()
+                            .id_salt("drop-commits-list")
+                            .max_height((row + ui.spacing().item_spacing.y) * 8.0)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, row, count, |ui, rows| {
+                                for commit in plan.dropped.iter().rev().skip(rows.start).take(rows.len()) {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{}  {}",
+                                                &commit.hash[..7.min(commit.hash.len())],
+                                                commit.subject()
+                                            ))
+                                            .monospace()
+                                            .color(text_primary()),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                        ui.add_space(6.0);
+                        let after = if plan.resets() {
+                            let base = plan.base.as_deref().unwrap_or_default();
+                            format!(
+                                "Nothing comes after {them}: '{branch}' moves back to {} (git reset --keep).",
+                                &base[..7.min(base.len())]
+                            )
+                        } else {
+                            format!(
+                                "The {} commit(s) after {them} are replayed and get new ids; their changes stay. A conflict stops the drop, to resolve or abort.",
+                                plan.rewritten
+                            )
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(after).color(text_secondary())).wrap());
+                        if plan.published {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "Already on a remote branch: '{branch}' will need a force push afterwards."
+                                    ))
+                                    .color(warning()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        let dirty = repo.is_some_and(|repo| {
+                            !repo.working.staged.is_empty()
+                                || repo.working.unstaged.iter().any(|file| file.status != "?")
+                        });
+                        if dirty {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(if plan.resets() {
+                                        format!("Your uncommitted changes stay, what is staged unstaged; if {them} changed the same files, nothing is dropped.")
+                                    } else {
+                                        "Your uncommitted changes are put aside and put back afterwards (what is staged comes back unstaged); if they clash with the result, their files are left in conflict and the changes kept in the stash.".to_string()
+                                    })
+                                    .color(warning()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!("Undo puts {them} back on '{branch}'."))
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                        ui.add_space(12.0);
+                        let hashes: Vec<String> =
+                            plan.dropped.iter().map(|commit| commit.hash.clone()).collect();
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let label = if count == 1 {
+                                    "Drop Commit".to_string()
+                                } else {
+                                    format!("Drop {count} Commits")
+                                };
+                                if ui.add(solid_button(label, Tone::Danger)).clicked() {
+                                    let plan = plan.clone();
+                                    let branch = branch.clone();
+                                    *run = DialogRun::job(queue(
+                                        format!("Dropping {count} commit(s)"),
+                                        None,
+                                        move |root| {
+                                            ctrlgit_core::interactive_rebase::drop_planned(root, &plan)
+                                                .map(|outcome| {
+                                                    let moved = match outcome {
+                                                        ctrlgit_core::interactive_rebase::RebaseOutcome::Finished { moved } => moved,
+                                                        ctrlgit_core::interactive_rebase::RebaseOutcome::StoppedToEdit(_) => Vec::new(),
+                                                    };
+                                                    let what = if count == 1 {
+                                                        "1 commit".to_string()
+                                                    } else {
+                                                        format!("{count} commits")
+                                                    };
+                                                    format!(
+                                                        "Dropped {what} from '{branch}'.{}",
+                                                        super::branch_tools::stacked_note(&moved)
+                                                    )
+                                                })
+                                                .map_err(|error| super::failed("Drop failed", error))
+                                        },
+                                    ));
+                                    close = true;
+                                }
+                                if ui
+                                    .button("Review in Rebase Editor...")
+                                    .on_hover_text("Open the interactive rebase editor with these commits set to Drop, to check or change the plan first")
+                                    .clicked()
+                                {
+                                    *run = Some(DialogRun::ReviewDrop(hashes.clone()));
                                     close = true;
                                 }
                             });

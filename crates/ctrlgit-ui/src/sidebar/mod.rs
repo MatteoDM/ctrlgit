@@ -1223,7 +1223,7 @@ pub fn render_sidebar(
     // Delete acts on the rows picked together (asking first); Esc drops them (see `CtrlGitApp::ui`).
     if !state.picks.is_empty()
         && !ui.ctx().egui_wants_keyboard_input()
-        && ui.input(|i| i.key_pressed(egui::Key::Delete))
+        && ui.input(crate::keys::delete_pressed)
     {
         requested_action = state.picks.delete_action();
     }

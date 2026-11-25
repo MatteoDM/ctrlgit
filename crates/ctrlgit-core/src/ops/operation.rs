@@ -195,6 +195,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         commit: short_hash(root, stopped_at),
         current_step,
         total_steps,
+        dropping: kind == "rebase" && crate::interactive_rebase::is_drop_in_progress(&git_dir),
     })
 }
 
