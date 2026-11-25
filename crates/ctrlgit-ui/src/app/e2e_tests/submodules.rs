@@ -1098,6 +1098,78 @@ fn e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first() {
     );
 }
 
+/// The question was about `main`; the user checked out another branch before answering. *Push
+/// Submodules First* and *Push Anyway* pushed the branch checked out then, which nobody had asked
+/// about (code review of 2026-11-25, B24): they push nothing, and say why. Back on `main`, the
+/// answer pushes it.
+#[test]
+fn e2e_the_submodule_question_pushes_only_the_branch_it_asked_about() {
+    run_isolated!(
+        "e2e_the_submodule_question_pushes_only_the_branch_it_asked_about",
+        |area| {
+            let f = push_fixture(area, false);
+            let mut d = Driver::open(&f.parent);
+            let remote_branches =
+                || git_stdout(&f.parent_remote, &["branch", "--format=%(refname:short)"]);
+            d.click_label("Push ↑1");
+            d.run_until("the question", asking);
+            d.settle();
+            git(&f.parent, &["switch", "-q", "-c", "elsewhere"]);
+            let refused =
+                "Nothing was pushed: 'main' is no longer checked out. Check it out and push again.";
+            d.click_label("Push Submodules First");
+            d.run_until("the refusal", |app| {
+                !app.git_action_running() && status_text(app).contains(refused)
+            });
+            assert!(!f.parent_pushed() && !f.lib_pushed(), "nothing pushed");
+            assert_eq!(remote_branches().trim(), "main");
+
+            git(&f.parent, &["switch", "-q", "main"]);
+            d.app.refresh_after_git_action();
+            d.run_until("main seen checked out", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("main"))
+            });
+            d.settle();
+            d.click_label("Push ↑1");
+            d.run_until("the question again", asking);
+            d.settle();
+            git(&f.parent, &["switch", "-q", "elsewhere"]);
+            d.app.status_message = None;
+            d.click_label("Push Anyway");
+            d.run_until("the refusal again", |app| {
+                !app.git_action_running() && status_text(app).contains(refused)
+            });
+            assert_eq!(
+                remote_branches().trim(),
+                "main",
+                "'elsewhere' was not pushed"
+            );
+            assert!(!f.parent_pushed());
+
+            git(&f.parent, &["switch", "-q", "main"]);
+            d.app.refresh_after_git_action();
+            d.run_until("main seen checked out", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("main"))
+            });
+            d.settle();
+            d.click_label("Push ↑1");
+            d.run_until("the question once more", asking);
+            d.settle();
+            d.click_label("Push Anyway");
+            d.run_until("main pushed", |_| f.parent_pushed());
+            assert!(!f.lib_pushed());
+        }
+    );
+}
+
 #[test]
 fn e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request() {
     run_isolated!(

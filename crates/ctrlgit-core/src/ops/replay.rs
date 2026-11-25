@@ -222,7 +222,11 @@ pub fn cherry_pick_with_mainline(
 
 /// Cherry-picks `hashes`, oldest first, each message saying which commit it was picked from
 /// (`git cherry-pick -x`): *Integrate and Replace*, whose next explanation of a refused push
-/// knows them by it. Merges are refused, as by [`cherry_pick_multiple`].
+/// knows them by it. A commit that is empty, or becomes empty because the branch already makes
+/// its change, is kept as an empty commit with that line (`--allow-empty
+/// --keep-redundant-commits`, both in git 2.35): skipped, it would be offered again at the next
+/// push, with nothing left but a force push without a lease (code review of 2026-11-25, M1).
+/// Merges are refused, as by [`cherry_pick_multiple`].
 pub fn cherry_pick_recording_origin(root: &str, hashes: &[String]) -> AppResult<()> {
     replay_commits(root, "cherry-pick", hashes, None, true, true)
 }
@@ -308,7 +312,7 @@ fn replay_commits(
         args.push("--no-edit");
     }
     if record_origin {
-        args.push("-x");
+        args.extend(["-x", "--allow-empty", "--keep-redundant-commits"]);
     }
     if let Some(parent) = mainline_arg.as_deref() {
         args.extend(["-m", parent]);

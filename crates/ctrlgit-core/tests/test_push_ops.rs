@@ -762,7 +762,7 @@ fn replacing_refuses_once_another_branch_is_checked_out() {
     assert!(
         error
             .to_string()
-            .contains("no longer the branch checked out"),
+            .contains("'main' is no longer checked out. Check it out and push again."),
         "{error}"
     );
     assert_eq!(remote_log(&team), "base");
@@ -1359,4 +1359,356 @@ fn the_refresh_needs_the_remote_tip_in_the_reflog_and_leaves_the_rest_to_the_ref
         ctrlgit_core::ops::RefusalKind::Rewritten
     );
     assert_eq!(rewritten_here(&team), None);
+}
+
+/// `me` pushed "my work" on top of `base`, the colleague (an email of their own) pulled it.
+fn my_work_pushed_and_pulled(team: &Team) {
+    colleague_with_own_email(team);
+    std::fs::write(team.me.join("mine.txt"), "v1\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "my work"]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.other, &["pull", "-q"]);
+}
+
+/// The commits to re-apply that *Integrate and Replace* offers for `refusal`.
+fn to_integrate(refusal: &ctrlgit_core::ops::PushRefusal) -> Vec<String> {
+    refusal
+        .to_integrate()
+        .expect("Integrate and Replace offered")
+        .iter()
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+#[test]
+fn integrate_and_replace_keeps_a_colleagues_empty_commit() {
+    // A colleague pushed an empty commit (to start CI again) on the old version; the user
+    // amended. The pick stopped on it ("is now empty"), and skipped it was offered again at
+    // every push, with only a force push without a lease left (code review of 2026-11-25, M1).
+    let team = team("integrate_empty");
+    let me = team.me.to_str().unwrap();
+    my_work_pushed_and_pulled(&team);
+    git(
+        &team.other,
+        &["commit", "-q", "--allow-empty", "-m", "retrigger CI"],
+    );
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["fetch", "-q"]);
+    std::fs::write(team.me.join("mine.txt"), "v2\n").expect("write");
+    git(&team.me, &["commit", "-qa", "--amend", "--no-edit"]);
+
+    let refusal = refusal(&team);
+    let picked = to_integrate(&refusal);
+    ctrlgit_core::ops::integrate_and_replace(me, "main", &picked, &refusal.tip)
+        .expect("the empty commit is re-applied as it is");
+    assert_eq!(remote_log(&team), "retrigger CI\nmy work\nbase");
+    assert_eq!(git(&team.origin, &["show", "main~1:mine.txt"]), "v2");
+    assert!(
+        git(&team.origin, &["show", "-s", "--format=%B", "main"])
+            .contains(&format!("(cherry picked from commit {})", picked[0]))
+    );
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(&team.me),
+        None,
+        "nothing left in progress"
+    );
+}
+
+#[test]
+fn integrate_and_replace_keeps_a_change_the_amend_already_made() {
+    // The colleague fixed a typo on the old version; the user fixed the same typo in their
+    // amend, with other changes (another patch id). The pick became empty and stopped, and
+    // skipped it was offered again (M1): it is kept, empty, saying where it comes from.
+    let team = team("integrate_same_change");
+    let me = team.me.to_str().unwrap();
+    my_work_pushed_and_pulled(&team);
+    std::fs::write(team.other.join("typo.txt"), "fixed\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "fix typo"]);
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["fetch", "-q"]);
+    std::fs::write(team.me.join("typo.txt"), "fixed\n").expect("write");
+    std::fs::write(team.me.join("mine.txt"), "v2\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-q", "--amend", "--no-edit"]);
+
+    let refusal = refusal(&team);
+    let picked = to_integrate(&refusal);
+    ctrlgit_core::ops::integrate_and_replace(me, "main", &picked, &refusal.tip)
+        .expect("the change already made is re-applied as an empty commit");
+    assert_eq!(remote_log(&team), "fix typo\nmy work\nbase");
+    assert_eq!(
+        git(&team.origin, &["show", "-s", "--format=%an", "main"]),
+        "other",
+        "the colleague is still the author"
+    );
+    assert_eq!(git(&team.origin, &["show", "main:typo.txt"]), "fixed");
+}
+
+#[test]
+fn a_colleagues_commit_rewritten_by_a_reword_below_it_is_a_rewrite() {
+    // The colleague's commit was pulled, then the user reworded their own commit below it (what
+    // `git rebase -i` does): the colleague's commit is in the branch again under a new id, the
+    // same patch. Replacing the remote loses nothing of theirs, and a Pull would bring both old
+    // versions back; it was taken for "you had it, then dropped it" (code review of 2026-11-25,
+    // M2).
+    let team = team("reword_below");
+    let me = team.me.to_str().unwrap();
+    my_work_pushed_and_pulled(&team);
+    std::fs::write(team.other.join("theirs.txt"), "t\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "colleague work"]);
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["pull", "-q", "--ff-only"]);
+    let theirs = git(&team.me, &["rev-parse", "HEAD"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--amend", "-m", "my work, reworded"],
+    );
+    git(&team.me, &["cherry-pick", &theirs]);
+
+    let refusal = refusal(&team);
+    let colleague = refusal
+        .remote_only
+        .iter()
+        .find(|c| c.summary == "colleague work")
+        .expect("listed");
+    assert!(
+        colleague.had && !colleague.mine && colleague.reapplied,
+        "{:?}",
+        summaries(&refusal)
+    );
+    assert_eq!(refusal.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+    assert_eq!(refusal.to_integrate(), None, "nothing to re-apply");
+    ctrlgit_core::ops::push_replacing(me, "main", &refusal.tip).expect("replace");
+    assert_eq!(remote_log(&team), "colleague work\nmy work, reworded\nbase");
+}
+
+#[test]
+fn a_colleagues_commit_pulled_and_reset_away_is_not_taken_for_reapplied() {
+    // M2's counterpart: the colleague's commit the branch had and no longer makes stays
+    // someone else's commit a replace would delete.
+    let team = team("reset_away_not_reapplied");
+    my_work_pushed_and_pulled(&team);
+    std::fs::write(team.other.join("theirs.txt"), "t\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "colleague work"]);
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["pull", "-q", "--ff-only"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--amend", "-m", "my work, reworded"],
+    );
+
+    let refusal = refusal(&team);
+    let colleague = refusal
+        .remote_only
+        .iter()
+        .find(|c| c.summary == "colleague work")
+        .expect("listed");
+    assert!(colleague.had && !colleague.reapplied);
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+}
+
+#[test]
+fn force_with_lease_counts_only_the_commits_the_branch_never_had() {
+    // The remote has the colleague's commit on the old version of the user's amended one: one
+    // commit the branch never had, not two (code review of 2026-11-25, B1: the old version of the
+    // user's own commit was counted too).
+    let team = team("lease_count");
+    my_work_pushed_and_pulled(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["fetch", "-q"]);
+    std::fs::write(team.me.join("mine.txt"), "v2\n").expect("write");
+    git(&team.me, &["commit", "-qa", "--amend", "--no-edit"]);
+
+    let error = push(team.me.to_str().unwrap(), Some("forceWithLease"))
+        .expect_err("the safe force push refuses");
+    assert!(
+        error
+            .to_string()
+            .contains("'origin/main' has 1 commit(s) that 'main' never contained"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_colleagues_empty_commit_dropped_is_not_taken_for_one_of_the_branchs_empty_commits() {
+    // `git cherry` gives every empty commit the same patch id: the colleague's empty commit,
+    // pulled and then reset away, matched an empty commit of the user's, was called re-applied,
+    // and replacing the remote deleted it (counter-review of 2026-11-25).
+    let team = team("empty_dropped");
+    my_work_pushed_and_pulled(&team);
+    git(
+        &team.other,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "colleague: empty marker",
+        ],
+    );
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["pull", "-q", "--ff-only"]);
+    git(&team.me, &["reset", "-q", "--hard", "HEAD~1"]);
+    std::fs::write(team.me.join("mine.txt"), "v2\n").expect("write");
+    git(&team.me, &["commit", "-qa", "--amend", "--no-edit"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--allow-empty", "-m", "my own empty commit"],
+    );
+
+    let refusal = refusal(&team);
+    let colleague = refusal
+        .remote_only
+        .iter()
+        .find(|c| c.summary == "colleague: empty marker")
+        .expect("listed");
+    assert!(
+        colleague.had && !colleague.reapplied,
+        "{:?}",
+        summaries(&refusal)
+    );
+    assert_eq!(
+        refusal.kind(),
+        ctrlgit_core::ops::RefusalKind::Others {
+            rewritten_too: true
+        }
+    );
+}
+
+#[test]
+fn a_force_push_of_a_named_branch_pushes_it_where_git_does_and_only_while_checked_out() {
+    // A fork: `main` pulls from origin and pushes to the fork (`push.default=simple`, git's
+    // default, where git pushes as `current` and `%(push)` says nothing). The force push names
+    // the branch in its refspec, to the fork; once another branch is checked out it pushes
+    // nothing (code review of 2026-11-25, C2).
+    let team = team("checked_out_fork");
+    let me = team.me.to_str().unwrap();
+    let fork = team.origin.with_file_name("fork.git");
+    git(
+        team.origin.parent().unwrap(),
+        &["init", "--bare", "-q", "-b", "main", "fork.git"],
+    );
+    git(&team.me, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    git(&team.me, &["config", "branch.main.pushRemote", "fork"]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["fetch", "-q", "fork"]);
+    amend_my_commit(&team);
+    git(&team.me, &["branch", "-q", "other"]);
+
+    let canonical = std::fs::canonicalize(&team.me).expect("canonical");
+    let pushes = || -> Vec<String> {
+        ctrlgit_core::get_git_command_log()
+            .into_iter()
+            .filter(|entry| {
+                std::fs::canonicalize(&entry.repo_path).is_ok_and(|path| path == canonical)
+                    && entry.command.contains(" push ")
+            })
+            .map(|entry| entry.command)
+            .collect()
+    };
+    let before = pushes().len();
+    ctrlgit_core::ops::push_checked_out(me, "main", Some("--force-with-lease"))
+        .expect("force push with lease");
+    let pushed = pushes();
+    assert!(
+        pushed[before..]
+            .iter()
+            .any(|command| command.ends_with(" fork refs/heads/main:refs/heads/main")),
+        "{pushed:?}"
+    );
+    assert_eq!(
+        git(&fork, &["show", "main:f.txt"]),
+        "amended",
+        "the fork has the new version"
+    );
+    assert_eq!(git(&team.origin, &["show", "main:f.txt"]), "base");
+
+    git(&team.me, &["switch", "-q", "other"]);
+    let before = pushes().len();
+    let error = ctrlgit_core::ops::push_checked_out(me, "main", Some("--force"))
+        .expect_err("another branch is checked out");
+    assert_eq!(
+        error.to_string(),
+        "Nothing was pushed: 'main' is no longer checked out. Check it out and push again."
+    );
+    assert_eq!(pushes().len(), before, "no push ran");
+}
+
+#[test]
+fn a_pick_of_integrate_resolved_to_nothing_is_kept_empty_when_continued() {
+    // Their commit conflicts with the amend, and the user keeps their own version: the pick is
+    // empty. git's `--continue` refuses it and skipping it left it to be offered again at every
+    // push (counter-review of 2026-11-25, after M1): Continue keeps it, empty, with its `-x`
+    // line, and the next push knows it as re-applied.
+    let team = team("integrate_resolved_to_nothing");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    git(&team.other, &["pull", "-q"]);
+    std::fs::write(team.other.join("f.txt"), "theirs\n").expect("write");
+    git(&team.other, &["commit", "-qam", "colleague edit"]);
+    git(&team.other, &["push", "-q"]);
+    git(&team.me, &["fetch", "-q"]);
+    amend_my_commit(&team);
+
+    let refusal = refusal(&team);
+    let picked = to_integrate(&refusal);
+    ctrlgit_core::ops::integrate_and_replace(me, "main", &picked, &refusal.tip)
+        .expect_err("a conflict");
+    git(&team.me, &["checkout", "-q", "--ours", "f.txt"]);
+    git(&team.me, &["add", "f.txt"]);
+    ctrlgit_core::ops::continue_operation(me, "cherry-pick", None).expect("continued");
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(&team.me),
+        None,
+        "nothing left in progress"
+    );
+    let message = git(&team.me, &["show", "-s", "--format=%B", "HEAD"]);
+    assert!(
+        message.starts_with("colleague edit")
+            && message.contains(&format!("(cherry picked from commit {})", picked[0]))
+            && !message.contains("# Conflicts"),
+        "{message}"
+    );
+    assert_eq!(git(&team.me, &["show", "HEAD:f.txt"]), "amended");
+    assert!(
+        !team.me.join(".git").join("ctrlgit-integrate").exists(),
+        "the marker goes with the picks"
+    );
+    let again = ctrlgit_core::ops::explain_push_refusal(me, "main").expect("explain");
+    assert_eq!(again.kind(), ctrlgit_core::ops::RefusalKind::Rewritten);
+}
+
+#[test]
+fn a_cherry_pick_by_hand_resolved_to_nothing_continues_as_gits() {
+    // Not one of Integrate's picks: Continue refuses an empty result, as git does.
+    let team = team("pick_by_hand_empty");
+    let me = team.me.to_str().unwrap();
+    git(&team.me, &["switch", "-q", "-c", "side"]);
+    std::fs::write(team.me.join("f.txt"), "side\n").expect("write");
+    git(&team.me, &["commit", "-qam", "side edit"]);
+    git(&team.me, &["switch", "-q", "main"]);
+    std::fs::write(team.me.join("f.txt"), "main\n").expect("write");
+    git(&team.me, &["commit", "-qam", "main edit"]);
+    let out = common::git()
+        .args(["cherry-pick", "-x", "side"])
+        .current_dir(&team.me)
+        .output()
+        .expect("start git");
+    assert!(!out.status.success(), "a conflict");
+    git(&team.me, &["checkout", "-q", "--ours", "f.txt"]);
+    git(&team.me, &["add", "f.txt"]);
+    let error = ctrlgit_core::ops::continue_operation(me, "cherry-pick", None)
+        .expect_err("an empty pick is refused");
+    assert!(error.to_string().contains("empty"), "{error}");
 }

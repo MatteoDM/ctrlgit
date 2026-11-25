@@ -205,6 +205,9 @@ pub enum PromptModal {
         root: String,
         request: PushRequest,
         submodules: Vec<ctrlgit_core::types::UnpushedSubmodule>,
+        /// The branch checked out when it was asked: *Push Anyway* and *Push Submodules First*
+        /// push the branch checked out only while it still is (code review of 2026-11-25, B24).
+        on_branch: Option<String>,
     },
     /// A push the remote refused because it has commits the branch doesn't: offers Pull first,
     /// force push only as a second, explicit choice. `pull` is the configured pull mode and
@@ -473,6 +476,8 @@ pub(super) enum DialogRun {
         root: Option<String>,
         request: PushRequest,
         first: SubmodulesFirst,
+        /// A push of the branch checked out goes on only while this one is.
+        on_branch: Option<String>,
     },
 }
 
@@ -2794,8 +2799,8 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::SubmodulesNotPushed { root, request, submodules } => {
-                        super::submodule_push::render_question(ui, root, request, submodules, focus_now, &mut close, run);
+                    PromptModal::SubmodulesNotPushed { root, request, submodules, on_branch } => {
+                        super::submodule_push::render_question(ui, root, request, submodules, on_branch.as_ref(), focus_now, &mut close, run);
                     }
                     PromptModal::PushRejected { branch, pull: (pull_mode, options), refusal } => {
                         let refusal = &*refusal;
@@ -2869,6 +2874,7 @@ Commits on your local branches will not be affected."
                                                 commits: picked.iter().map(|c| c.id.clone()).collect(),
                                             },
                                             first: SubmodulesFirst::Check,
+                                            on_branch: None,
                                         });
                                         close = true;
                                     }
@@ -2882,11 +2888,9 @@ Commits on your local branches will not be affected."
                                 .on_hover_text("Bring the remote's commits into your branch")
                                 .clicked();
                                 if pull_clicked {
-                                    let (pull_mode, options) = (*pull_mode, *options);
+                                    let (pull_mode, options, branch) = (*pull_mode, *options, branch.clone());
                                     *run = DialogRun::job(queue("Pulling", None, move |root| {
-                                        pull(root, pull_mode, options)
-                                            .map(|_| "Pulled: push again to publish your commits".to_string())
-                                            .map_err(|e| format!("Pull failed: {e}"))
+                                        super::push_refusal::pull_into(root, &branch, pull_mode, options)
                                     }));
                                     close = true;
                                 }
@@ -3007,7 +3011,7 @@ Commits on your local branches will not be affected."
                                         remote_branch: remote_branch.clone(),
                                         tip: refusal.tip.clone(),
                                     };
-                                    *run = Some(DialogRun::Push { root: Some(root.clone()), request, first: SubmodulesFirst::Check });
+                                    *run = Some(DialogRun::Push { root: Some(root.clone()), request, first: SubmodulesFirst::Check, on_branch: None });
                                     close = true;
                                 }
                                 ui.add_space(4.0);
@@ -3037,11 +3041,9 @@ Commits on your local branches will not be affected."
                                         .clicked()
                                 };
                                 if pull_clicked {
-                                    let (pull_mode, options) = (*pull_mode, *options);
+                                    let (pull_mode, options, branch) = (*pull_mode, *options, branch.clone());
                                     *run = DialogRun::job(queue("Pulling", None, move |root| {
-                                        pull(root, pull_mode, options)
-                                            .map(|_| "Pulled: push again to publish your commits".to_string())
-                                            .map_err(|e| format!("Pull failed: {e}"))
+                                        super::push_refusal::pull_into(root, &branch, pull_mode, options)
                                     }));
                                     close = true;
                                 }
@@ -3165,7 +3167,7 @@ Commits on your local branches will not be affected."
                                 let button = if shown == push_label { button } else { button.on_hover_text(&push_label) };
                                 if button.clicked() || enter {
                                     let request = PushRequest::To { remote: remote.clone(), target: target.trim().to_string(), set_upstream: *set_upstream };
-                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
+                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check, on_branch: None });
                                     close = true;
                                 }
                             });
@@ -3298,11 +3300,13 @@ Commits on your local branches will not be affected."
                                                 tip: target.tip.clone(),
                                             },
                                             first: SubmodulesFirst::Check,
+                                            on_branch: None,
                                         },
                                         None => DialogRun::Push {
                                             root: None,
                                             request: PushRequest::Force { branch: branch.clone(), flag: "--force-with-lease".to_string() },
                                             first: SubmodulesFirst::Check,
+                                            on_branch: None,
                                         },
                                     });
                                     close = true;
@@ -3319,7 +3323,7 @@ Commits on your local branches will not be affected."
 
                                 if ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
                                     let request = PushRequest::Force { branch: branch.clone(), flag: "--force".to_string() };
-                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check });
+                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check, on_branch: None });
                                     close = true;
                                 }
                             });

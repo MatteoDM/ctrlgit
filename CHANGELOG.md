@@ -220,6 +220,36 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   refused before anything is deleted.
 - **Cancel in a linked worktree removes its own submodules' leftover locks**, not those of the
   main checkout's submodules, which a git there may be holding.
+- **A force push or a pull asked for one branch never acts on another one checked out since.**
+  When a push of `main` was slow (a `pre-push` hook, the network) and `feature` was checked out
+  meanwhile, *Push Rejected* opened about `main`, but its *Force Push…* forced `feature` over its
+  remote branch, deleting what others had pushed there, and said it had force-pushed `main`; its
+  *Pull* (and the one of *Replace the Remote Branch*) pulled into `feature`. A force push now
+  goes only while the branch it names is checked out, and names that branch in the push itself;
+  otherwise nothing is pushed, or pulled, and the status says why. *Push Anyway* and *Push
+  Submodules First* of *Submodule Commits Not Pushed* likewise push only the branch the question
+  was about, never one checked out before the answer, which the submodules' check had not seen.
+- **The confirmation of *Force Push…* names the branch it replaces** where the push goes
+  elsewhere than the upstream: a fork's branch that pushes to the fork (`pushRemote`) was
+  confirmed as replacing `origin/main`, while the push replaced `fork/main`.
+- ***Integrate and Replace* keeps a colleague's commit that is empty, or that the branch already
+  makes.** It stopped at it ("is now empty"), and once skipped the same commit was offered again
+  at every push, with only a force push without a lease left; it is now re-applied as an empty
+  commit that says where it comes from, and so is one whose conflict you resolve by keeping your
+  version, when you continue.
+- **A colleague's commit rewritten under its own new id is not taken for one deleted.** A
+  colleague's commit pulled, then rewritten by a reword or a rebase of an older commit below it,
+  is in the branch again; a refused push said the user had it and dropped it, and offered *Pull*
+  first, which would have brought both old versions back. It is known as re-applied: *Replace the
+  Remote Branch* offers to replace the old version. An empty commit is known as re-applied only by
+  the line that says where it was picked from, never because the branch has another empty commit.
+- **Commits dated before their parents no longer count as unpushed.** With a remote whose
+  commits were made with a clock behind (a board without a clock battery, a virtual machine
+  resumed), the ↑ count of a branch counted commits the remote has, and a push asked about
+  submodule commits already on the submodule's remote. The in-process reads now walk the history
+  as git does.
+- **The refusal of *Force with Lease* counts only the commits the branch never had**: the old
+  versions of the user's own amended or rebased commits were counted among them.
 - **A commit skipped at a conflict, or continued without hooks, leaves a clean conflicts
   panel.** When the next commit stopped on the same file in conflict, the merge tool kept the
   conflict of the commit before (and its picks); it now shows the new one. When it stopped on a

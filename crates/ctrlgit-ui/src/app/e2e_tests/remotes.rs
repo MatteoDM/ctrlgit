@@ -3080,3 +3080,191 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
         }
     );
 }
+
+/// Writes the hook `name` of the repository at `repo`.
+fn write_hook(repo: &Path, name: &str, body: &str) {
+    let dir = repo.join(".git").join("hooks");
+    fs::create_dir_all(&dir).expect("hooks dir");
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make executable");
+    }
+}
+
+fn nothing_runs(app: &CtrlGitApp) -> bool {
+    !app.git_action_running()
+        && !app.is_refreshing
+        && app.local_jobs_pending == 0
+        && !app.auto_fetch_running
+}
+
+/// A push of `main` refused while the user checked out `feature` (queued behind a slow
+/// `pre-push`): *Push Rejected* opens about `main`, and its *Force Push…* says "Branch: 'main'".
+/// *Force (--force)* pushed `feature` instead, deleting a colleague's commit there, and the status
+/// said it had force-pushed `main` (code review of 2026-11-25, C2). It pushes nothing, and says
+/// why; so does the dialog's *Pull*, which pulled into the branch checked out.
+#[test]
+fn e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since() {
+    run_isolated!(
+        "e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            git(
+                &other,
+                &["config", "user.email", "colleague@example.invalid"],
+            );
+            // `feature` on the remote with a colleague's commit the local `feature` lacks.
+            git(&me, &["switch", "-q", "-c", "feature"]);
+            fs::write(me.join("f.txt"), "f\n").expect("write");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "feature work"]);
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            git(&other, &["fetch", "-q"]);
+            git(&other, &["switch", "-q", "feature"]);
+            fs::write(other.join("theirs-f.txt"), "t\n").expect("write");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "colleague on feature"]);
+            git(&other, &["push", "-q", "origin", "feature"]);
+            // `main`: a colleague's commit there too, and one of mine to push.
+            git(&other, &["switch", "-q", "main"]);
+            fs::write(other.join("theirs-m.txt"), "t\n").expect("write");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "colleague on main"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            git(&me, &["switch", "-q", "main"]);
+            git(&me, &["fetch", "-q"]);
+            fs::write(me.join("mine.txt"), "mine\n").expect("write");
+            git(&me, &["add", "mine.txt"]);
+            git(&me, &["commit", "-qm", "my work"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+            write_hook(&me, "pre-push", "sleep 2");
+            let log_of = |rev: &str| git_stdout(&origin, &["log", "--format=%s", rev]);
+            let feature_before = log_of("feature");
+            let main_before = log_of("main");
+
+            let mut d = Driver::open_trusted(&me);
+            d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+            d.settle();
+            d.click_label("Push ↑1");
+            d.run_until("the push running", |app| app.git_action_running());
+            // While it runs, the user checks out `feature` (queued behind the push).
+            d.app.checkout_branch("feature");
+            d.run_until("Push Rejected", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+            });
+            d.run_until("the checkout done", |app| {
+                app.local_jobs_pending == 0 && !app.git_action_running()
+            });
+            d.settle();
+            assert_eq!(
+                git_stdout(&me, &["symbolic-ref", "--short", "HEAD"]).trim(),
+                "feature"
+            );
+            d.click_label("Force Push…");
+            d.settle();
+            assert!(d.has("Branch: 'main'"), "{:?}", d.visible_labels());
+            d.click_label("Force (--force)");
+            d.run_until("the force push refused", |app| {
+                nothing_runs(app)
+                    && status_text(app)
+                        == "Nothing was pushed: 'main' is no longer checked out. Check it out and push again."
+            });
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                log_of("feature"),
+                feature_before,
+                "the colleague's commit stays"
+            );
+            assert_eq!(log_of("main"), main_before, "nothing pushed");
+
+            // The dialog's Pull: asked for `main`, never into `feature`.
+            let feature_tip = git_stdout(&me, &["rev-parse", "feature"]);
+            d.app.checkout_branch("main");
+            d.run_until("main checked out", |app| {
+                nothing_runs(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("main"))
+            });
+            d.click_label("Push ↑1");
+            d.run_until("Push Rejected again", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+            });
+            d.settle();
+            // Checked out from a terminal while the dialog is open.
+            git(&me, &["switch", "-q", "feature"]);
+            d.click_label("Pull");
+            d.run_until("the pull refused", |app| {
+                nothing_runs(app)
+                    && status_text(app)
+                        == "Nothing was pulled: 'main' is no longer checked out. Check it out and pull again."
+            });
+            assert_eq!(git_stdout(&me, &["rev-parse", "feature"]), feature_tip);
+        }
+    );
+}
+
+/// A fork's branch pushes to the fork (`branch.main.pushRemote`): *Confirm Force Push* named
+/// `origin/main` and its commits, while the push replaced `fork/main` (code review of 2026-11-25,
+/// M3). It names where git pushes.
+#[test]
+fn e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces() {
+    run_isolated!(
+        "e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let fork = area.join("fork.git");
+            git(
+                area,
+                &[
+                    "clone",
+                    "-q",
+                    "--bare",
+                    origin.to_str().unwrap(),
+                    "fork.git",
+                ],
+            );
+            git(&me, &["remote", "add", "fork", fork.to_str().unwrap()]);
+            git(&me, &["config", "branch.main.pushRemote", "fork"]);
+            fs::write(me.join("mine.txt"), "mine\n").expect("write");
+            git(&me, &["add", "mine.txt"]);
+            git(&me, &["commit", "-qm", "my work"]);
+            git(&me, &["push", "-q"]);
+            git(&me, &["fetch", "-q", "fork"]);
+            fs::write(me.join("mine.txt"), "mine, amended\n").expect("write");
+            git(&me, &["commit", "-qa", "--amend", "--no-edit"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+
+            let mut d = Driver::open(&me);
+            d.settle();
+            d.app.execute_palette_command(PaletteCommand::ForcePush);
+            d.settle();
+            let reason = match &d.app.prompt_modal {
+                Some(PromptModal::ForcePushConfirm { reason, .. }) => reason.clone(),
+                other => panic!("no confirmation: {:?}", other.as_ref().map(|_| ())),
+            };
+            assert!(
+                reason.starts_with("Replaces 'fork/main' with 'main'"),
+                "the confirmation names what it replaces: {reason}"
+            );
+            d.click_label("Force with Lease (Safe)");
+            d.run_until("the force push", |app| {
+                nothing_runs(app) && app.prompt_modal.is_none()
+            });
+            assert_eq!(
+                git_stdout(&fork, &["show", "main:mine.txt"]),
+                "mine, amended\n"
+            );
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "main"]),
+                "base\n",
+                "the upstream untouched"
+            );
+        }
+    );
+}

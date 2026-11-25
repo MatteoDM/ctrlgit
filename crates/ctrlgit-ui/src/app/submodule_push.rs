@@ -135,13 +135,21 @@ const QUESTION: &str = "\u{1}ctrlgit-submodules-not-pushed\u{1}";
 /// The questions push jobs ended with, waiting for the app that started them to take them
 /// ([`question_of`]): the job's error only carries the number. A handful at most; one never
 /// taken (its repository closed meanwhile) goes when newer ones come.
-type Asked = (u64, PushRequest, Vec<UnpushedSubmodule>);
+type Asked = (u64, PushRequest, Vec<UnpushedSubmodule>, Option<String>);
+
+/// A question taken by [`question_of`]: the push, the submodules it asks about, and the branch
+/// checked out when it was asked, which a push of the branch checked out is bound to.
+pub(crate) type Question = (PushRequest, Vec<UnpushedSubmodule>, Option<String>);
 static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
 static NEXT_QUESTION: AtomicU64 = AtomicU64::new(1);
 
 /// The error a push job ends with when submodule commits are missing: a sentence, then the
 /// number of what the question needs, which [`question_of`] takes back.
-fn question(request: &PushRequest, missing: &[UnpushedSubmodule]) -> String {
+fn question(
+    request: &PushRequest,
+    missing: &[UnpushedSubmodule],
+    on_branch: Option<String>,
+) -> String {
     let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
     let mut asked = ASKED
         .lock()
@@ -149,21 +157,21 @@ fn question(request: &PushRequest, missing: &[UnpushedSubmodule]) -> String {
     if asked.len() >= 16 {
         asked.remove(0);
     }
-    asked.push((id, request.clone(), missing.to_vec()));
+    asked.push((id, request.clone(), missing.to_vec(), on_branch));
     format!("{}{QUESTION}{id}", not_pushed_sentence(missing))
 }
 
-/// The request and the submodules of a job's error made by [`question`], taken: a second call
-/// with the same error gives `None`.
-pub(crate) fn question_of(error: &str) -> Option<(PushRequest, Vec<UnpushedSubmodule>)> {
+/// The request, the submodules and the branch of a job's error made by [`question`], taken: a
+/// second call with the same error gives `None`.
+pub(crate) fn question_of(error: &str) -> Option<Question> {
     let (_, id) = error.split_once(QUESTION)?;
     let id: u64 = id.parse().ok()?;
     let mut asked = ASKED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let at = asked.iter().position(|(asked_id, ..)| *asked_id == id)?;
-    let (_, request, missing) = asked.remove(at);
-    Some((request, missing))
+    let (_, request, missing, on_branch) = asked.remove(at);
+    Some((request, missing, on_branch))
 }
 
 /// Whether a job's error is a [`question`].
@@ -218,7 +226,13 @@ fn before_push(
         return Ok(None);
     }
     if first == SubmodulesFirst::Check {
-        return Err(question(request, &missing));
+        // *Push Anyway* and *Push Submodules First* push what was asked about: a push of the
+        // branch checked out goes on only from this branch (code review of 2026-11-25, B24).
+        let on_branch = request
+            .pushes_head()
+            .then(|| ctrlgit_core::ops::current_branch_name(root))
+            .flatten();
+        return Err(question(request, &missing, on_branch));
     }
     // A failure says it was the submodule's (`is_submodule_push_failure`): never the parent's
     // *Push Rejected*, *Where to Push?* or LFS locks.
@@ -254,22 +268,18 @@ fn hooks_as_asked<T>(
     ctrlgit_core::git::exec::without_hooks(push)
 }
 
-/// A push run again without hooks goes on only from the branch that was refused, never from one
-/// checked out since: checked first, before the submodules' check or push.
-fn still_on_branch(off: &Option<super::hooks::HooklessPush>, root: &str) -> Result<(), String> {
-    let Some(branch) = off.as_ref().and_then(|off| off.on_branch.as_ref()) else {
+/// A push of the branch checked out that was asked for one branch goes on only from it, never
+/// from one checked out since: run again without hooks after the branch was refused, or answered
+/// in *Submodule Commits Not Pushed*. Checked first, before the submodules' check or push.
+fn still_on_branch(on_branch: Option<&str>, root: &str) -> Result<(), String> {
+    let Some(branch) = on_branch else {
         return Ok(());
     };
-    let now =
-        ctrlgit_core::git::exec::git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .map(|name| name.trim().to_string())
-            .unwrap_or_default();
-    if now == *branch {
+    let now = ctrlgit_core::ops::current_branch_name(root).unwrap_or_default();
+    if now == branch {
         Ok(())
     } else {
-        Err(format!(
-            "Nothing was pushed: '{branch}' is no longer checked out. Check it out and push again."
-        ))
+        Err(ctrlgit_core::ops::no_longer_checked_out(branch).to_string())
     }
 }
 
@@ -280,24 +290,41 @@ impl CtrlGitApp {
     /// `push_without_hooks_next` says so (taken here).
     /// Returns whether it started (a job refused by the queue did not).
     pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) -> bool {
+        self.start_push_on(request, first, None)
+    }
+
+    /// [`Self::start_push`], a push of the branch checked out going on only while `on_branch` is
+    /// (the branch *Submodule Commits Not Pushed* asked about).
+    pub(crate) fn start_push_on(
+        &mut self,
+        request: PushRequest,
+        first: SubmodulesFirst,
+        on_branch: Option<String>,
+    ) -> bool {
         let off = self.push_without_hooks_next.take();
+        let on_branch = off
+            .as_ref()
+            .and_then(|off| off.on_branch.clone())
+            .or(on_branch.filter(|_| request.pushes_head()));
         self.last_push = Some(super::hooks::LastPush {
             root: self.repo_root.clone(),
             label: request.label(),
             again: super::hooks::PushAgain::Branch {
                 request: request.clone(),
                 first,
-                checked_out: self
-                    .repo_state
-                    .as_ref()
-                    .and_then(|repo| repo.branch.clone()),
+                // The branch the push is bound to when it is, else the one shown.
+                checked_out: on_branch.clone().or_else(|| {
+                    self.repo_state
+                        .as_ref()
+                        .and_then(|repo| repo.branch.clone())
+                }),
             },
         });
         let mut started = true;
         match request.clone() {
             PushRequest::Current => {
                 self.run_git_action_async("Push", move |root| {
-                    still_on_branch(&off, &root)?;
+                    still_on_branch(on_branch.as_deref(), &root)?;
                     before_push(&root, &request, first)?;
                     // A rejection is explained here, on the push's thread: the answer picks the
                     // dialog (`push_refusal`).
@@ -313,7 +340,7 @@ impl CtrlGitApp {
                 tip,
             } => {
                 started = self.queue_local_job("Force pushing", None, move |root| {
-                    still_on_branch(&off, root)?;
+                    still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [branch.clone()];
                     hooks_as_asked(&off, root, None, &refs, || {
@@ -340,7 +367,7 @@ impl CtrlGitApp {
                 commits,
             } => {
                 started = self.queue_local_job("Integrating", None, move |root| {
-                    still_on_branch(&off, root)?;
+                    still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     super::push_refusal::integrate(root, &branch, &remote_branch, &tip, &commits)
                         .map(|done| with_first(first_pushed, done))
@@ -348,11 +375,15 @@ impl CtrlGitApp {
             }
             PushRequest::Force { branch, flag } => {
                 started = self.queue_local_job("Force pushing", None, move |root| {
-                    still_on_branch(&off, root)?;
+                    still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [branch.clone()];
+                    // The branch the confirmation named, never one checked out since (code review
+                    // of 2026-11-25, C2): refused as such, not as a failure of git's.
+                    let refused = ctrlgit_core::ops::no_longer_checked_out(&branch).to_string();
                     hooks_as_asked(&off, root, None, &refs, || {
-                        push(root, Some(&flag)).map_err(|e| e.to_string())
+                        ctrlgit_core::ops::push_checked_out(root, &branch, Some(&flag))
+                            .map_err(|e| e.to_string())
                     })
                     .map(|_| {
                         with_first(
@@ -360,7 +391,13 @@ impl CtrlGitApp {
                             format!("Force-pushed '{branch}' ({flag}) successfully"),
                         )
                     })
-                    .map_err(|e| format!("Force push failed: {e}"))
+                    .map_err(|e| {
+                        if e == refused {
+                            e
+                        } else {
+                            format!("Force push failed: {e}")
+                        }
+                    })
                 });
             }
             PushRequest::To {
@@ -370,7 +407,7 @@ impl CtrlGitApp {
             } => {
                 let label = format!("Push to {remote}/{target}");
                 started = self.queue_local_job(&label, None, move |root| {
-                    still_on_branch(&off, root)?;
+                    still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     hooks_as_asked(&off, root, Some(&remote), &[], || {
                         push_to(root, &remote, &target, set_upstream).map_err(|e| e.to_string())
@@ -389,7 +426,7 @@ impl CtrlGitApp {
             } => {
                 let force = force.then_some("forceWithLease");
                 started = self.queue_local_job(&label, None, move |root| {
-                    still_on_branch(&off, root)?;
+                    still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [local.clone()];
                     hooks_as_asked(&off, root, Some(&remote), &refs, || {
@@ -436,13 +473,14 @@ impl CtrlGitApp {
 
     /// A push job ended with the question: asks it, over whatever is on screen once that closes.
     pub(super) fn ask_about_unpushed_submodules(&mut self, error: &str) -> bool {
-        let Some((request, submodules)) = question_of(error) else {
+        let Some((request, submodules, on_branch)) = question_of(error) else {
             return false;
         };
         self.offer_modal(PromptModal::SubmodulesNotPushed {
             root: self.repo_root.clone(),
             request,
             submodules,
+            on_branch,
         });
         true
     }
@@ -458,11 +496,13 @@ fn with_first(first: Option<String>, message: String) -> String {
 
 /// The body of **Submodule Commits Not Pushed**: each submodule with its commit and where its
 /// branch pushes, then the three choices. Sets `run` to the push chosen.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_question(
     ui: &mut egui::Ui,
     root: &str,
     request: &PushRequest,
     submodules: &[UnpushedSubmodule],
+    on_branch: Option<&String>,
     focus_now: bool,
     close: &mut bool,
     run: &mut Option<DialogRun>,
@@ -535,6 +575,7 @@ pub(super) fn render_question(
                     root: Some(root.to_string()),
                     request: request.clone(),
                     first: SubmodulesFirst::Push,
+                    on_branch: on_branch.cloned(),
                 });
                 *close = true;
             }
@@ -554,6 +595,7 @@ pub(super) fn render_question(
                     root: Some(root.to_string()),
                     request: request.clone(),
                     first: SubmodulesFirst::Skip,
+                    on_branch: on_branch.cloned(),
                 });
                 *close = true;
             }
@@ -578,9 +620,12 @@ mod tests {
             branch: Some("main".into()),
             remote: Some("origin".into()),
         }];
-        let error = question(&request, &missing);
+        let error = question(&request, &missing, Some("main".into()));
         assert!(is_question(&error));
-        assert_eq!(question_of(&error), Some((request, missing)));
+        assert_eq!(
+            question_of(&error),
+            Some((request, missing, Some("main".into())))
+        );
         assert_eq!(question_of(&error), None, "taken once");
         assert_eq!(
             readable(&error),

@@ -116,6 +116,10 @@ impl CtrlGitApp {
 /// was last fetched (*stale info*), it is fetched now, so that the toolbar and the next push see
 /// what is new there instead of offering the same replacement again.
 pub(crate) fn replace_failed(root: &str, branch: &str, remote_branch: &str, error: &str) -> String {
+    // Another branch checked out since: said as every such refusal is, not as a failure.
+    if error == ctrlgit_core::ops::no_longer_checked_out(branch).to_string() {
+        return error.to_string();
+    }
     if !error.contains("stale info") {
         return format!("Force push failed: {error}");
     }
@@ -169,12 +173,6 @@ pub(crate) fn integrate(
             if picking && conflicted() {
                 format!(
                     "{INTEGRATE_STOPPED}: resolve it (Resolve Conflicts) and continue the cherry-pick, then push '{branch}' again to replace '{remote_branch}'"
-                )
-            } else if picking && error.to_string().contains("is now empty") {
-                // Their commit changes nothing here (its change is already in the branch):
-                // `--continue` would refuse it, Skip drops it.
-                format!(
-                    "Integrate and Replace stopped: one of their commits changes nothing on '{branch}', its changes are already there. Skip it (Skip commit), then push '{branch}' again to replace '{remote_branch}'"
                 )
             } else if picking {
                 // Stopped with nothing in conflict (a `prepare-commit-msg` hook): git's words,
@@ -246,6 +244,25 @@ pub(crate) fn force_reason(refusal: &PushRefusal) -> String {
         refusal.branch,
         named.join(", ")
     )
+}
+
+/// The *Pull* of *Push Rejected* and *Replace the Remote Branch*: into `branch`, the one the
+/// dialog named, only while it is still checked out (code review of 2026-11-25, C2: a checkout
+/// queued behind the push made it pull into another branch). `HEAD`: a refusal that named none.
+pub(super) fn pull_into(
+    root: &str,
+    branch: &str,
+    mode: ctrlgit_core::ops::PullMode,
+    options: ctrlgit_core::ops::PullOptions,
+) -> Result<String, String> {
+    if branch != "HEAD" && ctrlgit_core::ops::current_branch_name(root).as_deref() != Some(branch) {
+        return Err(format!(
+            "Nothing was pulled: '{branch}' is no longer checked out. Check it out and pull again."
+        ));
+    }
+    ctrlgit_core::ops::pull(root, mode, options)
+        .map(|_| "Pulled: push again to publish your commits".to_string())
+        .map_err(|e| format!("Pull failed: {e}"))
 }
 
 #[cfg(test)]

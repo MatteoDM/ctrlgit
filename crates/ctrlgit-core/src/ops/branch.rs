@@ -5,7 +5,7 @@ use super::*;
 
 /// Whether the reference `name` exists, read in process when possible:
 /// `git show-ref --verify <name>`.
-fn reference_exists(root: &str, name: &str) -> bool {
+pub(super) fn reference_exists(root: &str, name: &str) -> bool {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::reference_exists(root, name) {
             Ok(exists) => return exists,

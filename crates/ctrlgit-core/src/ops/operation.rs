@@ -120,7 +120,8 @@ pub fn without_conflicts_comment(text: &str, comment: &str) -> String {
         .to_string()
 }
 
-pub(super) fn current_branch_name(root: &str) -> Option<String> {
+/// The branch checked out (`None`: detached HEAD or no repository), read in process when possible.
+pub fn current_branch_name(root: &str) -> Option<String> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::head_branch(root) {
             Ok(branch) => return branch,
@@ -570,9 +571,22 @@ fn continue_operation_with(
             // configuration says: the stopped commit is committed here, as git does it but with
             // `whitespace`, and git goes on with the commits left, if any.
             let typed = message.is_some_and(|message| !message.trim().is_empty());
-            let result = if typed && kind != "rebase" {
+            // A pick of *Integrate and Replace* resolved to nothing: kept empty, its `-x` line
+            // with it, which `--continue` refuses (`git commit --allow-empty`, as git advises).
+            let keep_empty = kind == "cherry-pick" && super::integrate_pick_left_empty(root);
+            let result = if (typed || keep_empty) && kind != "rebase" {
                 let mut commit = hooks.clone();
-                commit.extend(["commit", "--no-edit", "--cleanup=whitespace"]);
+                commit.extend(["commit", "--no-edit"]);
+                if keep_empty {
+                    commit.push("--allow-empty");
+                }
+                // Without a message typed, what git's continue would commit: git's message,
+                // its comments (the `# Conflicts:` block) stripped.
+                commit.push(if typed {
+                    "--cleanup=whitespace"
+                } else {
+                    "--cleanup=strip"
+                });
                 git_exec_env(root, &commit, no_editor).and_then(|_| {
                     if crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
                         != Some(kind)
@@ -601,6 +615,13 @@ fn continue_operation_with(
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
             result?;
+            if kind == "cherry-pick"
+                && crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
+                    != Some("cherry-pick")
+                && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+            {
+                let _ = std::fs::remove_file(dirs.git_dir.join(super::INTEGRATE_MARKER));
+            }
         }
         other => {
             return Err(AppError::GitError(format!(

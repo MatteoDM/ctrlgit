@@ -1516,12 +1516,14 @@ fn e2e_integrate_and_replace_refused_by_pre_push_is_pushed_without_hooks() {
 }
 
 /// *Integrate and Replace* where one of their commits changes nothing on the amended branch
-/// (its change is already there): the cherry-pick stops empty, and the status says to skip it,
-/// which `--continue` would refuse.
+/// (its change is already there): the cherry-pick stopped empty and said to skip it, and once
+/// skipped the commit was offered again at every push (code review of 2026-11-25, M1). It is
+/// kept as an empty commit saying where it comes from, and the force push goes on (here refused
+/// by the fixture's `pre-push`, whose note offers to push without hooks).
 #[test]
-fn e2e_integrate_and_replace_stopped_on_an_empty_pick_says_to_skip_it() {
+fn e2e_integrate_and_replace_keeps_a_pick_whose_change_is_already_there() {
     run_isolated!(
-        "e2e_integrate_and_replace_stopped_on_an_empty_pick_says_to_skip_it",
+        "e2e_integrate_and_replace_keeps_a_pick_whose_change_is_already_there",
         |area| {
             let (repo, _remote, tip, theirs) = someone_elses_commit_on_top(area);
             fs::write(repo.join("their.txt"), "theirs\n").expect("write their.txt");
@@ -1531,19 +1533,20 @@ fn e2e_integrate_and_replace_stopped_on_an_empty_pick_says_to_skip_it() {
             d.settle();
             d.app
                 .start_push(integrate(&tip, &theirs), SubmodulesFirst::Skip);
-            d.run_until("the cherry-pick to stop", |app| {
-                idle(app) && status_text(app).starts_with("Integrate and Replace stopped")
+            d.run_until("the force push to be refused by pre-push", |app| {
+                idle(app) && app.hook_notice.is_some()
             });
-            d.settle();
-            let status = status_text(&d.app);
+            assert_eq!(ctrlgit_core::git::gitdir::detect_operation(&repo), None);
+            let message = git_stdout(&repo, &["show", "-s", "--format=%B", "HEAD"]);
             assert!(
-                status.contains("changes nothing on 'main'") && status.contains("Skip it"),
-                "{status}"
+                message.starts_with("their work")
+                    && message.contains(&format!("(cherry picked from commit {theirs})")),
+                "{message}"
             );
-            assert!(d.app.hook_notice.is_none(), "{status}");
             assert_eq!(
-                ctrlgit_core::git::gitdir::detect_operation(&repo).as_deref(),
-                Some("cherry-pick")
+                git_stdout(&repo, &["diff", "--name-only", "HEAD~1", "HEAD"]).trim(),
+                "",
+                "kept empty"
             );
         }
     );

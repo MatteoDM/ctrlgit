@@ -167,7 +167,27 @@ commits on top of the old version: *Push Rejected* offers **Integrate and Replac
 `push_replacing`), never when a commit pulled and dropped would be deleted or one to re-apply is a
 merge; a conflict is resolved as any cherry-pick, and the `-x` lines make the next explanation
 know them as `reapplied` (so does `git cherry`'s patch id for a commit picked by hand), never
-re-applied twice; with more commits than listed it is not offered. Tests:
+re-applied twice; with more commits than listed it is not offered. A commit of theirs that is
+empty, or that the branch already makes, is kept as an empty commit with its `-x` line
+(`--allow-empty --keep-redundant-commits`), never skipped: skipped, it was offered again at every
+push; a pick of theirs resolved to nothing at a conflict is kept the same way when continued
+(`ops::INTEGRATE_MARKER` in the Git directory lists Integrate's picks; any other cherry-pick
+continues as git's). A colleague's commit pulled and then rewritten under a new id (a reword below
+it) is `reapplied` too, by its patch id, but never an empty commit: `git cherry` gives them all one
+patch id (`changing_something`). The explicit refspec of a force push also means that with
+`push.default=matching` or a wildcard `remote.<name>.push` only the branch named is forced, never
+every matching branch as a plain `git push --force` would. Every choice of these dialogs acts only on the branch it was
+asked for: *Force Push…* goes through `ops::push_checked_out` (refused, "Nothing was pushed: '<b>' is no longer
+checked out. Check it out and push again.", the one sentence of every such refusal, when
+another branch is checked out; the branch named in
+the refspec wherever git's own `%(push)` goes there), the dialogs' *Pull* through
+`push_refusal::pull_into`, and *Push Anyway* / *Push Submodules First* carry the branch the
+question was asked on; *Confirm Force Push* names `ops::push_destination`, never the upstream
+alone. Tests: `e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since`,
+`e2e_the_submodule_question_pushes_only_the_branch_it_asked_about`,
+`e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces`,
+`integrate_and_replace_keeps_a_colleagues_empty_commit`,
+`a_colleagues_commit_rewritten_by_a_reword_below_it_is_a_rewrite`. Tests:
 `a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
 `the_refresh_knows_a_branch_rewritten_here_as_the_refused_push_explains_it`,
 `the_refresh_never_takes_someone_elses_commits_for_a_rewrite`,
