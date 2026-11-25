@@ -38,10 +38,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   hook (husky, lefthook, commitlint, a JIRA `commit-msg`...) stops a Continue, a commit, a push
   or a rebase, a warning-coloured note in line (never a dialog) names it — *The 'commit-msg'
   hook (husky) stopped the rebase* (the panel's title then reads *Rebase Stopped by a Hook*,
-  not *Rebase Conflicts*) — with the last lines it printed, *Open Hooks Folder* and
-  *Show Output*. The operation panel's **Continue without hooks** is a real button there (it was
-  a small grey link nobody saw), with a link to *Skip hooks when replaying commits*; a refused
-  commit gets **Commit without hooks** (`git commit --no-verify`), any push refused by `pre-push`
+  not *Rebase Conflicts*) — with the last lines it printed (never those of a hook that ran
+  before it, such as a `post-checkout` that failed as a drop checked out its base), *Open Hooks
+  Folder* and *Show Output*. A step it stopped that was never in conflict lists its changes as
+  *Staged Files*, without *Conflicted Files*, *Restart conflicts* or *all conflicts resolved*,
+  and the bar under the toolbar says *stopped by a hook*; the resolutions of a step whose
+  conflicts were resolved before the hook stopped its Continue stay *Resolved Files*, with
+  *Restart conflicts*, as git's records of them say (in CtrlGit or in a terminal; a patch of
+  `git am` always keeps them). The operation panel's **Continue without hooks** is a real
+  button there (it was a small grey link nobody saw), with a link to *Skip hooks when replaying
+  commits*; a refused commit gets **Commit without hooks** (`git commit --no-verify`), any push refused by `pre-push`
   — the toolbar's, *Force Push…* (the flag chosen, a `--force-with-lease` with its lease),
   *Push To…*, *Integrate and Replace* (only its force push again; a `prepare-commit-msg` that
   stops its cherry-pick is said in the panel), a branch dropped on a remote one, tags — the same
@@ -184,8 +190,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   are also in the stash's *autostash* entry.
 - **A checkout whose `post-checkout` hook failed is no longer reported as failed.** Git switches,
   then exits with the hook's code: the status bar now says *Switched to 'x', but the
-  post-checkout hook failed* with the hook's words, and the submodules follow the commit checked
-  out as after any checkout.
+  post-checkout hook failed* with the hook's words, as a warning (yellow, with the warning icon;
+  a click opens the Git Console) rather than a red failure, and the submodules follow the commit
+  checked out as after any checkout. It stays red, naming what, when something else was not
+  done with it: a branch not reset, a local branch not fast-forwarded to the remote branch it
+  tracks (said only when it was behind and had not diverged), files left behind (now said even
+  when the hook failed too), changes kept in the stash, a submodule update that failed; a merge
+  or rebase dropped on a branch then stops after its checkout, saying it was not started.
 - **The lanes past the Graph column's width can be scrolled to.** In a history with many
   branches open at once, as the Linux kernel's, the commits whose lane was right of the column
   showed no dot and their lines were cut off past the width the window allows the column. The

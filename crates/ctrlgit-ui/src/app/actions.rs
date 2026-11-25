@@ -721,7 +721,7 @@ impl CtrlGitApp {
             DropAction::Merge { source, into } => {
                 self.queue_local_job(&label, None, move |root| {
                     if current.as_deref() != Some(into.as_str()) {
-                        check_out_first(root, &into)?;
+                        check_out_first(root, &into, "merge")?;
                     }
                     merge(root, &source)
                         .map(|_| format!("Merged '{source}' into '{into}'"))
@@ -731,7 +731,7 @@ impl CtrlGitApp {
             DropAction::Rebase { branch, onto } => {
                 self.queue_retryable_job(&label, move |root| {
                     if current.as_deref() != Some(branch.as_str()) {
-                        check_out_first(root, &branch)?;
+                        check_out_first(root, &branch, "rebase")?;
                     }
                     rebase(root, &onto, None)
                         .map(|moved| {
@@ -1874,18 +1874,86 @@ impl CtrlGitApp {
     }
 }
 
-/// Checks out `name` before a merge or a rebase there. A checkout whose `post-checkout` hook
-/// failed is done (git switched first): what follows it still runs.
-fn check_out_first(root: &str, name: &str) -> Result<(), String> {
+/// Checks out `name` before `what` ("merge", "rebase") there. A checkout whose `post-checkout`
+/// hook alone failed is done (git switched first): what follows it still runs. One done in part
+/// otherwise (files left behind) stops there, said as it is with `what` not started: it would
+/// carry what was left as changes.
+fn check_out_first(root: &str, name: &str, what: &str) -> Result<(), String> {
     match checkout(root, name) {
         Ok(_) => Ok(()),
-        Err(error)
-            if error
-                .to_string()
-                .contains(ctrlgit_core::ops::POST_CHECKOUT_FAILED) =>
-        {
-            Ok(())
+        Err(error) => {
+            let error = error.to_string();
+            if ctrlgit_core::ops::only_post_checkout_hook_failed(&error) {
+                Ok(())
+            } else if ctrlgit_core::ops::is_partly_done(&error) {
+                // Switched: never "Could not check out", which the note above the graph would
+                // then contradict.
+                Err(ctrlgit_core::ops::add_to_checkout_message(
+                    &error,
+                    &format!("The {what} was not started."),
+                ))
+            } else {
+                Err(format!("Could not check out '{name}': {error}"))
+            }
         }
-        Err(error) => Err(format!("Could not check out '{name}': {error}")),
+    }
+}
+
+#[cfg(test)]
+mod check_out_first_tests {
+    use super::check_out_first;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The checkout before a merge or a rebase dropped on a branch: a `post-checkout` hook that
+    /// alone failed lets it run (git switched); git refusing the checkout stops it.
+    #[test]
+    fn a_checkout_whose_post_checkout_hook_alone_failed_lets_the_merge_run() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let area = std::env::temp_dir().join(format!(
+            "ctrlgit_check_out_first_{}_{nanos}",
+            std::process::id()
+        ));
+        let repo = area.join("repo");
+        std::fs::create_dir_all(&repo).expect("create the repository folder");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "T"]);
+        git(&repo, &["config", "user.email", "t@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").expect("write a.txt");
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["branch", "other"]);
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\necho 'npm install failed' >&2\nexit 1\n")
+            .expect("write the hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                .expect("make the hook executable");
+        }
+        let root = repo.to_str().expect("UTF-8 path");
+        assert_eq!(check_out_first(root, "other", "merge"), Ok(()));
+        assert_eq!(git(&repo, &["branch", "--show-current"]), "other");
+        let refused = check_out_first(root, "nope", "merge").expect_err("no such branch");
+        assert!(
+            refused.starts_with("Could not check out 'nope'"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(&area);
     }
 }

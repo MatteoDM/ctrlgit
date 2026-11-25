@@ -183,12 +183,19 @@ impl CtrlGitApp {
             .as_deref()
             .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
         let step_label = crate::inspector::operation_panel::operation_step_label(repo);
-        let can_restart = !repo.working.staged.is_empty()
-            || self
-                .inspector_state
-                .conflict_editor
-                .as_ref()
-                .is_some_and(|editor| editor.has_unsaved_work());
+        // A step a hook stopped that was never in conflict: its staged files are the commit's
+        // changes, and nothing was resolved to restart.
+        let never_conflicted = crate::inspector::operation_panel::stopped_by_hook_without_conflicts(
+            &self.inspector_state,
+            repo,
+        );
+        let can_restart = !never_conflicted
+            && (!repo.working.staged.is_empty()
+                || self
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.has_unsaved_work()));
         let dropping = self.drop_in_progress();
         let title = match operation.as_deref() {
             Some("rebase") if dropping => "Drop in progress",
@@ -199,7 +206,11 @@ impl CtrlGitApp {
             Some(_) => "Cherry-pick in progress",
             None => "Conflicts in the working tree",
         };
+        // A hook stopped it: said so, as the panel does, never "conflicts resolved" for a step
+        // that may never have had one.
+        let hook_stopped = conflict_count == 0 && self.inspector_state.hook_stop.is_some();
         let status = match conflict_count {
+            0 if hook_stopped => "stopped by a hook".to_string(),
             0 => "all conflicts resolved".to_string(),
             1 => "1 conflicted file".to_string(),
             n => format!("{n} conflicted files"),
@@ -209,7 +220,7 @@ impl CtrlGitApp {
             (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
             (None, _) => status,
         };
-        let tone = if conflict_count > 0 {
+        let tone = if conflict_count > 0 || hook_stopped {
             warning()
         } else {
             success()
@@ -301,7 +312,11 @@ impl CtrlGitApp {
                     },
                     |ui| {
                         let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        let icon = if conflict_count > 0 { Codicon::Warning } else { Codicon::Check };
+                        let icon = if conflict_count > 0 || hook_stopped {
+                            Codicon::Warning
+                        } else {
+                            Codicon::Check
+                        };
                         paint_codicon(ui.painter(), icon_rect, icon, tone);
                         ui.label(egui::RichText::new(title).font(font_body()).strong().color(text_bright()));
                         let room = ui.available_width();

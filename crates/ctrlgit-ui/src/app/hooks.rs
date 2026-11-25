@@ -426,7 +426,16 @@ impl CtrlGitApp {
         let (also, words) = rest
             .split_once(ctrlgit_core::ops::POST_CHECKOUT_HOOK_SAID)
             .unwrap_or((rest, ""));
-        let also = also.trim_start_matches('.').trim();
+        // What was done after it (the submodules, the changes stashed back) is no "but"; what
+        // is left goes on after "but", from a small letter ("your uncommitted changes …").
+        let also = ctrlgit_core::ops::without_checkout_news(also.trim_start_matches('.'));
+        let mut chars = also.chars();
+        let also = match (chars.next(), chars.next()) {
+            (Some(first), Some(second)) if first.is_ascii_uppercase() && second.is_lowercase() => {
+                first.to_ascii_lowercase().to_string() + &also[1..]
+            }
+            _ => also,
+        };
         let Some(hook) = self
             .repo_state
             .as_ref()

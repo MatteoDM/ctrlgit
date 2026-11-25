@@ -260,7 +260,7 @@ pub(crate) fn checkout_step(
 ) -> AppResult<String> {
     let (stdout, stderr) = match crate::git::exec::git_exec_env_with_stderr(root, args, envs) {
         Ok(output) => output,
-        Err(error) => return Err(post_checkout_failed(root, error, done, after)),
+        Err(error) => return Err(post_checkout_failed(root, error, done, whose, after)),
     };
     let files = files_git_could_not_update(&stderr);
     if files.is_empty() {
@@ -273,11 +273,13 @@ pub(crate) fn checkout_step(
 
 /// A checkout that failed only because its `post-checkout` hook did, after git had switched (git
 /// exits with the hook's code): done, said so with the hook's last words, and the follow-up of a
-/// checkout still runs ([`is_partly_done`]). Any other failure is `error` as it was.
+/// checkout still runs ([`is_partly_done`]). Files git could not update are said first, as
+/// [`checkout_step`] says them when no hook failed. Any other failure is `error` as it was.
 fn post_checkout_failed(
     root: &str,
     error: AppError,
     done: impl FnOnce() -> String,
+    whose: &str,
     after: Option<&str>,
 ) -> AppError {
     let said = git_message(&error);
@@ -299,8 +301,83 @@ fn post_checkout_failed(
         .find(|line| line.starts_with("Already on '"))
         .map(|line| line.trim_end_matches('.').to_string())
         .unwrap_or_else(done);
-    // What is CtrlGit's own (what else did not happen) first, the hook's words last, after
-    // [`POST_CHECKOUT_HOOK_SAID`]: the note above the graph tells them apart.
+    // Files left behind (an antivirus or an editor holding them): said as when no hook failed,
+    // before what else was not done.
+    // From git's lines before the hook ran only: a hook that runs git or npm prints such errors
+    // of its own.
+    let gits = lines[..hook_from].join("\n");
+    let files = files_git_could_not_update(&gits);
+    let left = (!files.is_empty()).then(|| {
+        let message = not_updated(
+            "",
+            &files,
+            &submodules_git_could_not_update(&gits),
+            whose,
+            None,
+        )
+        .to_string();
+        // "'a.txt' could not be updated: …", as the words after "but" of a checkout with no hook.
+        message
+            .split_once(", but ")
+            .map_or(message.as_str(), |(_, rest)| rest)
+            .to_string()
+    });
+    let after = match (left, after) {
+        (Some(left), Some(after)) => Some(format!("{left} {}", after.trim())),
+        (Some(left), None) => Some(left),
+        (None, after) => after.map(str::to_string),
+    };
+    AppError::PartlyDone(post_checkout_failed_message(&what, after.as_deref(), &tail))
+}
+
+/// Adds CtrlGit's `sentence` to a message of a checkout done in part: before the words of the
+/// `post-checkout` hook when it has them ([`POST_CHECKOUT_HOOK_SAID`]), which come last, else at
+/// its end. What CtrlGit did or did not do is then read as its own, never as the hook's.
+pub fn add_to_checkout_message(message: &str, sentence: &str) -> String {
+    match message.split_once(POST_CHECKOUT_HOOK_SAID) {
+        Some((ours, words)) => format!("{ours} {sentence}{POST_CHECKOUT_HOOK_SAID}{words}"),
+        None => format!("{message} {sentence}"),
+    }
+}
+
+/// What a checkout with autostash adds once the changes it put aside are back.
+pub const AUTOSTASH_APPLIED: &str = "Your uncommitted changes were stashed and applied again.";
+
+/// What the app adds to a checkout done in part once the submodules followed it.
+pub const SUBMODULES_UPDATED: &str = "The submodules were updated.";
+
+/// CtrlGit's words in a checkout done in part, without its news of what was done after it
+/// ([`AUTOSTASH_APPLIED`], [`SUBMODULES_UPDATED`]): what is left is something not done.
+pub fn without_checkout_news(ours: &str) -> String {
+    [SUBMODULES_UPDATED, AUTOSTASH_APPLIED]
+        .iter()
+        .fold(ours.to_string(), |left, news| left.replace(news, ""))
+        .trim()
+        .to_string()
+}
+
+/// Whether `message` says a checkout was done and only its `post-checkout` hook failed after
+/// it: nothing else left undone (files left behind, a branch not reset or not brought up to
+/// date, changes kept in the stash, a submodule update that failed). CtrlGit's own words all
+/// come before the hook's ([`add_to_checkout_message`]), so the hook's words, whatever they
+/// say, never count. What follows a checkout may then run as after one that worked, and the
+/// status bar says it as a warning.
+pub fn only_post_checkout_hook_failed(message: &str) -> bool {
+    let Some((_, rest)) = message.split_once(POST_CHECKOUT_FAILED) else {
+        return false;
+    };
+    let ours = rest
+        .trim_start_matches('.')
+        .split(POST_CHECKOUT_HOOK_SAID)
+        .next()
+        .unwrap_or_default();
+    without_checkout_news(ours).is_empty()
+}
+
+/// "<what>, but the post-checkout hook failed. <after> The hook said: <tail>.": what is
+/// CtrlGit's own (what else did not happen, `after`) first, the hook's words last, after
+/// [`POST_CHECKOUT_HOOK_SAID`]: the note above the graph and the status bar tell them apart.
+pub fn post_checkout_failed_message(what: &str, after: Option<&str>, tail: &[String]) -> String {
     let mut message = format!("{what}{POST_CHECKOUT_FAILED}.");
     if let Some(after) = after {
         message.push(' ');
@@ -311,7 +388,7 @@ fn post_checkout_failed(
         message.push_str(tail.join(" ").trim_end_matches('.'));
         message.push('.');
     }
-    AppError::PartlyDone(message)
+    message
 }
 
 /// Runs a `git submodule update` and returns its output. It checks each submodule out as

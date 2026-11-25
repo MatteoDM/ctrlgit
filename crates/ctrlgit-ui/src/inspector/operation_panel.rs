@@ -95,6 +95,18 @@ pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
         .unwrap_or_else(|| kind.to_string())
 }
 
+/// Whether the operation in `repo` stopped on a hook at a step with no conflict resolved in it
+/// (git's resolve-undo records, `OperationDetail::staged_are_resolutions`): its staged files are
+/// the commit's changes, not resolutions, and nothing of conflicts is said or offered for them.
+pub fn stopped_by_hook_without_conflicts(state: &InspectorState, repo: &RepoState) -> bool {
+    state.hook_stop.is_some()
+        && repo.working.conflicts.is_empty()
+        && !repo
+            .operation_detail
+            .as_ref()
+            .is_some_and(|detail| detail.staged_are_resolutions)
+}
+
 /// One file row: badge, path, selection highlight. Returns the row's response.
 fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
     let (row, response) = ui.allocate_exact_size(
@@ -159,6 +171,10 @@ pub fn render_operation_panel(
     let conflicts = &repo.working.conflicts;
     // A hook stopped it, not a conflict.
     let stopped_by_hook = state.hook_stop.is_some() && conflicts.is_empty();
+    // ... at a step never in conflict: its staged files are the commit's changes, not
+    // resolutions (manual check 2026-11-25: a drop stopped by a hook listed them as "Resolved
+    // Files", with *Restart conflicts*).
+    let never_conflicted = stopped_by_hook_without_conflicts(state, repo);
     // Stopped by a hook, with nothing in conflict: the title says so, not "Conflicts" (user
     // report 2026-11-25: nothing said a hook was the reason). "Abort Drop" keeps its first word.
     if stopped_by_hook {
@@ -472,6 +488,9 @@ pub fn render_operation_panel(
                 .id_salt("operation_panel_files")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // A step a hook stopped that was never in conflict has no conflicts to list,
+                    // resolve or restart: only its changes, staged for the commit.
+                    if !never_conflicted {
                     section_header(ui, "Conflicted Files", conflicts.len(), conflict(), |ui| {
                         let mark_all = section_button(ui, "Mark all resolved", warning(), !conflicts.is_empty())
                             .on_hover_text("Stage every conflicted file as it is now on disk (after resolving it in another tool)");
@@ -519,17 +538,29 @@ pub fn render_operation_panel(
                     }
 
                     ui.add_space(8.0);
-                    let can_restart = !repo.working.staged.is_empty()
-                        || state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work());
-                    section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |ui| {
-                        let restart = section_button(ui, "Restart conflicts", warning(), can_restart)
-                            .on_hover_text("Reset conflict resolutions for this commit and start over from scratch");
-                        if restart.clicked() {
-                            action = Some(InspectorAction::RestartConflicts(None));
+                    }
+                    if never_conflicted {
+                        section_header(ui, "Staged Files", repo.working.staged.len(), success(), |_| {});
+                        // A merge, a patch or a replayed commit alike: what finishing commits.
+                        let said = if repo.working.staged.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            format!("{finish_label} commits these changes.")
+                        };
+                        ui.label(egui::RichText::new(said).font(font_small()).color(text_dim()));
+                    } else {
+                        let can_restart = !repo.working.staged.is_empty()
+                            || state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work());
+                        section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |ui| {
+                            let restart = section_button(ui, "Restart conflicts", warning(), can_restart)
+                                .on_hover_text("Reset conflict resolutions for this commit and start over from scratch");
+                            if restart.clicked() {
+                                action = Some(InspectorAction::RestartConflicts(None));
+                            }
+                        });
+                        if repo.working.staged.is_empty() {
+                            ui.label(egui::RichText::new("(none yet)").font(font_small()).color(text_dim()));
                         }
-                    });
-                    if repo.working.staged.is_empty() {
-                        ui.label(egui::RichText::new("(none yet)").font(font_small()).color(text_dim()));
                     }
                     for file in &repo.working.staged {
                         let selected = selected_path.as_deref() == Some(file.path.as_str()) && state.is_staged;
@@ -539,6 +570,10 @@ pub fn render_operation_panel(
                                 file: file.clone(),
                                 is_staged: true,
                             });
+                        }
+                        // Nothing to reopen: the file was never in conflict.
+                        if never_conflicted {
+                            continue;
                         }
                         crate::popup::context_menu(&response, ("operation-staged", &file.path), |ui| {
                             if ui

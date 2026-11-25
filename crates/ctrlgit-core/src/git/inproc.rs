@@ -702,6 +702,14 @@ pub fn unmerged_stage_records(
     Ok(by_path)
 }
 
+/// Whether the index has resolve-undo records (`git ls-files --resolve-undo` lists something):
+/// conflicted files staged since the step of the operation began.
+pub fn has_resolve_undo(root: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    Ok(index.resolve_undo().is_some_and(|paths| !paths.is_empty()))
+}
+
 /// Counts first-parent commits from `HEAD` back to `base_hex`
 /// (`git rev-list --count --first-parent <base>..HEAD`).
 pub fn first_parent_count_since(root: &str, base_hex: &str) -> InprocResult<usize> {

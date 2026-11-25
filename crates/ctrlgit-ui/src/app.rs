@@ -1776,6 +1776,8 @@ impl CtrlGitApp {
         // next one replaces it.
         let kind = if is_failure_status(&msg) {
             crate::console::NoteKind::Failure
+        } else if is_warning_status(&msg) {
+            crate::console::NoteKind::Warning
         } else if is_success_status(&msg) {
             crate::console::NoteKind::Success
         } else {
@@ -5600,10 +5602,15 @@ fn submodules_after(
 ) -> Result<String, String> {
     let partly = ctrlgit_core::ops::is_partly_done(checked_out);
     match updated {
-        Ok(()) if partly => Err(format!("{checked_out} The submodules were updated.")),
+        // Said before a post-checkout hook's words: CtrlGit's own, never the hook's.
+        Ok(()) if partly => Err(ctrlgit_core::ops::add_to_checkout_message(
+            checked_out,
+            ctrlgit_core::ops::SUBMODULES_UPDATED,
+        )),
         Ok(()) => Ok(format!("{checked_out}; submodules updated")),
-        Err(error) if partly => Err(format!(
-            "{checked_out} Updating the submodules failed: {error}"
+        Err(error) if partly => Err(ctrlgit_core::ops::add_to_checkout_message(
+            checked_out,
+            &format!("{SUBMODULES_UPDATE_FAILED}{error}"),
         )),
         Err(error) if ctrlgit_core::ops::is_partly_done(&error.to_string()) => {
             Err(format!("{checked_out}. {error}"))
@@ -5623,8 +5630,26 @@ pub(crate) fn failed(what: &str, error: impl std::fmt::Display) -> String {
     }
 }
 
+/// After a checkout git did in part, what [`submodules_after`] says of an update that failed
+/// (`ops::SUBMODULES_UPDATED` of one that worked).
+const SUBMODULES_UPDATE_FAILED: &str = "Updating the submodules failed: ";
+
+/// Whether a status-bar message says something was done and only a hook that runs after it
+/// failed: a checkout whose `post-checkout` hook then failed, with nothing else left undone. It
+/// is shown as a warning, not a failure: the checkout is done, and the note above the graph says
+/// what the hook may not have done (manual check 2026-11-25: the note said done, the bar in red
+/// said failed).
+pub(crate) fn is_warning_status(message: &str) -> bool {
+    let first = message.lines().next().unwrap_or_default();
+    ctrlgit_core::ops::only_post_checkout_hook_failed(first)
+}
+
 fn is_failure_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
+    // The hook's words may say "failed" too: the checkout is done all the same.
+    if is_warning_status(message) {
+        return false;
+    }
     [
         "Could not ",
         "Failed ",
@@ -5731,6 +5756,68 @@ mod action_tests {
             "Background fetch skipped a remote that needs an answer (a key's passphrase, a new host or a sign-in): Fetch to give it",
         ] {
             assert!(!super::is_failure_status(news), "{news}");
+        }
+    }
+
+    /// A checkout done whose `post-checkout` hook failed is a warning (manual check
+    /// 2026-11-25: the note said done, the bar in red said failed); anything else left undone
+    /// with it is still a failure.
+    #[test]
+    fn a_checkout_whose_post_checkout_hook_failed_is_a_warning() {
+        // The hook's words may say "failed": the checkout is done all the same.
+        let checkout = |done: &str| -> String {
+            ctrlgit_core::ops::post_checkout_failed_message(done, None, &["tests failed: 3".into()])
+        };
+        let silent = "Switched to 'other', but the post-checkout hook failed.";
+        let add = ctrlgit_core::ops::add_to_checkout_message;
+        for warning in [
+            checkout("Switched to 'other'"),
+            silent.to_string(),
+            super::submodules_after(&checkout("Switched to 'other'"), Ok(()))
+                .expect_err("said whole"),
+            super::submodules_after(silent, Ok(())).expect_err("said whole"),
+            // A checkout with autostash: the changes back, with or without the hook's words.
+            add(
+                &checkout("Switched to 'other'"),
+                ctrlgit_core::ops::AUTOSTASH_APPLIED,
+            ),
+            add(silent, ctrlgit_core::ops::AUTOSTASH_APPLIED),
+        ] {
+            assert!(super::is_warning_status(&warning), "{warning}");
+            assert!(!super::is_failure_status(&warning), "{warning}");
+            assert!(!super::is_success_status(&warning), "{warning}");
+        }
+        for failure in [
+            ctrlgit_core::ops::post_checkout_failed_message(
+                "Switched to 'release'",
+                Some("The branch was not reset to 'origin/release'."),
+                &["npm install failed".into()],
+            ),
+            super::submodules_after(
+                &checkout("Switched to 'other'"),
+                Err(ctrlgit_core::error::AppError::GitError("no network".into())),
+            )
+            .expect_err("said whole"),
+            // Files left behind as the hook failed (`ops::partial::post_checkout_failed`).
+            ctrlgit_core::ops::post_checkout_failed_message(
+                "Switched to 'other'",
+                Some(
+                    "'dir/c.txt' could not be updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version.",
+                ),
+                &["tests failed: 3".into()],
+            ),
+            // The changes kept in the stash, the hook's words after them or not.
+            add(
+                &checkout("Switched to 'other'"),
+                "Your uncommitted changes could not be applied again and are kept in the stash 'x': conflict",
+            ),
+            add(
+                silent,
+                "Your uncommitted changes could not be applied again and are kept in the stash 'x': conflict",
+            ),
+        ] {
+            assert!(!super::is_warning_status(&failure), "{failure}");
+            assert!(super::is_failure_status(&failure), "{failure}");
         }
     }
 

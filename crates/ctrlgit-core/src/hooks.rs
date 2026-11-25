@@ -322,12 +322,58 @@ pub fn hook_stop(
     if stopped.is_empty() {
         return None;
     }
+    let names: Vec<String> = stopped.iter().map(|hook| hook.name.clone()).collect();
     Some(HookStop {
         operation,
-        hooks: stopped.iter().map(|hook| hook.name.clone()).collect(),
+        tail: output_tail(own_output(error, &names), 3),
+        hooks: names,
         manager: RepoHooks::manager_of(&stopped),
-        tail: output_tail(error, 3),
     })
+}
+
+/// What the hooks in `hooks` printed in `error`: the output from where the step they stopped
+/// began. A rebase prints `Rebasing (2/3)` before each step, so what came before the last one is
+/// the steps before, such as a `post-checkout` hook that ran as the rebase checked out its base. A hook
+/// manager says when another hook of its failed (`husky - post-checkout script failed (code 1)`):
+/// that hook's output ends there.
+fn own_output<'a>(error: &'a str, hooks: &[String]) -> &'a str {
+    let mut from = 0;
+    if let Some(at) = error.rfind("Rebasing (") {
+        // The progress is written over itself: the step's output follows its `\r` or its line.
+        let rest = &error[at..];
+        from = at + rest.find(['\r', '\n']).map_or(rest.len(), |end| end + 1);
+    }
+    let mut start = 0;
+    for line in error.split_inclusive('\n') {
+        let end = start + line.len();
+        if start >= from
+            && let Some(other) = failed_hook_named(line)
+            && !hooks.contains(&other)
+        {
+            from = end;
+        }
+        start = end;
+    }
+    &error[from.min(error.len())..]
+}
+
+/// The hook a line says failed, only as husky and git say it: `husky - post-checkout script
+/// failed (code 1)` (husky 9), `husky > pre-commit hook failed (add --no-verify to bypass)`
+/// (husky 4), `error: 'prepare-commit-msg' hook failed`. A hook's own words ("the lockfile
+/// update script failed") are never taken for another hook's failure.
+fn failed_hook_named(line: &str) -> Option<String> {
+    let line = strip_ansi(line);
+    let line = line.trim();
+    let (name, _) = [
+        ("husky - ", " script failed"),
+        ("husky > ", " hook failed"),
+        ("error: '", "' hook failed"),
+    ]
+    .iter()
+    .find_map(|(before, after)| line.strip_prefix(before)?.split_once(after))?;
+    crate::trust::HOOK_NAMES
+        .contains(&name)
+        .then(|| name.to_string())
 }
 
 /// Whether `error` is what git leaves when its hook `hook` refused `operation` without git naming
@@ -882,6 +928,67 @@ mod tests {
             hook_stop(HookedOperation::Checkout, refused, &hooks, false),
             None
         );
+    }
+
+    /// A drop on Windows (git 2.56): the rebase checked out its base and `post-checkout` failed
+    /// there, then `prepare-commit-msg` stopped the first commit replayed. The note quotes the hook
+    /// that stopped it, never the other one (manual check 2026-11-25).
+    #[test]
+    fn the_tail_is_what_the_hook_that_stopped_printed_not_the_steps_before() {
+        let hooks = hooks(&["post-checkout", "prepare-commit-msg"]);
+        let husky = "Drop failed: Git error: husky post-checkout: failing on purpose\n\
+                     husky - post-checkout script failed (code 1)\n\
+                     Rebasing (1/2)\rhusky prepare-commit-msg: refusing to commit without a branch\n\
+                     husky - prepare-commit-msg script failed (code 1)\n\
+                     error: 'prepare-commit-msg' hook failed\n\
+                     Could not apply e75d6ab... # commit 6 (not pushed)";
+        let stop = hook_stop(HookedOperation::RebaseStart, husky, &hooks, false).unwrap();
+        assert_eq!(stop.hooks, ["prepare-commit-msg"]);
+        assert_eq!(
+            stop.tail,
+            [
+                "husky prepare-commit-msg: refusing to commit without a branch",
+                "husky - prepare-commit-msg script failed (code 1)"
+            ]
+        );
+        let by_hand = "Drop failed: Git error: post-checkout: failing on purpose\n\
+                       Rebasing (1/2)\rprepare-commit-msg: refusing to commit without a branch\n\
+                       error: 'prepare-commit-msg' hook failed\n\
+                       Could not apply 8880fd0... # commit 6 (not pushed)";
+        let stop = hook_stop(HookedOperation::RebaseStart, by_hand, &hooks, false).unwrap();
+        assert_eq!(
+            stop.tail,
+            ["prepare-commit-msg: refusing to commit without a branch"]
+        );
+        // Whatever printed it, with no rebase progress to go by: a line in which husky says
+        // another hook failed ends that hook's output (husky 9 and husky 4 lines).
+        let merge = "husky - post-checkout script failed (code 1)\n\
+                     lint: 2 problems\n\
+                     husky > pre-merge-commit hook failed (add --no-verify to bypass)\n\
+                     Not committing merge; use 'git commit' to complete the merge.";
+        assert_eq!(
+            output_tail(own_output(merge, &["pre-merge-commit".into()]), 3),
+            [
+                "lint: 2 problems",
+                "husky > pre-merge-commit hook failed (add --no-verify to bypass)"
+            ]
+        );
+        // The hook's own words that only look like a failure of another stay.
+        assert_eq!(
+            failed_hook_named("husky - post-checkout script failed (code 1)").as_deref(),
+            Some("post-checkout")
+        );
+        assert_eq!(
+            failed_hook_named("error: 'prepare-commit-msg' hook failed").as_deref(),
+            Some("prepare-commit-msg")
+        );
+        for own_words in [
+            "the upload script failed: try again",
+            "the lockfile update script failed",
+            "DB update hook failed",
+        ] {
+            assert_eq!(failed_hook_named(own_words), None, "{own_words}");
+        }
     }
 
     #[test]

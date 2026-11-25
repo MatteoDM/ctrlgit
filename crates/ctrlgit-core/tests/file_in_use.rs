@@ -183,6 +183,41 @@ fn a_checkout_that_cannot_update_a_file_is_an_error_that_names_it() {
     assert_eq!(status(&repo), "");
 }
 
+/// A file in use and a `post-checkout` hook that fails: git exits with the hook's code, and the
+/// message still names the file, before the hook's words (review 2026-11-25: it was said as a
+/// checkout done whose hook failed, the file left behind unsaid).
+#[test]
+fn a_checkout_with_a_file_in_use_and_a_failing_post_checkout_names_the_file() {
+    let area = Area::new("checkout_hook");
+    let repo = repo_with_other_branch(&area);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\necho 'npm install failed' >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let Some(in_use) = hold(&repo, "dir/b.txt") else {
+        return;
+    };
+    let error = ops::checkout(root(&repo), "other")
+        .expect_err("the hook failed and a file was left behind")
+        .to_string();
+    drop(in_use);
+    assert!(
+        error.starts_with("Switched to 'other', but the post-checkout hook failed."),
+        "{error}"
+    );
+    assert_names_the_file(&error, "branch's");
+    let (ours, words) = error
+        .split_once(ops::POST_CHECKOUT_HOOK_SAID)
+        .expect("the hook's words");
+    assert!(ours.contains("'dir/b.txt' could not be updated"), "{error}");
+    assert_eq!(words, "npm install failed.");
+    assert!(ops::is_partly_done(&error));
+    assert_eq!(head(&repo), "other");
+}
+
 #[test]
 fn a_checkout_names_every_file_it_could_not_create_replace_or_delete() {
     let area = Area::new("several");

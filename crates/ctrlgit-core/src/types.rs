@@ -630,6 +630,12 @@ pub struct OperationDetail {
     /// (`interactive_rebase::drop_commits`), stopped on a conflict.
     #[serde(default)]
     pub dropping: bool,
+    /// With nothing in conflict, whether the staged files of the step are conflicts resolved
+    /// (git's resolve-undo records, `ops::has_resolutions`), which *Restart Conflicts* can put
+    /// back. Else they are the commit's own changes, as when a hook stopped a step that never
+    /// conflicted. Read by the refresh only when that can matter.
+    #[serde(default)]
+    pub staged_are_resolutions: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

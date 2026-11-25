@@ -43,9 +43,10 @@ impl CtrlGitApp {
                         .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
                         .map(str::to_string);
                     // A failure stays longer than other news, and as long as the pointer is on it.
+                    // So does a warning: something done, and a hook after it failed.
                     let has_status_msg = self.status_message.as_ref().is_some_and(|(msg, time)| {
-                        time.elapsed()
-                            < Duration::from_secs(if is_failure_status(msg) { 15 } else { 5 })
+                        let long = is_failure_status(msg) || is_warning_status(msg);
+                        time.elapsed() < Duration::from_secs(if long { 15 } else { 5 })
                     });
 
                     // 1. Calculate space for Right Tools (Console, Terminal). The external
@@ -92,7 +93,7 @@ impl CtrlGitApp {
                                     let first = msg.lines().next().unwrap_or_default();
                                     (
                                         crate::fit::text_width(ui, first, font_small()) + 40.0,
-                                        is_failure_status(msg),
+                                        is_failure_status(msg) || is_warning_status(msg),
                                     )
                                 });
                         let room = if is_narrow {
@@ -192,6 +193,8 @@ impl CtrlGitApp {
                         let failure = is_failure_status(msg);
                         let (icon, tone) = if failure {
                             (Codicon::Error, danger())
+                        } else if is_warning_status(msg) {
+                            (Codicon::Warning, warning())
                         } else if is_success_status(msg) {
                             (Codicon::Check, success())
                         } else {
@@ -240,7 +243,9 @@ impl CtrlGitApp {
                             egui::Id::unique("ctrlgit_status_badge"),
                             Sense::click(),
                         );
-                        let tip = if failure {
+                        // A warning came from a command too (the hook's whole output is there).
+                        let opens_console = failure || is_warning_status(msg);
+                        let tip = if opens_console {
                             format!("{msg}\n\nClick to open the Git Console")
                         } else {
                             msg.clone()
@@ -254,11 +259,11 @@ impl CtrlGitApp {
                         {
                             *time = Instant::now();
                         }
-                        if failure && badge.clicked() {
+                        if opens_console && badge.clicked() {
                             self.console_state.is_open = true;
                             self.terminal_state.is_open = false;
                         }
-                        if failure {
+                        if opens_console {
                             badge.on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
                     }

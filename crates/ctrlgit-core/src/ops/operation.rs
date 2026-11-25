@@ -203,7 +203,44 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         current_step,
         total_steps,
         dropping: kind == "rebase" && crate::interactive_rebase::is_drop_in_progress(&git_dir),
+        staged_are_resolutions: false,
     })
+}
+
+/// [`operation_detail`] of the operation `kind` in progress, if any, with whether the staged
+/// files of its step are resolutions ([`has_resolutions`]), read only when that can matter:
+/// nothing in conflict and something staged (`working`). A patch applied by `git am` is taken
+/// for resolutions as before: git keeps the records of a commit made before it (checked with
+/// git 2.56), so they do not tell its steps apart.
+pub fn operation_detail_with(
+    root: &str,
+    kind: Option<&str>,
+    working: &crate::types::WorkingState,
+) -> Option<OperationDetail> {
+    let kind = kind?;
+    let mut detail = operation_detail(root, kind)?;
+    detail.staged_are_resolutions = working.conflicts.is_empty()
+        && !working.staged.is_empty()
+        && (kind == "am" || has_resolutions(root));
+    Some(detail)
+}
+
+/// Whether the index holds conflicts resolved since the step began: git's resolve-undo records
+/// (`git ls-files --resolve-undo`), written when a conflicted file is staged and dropped when
+/// the step is committed (checked with git 2.56: a rebase stopped by a hook at a step resolved
+/// keeps them, at the next step they are gone, and a step that never conflicted has none). Read
+/// in process when that is on; when it can't be read, `true`: the files are then shown as
+/// resolutions, as before this was read.
+pub fn has_resolutions(root: &str) -> bool {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::has_resolve_undo(root) {
+            Ok(has) => return has,
+            Err(e) => log::debug!("in-process resolve-undo read fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["ls-files", "--resolve-undo", "-z"])
+        .map(|out| !out.is_empty())
+        .unwrap_or(true)
 }
 
 /// Reads the current (1-based) commit step and total commit count of an in-progress operation

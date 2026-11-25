@@ -307,7 +307,7 @@ fn is_lfs_filter(name: &str, value: &str) -> bool {
 
 /// The hooks git runs, by name (githooks(5)). A file with another name in the hooks folder (a
 /// `pre-commit.bak`, a `README`, husky 4's `husky.sh`) is never run by git.
-const HOOK_NAMES: &[&str] = &[
+pub(crate) const HOOK_NAMES: &[&str] = &[
     "applypatch-msg",
     "pre-applypatch",
     "post-applypatch",

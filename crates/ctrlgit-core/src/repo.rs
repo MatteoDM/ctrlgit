@@ -261,9 +261,7 @@ fn refresh(
         }),
     );
     mark_nested_repositories(root_path, &mut working);
-    let operation_detail = operation
-        .as_deref()
-        .and_then(|kind| crate::ops::operation_detail(root, kind));
+    let operation_detail = crate::ops::operation_detail_with(root, operation.as_deref(), &working);
     let snapshot = WorkingSnapshot {
         changes: change_count(&working),
         conflict_files: conflict_files_from(&working),
@@ -833,6 +831,7 @@ fn assemble_repo_state_with_status(
     mark_nested_repositories(Path::new(root), &mut working);
 
     let changes_count = change_count(&working);
+    let operation_detail = crate::ops::operation_detail_with(root, op.as_deref(), &working);
 
     let state = RepoState {
         root: root.to_string(),
@@ -854,9 +853,7 @@ fn assemble_repo_state_with_status(
         changes: changes_count,
         working,
         conflict_files,
-        operation_detail: op
-            .as_deref()
-            .and_then(|kind| crate::ops::operation_detail(root, kind)),
+        operation_detail,
         operation: op,
         bisect,
         identity,

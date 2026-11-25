@@ -16,6 +16,8 @@ pub enum ConsoleTab {
 pub enum NoteKind {
     Info,
     Success,
+    /// Done, with something after it that did not work (a `post-checkout` hook that failed).
+    Warning,
     Failure,
 }
 
@@ -183,6 +185,7 @@ fn render_messages(ui: &mut Ui, state: &ConsoleDrawerState) {
                 let (icon, color) = match note.kind {
                     NoteKind::Failure => (Codicon::Error, danger()),
                     NoteKind::Success => (Codicon::Check, success()),
+                    NoteKind::Warning => (Codicon::Warning, warning()),
                     NoteKind::Info => (Codicon::Info, text_muted()),
                 };
                 ui.horizontal_top(|ui| {

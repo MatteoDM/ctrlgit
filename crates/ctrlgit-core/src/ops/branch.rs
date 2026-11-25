@@ -76,16 +76,8 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
     }
 
-    // Not fast-forwarded over files left behind: the merge would carry them as changes.
-    let not_updated = format!("'{branch_name}' was not brought up to date with '{ref_name}'.");
-    checkout_step(
-        root,
-        &["checkout", branch_name],
-        &[],
-        switched_to(branch_name),
-        "branch's",
-        Some(&not_updated),
-    )?;
+    // Read before the checkout (refs only, the same either side of it): what a checkout done in
+    // part says it did not do is then true, only when there was something to bring.
     let counts = git_exec(
         root,
         &[
@@ -99,20 +91,38 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         .split_whitespace()
         .map(|n| n.parse::<usize>().unwrap_or(0));
     let (ahead, behind) = (counts.next().unwrap_or(0), counts.next().unwrap_or(0));
+    // The upstream too, read only when the branch is behind (as after the checkout before).
+    let upstream = if behind > 0 {
+        git_exec(
+            root,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                &format!("{branch_name}@{{upstream}}"),
+            ],
+        )
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let tracks_it = upstream == format!("refs/remotes/{ref_name}");
+    // Not fast-forwarded over files left behind: the merge would carry them as changes. Said
+    // only when a checkout that worked would have fast-forwarded it (behind, not diverged, and
+    // tracking that remote branch): else nothing was left undone.
+    let not_updated = format!("'{branch_name}' was not brought up to date with '{ref_name}'.");
+    checkout_step(
+        root,
+        &["checkout", branch_name],
+        &[],
+        switched_to(branch_name),
+        "branch's",
+        (behind > 0 && ahead == 0 && tracks_it).then_some(not_updated.as_str()),
+    )?;
     if behind == 0 {
         return Ok(format!("Checked out '{branch_name}'"));
     }
-    let upstream = git_exec(
-        root,
-        &[
-            "rev-parse",
-            "--symbolic-full-name",
-            &format!("{branch_name}@{{upstream}}"),
-        ],
-    )
-    .map(|name| name.trim().to_string())
-    .unwrap_or_default();
-    if upstream != format!("refs/remotes/{ref_name}") {
+    if !tracks_it {
         let tracks = match upstream.strip_prefix("refs/remotes/") {
             Some(other) => format!("it tracks '{other}'"),
             None => "it tracks no remote branch".to_string(),
@@ -333,12 +343,15 @@ pub fn checkout_with_autostash<T>(
         // Switched, with files left behind: the changes come back as after a checkout.
         Err(AppError::PartlyDone(left)) => {
             let note = match pop_autostash(root) {
-                Ok(()) => "Your uncommitted changes were stashed and applied again.".to_string(),
+                Ok(()) => super::AUTOSTASH_APPLIED.to_string(),
                 Err(e) => format!(
                     "Your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
                 ),
             };
-            Err(AppError::PartlyDone(format!("{left} {note}")))
+            // Before a post-checkout hook's words, if any: CtrlGit's own, never the hook's.
+            Err(AppError::PartlyDone(super::add_to_checkout_message(
+                &left, &note,
+            )))
         }
         Err(error) => Err(match pop_autostash(root) {
             Ok(()) => error,

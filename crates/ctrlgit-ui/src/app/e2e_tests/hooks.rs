@@ -558,6 +558,23 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
                 !d.has_text_starting_with("\u{E182} All conflicts resolved"),
                 "no conflict stopped it"
             );
+            // Nor are the commit's changes said to be resolutions (manual check 2026-11-25): no
+            // conflicts section, no *Restart conflicts*, and the bar says a hook stopped it.
+            let labels = d.visible_labels();
+            let shows = |text: &str| labels.iter().any(|l| l.contains(text));
+            assert!(shows("Staged Files ("), "{labels:?}");
+            assert!(d.has("Continue Drop commits these changes."), "{labels:?}");
+            for gone in [
+                "Resolved Files",
+                "Conflicted Files",
+                "Mark all resolved",
+                "Restart conflicts",
+                "Restart Conflicts",
+                "all conflicts resolved",
+            ] {
+                assert!(!shows(gone), "{gone}: {labels:?}");
+            }
+            assert!(shows("stopped by a hook"), "{labels:?}");
             // A drop everywhere, never "rebase": the bar under the toolbar and its buttons, the
             // panel's, the confirmations.
             assert!(d.has("Drop in progress"), "{:?}", d.visible_labels());
@@ -629,6 +646,69 @@ fn e2e_a_drop_stopped_by_prepare_commit_msg_is_said_at_once_and_undone() {
                 status_text(&d.app)
             );
             assert_eq!(super::rewrite::rev(&repo, "HEAD"), tip);
+        }
+    );
+}
+
+/// A hook that stops the Continue of a step whose conflicts were resolved: its staged files are
+/// still the resolutions, with *Restart conflicts*, as before the hook stopped it; only a step
+/// never in conflict shows its changes as such.
+#[test]
+fn e2e_a_hook_that_stops_resolved_conflicts_keeps_them_resolutions() {
+    run_isolated!(
+        "e2e_a_hook_that_stops_resolved_conflicts_keeps_them_resolutions",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "topic", "HEAD~1"]);
+            fs::write(repo.join("clash.txt"), "topic\n").expect("write clash.txt");
+            git(&repo, &["add", "clash.txt"]);
+            git(&repo, &["commit", "-qm", "topic work"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("clash.txt"), "main\n").expect("write clash.txt");
+            git(&repo, &["add", "clash.txt"]);
+            git(&repo, &["commit", "-qm", "main work"]);
+            git(&repo, &["checkout", "-q", "topic"]);
+            hook(
+                &repo,
+                "prepare-commit-msg",
+                "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name, no ticket' >&2; exit 1; }",
+            );
+            let out = Command::new("git")
+                .args(["rebase", "main"])
+                .current_dir(&repo)
+                .output()
+                .expect("run git rebase");
+            assert!(!out.status.success(), "the rebase stops at the conflict");
+            // Resolved in a terminal before CtrlGit opens: git's records say so, not what
+            // CtrlGit saw.
+            fs::write(repo.join("clash.txt"), "both\n").expect("write clash.txt");
+            git(&repo, &["add", "clash.txt"]);
+            let mut d = open(&repo);
+            d.run_until("the resolved rebase to be read", |app| {
+                idle(app)
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.operation.as_deref() == Some("rebase") && r.working.conflicts.is_empty()
+                    })
+            });
+            d.settle();
+            d.click_label("Continue Rebase");
+            d.run_until("Continue to fail", |app| {
+                idle(app) && app.inspector_state.hook_stop.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'prepare-commit-msg' hook stopped the rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+            let labels = d.visible_labels();
+            let shows = |text: &str| labels.iter().any(|l| l.contains(text));
+            assert!(shows("Resolved Files (1)"), "{labels:?}");
+            assert!(shows("Restart conflicts"), "{labels:?}");
+            assert!(!shows("Staged Files"), "{labels:?}");
+            // The bar says what stopped it, whatever came before.
+            assert!(shows("stopped by a hook"), "{labels:?}");
         }
     );
 }
@@ -1045,6 +1125,10 @@ fn e2e_a_post_checkout_hook_that_fails_is_said_after_the_checkout() {
             assert!(d.has_text_starting_with("Switched to 'feature': the checkout is done"));
             assert!(d.has("Open Hooks Folder"));
             assert!(!d.has("Retry without hooks"));
+            // The status bar says it as the note does: done, with a warning, never a failure.
+            let status = status_text(&d.app);
+            assert!(crate::app::is_warning_status(&status), "{status}");
+            assert!(!is_failure_status(&status), "{status}");
         }
     );
 }
@@ -1207,6 +1291,10 @@ fn e2e_a_post_checkout_failure_before_a_reset_says_the_reset_was_not_done() {
             let detail = notice.detail.unwrap_or_default();
             assert!(detail.contains("was not reset"), "{detail}");
             assert!(!detail.contains("the checkout is done"), "{detail}");
+            // The reset not done is a failure, whatever the hook.
+            let status = status_text(&d.app);
+            assert!(is_failure_status(&status), "{status}");
+            assert!(!crate::app::is_warning_status(&status), "{status}");
         }
     );
 }

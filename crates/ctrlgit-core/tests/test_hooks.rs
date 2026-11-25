@@ -320,6 +320,64 @@ fn a_conflict_is_never_put_on_a_hook() {
     );
 }
 
+/// A drop whose rebase checks out its base, where `post-checkout` fails, then replays a commit
+/// `prepare-commit-msg` refuses: the hook named is the one that stopped it, with its own words
+/// only (git prints the other's before `Rebasing (1/1)`), and the step's staged files are its
+/// changes, not resolutions, until a conflict of the step is resolved (manual check 2026-11-25).
+#[test]
+fn a_drop_stopped_by_a_hook_quotes_that_hook_and_has_no_resolutions() {
+    let area = TestArea::new("drop_tail");
+    let repo = area.repo();
+    let dropped = commit_file(&repo, "j.txt", "j\n", "dropped");
+    commit_file(&repo, "k.txt", "k\n", "replayed");
+    hook(&repo, "post-checkout", 1);
+    hook(&repo, "prepare-commit-msg", 1);
+    let error = ctrlgit_core::interactive_rebase::drop_commits(root(&repo), &[dropped])
+        .expect_err("prepare-commit-msg refuses the replayed commit")
+        .to_string();
+    assert!(
+        error.contains("the post-checkout hook says no"),
+        "post-checkout ran first: {error}"
+    );
+    let stop = hook_stop(
+        HookedOperation::RebaseStart,
+        &error,
+        &active_hooks(root(&repo)),
+        false,
+    )
+    .expect("a hook stopped it");
+    assert_eq!(stop.hooks, ["prepare-commit-msg"]);
+    assert_eq!(
+        stop.tail,
+        ["the prepare-commit-msg hook says no"],
+        "{error}"
+    );
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        assert!(!ctrlgit_core::ops::has_resolutions(root(&repo)));
+    }
+    fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
+    fs::remove_file(repo.join(".git/hooks/prepare-commit-msg")).unwrap();
+    git(&repo, &["rebase", "--abort"]);
+
+    // A conflict resolved: its records are there until the step is committed.
+    commit_file(&repo, "g.txt", "main's g\n", "main touches g");
+    let side_one = git(&repo, &["rev-parse", "side~1"]);
+    ctrlgit_core::ops::cherry_pick(root(&repo), &side_one).expect_err("conflict in g.txt");
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        assert!(!ctrlgit_core::ops::has_resolutions(root(&repo)), "not yet");
+    }
+    fs::write(repo.join("g.txt"), "both\n").unwrap();
+    git(&repo, &["add", "g.txt"]);
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        assert!(ctrlgit_core::ops::has_resolutions(root(&repo)));
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    git(&repo, &["cherry-pick", "--abort"]);
+}
+
 #[test]
 fn commit_without_hooks_skips_what_refused_it() {
     use ctrlgit_core::ops::{commit_changes, commit_changes_without_hooks};
@@ -432,11 +490,68 @@ fn a_checkout_whose_post_checkout_hook_failed_is_done_and_says_so() {
     assert!(message.contains("Switched to 'side'"), "{message}");
     assert!(message.contains("post-checkout hook failed"), "{message}");
     assert!(message.contains("says no"), "{message}");
+    assert!(ctrlgit_core::ops::only_post_checkout_hook_failed(&message));
     // A checkout that git refused is still a failure.
     let refused = ctrlgit_core::ops::checkout(root(&repo), "nope")
         .expect_err("no such branch")
         .to_string();
     assert!(!ctrlgit_core::ops::is_partly_done(&refused), "{refused}");
+    assert!(!ctrlgit_core::ops::only_post_checkout_hook_failed(&refused));
+}
+
+/// The remote branch of a local one checked out, its `post-checkout` hook failing: the local
+/// branch "was not brought up to date" only when it was behind (review 2026-11-25: said even
+/// when it was up to date, which made the same failure red there and yellow elsewhere).
+#[test]
+fn a_remote_branch_checked_out_says_not_brought_up_to_date_only_when_behind() {
+    let area = TestArea::new("post_checkout_remote");
+    let repo = area.repo();
+    let remote = area.bare("origin.git");
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    // `side` tracks `origin/side`: only then would a checkout that worked fast-forward it.
+    git(&repo, &["push", "-q", "-u", "origin", "side"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    hook(&repo, "post-checkout", 1);
+    let up_to_date = ctrlgit_core::ops::checkout(root(&repo), "origin/side")
+        .expect_err("the hook failed")
+        .to_string();
+    assert!(!up_to_date.contains("brought up to date"), "{up_to_date}");
+    assert!(
+        ctrlgit_core::ops::only_post_checkout_hook_failed(&up_to_date),
+        "{up_to_date}"
+    );
+
+    // Behind its remote branch: not brought up to date, which is something not done.
+    fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["branch", "-f", "side", "side~1"]);
+    hook(&repo, "post-checkout", 1);
+    let behind = ctrlgit_core::ops::checkout(root(&repo), "origin/side")
+        .expect_err("the hook failed")
+        .to_string();
+    assert!(
+        behind.contains("'side' was not brought up to date with 'origin/side'."),
+        "{behind}"
+    );
+    assert!(!ctrlgit_core::ops::only_post_checkout_hook_failed(&behind));
+
+    // Diverged: a checkout that worked would not move it either, so nothing was left undone.
+    fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
+    git(&repo, &["checkout", "-q", "side"]);
+    commit_file(&repo, "x.txt", "x\n", "local work");
+    git(&repo, &["checkout", "-q", "main"]);
+    hook(&repo, "post-checkout", 1);
+    let diverged = ctrlgit_core::ops::checkout(root(&repo), "origin/side")
+        .expect_err("the hook failed")
+        .to_string();
+    assert!(!diverged.contains("brought up to date"), "{diverged}");
+    assert!(
+        ctrlgit_core::ops::only_post_checkout_hook_failed(&diverged),
+        "{diverged}"
+    );
 }
 
 #[test]
