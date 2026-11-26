@@ -27,7 +27,7 @@ use crate::inspector::file_tree::{
 use crate::theme::*;
 use ctrlgit_core::types::{CommitDetail, FileChange, RepoState};
 use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub enum InspectorAction {
     SelectFile(FileChange),
@@ -217,11 +217,13 @@ pub struct InspectorState {
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
-    /// The nested repository (as listed, `nested/`) whose panel's read says it can be neither
-    /// added as a submodule nor staged yet, and why (no commit, not trusted): its row's menu
-    /// shows those entries off with the reason (code review 2026-11-25, B21). Set by that read
-    /// only: the menu reads nothing.
-    pub nested_blocked: Option<(String, &'static str)>,
+    /// What the reads of the nested repositories' panels found, by path as listed (`nested/`):
+    /// why each can be neither added as a submodule nor staged yet (no commit, not trusted), or
+    /// `None` when it can. Its row's menu shows those entries off with the reason (code review
+    /// 2026-11-25, B21); a row whose panel was not read yet goes by what the refresh found
+    /// ([`ctrlgit_core::types::WorkingState::nested_without_commit`]). Set by those reads only,
+    /// kept while this repository is shown: the menu reads nothing.
+    pub nested_reads: HashMap<String, Option<&'static str>>,
     /// The step of the operation the conflict editor's file was read at
     /// (`operation_panel::operation_message_key`): a skip or a continue that stops on the same
     /// file in conflict again is another step, whose conflict the editor reads anew.
@@ -343,7 +345,7 @@ impl Default for InspectorState {
             is_staged: false,
             conflict_editor: None,
             conflict_editor_step: None,
-            nested_blocked: None,
+            nested_reads: HashMap::new(),
             diff_selection: DiffSelectionState::default(),
             scroll_to_selected: false,
             cached_commit_hash: None,
@@ -1686,7 +1688,7 @@ pub fn render_inspector(
                                     &repo.working.skip_worktree,
                                     &mut state.unstaged_folders,
                                     &mut state.scroll_to_selected,
-                                    SubmoduleRows::of(repo, state.nested_blocked.as_ref()),
+                                    SubmoduleRows::of(repo, Some(&state.nested_reads)),
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1796,11 +1798,8 @@ pub fn render_inspector(
                                     && !(state.selected_files.len() > 1
                                         && state.selected_files.contains(&f_path))
                                 {
-                                    let blocked = state
-                                        .nested_blocked
-                                        .as_ref()
-                                        .filter(|(path, _)| *path == f_path)
-                                        .map(|(_, why)| *why);
+                                    let blocked = SubmoduleRows::of(repo, Some(&state.nested_reads))
+                                        .nested_blocked(&f_path);
                                     if let Some(action) = nested_repository_menu(ui, &f_path, blocked) {
                                         requested_action = Some(action);
                                     }
@@ -3292,8 +3291,10 @@ pub struct SubmoduleRows<'a> {
     pub submodules: &'a [ctrlgit_core::types::Submodule],
     pub work_inside: &'a [String],
     pub nested: &'a [String],
-    /// [`InspectorState::nested_blocked`].
-    pub nested_blocked: Option<&'a (String, &'static str)>,
+    /// The nested repositories without a commit, as the refresh found them.
+    pub nested_without_commit: &'a [String],
+    /// [`InspectorState::nested_reads`].
+    pub nested_reads: Option<&'a HashMap<String, Option<&'static str>>>,
 }
 
 /// What a row that is a repository says beside its name: its icon, its words after the name,
@@ -3319,26 +3320,40 @@ impl RowMark {
     }
 }
 
+/// Why a nested repository with no commit can be neither staged nor added as a submodule.
+pub(crate) const NESTED_NO_COMMIT_YET: &str =
+    "It has no commit yet: open it and commit there first";
+
 /// The words a nested repository's row says after its name.
 pub const NESTED_REPOSITORY_WORDS: &str = "Git repository";
 
 impl<'a> SubmoduleRows<'a> {
     /// The unstaged list's, from the state shown.
-    pub fn of(repo: &'a RepoState, nested_blocked: Option<&'a (String, &'static str)>) -> Self {
+    pub fn of(
+        repo: &'a RepoState,
+        nested_reads: Option<&'a HashMap<String, Option<&'static str>>>,
+    ) -> Self {
         Self {
             submodules: &repo.submodules,
             work_inside: &repo.working.work_inside_submodules,
             nested: &repo.working.nested_repositories,
-            nested_blocked,
+            nested_without_commit: &repo.working.nested_without_commit,
+            nested_reads,
         }
     }
 
-    /// Why the nested repository `path` can be neither added as a submodule nor staged yet, as
-    /// its panel's last read found ([`InspectorState::nested_blocked`]).
+    /// Why the nested repository `path` can be neither added as a submodule nor staged yet: as
+    /// its panel's last read found ([`InspectorState::nested_reads`]), else as the refresh found
+    /// (no commit yet; whether it runs commands of its own takes its panel's read). In memory.
     pub fn nested_blocked(&self, path: &str) -> Option<&'static str> {
-        self.nested_blocked
-            .filter(|(blocked, _)| blocked == path)
-            .map(|(_, why)| *why)
+        match self.nested_reads.and_then(|reads| reads.get(path)) {
+            Some(read) => *read,
+            None => self
+                .nested_without_commit
+                .iter()
+                .any(|p| p == path)
+                .then_some(NESTED_NO_COMMIT_YET),
+        }
     }
 
     /// What the row of `path` says after its name: a submodule's state in `git status`'s words

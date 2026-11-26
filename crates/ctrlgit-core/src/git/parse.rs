@@ -224,6 +224,7 @@ pub fn parse_status(output: &str) -> WorkingState {
         work_inside_submodules: Vec::new(),
         hidden_submodules: Vec::new(),
         nested_repositories: Vec::new(),
+        nested_without_commit: Vec::new(),
     }
 }
 
@@ -948,6 +949,14 @@ fn with_nested_work(
             .map(|file| file.path)
             .collect()
     };
+    // The submodule's own `status.showUntrackedFiles=no` hides the untracked content of the ones
+    // nested in it from its `git status`, so from the parent's too (git then reads them with
+    // `ignore_untracked_in_submodules`). Read only for a submodule with nested ones.
+    let look = if look > SubmoduleLook::Tracked && untracked_hidden_in(&root, in_process_only)? {
+        SubmoduleLook::Tracked
+    } else {
+        look
+    };
     let mut status = status;
     for (path, ignore) in nested {
         if listed.contains(&path) {
@@ -992,6 +1001,18 @@ fn with_nested_work(
         }
     }
     Some(status)
+}
+
+/// Whether the repository at `root` hides its untracked files from its status
+/// (`status.showUntrackedFiles`, [`crate::repo::untracked_files_hidden`]); with
+/// `in_process_only`, `None` when that can't be read without a git process.
+fn untracked_hidden_in(root: &str, in_process_only: bool) -> Option<bool> {
+    if !in_process_only {
+        return Some(crate::repo::untracked_files_hidden(root));
+    }
+    crate::git::inproc::config_string(root, "status.showUntrackedFiles")
+        .ok()
+        .map(|value| hides_untracked_files(value.as_deref()))
 }
 
 /// `status` (`git status --porcelain=v1 -z`) without the working-tree column of `path`'s

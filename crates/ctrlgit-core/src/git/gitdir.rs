@@ -206,6 +206,44 @@ pub fn read_head_branch(root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the working tree at `root` is certainly before its first commit: its `HEAD` names a
+/// branch (`ref: refs/heads/…`) that neither a loose ref nor `packed-refs` has. Read from the
+/// files, no git started: a few probes, and `packed-refs` read up to that branch when there is
+/// one. `false` whenever it can't be told (a reftable repository, a file that can't be read).
+pub fn has_no_commit_yet(root: &Path) -> bool {
+    use std::io::BufRead;
+    let Some(dirs) = resolve_git_dirs(root) else {
+        return false;
+    };
+    let Ok(head) = probe(|| fs::read_to_string(dirs.git_dir.join("HEAD"))) else {
+        return false;
+    };
+    // Detached, it names a commit.
+    let Some(reference) = head
+        .trim()
+        .strip_prefix("ref:")
+        .map(str::trim)
+        .filter(|reference| reference.starts_with("refs/heads/"))
+    else {
+        return false;
+    };
+    if probe(|| dirs.common_dir.join("reftable").exists())
+        || probe(|| fs::symlink_metadata(dirs.common_dir.join(reference))).is_ok()
+    {
+        return false;
+    }
+    match probe(|| fs::File::open(dirs.common_dir.join("packed-refs"))) {
+        Ok(file) => !std::io::BufReader::new(file).lines().any(|line| {
+            line.is_err()
+                || line.is_ok_and(|line| {
+                    line.split_once(' ')
+                        .is_some_and(|(_, name)| name.trim_end() == reference)
+                })
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Detects an operation in progress (rebase, merge, cherry-pick, revert) from the marker
 /// files Git leaves in the worktree's Git directory.
 pub fn detect_operation(root: &Path) -> Option<String> {

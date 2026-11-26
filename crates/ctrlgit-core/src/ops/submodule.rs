@@ -204,7 +204,8 @@ pub fn set_submodule_branch(root: &str, path: &str, branch: Option<&str>) -> App
 
 /// Moves the submodule at `from` to `to`: `git mv -- <from> <to>`, which moves its folder,
 /// updates `.gitmodules` and the submodule's link to its repository, and stages both. The
-/// folders above `to` are made first, as git does not.
+/// folders above `to` are made first, as git does not; when git refuses the move, the ones made
+/// here go again, each only while empty (code review 2026-11-21, point 8).
 pub fn move_submodule(root: &str, from: &str, to: &str) -> AppResult<()> {
     let to = to.trim().trim_end_matches(['/', '\\']);
     if to.is_empty() {
@@ -220,11 +221,36 @@ pub fn move_submodule(root: &str, from: &str, to: &str) -> AppResult<()> {
     if Path::new(root).join(to).exists() {
         return Err(AppError::General(format!("'{to}' already exists")));
     }
-    if let Some(parent) = Path::new(root).join(to).parent() {
-        std::fs::create_dir_all(parent)?;
+    // The folders missing above `to`, the deepest first: those are the ones made here.
+    let mut made: Vec<PathBuf> = Vec::new();
+    let mut folder = Path::new(to).parent();
+    while let Some(dir) = folder.filter(|dir| !dir.as_os_str().is_empty()) {
+        let full = Path::new(root).join(dir);
+        if std::fs::symlink_metadata(&full).is_ok() {
+            break;
+        }
+        made.push(full);
+        folder = dir.parent();
     }
-    git_exec(root, &["mv", "--", from, to])?;
+    if let Some(deepest) = made.first()
+        && let Err(error) = std::fs::create_dir_all(deepest)
+    {
+        remove_empty_folders(&made);
+        return Err(error.into());
+    }
+    if let Err(error) = git_exec(root, &["mv", "--", from, to]) {
+        remove_empty_folders(&made);
+        return Err(error);
+    }
     Ok(())
+}
+
+/// Removes each of `folders` (the deepest first) that is empty: one that holds anything stays,
+/// and so do the ones above it.
+fn remove_empty_folders(folders: &[PathBuf]) {
+    for dir in folders {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// What discarding a submodule's changes ([`discard_submodule_changes`]) would throw away,
@@ -256,6 +282,12 @@ pub struct SubmoduleDiscardPreview {
     /// from its root): the discard leaves them, as a discard of files leaves a submodule with
     /// work inside; opening the submodule and discarding there puts them back.
     pub nested_moved: Vec<String>,
+    /// Repositories of their own inside it that are no submodule it records (paths from its
+    /// root, without a trailing `/`), which the discard leaves where they are: an untracked one
+    /// (`git clean -fd` keeps it: it is not among `untracked`), and one its index adds (among
+    /// `changed`: the discard takes it out of the index, and its folder stays as an untracked
+    /// repository). Code review 2026-11-25, phase 3.
+    pub kept_repositories: Vec<String>,
 }
 
 impl SubmoduleDiscardPreview {
@@ -416,6 +448,18 @@ fn collect_uncommitted(
         if !seen.insert(path.clone()) {
             continue;
         }
+        // A repository of its own: git lists an untracked one as its folder (`vendor/`), and
+        // one the index adds (`git add`, a gitlink) as a file; a discard leaves both folders.
+        let own_repository = (file.status == "A" || file.path.ends_with('/'))
+            && is_repository(&repo.join(file.path.trim_end_matches('/')));
+        if own_repository {
+            preview
+                .kept_repositories
+                .push(path.trim_end_matches('/').to_string());
+            if file.status == "?" {
+                continue;
+            }
+        }
         if file.status == "?" {
             preview.untracked.push(path);
         } else if file.status == "M" && nested.iter().any(|(nested, _)| *nested == file.path) {
@@ -437,7 +481,14 @@ fn collect_uncommitted(
         )?;
         for file in listed.split('\0').filter(|file| !file.is_empty()) {
             let path = format!("{prefix}{file}");
-            if seen.insert(path.clone()) {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if file.ends_with('/') && is_repository(&repo.join(file.trim_end_matches('/'))) {
+                preview
+                    .kept_repositories
+                    .push(path.trim_end_matches('/').to_string());
+            } else {
                 preview.untracked.push(path);
             }
         }
@@ -487,7 +538,17 @@ pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<(usize, usize)
     // The files of the submodules nested in it too: the deletion takes their folders with it.
     let mut found = SubmoduleDiscardPreview::default();
     collect_uncommitted(&sub, "", &mut found, &mut Default::default(), 0, true)?;
-    Ok((found.changed.len(), found.untracked.len()))
+    // The deletion takes the repositories of their own inside it too, which a discard leaves:
+    // an untracked one counts as untracked (one its index adds is among the changed already).
+    let untracked_repositories = found
+        .kept_repositories
+        .iter()
+        .filter(|repository| !found.changed.contains(repository))
+        .count();
+    Ok((
+        found.changed.len(),
+        found.untracked.len() + untracked_repositories,
+    ))
 }
 
 /// Puts the submodule at `path` back as the parent records it, doing what `shown`, the preview
@@ -568,13 +629,52 @@ pub fn discard_submodule_changes(
             None,
         )?;
     }
+    // What it leaves, said: the nested submodules at another commit, and the repositories of
+    // their own the discard was to touch (one its index added; an untracked one when untracked
+    // files were deleted), still there.
+    let left: Vec<String> = preview
+        .kept_repositories
+        .iter()
+        .filter(|repository| remove_untracked || preview.changed.contains(repository))
+        .filter(|repository| is_repository(&sub.join(repository)))
+        .cloned()
+        .collect();
+    let mut notes = Vec::new();
     if !preview.nested_moved.is_empty() {
-        return Err(AppError::PartlyDone(nested_moved_note(
-            path,
-            &preview.nested_moved,
-        )));
+        notes.push(nested_moved_note(path, &preview.nested_moved));
+    }
+    if !left.is_empty() {
+        notes.push(kept_repositories_note(path, &left));
+    }
+    if !notes.is_empty() {
+        return Err(AppError::PartlyDone(notes.join(" ")));
     }
     Ok(())
+}
+
+/// Whether the folder `dir` is a repository of its own: it holds a `.git` (a folder, or the
+/// file of a worktree or of a submodule taken out of the index), as the list finds one.
+fn is_repository(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok()
+}
+
+/// What a discard of the submodule at `path` leaves of the repositories of their own inside it
+/// (`kept`, paths from its root): their folders, which only deleting them removes.
+pub fn kept_repositories_note(path: &str, kept: &[String]) -> String {
+    let names: Vec<String> = kept.iter().map(|k| format!("'{k}'")).collect();
+    if kept.len() == 1 {
+        format!(
+            "{} in '{path}' is a repository of its own, which a discard leaves (as git clean \
+             does): its folder stays until you delete it.",
+            names[0]
+        )
+    } else {
+        format!(
+            "{} in '{path}' are repositories of their own, which a discard leaves (as git clean \
+             does): their folders stay until you delete them.",
+            and_list(&names)
+        )
+    }
 }
 
 /// The nested submodule (one of `nested`, paths from the submodule's root) whose repository
@@ -741,6 +841,20 @@ pub(crate) fn put_back_discarded_submodules(
     Err(AppError::PartlyDone(message))
 }
 
+/// Why a discard of files would leave the submodule at `path` where it is
+/// ([`put_back_discarded_submodules`]): uncommitted changes inside it (read whatever
+/// `submodule.<name>.ignore` hides from the list), commits on no branch, an operation in
+/// progress, a conflict. `None` when it would put it back, or when it is not at another commit.
+/// Read before a discard of its row asks, when the list can't tell (code review 2026-11-25,
+/// B20): a few git processes, on a thread.
+pub fn why_a_discard_keeps_submodule(root: &str, path: &str) -> AppResult<Option<String>> {
+    let preview = discard_preview(root, path, false)?;
+    if preview.target.is_some() && !preview.moves_head() {
+        return Ok(None);
+    }
+    Ok(why_a_submodule_stays(root, path, &preview))
+}
+
 /// Why the submodule at `path`, at another commit, stays there after a discard; `None` when
 /// nothing of its own would be lost by checking out the commit recorded.
 fn why_a_submodule_stays(
@@ -875,6 +989,9 @@ pub fn submodule_clone_dir(root: &str, name: &str) -> AppResult<Option<PathBuf>>
             "the clone of submodule '{name}' is not deleted: {why}"
         )))
     };
+    if let Some(configured) = configured_clone_dir(root, name)? {
+        return configured_clone_inside(root, name, &configured);
+    }
     let parts: Vec<&str> = name.split('/').collect();
     let plain = |part: &&str| {
         !part.is_empty()
@@ -924,6 +1041,75 @@ pub fn submodule_clone_dir(root: &str, name: &str) -> AppResult<Option<PathBuf>>
     Ok(Some(clone))
 }
 
+/// Where the repository at `root` says the clone of the submodule `name` is, when it says it:
+/// with `extensions.submodulePathConfig` on (git 2.52 and later), `submodule.<name>.gitdir` is
+/// the only place git looks (it encodes the name there, `lib%2fa`, so `modules/<name>` is not
+/// it), relative to the working tree's top as git reads it. `Ok(None)` without the extension;
+/// an error when it is on and the setting is missing, as git refuses then too. One `git config`,
+/// and one more when the extension is on.
+fn configured_clone_dir(root: &str, name: &str) -> AppResult<Option<PathBuf>> {
+    const EXTENSION: &str = "extensions.submodulePathConfig";
+    // From the repository's own configuration, as git reads an extension: one set elsewhere
+    // (the user's) does nothing. `--type=bool` reads a key set without a value as true.
+    let extension = git_exec(
+        root,
+        &["config", "--local", "--type=bool", "--get", EXTENSION],
+    )
+    .ok()
+    .is_some_and(|value| value.trim() == "true");
+    if !extension {
+        return Ok(None);
+    }
+    let key = format!("submodule.{name}.gitdir");
+    let gitdir = git_exec(root, &["config", "--get", &key])
+        .ok()
+        .map(|value| value.trim_end_matches(['\r', '\n']).to_string());
+    match gitdir.filter(|gitdir| !gitdir.is_empty()) {
+        Some(gitdir) => Ok(Some(Path::new(root).join(gitdir))),
+        None => Err(AppError::Refused(format!(
+            "the clone of submodule '{name}' is not deleted: {EXTENSION} is on and {key} is not \
+             set, so git does not know where its clone is either"
+        ))),
+    }
+}
+
+/// [`submodule_clone_dir`] for a clone the configuration names (`configured`): `Ok(None)` when
+/// there is nothing there; refused when it is a link or not a folder, or when it is not inside
+/// the `modules` folder of this working tree's own Git directory (in a linked worktree, never the
+/// main checkout's), so that nothing else is ever deleted.
+fn configured_clone_inside(
+    root: &str,
+    name: &str,
+    configured: &Path,
+) -> AppResult<Option<PathBuf>> {
+    let refused = |why: String| {
+        Err(AppError::Refused(format!(
+            "the clone of submodule '{name}' is not deleted: {why}"
+        )))
+    };
+    match std::fs::symlink_metadata(configured) {
+        Err(_) => return Ok(None),
+        Ok(meta) if !meta.is_dir() => return refused(not_a_folder(configured, &meta)),
+        Ok(_) => {}
+    }
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return Ok(None);
+    };
+    // Through links or not, it ends inside the `modules` folder of this working tree's Git
+    // directory, where git puts its clones: never the Git directory itself nor its other
+    // folders, nor the main checkout's clones from a linked worktree.
+    let real = std::fs::canonicalize(configured)?;
+    let inside = std::fs::canonicalize(dirs.git_dir.join("modules"))
+        .is_ok_and(|modules| real.starts_with(&modules) && real != modules);
+    if !inside {
+        return refused(format!(
+            "'{}' is not inside the modules folder of this repository's Git directory",
+            configured.display()
+        ));
+    }
+    Ok(Some(configured.to_path_buf()))
+}
+
 /// Why `path` (with its `meta`, not following a link) is not a folder to delete.
 fn not_a_folder(path: &Path, meta: &std::fs::Metadata) -> String {
     if meta.file_type().is_symlink() {
@@ -935,10 +1121,13 @@ fn not_a_folder(path: &Path, meta: &std::fs::Metadata) -> String {
 
 /// Removes the submodule at `path` from the repository: `git submodule deinit -f`, then
 /// `git rm -f`, which deletes its folder, takes it out of `.gitmodules` and stages both, to
-/// commit. Its clone in the Git directory ([`submodule_clone_dir`], `.git/modules/<name>`) is
-/// kept, as git keeps it, so checking out an older commit brings it back; `remove_clone` deletes
-/// it too (to the bin when discards go there), with any commit only it had. A clone that
-/// cannot be deleted safely refuses the whole deletion, before anything is done.
+/// commit; its settings in `.gitmodules` and `.git/config` go too, whatever its name and
+/// whether it was ever checked out ([`remove_submodule_settings`]), unless another worktree has
+/// it checked out. Its clone in the Git directory ([`submodule_clone_dir`],
+/// `.git/modules/<name>`) is kept, as git keeps it, so checking out an older commit brings it
+/// back; `remove_clone` deletes it too (to the bin when discards go there), with any commit only
+/// it had. A clone that cannot be deleted safely, or `.gitmodules` with changes not staged,
+/// refuses the whole deletion, before anything is done.
 pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) -> AppResult<()> {
     not_an_option(path, "submodule path")?;
     // Found before `deinit`, which leaves it where it is.
@@ -949,35 +1138,120 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     };
     let sub = Path::new(root).join(path);
     let initialized = sub.join(".git").exists();
+    // `git rm` refuses a submodule while `.gitmodules` has changes not staged, after `deinit -f`
+    // has emptied its folder: refused before anything is done.
+    if Path::new(root).join(".gitmodules").is_file()
+        && !git_exec(root, &["diff", "--name-only", "--", ".gitmodules"])?
+            .trim()
+            .is_empty()
+    {
+        return Err(AppError::Refused(format!(
+            "Submodule '{path}' was not deleted: .gitmodules has changes that are not staged, \
+             which git rm would refuse after its folder is emptied. Stage or discard them first."
+        )));
+    }
     // Literal: `deinit -f` and `rm -f` of `lib[1]` as a pattern also took `lib1` and its work.
     let pathspec = literal(path);
     if initialized {
         git_exec(root, &["submodule", "deinit", "-f", "--", &pathspec])?;
     }
     git_exec(root, &["rm", "-f", "-q", "--", &pathspec])?;
-    if remove_clone {
-        if let Some(clone) = clone {
-            if crate::trash::discards_go_to_trash() {
-                crate::trash::move_to_trash(&[clone]).map_err(|e| {
-                    AppError::General(format!(
-                        "Removed the submodule, but its clone could not be moved to the {}: {e}",
-                        crate::trash::bin_name()
-                    ))
-                })?;
-            } else {
-                remove_git_dir(&clone)?;
-            }
-        }
-        // `deinit` already took the section out of `.git/config` of a submodule checked
-        // out; one never checked out may still have it from `git submodule init`, or not.
-        if !initialized {
-            let _ = git_exec(
-                root,
-                &["config", "--remove-section", &format!("submodule.{name}")],
-            );
+    // What git leaves of it: `git rm` keeps the section of `.gitmodules` of a name with `]`
+    // (`lib[1]`), and `deinit` its settings in `.git/config`; a submodule never checked out had
+    // no `deinit`, and may have them from `git submodule init`. Taken out, `.gitmodules` staged
+    // as `git rm` stages it. `.git/config` is shared by the worktrees: the settings of one never
+    // checked out here stay while another worktree has it checked out, which needs them.
+    let settings_left = |error: AppError| {
+        AppError::General(format!(
+            "Removed the submodule, but its settings could not be taken out: {}",
+            git_message(&error).trim()
+        ))
+    };
+    if remove_submodule_settings(root, Some(".gitmodules"), name).map_err(settings_left)? {
+        git_exec(root, &["add", "--", ".gitmodules"]).map_err(settings_left)?;
+    }
+    if initialized || !checked_out_in_another_worktree(root, path) {
+        remove_submodule_settings(root, None, name).map_err(settings_left)?;
+    }
+    if let Some(clone) = clone {
+        if crate::trash::discards_go_to_trash() {
+            crate::trash::move_to_trash(&[clone]).map_err(|e| {
+                AppError::General(format!(
+                    "Removed the submodule, but its clone could not be moved to the {}: {e}",
+                    crate::trash::bin_name()
+                ))
+            })?;
+        } else {
+            remove_git_dir(&clone)?;
         }
     }
     Ok(())
+}
+
+/// Whether another working tree of the repository at `root` has the submodule at `path` checked
+/// out. Without linked worktrees no git is started; otherwise one `git worktree list`. One that
+/// can't be listed counts as checked out there: its settings stay.
+fn checked_out_in_another_worktree(root: &str, path: &str) -> bool {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return true;
+    };
+    let linked = std::fs::read_dir(dirs.common_dir.join("worktrees"))
+        .is_ok_and(|mut entries| entries.next().is_some());
+    if dirs.git_dir == dirs.common_dir && !linked {
+        return false;
+    }
+    let Ok(listing) = git_exec(root, &["worktree", "list", "--porcelain", "-z"]) else {
+        return true;
+    };
+    let here = std::fs::canonicalize(root).ok();
+    listing
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .filter(|worktree| std::fs::canonicalize(worktree).ok() != here)
+        .any(|worktree| worktree.join(path).join(".git").exists())
+}
+
+/// Takes every setting of the submodule named `name` out of a configuration file of the
+/// repository at `root`: `file` (`.gitmodules`), or its own `.git/config` with `None`. One
+/// variable at a time (`git config --unset-all`): `git config --remove-section`, which `git rm`
+/// and `git submodule deinit` use, finds no section for a name with `]` and leaves it whole
+/// (code review 2026-11-25, phase 3). git drops the section's header with its last variable.
+/// Whether any was taken out. One `git config --list`, and one `--unset-all` per variable left
+/// (none once git took the section out).
+fn remove_submodule_settings(root: &str, file: Option<&str>, name: &str) -> AppResult<bool> {
+    let mut source = vec!["config"];
+    match file {
+        // Not through a link: `git config --file` would write where it leads.
+        Some(file)
+            if !std::fs::symlink_metadata(Path::new(root).join(file))
+                .is_ok_and(|meta| meta.is_file()) =>
+        {
+            return Ok(false);
+        }
+        Some(file) => source.extend(["--file", file]),
+        None => source.push("--local"),
+    }
+    let mut list = source.clone();
+    list.extend(["-z", "--name-only", "--list"]);
+    // As git prints them: the section and the variable in lowercase, the name as written.
+    let mut keys: Vec<String> = git_exec(root, &list)?
+        .split('\0')
+        .filter(|key| {
+            key.strip_prefix("submodule.")
+                .and_then(|rest| rest.rsplit_once('.'))
+                .is_some_and(|(of, _)| of == name)
+        })
+        .map(str::to_string)
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    for key in &keys {
+        let mut unset = source.clone();
+        unset.extend(["--unset-all", key.as_str()]);
+        git_exec(root, &unset)?;
+    }
+    Ok(!keys.is_empty())
 }
 
 /// Deletes a Git directory. Git writes its objects read-only, which Windows refuses to delete:

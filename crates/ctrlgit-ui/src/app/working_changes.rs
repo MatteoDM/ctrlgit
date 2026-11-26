@@ -225,6 +225,27 @@ impl CtrlGitApp {
         })
     }
 
+    /// Whether `path` is a submodule at another commit whose discard as a file may leave it at
+    /// its commit for what the list can't tell ([`Self::is_moved_submodule_with_work`] says
+    /// the rest): work inside it that `submodule.<name>.ignore` (or the setting) keeps the list
+    /// from reading, or commits on no branch (its HEAD detached ahead of the recorded commit:
+    /// whether a branch has them takes a read). In memory.
+    pub(crate) fn is_moved_submodule_unread(&self, path: &str) -> bool {
+        self.repo_state.as_ref().is_some_and(|repo| {
+            repo.submodules.iter().any(|sub| {
+                sub.path == path
+                    && sub.is_moved()
+                    && sub.changes.unwrap_or(0) == 0
+                    && sub.operation.is_none()
+                    // `head_branch` falls back to the branch `.gitmodules` names: one equal to it
+                    // may be no branch checked out either.
+                    && (sub.changes.is_none()
+                        || ((sub.head_branch.is_none() || sub.head_branch == sub.branch)
+                            && sub.ahead != Some(0)))
+            })
+        })
+    }
+
     /// A local job ended well: one with an `Expect` follow-up waits for the next state read.
     /// A later job on the same paths replaces what was expected of them; any other job but a
     /// commit (which leaves both lists' other files alone) may bring them back, so nothing is

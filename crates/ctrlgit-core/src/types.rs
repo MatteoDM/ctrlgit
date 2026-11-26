@@ -474,6 +474,11 @@ pub struct WorkingState {
     /// folder), never per row drawn.
     #[serde(rename = "nestedRepositories", default)]
     pub nested_repositories: Vec<String>,
+    /// The ones of [`WorkingState::nested_repositories`] with no commit yet, which git can
+    /// neither stage nor add as a submodule: found with them, from their files (code review
+    /// 2026-11-25, phase 8). A commit made in one since is seen by the next read of its panel.
+    #[serde(rename = "nestedWithoutCommit", default)]
+    pub nested_without_commit: Vec<String>,
 }
 
 impl WorkingState {
