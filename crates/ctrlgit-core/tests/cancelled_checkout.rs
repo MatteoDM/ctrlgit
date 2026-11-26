@@ -605,6 +605,9 @@ fn a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock()
     git(&library, &["init", "-q", "-b", "main"]);
     git(&library, &["config", "user.name", "CtrlGit Test"]);
     git(&library, &["config", "user.email", "test@example.invalid"]);
+    // Git for Windows sets `core.autocrlf=true` for the whole system, which the discard of
+    // CtrlGit reads: the files it wrote back would show as changed.
+    git(&library, &["config", "core.autocrlf", "false"]);
     for i in 0..FILES {
         std::fs::write(
             library.join(format!("dir/f{i:02}.txt")),
@@ -630,6 +633,7 @@ fn a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock()
     git(&parent, &["init", "-q", "-b", "main"]);
     git(&parent, &["config", "user.name", "CtrlGit Test"]);
     git(&parent, &["config", "user.email", "test@example.invalid"]);
+    git(&parent, &["config", "core.autocrlf", "false"]);
     git(
         &parent,
         &[
@@ -644,6 +648,7 @@ fn a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock()
     );
     git(&parent, &["commit", "-q", "-m", "sub at other"]);
     let sub = parent.join("sub");
+    git(&sub, &["config", "core.autocrlf", "false"]);
     git(&sub, &["checkout", "-q", &first]);
     // Every file git writes in the submodule from here on takes a fifth of a second.
     let modules = parent.join(".git/modules/sub");
