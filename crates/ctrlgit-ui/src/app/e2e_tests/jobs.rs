@@ -453,6 +453,69 @@ fn e2e_put_back_after_a_cancelled_autostash_checkout_brings_the_users_changes_ba
     );
 }
 
+/// Phase 6 of the plan after review 2026-11-25 (left open by the review's phase 6): with an
+/// older stash of the same message in the list (a checkout of the same branch cancelled
+/// before), the autostash of the cancelled checkout dropped by hand was found by its message:
+/// Put Back applied that older stash. It is named, and found, by the id git gave it: the
+/// dialog names it so, and Put Back says it is gone and applies nothing.
+#[test]
+fn e2e_put_back_never_applies_an_older_stash_with_the_autostashs_message() {
+    run_isolated!(
+        "e2e_put_back_never_applies_an_older_stash_with_the_autostashs_message",
+        |area| {
+            let repo = slow_branch_over_the_users_change(area);
+            let message = "CtrlGit autostash before checking out 'slow'";
+            fs::write(repo.join("older.txt"), "an older autostash\n").unwrap();
+            git(
+                &repo,
+                &[
+                    "stash",
+                    "push",
+                    "-q",
+                    "-u",
+                    "-m",
+                    message,
+                    "--",
+                    "older.txt",
+                ],
+            );
+            let older = git_stdout(&repo, &["rev-parse", "stash@{0}"]);
+            let mut d = Driver::open(&repo);
+            cancel_a_slow_checkout(&mut d, &repo);
+            assert_eq!(d.dialog_title().as_deref(), Some("Checkout Cancelled"));
+            let short = git_stdout(&repo, &["rev-parse", "--short", "stash@{0}"])
+                .trim()
+                .to_string();
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "Your own changes are kept in the stash '{message}' ({short})"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            // Dropped by hand, in a terminal.
+            git(&repo, &["stash", "drop", "-q", "stash@{0}"]);
+            d.click_label("Put Back 'main'");
+            d.run_until("the files put back", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).starts_with("Put back")
+            });
+            let status = status_text(&d.app);
+            assert!(
+                status.contains(&format!(
+                    "The stash '{message}' ({short}) is no longer in the list of stashes: nothing \
+                     was applied from it"
+                )),
+                "{status}"
+            );
+            assert!(!repo.join("older.txt").exists(), "the older stash applied");
+            assert_eq!(stash_count(&repo), 1, "the older stash kept");
+            assert_eq!(git_stdout(&repo, &["rev-parse", "stash@{0}"]), older);
+        }
+    );
+}
+
 /// Code review 2026-11-25, A8: *Finish Checking Out* after a checkout with the autostash was
 /// cancelled stashed `slow`'s `a.txt` as if it were the user's, said "your uncommitted changes
 /// were stashed and applied again", and left the real ones in the first stash. It finishes the

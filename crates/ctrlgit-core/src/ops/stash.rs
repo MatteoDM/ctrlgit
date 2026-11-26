@@ -92,7 +92,10 @@ const STASH_APPLIED_FILE: &str = "ctrlgit-stash-applied";
 /// The first field of that file. A record without it was written by an earlier CtrlGit, which
 /// did not keep what the files held after the apply: it is not read, and its undo is not
 /// offered (decision of 2026-11-26, review 2026-11-25 A5).
-const STASH_APPLIED_VERSION: &str = "ctrlgit-stash-applied 2";
+const STASH_APPLIED_VERSION: &str = "ctrlgit-stash-applied 3";
+
+/// The version before, which did not keep the folders the apply created: read, with none.
+const STASH_APPLIED_VERSION_2: &str = "ctrlgit-stash-applied 2";
 
 /// Beyond this many files, a stash's are not checked before each apply (one `git status` of a
 /// few batches of paths, never hundreds) and its undo is not offered.
@@ -122,6 +125,9 @@ pub struct StashApplied {
     /// Each of `paths` git did not leave in conflict, with what it held right after the apply:
     /// one changed or staged since is the user's work, which the undo keeps.
     pub applied: Vec<AppliedFile>,
+    /// The folders above `paths` that were not there before the apply: the stash's, which the
+    /// undo removes once they are empty, as `git reset --merge` does.
+    pub created: Vec<String>,
 }
 
 /// A file of a stash applied that git did not leave in conflict, as the apply left it
@@ -439,18 +445,20 @@ pub(super) fn applying_stash(
                 return None;
             }
         }
+        let created = missing_folders(root, &paths);
         Some((
             head.trim().to_string(),
             id.to_string(),
             subject.to_string(),
             paths,
+            created,
         ))
     })();
     let result = apply();
     // A conflict on a file the stash doesn't name (git followed a rename to it): putting the
     // stash's files back would leave that one as git left it.
     if result.is_err()
-        && let Some((head, id, subject, paths)) = before
+        && let Some((head, id, subject, paths, created)) = before
         && let Ok(conflicted) = unmerged_theirs(root)
         && !conflicted.is_empty()
         && conflicted.iter().all(|(path, _)| paths.contains(path))
@@ -467,9 +475,12 @@ pub(super) fn applying_stash(
         match file_states(root, &others) {
             Ok(states) => {
                 let count = conflicted.len().to_string();
+                let folders = created.len().to_string();
                 let record = [STASH_APPLIED_VERSION.to_string(), id, head, subject, count]
                     .into_iter()
                     .chain(conflicted.into_iter().flat_map(|(path, blob)| [path, blob]))
+                    .chain(std::iter::once(folders))
+                    .chain(created)
                     .chain(
                         others
                             .into_iter()
@@ -488,6 +499,39 @@ pub(super) fn applying_stash(
     result.map(|_| ())
 }
 
+/// The folders above `paths` (files of the working tree, from its top with `/`) that are not
+/// there now, the deepest first: the ones an apply of them would create. One look at the disk
+/// per folder, read up from each file only until one is there.
+fn missing_folders(root: &str, paths: &[String]) -> Vec<String> {
+    let mut missing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut there: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in paths {
+        let mut folder = path.as_str();
+        while let Some((above, _)) = folder.rsplit_once('/') {
+            folder = above;
+            if missing.contains(folder) {
+                continue;
+            }
+            if there.contains(folder) {
+                break;
+            }
+            if std::fs::symlink_metadata(Path::new(root).join(folder)).is_ok() {
+                there.insert(folder.to_string());
+                break;
+            }
+            missing.insert(folder.to_string());
+        }
+    }
+    let mut missing: Vec<String> = missing.into_iter().collect();
+    missing.sort_by(|a, b| {
+        b.matches('/')
+            .count()
+            .cmp(&a.matches('/').count())
+            .then(a.cmp(b))
+    });
+    missing
+}
+
 /// The stash CtrlGit applied here that git left in conflict, if one is remembered and the
 /// files in conflict now, `conflicted`, were all its conflicts. Read with the state only while
 /// files are in conflict and no operation is in progress: one small file, no git. That they
@@ -500,9 +544,11 @@ pub fn stash_applied_with(root: &str, conflicted: &[String]) -> Option<StashAppl
     let text = std::fs::read_to_string(stash_applied_path(root)?).ok()?;
     let mut fields = text.split('\0');
     // A record of an earlier CtrlGit has no version (it starts with the stash's id).
-    if fields.next()? != STASH_APPLIED_VERSION {
-        return None;
-    }
+    let with_folders = match fields.next()? {
+        STASH_APPLIED_VERSION => true,
+        STASH_APPLIED_VERSION_2 => false,
+        _ => return None,
+    };
     let stash = fields.next()?.to_string();
     let head = fields.next()?.to_string();
     let subject = fields.next()?.to_string();
@@ -514,6 +560,18 @@ pub fn stash_applied_with(root: &str, conflicted: &[String]) -> Option<StashAppl
     let mut then = Vec::with_capacity(count);
     for _ in 0..count {
         then.push((fields.next()?.to_string(), fields.next()?.to_string()));
+    }
+    let mut created = Vec::new();
+    if with_folders {
+        let folders: usize = fields.next()?.parse().ok()?;
+        // Never more than one folder per level of each path: a damaged file can't ask for a
+        // huge vector.
+        if folders > MAX_UNDOABLE_PATHS * 64 {
+            return None;
+        }
+        for _ in 0..folders {
+            created.push(fields.next()?.to_string());
+        }
     }
     let mut applied = Vec::new();
     while let Some(path) = fields.next() {
@@ -534,6 +592,7 @@ pub fn stash_applied_with(root: &str, conflicted: &[String]) -> Option<StashAppl
             .collect(),
         conflicted: then,
         applied,
+        created,
     };
     conflicted
         .iter()
@@ -589,14 +648,44 @@ pub fn stash_apply_undo_plan(root: &str) -> AppResult<StashApplyUndoPlan> {
             record.subject
         )));
     }
+    // What HEAD has at each of the stash's files: `<mode>` by path (`160000` for a submodule).
+    let mut head_modes: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    {
+        let asked: std::collections::HashSet<&str> =
+            record.paths.iter().map(String::as_str).collect();
+        for batch in command_line_batches(&literal_pathspecs(&record.paths)) {
+            let mut args = vec!["ls-tree", "-r", "-z", "HEAD", "--"];
+            args.extend(batch.iter().map(String::as_str));
+            for entry in git_exec(root, &args)?.split('\0') {
+                // "<mode> <type> <blob>\t<path>"
+                if let Some((info, path)) = entry.split_once('\t')
+                    && let Some(mode) = info.split_whitespace().next()
+                    && asked.contains(path)
+                {
+                    head_modes.insert(path.to_string(), mode.to_string());
+                }
+            }
+        }
+    }
     // A file git applied without conflict that holds something else now, in the index or the
-    // working tree, is the user's work since: it stays as it is.
+    // working tree, is the user's work since: it stays as it is. Unless it is one HEAD doesn't
+    // have that the user deleted, its index entry still the apply's (or gone too): HEAD and
+    // the user's work agree then (no file), and only the stash's entry is left, which goes, as
+    // `git reset --merge` takes it (it was kept, and staged: `AD`).
     let applied: Vec<String> = record.applied.iter().map(|f| f.path.clone()).collect();
     let changed: std::collections::HashSet<String> = record
         .applied
         .iter()
         .zip(file_states(root, &applied)?)
         .filter(|(then, (index, worktree))| then.index != *index || then.worktree != *worktree)
+        .filter(|(then, (index, worktree))| {
+            let deleted_since = worktree.is_empty()
+                && !then.worktree.is_empty()
+                && (index.is_empty() || *index == then.index)
+                && !head_modes.contains_key(&then.path);
+            !deleted_since
+        })
         .map(|(then, _)| then.path.clone())
         .collect();
     let going: Vec<String> = record
@@ -605,21 +694,10 @@ pub fn stash_apply_undo_plan(root: &str) -> AppResult<StashApplyUndoPlan> {
         .filter(|path| !changed.contains(*path))
         .cloned()
         .collect();
-    // What HEAD has at each of them: `<mode>` by path (`160000` for a submodule).
-    let mut in_head: Vec<(String, String)> = Vec::new();
-    for batch in command_line_batches(&literal_pathspecs(&going)) {
-        let mut args = vec!["ls-tree", "-r", "-z", "HEAD", "--"];
-        args.extend(batch.iter().map(String::as_str));
-        for entry in git_exec(root, &args)?.split('\0') {
-            // "<mode> <type> <blob>\t<path>"
-            if let Some((info, path)) = entry.split_once('\t')
-                && let Some(mode) = info.split_whitespace().next()
-                && going.iter().any(|asked| asked == path)
-            {
-                in_head.push((path.to_string(), mode.to_string()));
-            }
-        }
-    }
+    let in_head: Vec<(String, String)> = going
+        .iter()
+        .filter_map(|path| Some((path.clone(), head_modes.get(path)?.clone())))
+        .collect();
     let restored: Vec<String> = in_head.iter().map(|(path, _)| path.clone()).collect();
     let added: Vec<String> = going
         .iter()
@@ -695,6 +773,7 @@ pub fn stash_apply_undo_plan(root: &str) -> AppResult<StashApplyUndoPlan> {
         untracked,
         kept,
         unindexed: added,
+        created: record.created,
     })
 }
 
@@ -735,8 +814,8 @@ pub struct StashApplyUndoPlan {
     /// changes to them, and what was resolved of its conflicts, go. A submodule's commit goes
     /// back in the index only: nothing inside the submodule changes.
     pub restored: Vec<String>,
-    /// Files `HEAD` doesn't have that go: still as the apply wrote them, or exactly the
-    /// stash's.
+    /// Files `HEAD` doesn't have that go: still as the apply wrote them, exactly the stash's,
+    /// or deleted since with the stash's entry still in the index (the file goes from it).
     pub removed: Vec<String>,
     /// Files `HEAD` doesn't have that leave the index and stay as untracked files: no longer
     /// the stash's (your version of a conflict), or a folder.
@@ -745,6 +824,9 @@ pub struct StashApplyUndoPlan {
     pub kept: Vec<String>,
     /// The files `HEAD` doesn't have that leave the index: `removed` and `untracked`.
     unindexed: Vec<String>,
+    /// The folders the apply created ([`StashApplied::created`]), the deepest first: each goes
+    /// once the files are taken back, if it is empty then.
+    created: Vec<String>,
 }
 
 /// Takes back a stash CtrlGit applied that git left in conflict ([`StashApplied`]), as
@@ -779,7 +861,7 @@ pub fn undo_stash_apply_asked(
 
 fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApplyUndone> {
     let going: Vec<String> = plan.restored.iter().chain(&plan.removed).cloned().collect();
-    super::restore::trash_before_restoring(root, &going)?;
+    super::restore::trash_before_restoring(root, &going, "Nothing was undone")?;
     // `restore` with `--no-recurse-submodules`, as every discard: with `submodule.recurse=true`
     // a checkout would force a submodule back to the commit recorded and lose the work inside.
     if !plan.restored.is_empty() {
@@ -809,6 +891,39 @@ fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApply
             &["clean", "-f", "-x", "-q"],
             &literal_pathspecs(&plan.removed),
         )?;
+    }
+    // The folders the stash created, left empty: they go, as `git reset --merge` takes them.
+    // One with anything in it (a file kept, one of the user's) stays; and one reached through
+    // a link (a folder above it replaced with one since) is never touched: it is not the
+    // repository's. One look at the disk per folder of its path, each looked at once.
+    let mut real_folders: std::collections::HashMap<String, bool> =
+        std::collections::HashMap::new();
+    for folder in &plan.created {
+        let mut path = String::new();
+        let mut inside = true;
+        for part in folder.split('/') {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(part);
+            let real = *real_folders.entry(path.clone()).or_insert_with(|| {
+                std::fs::symlink_metadata(Path::new(root).join(&path))
+                    .is_ok_and(|meta| meta.is_dir())
+            });
+            if !real {
+                inside = false;
+                break;
+            }
+        }
+        if !inside {
+            continue;
+        }
+        match std::fs::remove_dir(Path::new(root).join(folder)) {
+            Ok(()) => {
+                real_folders.insert(folder.clone(), false);
+            }
+            Err(e) => log::debug!("the folder '{folder}' the stash created stays: {e}"),
+        }
     }
     forget_stash_apply(root);
     Ok(StashApplyUndone {

@@ -23,9 +23,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in the index only, as git's apply had changed it, also with `submodule.recurse=true`: nothing
   inside the submodule is touched. With *Move discarded files to the bin* on, the files it takes
   back (the stash's changes, what you resolved of its conflicts) go to the bin first, as a
-  discard's; a file in conflict you replaced with a folder makes it refuse instead of deleting
-  the folder. Offered while those conflicts are there and `HEAD` has not moved, and only when
-  none of the stash's files had changes of yours before the apply.
+  discard's; when the bin refuses them, it says that nothing was undone and why (and which files
+  the bin took before it refused, if any); a file in conflict you replaced with a folder makes it
+  refuse instead of deleting the folder. A file the stash added that you deleted since leaves
+  the index too (it is not in `HEAD` either), and the folders the stash created go once they are
+  empty, as `git reset --merge` leaves them. Offered while those conflicts are there and `HEAD`
+  has not moved, and only when none of the stash's files had changes of yours before the apply.
 - **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
   in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
@@ -94,7 +97,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   hook stopped stays with its repository: after another repository's tab, the panel still says
   *Stopped by a Hook* (*Dismiss* hides only the note), each repository keeps its own note above
   the graph, and a commit refused while another repository is shown keeps its message, its note
-  and *Commit without hooks* for the return. A commit you cancel while its hook runs is not said
+  and *Commit without hooks* for the return; a rebase, pull or push a hook stopped there gets its
+  note on the return too (with *Retry without pre-rebase* or *Push without hooks* while it can
+  still run again). A commit you cancel while its hook runs is not said
   as the hook's refusal, and offers no *Commit without hooks*. CtrlGit never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
@@ -296,7 +301,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   those commands without asking. Each linked worktree is now asked about on its own once the
   worktrees have such settings (so, once the main worktree or a linked one is sparse, a linked
   worktree of a trusted repository that runs commands asks once more).
-  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too. A
+  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too, and so is
+  a repository's own `hook.<name>.event` that sets off a command of your global settings. A
   repository git skips (its folders not readable, owned by another user, an unknown extension) is
   read as it is, or said not read, instead of being taken as running nothing.
 - **Delete Submodule… deletes only that submodule's own clone.** With *Also delete its clone*,
@@ -449,7 +455,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   stash and said the branch was as it was; *Finish Checking Out* stashed that wrong copy again and
   said your changes were applied. Both now put back every file git wrote, yours included, and
   apply the autostash again (*Put Back* once the files are back, *Finish* once the checkout is
-  done), saying so, or saying why it stays in the stash.
+  done), saying so, or saying why it stays in the stash. The autostash is named with the id git
+  gave it (`'CtrlGit autostash before checking out …' (1a2b3c4)`) and found by it: an older stash
+  with the same message is never applied in its place, and two stashes named by *Finish* are told
+  apart.
 - **Apply Patch with the 3-way fallback no longer says "applied with conflicts" when git applied
   nothing.** git prints "Applied patch to '…' with conflicts" while it checks each file, then
   gives up when another file has unstaged changes: CtrlGit now says it was not applied (and what
@@ -460,6 +469,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   untracked files included (the default), a nested repository with no commit stopped the export,
   and one with a commit went into the patch as a gitlink no `git apply` uses. Such folders are now
   left out, as `git stash -u` leaves them out, and the dialog names them.
+- **Create Pull Request closes when pull requests are turned off.** Turning them off (Settings or
+  the palette) closed the *Pull Requests* dialog but left the *Create Pull Request* window open,
+  and its *Create* still sent the request. It now closes too and the status bar says so; what you
+  typed in it comes back when you open it again with pull requests on.
 - **Put Back works with a file whose name starts with a double quote** (possible on Linux and
   macOS), which git read as a quoted name and made the whole Put Back fail.
 - **Checking out a pull request with `gh`, `glab` or `az` no longer trusts the file system

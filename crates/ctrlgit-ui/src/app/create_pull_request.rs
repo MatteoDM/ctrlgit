@@ -507,6 +507,42 @@ pub(crate) struct KeptPullRequestText {
 }
 
 impl CtrlGitApp {
+    /// Pull requests turned off while the *Create Pull Request* window is open: it closes, as
+    /// the *Pull Requests* dialog does, so that *Create* sends nothing (Matteo's choice of
+    /// 2026-11-26). What was typed is kept, as when it is closed; a request already on its way
+    /// is stopped where it can be, and said otherwise. Returns the sentence to say, `None` when
+    /// it was not open or had done its work.
+    pub(super) fn close_create_pr_turned_off(&mut self) -> Option<String> {
+        let window = self.create_pr.as_ref()?;
+        window
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let title = format!("Create {}", window.item_name());
+        let item = window.item_name().to_lowercase();
+        let kept = if window.edited {
+            " (what was typed in it is kept for when they are on again)"
+        } else {
+            ""
+        };
+        let said = match &window.phase {
+            CreatePrPhase::Done(_) => None,
+            CreatePrPhase::Creating => Some(format!(
+                "{title} was closed while its request was on its way: the server may still \
+                 create the {item}, so look for it there{kept}."
+            )),
+            CreatePrPhase::Publishing => Some(format!(
+                "{title} was closed: the push of '{}' goes on, but no {item} will be \
+                 created{kept}.",
+                window.head.label()
+            )),
+            CreatePrPhase::Editing => {
+                Some(format!("{title} was closed: nothing was created{kept}."))
+            }
+        };
+        self.close_create_pr_keeping_text();
+        said
+    }
+
     /// Closes the *Create Pull Request* window; what was typed in it (and not yet sent) is
     /// kept for the next time it opens for the same branch.
     pub(super) fn close_create_pr_keeping_text(&mut self) {

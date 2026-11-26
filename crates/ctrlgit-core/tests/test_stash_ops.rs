@@ -359,6 +359,87 @@ fn an_autostash_that_conflicts_with_the_branch_is_left_in_conflict_and_kept() {
     );
 }
 
+/// Code review 2026-11-25, phase 6, left open: the stash a checkout with autostash keeps is
+/// named with the id git gave it, never only by its message, which an older stash can share
+/// (and a second autostash of *Finish Checking Out*): the name finds that stash and no other.
+#[test]
+fn an_autostash_kept_is_named_by_its_id_beside_one_with_the_same_message() {
+    use ctrlgit_core::ops::{AutostashName, autostash_id, checkout, checkout_with_autostash};
+    let repo = repo_with_an_older_commit();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    let message = "CtrlGit autostash before checking out 'old'";
+    std::fs::write(repo.path().join("older.txt"), "older\n").expect("write older.txt");
+    git(
+        repo.path(),
+        &[
+            "stash",
+            "push",
+            "-q",
+            "-u",
+            "-m",
+            message,
+            "--",
+            "older.txt",
+        ],
+    );
+    std::fs::write(repo.path().join("tracked.txt"), "mine\n1\n2\n3\n4\n")
+        .expect("edit tracked file");
+
+    let (_, note) =
+        checkout_with_autostash(root, "old", || checkout(root, "old")).expect("checked out");
+    let note = note.expect("a note");
+    let short = git(repo.path(), &["rev-parse", "--short", "stash@{0}"])
+        .trim()
+        .to_string();
+    assert!(
+        note.contains(&format!("kept in the stash '{message}' ({short})")),
+        "{note}"
+    );
+    let named = AutostashName::named_in(&note).expect("named");
+    assert_eq!(
+        named,
+        AutostashName {
+            message: message.to_string(),
+            id: short,
+        }
+    );
+    assert_eq!(
+        autostash_id(root, &named).unwrap(),
+        Some(
+            git(repo.path(), &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_string()
+        )
+    );
+}
+
+/// Counter-review of phase 6: the autostash gone from the list before it could be applied (a
+/// `post-checkout` hook that drops stashes, here the checkout itself): said as gone, with
+/// nothing applied, never "kept in the stash".
+#[test]
+fn an_autostash_dropped_during_the_checkout_is_said_gone() {
+    use ctrlgit_core::ops::{checkout, checkout_with_autostash};
+    let repo = repo_with_an_older_commit();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    std::fs::write(repo.path().join("tracked.txt"), "mine\n1\n2\n3\n4\n")
+        .expect("edit tracked file");
+    let runs = std::cell::Cell::new(0);
+    let (_, note) = checkout_with_autostash(root, "old", || {
+        runs.set(runs.get() + 1);
+        let done = checkout(root, "old")?;
+        git(repo.path(), &["stash", "drop", "-q"]);
+        Ok(done)
+    })
+    .expect("checked out");
+    assert_eq!(runs.get(), 2);
+    let note = note.expect("a note");
+    assert!(
+        note.contains("which is no longer in the list of stashes: nothing was applied from it"),
+        "{note}"
+    );
+    assert!(!note.contains("kept in the stash"), "{note}");
+}
+
 #[test]
 fn an_autostash_never_pops_a_stash_of_the_user() {
     use ctrlgit_core::error::AppError;
@@ -919,6 +1000,156 @@ fn undo_stash_apply_keeps_an_added_file_changed_since() {
         "new and mine\n"
     );
     assert!(!status(root).contains("tracked.txt"), "{}", status(root));
+}
+
+/// A stash adding `new/deep/n.txt` (staged) and changing `tracked.txt`, applied in conflict on
+/// `tracked.txt`: git applies `n.txt` cleanly, creating its folders.
+fn stash_adding_a_file_in_new_folders() -> TestRepo {
+    let repo = initialized_repo();
+    let root = repo.path();
+    std::fs::write(root.join("tracked.txt"), "stashed\n").unwrap();
+    std::fs::create_dir_all(root.join("new/deep")).unwrap();
+    std::fs::write(root.join("new/deep/n.txt"), "new\n").unwrap();
+    git(root, &["add", "new/deep/n.txt"]);
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    assert!(!root.join("new").exists());
+    std::fs::write(root.join("tracked.txt"), "committed since\n").unwrap();
+    git(root, &["commit", "-qam", "since"]);
+    repo
+}
+
+/// Code review 2026-11-25, phase 4, left open: a file the stash added that the user deleted
+/// after the apply was kept, still staged (`AD`), and named as kept. HEAD doesn't have it and
+/// the user deleted it: both agree there is no file, so the undo takes the stash's entry out of
+/// the index too, as `git reset --merge` does, and the folders the stash created, left empty,
+/// go with it.
+#[test]
+fn undo_stash_apply_takes_back_a_file_it_added_that_was_deleted_since() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply};
+    let repo = stash_adding_a_file_in_new_folders();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    assert!(
+        status(root).contains("A  new/deep/n.txt"),
+        "{}",
+        status(root)
+    );
+    std::fs::remove_file(root.join("new/deep/n.txt")).unwrap();
+    assert!(
+        status(root).contains("AD new/deep/n.txt"),
+        "{}",
+        status(root)
+    );
+
+    let plan = stash_apply_undo_plan(r).expect("plan");
+    assert!(plan.kept.is_empty(), "said kept: {:?}", plan.kept);
+    assert_eq!(plan.removed, ["new/deep/n.txt"]);
+    let undone = undo_stash_apply(r).expect("undone");
+    assert!(undone.kept.is_empty(), "{:?}", undone.kept);
+    assert_eq!(status(root), "", "as in HEAD");
+    assert!(!root.join("new").exists(), "the stash's empty folders went");
+    assert_eq!(git(root, &["stash", "list"]).lines().count(), 1, "kept");
+}
+
+/// Code review 2026-11-25, phase 4, left open: the folders a stash created were left, empty,
+/// after its undo. They go, the deepest first, as `git reset --merge` takes them; a folder that
+/// was there before the apply (empty, so git never listed it) stays, and so does one the user
+/// put a file in.
+#[test]
+fn undo_stash_apply_removes_the_empty_folders_the_stash_created_and_only_those() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = stash_adding_a_file_in_new_folders();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    undo_stash_apply(r).expect("undone");
+    assert!(
+        !root.join("new").exists(),
+        "created by the stash, left empty"
+    );
+    assert_eq!(status(root), "");
+
+    // `new/` was there before, empty: only `new/deep` is the stash's.
+    std::fs::create_dir_all(root.join("new")).unwrap();
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    undo_stash_apply(r).expect("undone");
+    assert!(root.join("new").is_dir(), "the user's folder");
+    assert!(!root.join("new/deep").exists());
+
+    // A file of the user's in a folder the stash created: it stays, with its folders.
+    std::fs::remove_dir(root.join("new")).unwrap();
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    std::fs::write(root.join("new/mine.txt"), "mine\n").unwrap();
+    undo_stash_apply(r).expect("undone");
+    assert_eq!(
+        std::fs::read_to_string(root.join("new/mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(!root.join("new/deep").exists());
+}
+
+/// Counter-review of phase 6: a folder the stash created whose parent was replaced since with
+/// a link to a folder outside the repository: the undo never removes what the link leads to,
+/// even empty, as git never follows it.
+#[cfg(unix)]
+#[test]
+fn undo_stash_apply_never_removes_a_folder_through_a_link() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = stash_adding_a_file_in_new_folders();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    let outside = root.join(".git/outside-the-tree");
+    std::fs::create_dir_all(outside.join("deep")).unwrap();
+    std::fs::remove_dir_all(root.join("new")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("new")).unwrap();
+    undo_stash_apply(r).expect("undone");
+    assert!(outside.join("deep").is_dir(), "removed through the link");
+    assert!(
+        std::fs::symlink_metadata(root.join("new")).is_ok_and(|m| m.file_type().is_symlink()),
+        "the user's link stays"
+    );
+}
+
+/// Counter-review of phase 6: a record of the version before (`ctrlgit-stash-applied 2`, no
+/// folders) is still read and undone, the folders left as before; a damaged record of this
+/// version (its count of folders not a number) is not offered.
+#[test]
+fn a_stash_apply_remembered_by_the_version_before_is_still_undone() {
+    use ctrlgit_core::ops::{stash_applied_with, undo_stash_apply};
+    let repo = stash_adding_a_file_in_new_folders();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    let file = root.join(".git/ctrlgit-stash-applied");
+    let record = std::fs::read_to_string(&file).unwrap();
+    let fields: Vec<&str> = record.split('\0').collect();
+    assert_eq!(fields[0], "ctrlgit-stash-applied 3");
+    let count: usize = fields[4].parse().unwrap();
+    let folders_at = 5 + 2 * count;
+    let folders: usize = fields[folders_at].parse().unwrap();
+    assert_eq!(
+        &fields[folders_at + 1..folders_at + 1 + folders],
+        ["new/deep", "new"],
+        "the deepest first"
+    );
+    let conflicted = ["tracked.txt".to_string()];
+
+    let mut damaged = fields.clone();
+    damaged[folders_at] = "x";
+    std::fs::write(&file, damaged.join("\0")).unwrap();
+    assert!(stash_applied_with(r, &conflicted).is_none(), "damaged");
+
+    let mut older: Vec<&str> = vec!["ctrlgit-stash-applied 2"];
+    older.extend(&fields[1..folders_at]);
+    older.extend(&fields[folders_at + 1 + folders..]);
+    std::fs::write(&file, older.join("\0")).unwrap();
+    let read = stash_applied_with(r, &conflicted).expect("read");
+    assert!(read.created.is_empty());
+    assert_eq!(read.applied.len(), 1, "{:?}", read.applied);
+    undo_stash_apply(r).expect("undone");
+    assert_eq!(status(root), "");
+    assert!(
+        root.join("new/deep").is_dir(),
+        "not known as the stash's: stays"
+    );
 }
 
 /// A file HEAD deleted and the stash changed (git leaves it in conflict, `DU`) that the user

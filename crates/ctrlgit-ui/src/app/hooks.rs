@@ -251,6 +251,57 @@ pub(crate) struct HookNotice {
     pub retry: HookRetry,
 }
 
+/// What a hook that stopped an action of a repository not shown needs to be said on the return
+/// ([`CtrlGitApp::keep_hook_stop_unread`]): kept in its `RepoView`, settled by the first read of
+/// it (`settle_hook_notes`).
+#[derive(Clone)]
+pub(crate) struct UnreadHookStop {
+    pub label: String,
+    pub error: String,
+    pub operation: HookedOperation,
+    /// Whether files were in conflict after it: then no hook stopped it.
+    pub conflicted: bool,
+    pub retry: HookRetry,
+}
+
+/// The operation whose hooks may have stopped the action `label`, which failed with `error`;
+/// `None` when no hook ran (an action no hook stops, or *Skip hooks when replaying commits*).
+fn hooked_operation_failed(label: &str, error: &str) -> Option<HookedOperation> {
+    let operation = match hooked_operation_of(label)? {
+        // *Integrate and Replace* re-applied the commits, then the force push failed.
+        HookedOperation::Replay
+            if label == "Integrating"
+                && error.contains(super::push_refusal::INTEGRATED_NOT_PUSHED) =>
+        {
+            HookedOperation::Push
+        }
+        operation => operation,
+    };
+    // *Skip hooks when replaying commits* ran it without them.
+    let replayed = matches!(
+        operation,
+        HookedOperation::Replay | HookedOperation::RebaseStart | HookedOperation::RebaseContinue
+    ) || operation == HookedOperation::ReplayContinue && label != "Commit merge";
+    if replayed && ctrlgit_core::git::exec::skip_hooks_when_replaying() {
+        return None;
+    }
+    Some(operation)
+}
+
+/// Whether the failure `error` of the action `label` is one the repository shown would put on
+/// a hook: not a failure said otherwise there before a hook is looked for (a submodule's push,
+/// a push the server refused, files locked by Git LFS, an action done in part, a Git lock
+/// file, a retry refused before it ran).
+fn may_be_a_hook_stop(label: &str, error: &str) -> bool {
+    !(super::submodule_push::is_question(error)
+        || ctrlgit_core::ops::is_submodule_push_failure(error)
+        || ctrlgit_core::ops::is_partly_done(error)
+        || lfs_locked_push_message(error).is_some()
+        || (label == "Push" && is_push_rejection(error))
+        || is_lock_file_error(error)
+        || is_retry_refusal(error))
+}
+
 /// Which hooks the action `label` runs (the labels of `run_git_action_async` and the queued
 /// jobs); `None` for one no hook can stop.
 pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
@@ -430,29 +481,42 @@ impl CtrlGitApp {
         error: &str,
         conflicts: Option<&[String]>,
     ) -> Option<HookStop> {
-        let operation = match hooked_operation_of(label)? {
-            // *Integrate and Replace* re-applied the commits, then the force push failed.
-            HookedOperation::Replay
-                if label == "Integrating"
-                    && error.contains(super::push_refusal::INTEGRATED_NOT_PUSHED) =>
-            {
-                HookedOperation::Push
-            }
-            operation => operation,
-        };
-        // *Skip hooks when replaying commits* ran it without them.
-        let replayed = matches!(
-            operation,
-            HookedOperation::Replay
-                | HookedOperation::RebaseStart
-                | HookedOperation::RebaseContinue
-        ) || operation == HookedOperation::ReplayContinue && label != "Commit merge";
-        if replayed && ctrlgit_core::git::exec::skip_hooks_when_replaying() {
-            return None;
-        }
+        let operation = hooked_operation_failed(label, error)?;
         let repo = self.repo_state.as_ref()?;
         let conflicted = conflicts.is_some_and(|paths| !paths.is_empty());
         ctrlgit_core::hooks::hook_stop(operation, error, &repo.hooks, conflicted)
+    }
+
+    /// An action `label` of `root`, a repository not shown, failed with `error` (`conflicts` as
+    /// read after it): when a hook may have stopped it, what is needed to say so on the return
+    /// waits in that repository ([`UnreadHookStop`]), the way to run it again included. Which
+    /// hook is named comes from the hooks the refresh reads then, as for a refused commit (code
+    /// review 2026-11-25, B11; phase 6 of the plan after it: a `pre-rebase` refusal was said in
+    /// the status bar only).
+    pub(crate) fn keep_hook_stop_unread(
+        &mut self,
+        root: &str,
+        label: &str,
+        error: &str,
+        conflicts: Option<&[String]>,
+    ) {
+        let Some(operation) = hooked_operation_failed(label, error) else {
+            return;
+        };
+        if !may_be_a_hook_stop(label, error) {
+            return;
+        }
+        let retry = self.retry_for(root, label, operation);
+        self.keep_unread_hook_stop(
+            root,
+            UnreadHookStop {
+                label: label.to_string(),
+                error: error.to_string(),
+                operation,
+                conflicted: conflicts.is_some_and(|paths| !paths.is_empty()),
+                retry,
+            },
+        );
     }
 
     /// Settles what hooks left said against a read of the repository (`repo`, just read): from a
@@ -465,6 +529,25 @@ impl CtrlGitApp {
     pub(crate) fn settle_hook_notes(&mut self, repo: &ctrlgit_core::types::RepoState) {
         if repo.operation.is_none() {
             self.inspector_state.hook_stop = None;
+        }
+        // An action stopped while another repository was shown: said now, where it would have
+        // been then (before the check below, which takes a retry away if HEAD moved since).
+        if let Some(unread) = self.hook_unread.take()
+            && let Some(stop) = ctrlgit_core::hooks::hook_stop(
+                unread.operation,
+                &unread.error,
+                &repo.hooks,
+                unread.conflicted,
+            )
+        {
+            if repo.operation.is_some() {
+                self.hook_notice = None;
+                self.inspector_state.hook_stop = Some(stop);
+                self.inspector_state.hook_note_dismissed = false;
+            } else {
+                self.hook_notice =
+                    Some(self.hook_notice_of(&repo.root, &unread.label, stop, unread.retry));
+            }
         }
         let moved = |failed: &FailedOn| {
             failed.moved_while_running
@@ -495,6 +578,9 @@ impl CtrlGitApp {
     pub(crate) fn forget_hook_notice(&mut self, root: &str) {
         if self.hook_notice.as_ref().is_some_and(|n| n.root == root) {
             self.hook_notice = None;
+        }
+        if root == self.repo_root {
+            self.hook_unread = None;
         }
         self.forget_kept_hook_notice(root);
     }
@@ -547,9 +633,19 @@ impl CtrlGitApp {
             self.show_working_changes();
             return status;
         }
-        let retry = match stop.operation {
+        let root = self.repo_root.clone();
+        let retry = self.retry_for(&root, label, stop.operation);
+        self.hook_notice = Some(self.hook_notice_of(&root, label, stop, retry));
+        status
+    }
+
+    /// What a note for a hook that stopped the action `label` of `root` (`operation`) runs
+    /// again: the push as it was asked (*Integrate and Replace*'s force push only, its commits
+    /// being re-applied), or the action kept to run again when it is that one.
+    fn retry_for(&self, root: &str, label: &str, operation: HookedOperation) -> HookRetry {
+        match operation {
             HookedOperation::Push => match &self.last_push {
-                Some(last) if last.root == self.repo_root && last.label == label => {
+                Some(last) if last.root == root && last.label == label => {
                     HookRetry::Push(match last.again.clone() {
                         // Their commits are re-applied: only the force push, with its lease.
                         PushAgain::Branch {
@@ -577,24 +673,32 @@ impl CtrlGitApp {
                 _ => HookRetry::Nothing,
             },
             _ => match self.retryable.clone() {
-                Some(retryable) if retryable.is(&self.repo_root, label) => {
-                    HookRetry::Again(retryable)
-                }
+                Some(retryable) if retryable.is(root, label) => HookRetry::Again(retryable),
                 _ => HookRetry::Nothing,
             },
-        };
+        }
+    }
+
+    /// The note above the graph of `root` for `stop`, which stopped the action `label`.
+    fn hook_notice_of(
+        &self,
+        root: &str,
+        label: &str,
+        stop: HookStop,
+        retry: HookRetry,
+    ) -> HookNotice {
+        let what = noun(stop.operation, label);
         let detail = match &retry {
             HookRetry::Again(Retryable::Job { detail, .. }) => detail.clone(),
             _ => None,
         };
-        self.hook_notice = Some(HookNotice {
-            root: self.repo_root.clone(),
+        HookNotice {
+            root: root.to_string(),
             title: format!("{} stopped {what}", stop.who()),
             detail,
             stop,
             retry,
-        });
-        status
+        }
     }
 
     /// A checkout done whose `post-checkout` hook then failed (`ops::POST_CHECKOUT_FAILED` in

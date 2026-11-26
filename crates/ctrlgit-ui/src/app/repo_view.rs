@@ -63,6 +63,9 @@ pub(super) struct RepoView {
     hook_note_dismissed: bool,
     /// The note above the graph of a hook that stopped an action of this repository (B10).
     hook_notice: Option<super::hooks::HookNotice>,
+    /// An action of it a hook may have stopped while another repository was shown: said on the
+    /// return (`CtrlGitApp::keep_hook_stop_unread`).
+    hook_unread: Option<super::hooks::UnreadHookStop>,
 }
 
 impl Default for RepoView {
@@ -106,6 +109,7 @@ impl Default for RepoView {
             hook_stop: None,
             hook_note_dismissed: false,
             hook_notice: None,
+            hook_unread: None,
         }
     }
 }
@@ -249,6 +253,7 @@ impl CtrlGitApp {
             hook_stop: inspector.hook_stop.take(),
             hook_note_dismissed: std::mem::take(&mut inspector.hook_note_dismissed),
             hook_notice: self.hook_notice.take(),
+            hook_unread: self.hook_unread.take(),
         }
     }
 
@@ -301,6 +306,8 @@ impl CtrlGitApp {
         inspector.hook_note_dismissed = view.hook_note_dismissed;
         // One note per repository: another's is never shown here (`render_hook_banner`).
         self.hook_notice = view.hook_notice;
+        // Settled by the first read of it (`settle_hook_notes`).
+        self.hook_unread = view.hook_unread;
 
         self.sidebar_state.tab = view.sidebar_tab;
         self.sidebar_state.files_filter = view.files_filter;
@@ -365,11 +372,28 @@ impl CtrlGitApp {
         view.commit_hook_unread = check_hook;
     }
 
-    /// The note above the graph kept for the return to `root` goes ([`Self::forget_hook_notice`]).
+    /// The note above the graph kept for the return to `root` goes ([`Self::forget_hook_notice`]),
+    /// with a stop not yet said.
     pub(super) fn forget_kept_hook_notice(&mut self, root: &str) {
         if let Some(view) = self.repo_views.get_mut(root) {
             view.hook_notice = None;
+            view.hook_unread = None;
         }
+    }
+
+    /// An action of `root`, not shown, that a hook may have stopped: said on the return. A tab
+    /// closed meanwhile keeps nothing.
+    pub(super) fn keep_unread_hook_stop(
+        &mut self,
+        root: &str,
+        unread: super::hooks::UnreadHookStop,
+    ) {
+        if !self.open_repo_tabs.iter().any(|tab| tab == root) {
+            return;
+        }
+        let view = self.repo_views.entry(root.to_string()).or_default();
+        view.hook_notice = None;
+        view.hook_unread = Some(unread);
     }
 
     /// The message generated for a repository left meanwhile waits there, unless one was written.
