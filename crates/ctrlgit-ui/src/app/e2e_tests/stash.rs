@@ -1163,7 +1163,7 @@ fn e2e_a_stash_applied_in_conflict_is_undone_from_the_bar() {
             d.settle();
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::UndoStashApplyConfirm { .. })
+                Some(PromptModal::UndoStashApplyConfirm(_))
             ));
             d.click_label("Keep changes");
             d.settle();
@@ -1196,6 +1196,69 @@ fn e2e_a_stash_applied_in_conflict_is_undone_from_the_bar() {
             );
             assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
             assert!(!d.has("Undo Stash Apply…"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// A file the stash applied cleanly and the user changed since is named in the question as
+/// kept, stays as it is, and is named again once undone (review 2026-11-25, A5); the file in
+/// conflict is listed as going back as in HEAD.
+#[test]
+fn e2e_undo_stash_apply_names_and_keeps_the_files_changed_since() {
+    run_isolated!(
+        "e2e_undo_stash_apply_names_and_keeps_the_files_changed_since",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\ntwo\nfrom the stash\n").expect("write");
+            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+            git(&repo, &["commit", "-qam", "clash"]);
+            fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.app.run_git_action_async("Apply stash", |root| {
+                ctrlgit_core::stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+            });
+            d.run_until("the apply to stop at its conflict", |app| {
+                app.git_actions.is_empty()
+                    && !app.is_refreshing
+                    && app.undoable_stash_apply().is_some()
+            });
+            fs::write(repo.join("a.txt"), "one\ntwo\nfrom the stash\nand mine\n").expect("write");
+
+            d.click_label("Undo Stash Apply…");
+            d.settle();
+            let Some(PromptModal::UndoStashApplyConfirm(plan)) = &d.app.prompt_modal else {
+                panic!("no question: {:?}", d.visible_labels());
+            };
+            assert_eq!(plan.restored, ["dir/b.txt"]);
+            assert_eq!(plan.kept, ["a.txt"]);
+            assert!(d.has("Back as in HEAD (1):"), "{:?}", d.visible_labels());
+            assert!(
+                d.has("Kept as they are (changed or staged since the apply) (1):"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.visible_labels()
+                    .iter()
+                    .any(|l| l.contains("your other changes are kept"))
+            );
+            d.click_label("Undo Apply");
+            d.run_until("the apply to be undone", jobs_and_their_refresh_done);
+            assert!(!has_unmerged_files(&repo));
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).expect("read"),
+                "one\ntwo\nfrom the stash\nand mine\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+                "bee committed\n"
+            );
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("'a.txt', changed since the apply, is kept"),
+                "{status}"
+            );
         }
     );
 }

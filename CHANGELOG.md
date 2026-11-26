@@ -17,9 +17,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the changes put back after a checkout with autostash) that conflicts leaves no operation to
   abort, so the bar above the graph had only *Resolve Conflicts*. It now also offers *Undo Stash
   Apply…* (and the stash's menu in the sidebar, and *Git: Undo Stash Apply…* in the palette):
-  after asking, the stash's files go back as in `HEAD`, the stash stays in the list, and every
-  other change is kept. Offered while those conflicts are there and `HEAD` has not moved, and
-  only when none of the stash's files had changes of yours before the apply.
+  after asking, the stash's files go back as in `HEAD`, the stash stays in the list, and the
+  files you changed or staged since the apply are kept. Offered while those conflicts are there
+  and `HEAD` has not moved, and only when none of the stash's files had changes of yours before
+  the apply.
 - **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
   in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
@@ -192,6 +193,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **Undo Stash Apply keeps what you did after the apply, and nothing inside a submodule.** A file
+  the stash brought without conflict and that you then changed or staged went back as in `HEAD`
+  all the same, while the question said your other changes were kept. The question now lists
+  the files that go back as in `HEAD`, those removed, those left untracked and those kept, and
+  every file changed or staged since the apply is kept as it is and named when done; a file in
+  conflict you replaced with a folder makes it refuse instead of deleting the folder. With `submodule.recurse=true` the
+  undo put a submodule of the stash back at its recorded commit and lost the work inside it: a
+  submodule's commit now goes back in the index only, as git's apply had changed it, and nothing
+  inside the submodule is touched. With *Move discarded files to the bin* on, the files it takes
+  back (the stash's changes, what you resolved of its conflicts) go to the bin first, as a
+  discard's. A stash applied in conflict by an earlier version of CtrlGit is not offered for undo.
 - **A repository inside the repository runs none of its own commands until you trust it.** A
   folder with its own `.git` that is not a submodule (from an archive or a copied folder) was
   read when its row was selected, status included, which runs the filters, `core.fsmonitor` and
