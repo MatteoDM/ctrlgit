@@ -26,11 +26,7 @@ impl CtrlGitApp {
         let repositories = self.nested_repositories_covered(&paths);
         if !repositories.is_empty() {
             let others = paths.iter().any(|path| !repositories.contains(path));
-            self.offer_modal(PromptModal::StageNestedRepositories {
-                paths: Some(paths),
-                repositories,
-                others,
-            });
+            self.ask_stage_nested(Some(paths), repositories, others);
             return;
         }
         let follow_up = Some(JobFollowUp::Expect {
@@ -75,11 +71,7 @@ impl CtrlGitApp {
         let repositories = self.nested_repositories();
         if !repositories.is_empty() {
             let others = paths.iter().any(|path| !repositories.contains(path));
-            self.offer_modal(PromptModal::StageNestedRepositories {
-                paths: None,
-                repositories,
-                others,
-            });
+            self.ask_stage_nested(None, repositories, others);
             return;
         }
         let follow_up = Some(JobFollowUp::Expect {
@@ -97,6 +89,31 @@ impl CtrlGitApp {
                 })
                 .map_err(|e| format!("Stage all failed: {}", e))
         });
+    }
+
+    /// Asks how a Stage of `paths` (`None`: Stage All) covering the nested `repositories` goes,
+    /// once it is known which of them have no commit yet (one read of each `HEAD`, in process,
+    /// on a thread): git refuses those, so the question says so and offers nothing git would
+    /// refuse (code review 2026-11-25, B21).
+    fn ask_stage_nested(
+        &mut self,
+        paths: Option<Vec<String>>,
+        repositories: Vec<String>,
+        others: bool,
+    ) {
+        let asked = repositories.clone();
+        self.read_then(
+            "nested repositories",
+            move |root| ctrlgit_core::ops::repositories_without_commit(root, &asked),
+            move |app, without_commit| {
+                app.offer_modal(PromptModal::StageNestedRepositories {
+                    paths,
+                    repositories,
+                    others,
+                    without_commit,
+                })
+            },
+        );
     }
 
     /// Stages `paths` (`None`: Stage All) covering the nested `repositories`, as the
@@ -193,6 +210,19 @@ impl CtrlGitApp {
         self.repo_state
             .as_ref()
             .is_some_and(|repo| repo.working.is_work_inside_submodule(path))
+    }
+
+    /// Whether `path` is a submodule at another commit than the one recorded with uncommitted
+    /// changes inside it (or an operation in progress there): a discard of files leaves it at
+    /// its commit, as checking out the recorded one would cost that work. In memory.
+    pub(crate) fn is_moved_submodule_with_work(&self, path: &str) -> bool {
+        self.repo_state.as_ref().is_some_and(|repo| {
+            repo.submodules.iter().any(|sub| {
+                sub.path == path
+                    && sub.is_moved()
+                    && (sub.changes.unwrap_or(0) > 0 || sub.operation.is_some())
+            })
+        })
     }
 
     /// A local job ended well: one with an `Expect` follow-up waits for the next state read.

@@ -877,6 +877,7 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
                 &child.to_string_lossy(),
                 "deps/child",
                 Some("main"),
+                &ctrlgit_core::ops::NestedTrust::default(),
             )
             .expect("add submodule");
             // Recorded one commit behind what is checked out: the row has its `1↑` badge.

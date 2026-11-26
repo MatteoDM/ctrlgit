@@ -1337,7 +1337,10 @@ pub fn render_working_tree_node(
                 if submodules.nested(&f_path)
                     && !(selected_files.len() > 1 && selected_files.contains(&f_path))
                 {
-                    if let Some(picked) = crate::inspector::nested_repository_menu(ui, &f_path) {
+                    let blocked = submodules.nested_blocked(&f_path);
+                    if let Some(picked) =
+                        crate::inspector::nested_repository_menu(ui, &f_path, blocked)
+                    {
                         action = Some(picked);
                     }
                     return;

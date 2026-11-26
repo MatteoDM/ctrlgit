@@ -40,9 +40,49 @@ fn literal(path: &str) -> String {
 /// git refuses the `file` transport for submodules by default since 2.38.1 (CVE-2022-39253);
 /// it is allowed here only when the URL the user typed is itself a local repository, never
 /// for a remote one whose own content could point there.
-pub fn add_submodule(root: &str, url: &str, path: &str, branch: Option<&str>) -> AppResult<()> {
+///
+/// A folder at `path` that is already a repository is added as it is (no clone), and from then
+/// on every status of this repository looks inside it, running what its own settings run: one
+/// that runs commands `trust` does not allow is refused before git runs, however its path was
+/// given (typed by hand in *Add Submodule…* too, code review 2026-11-25, phase 1 and 8). At most
+/// one `git config --list` there ([`NestedTrust::commands_of`]), none when known already.
+pub fn add_submodule(
+    root: &str,
+    url: &str,
+    path: &str,
+    branch: Option<&str>,
+    trust: &NestedTrust,
+) -> AppResult<()> {
     if let Some(value) = branch {
         not_an_option(value, "branch")?;
+    }
+    // As git reads the path: `nosuch/../nested` is `nested`, which the file system would not
+    // find through a folder that does not exist.
+    let existing = if Path::new(path.trim()).is_absolute() {
+        Path::new(path.trim()).to_path_buf()
+    } else {
+        Path::new(root).join(lexically_normal(path.trim()))
+    };
+    if std::fs::symlink_metadata(existing.join(".git")).is_ok() {
+        let (_, commands) = trust.commands_of(&existing.to_string_lossy());
+        if !commands.is_empty() {
+            let sources: Vec<&str> = commands
+                .iter()
+                .map(|command| command.source.as_str())
+                .take(3)
+                .collect();
+            let more = commands.len() - sources.len();
+            let listed = if more > 0 {
+                format!("{} and {more} more", sources.join(", "))
+            } else {
+                sources.join(", ")
+            };
+            return Err(AppError::Refused(format!(
+                "Not added as a submodule: '{}' has settings of its own that run commands when \
+                 git reads it ({listed}), and it is not trusted (open it and trust it first)",
+                path.trim()
+            )));
+        }
     }
     let url = url.trim();
     let is_local = url.starts_with("file://")
@@ -69,6 +109,22 @@ pub fn add_submodule(root: &str, url: &str, path: &str, branch: Option<&str>) ->
     args.push(path);
     git_exec(root, &args)?;
     Ok(())
+}
+
+/// `path` with its `.` and `..` resolved as text, as git normalizes a path it is given (a `..`
+/// past the start is kept: git refuses such a path).
+fn lexically_normal(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
 }
 
 /// Deinitializes a submodule: `git submodule deinit [-f] -- :(literal)<path>`.

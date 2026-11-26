@@ -6,8 +6,9 @@ mod common;
 
 use ctrlgit_core::config::CtrlGitConfig as AppConfig;
 use ctrlgit_core::ops::{
-    NestedStaging, NestedTrust, add_submodule, nested_repositories_covered, read_nested_repository,
-    repositories_without_commit, stage_with_nested_repositories,
+    NestedStaging, NestedTrust, add_submodule, discard_hunk, is_gitlink_diff,
+    nested_repositories_covered, read_nested_repository, repositories_without_commit,
+    stage_with_nested_repositories,
 };
 use ctrlgit_core::repo::{RefreshOutcome, refresh_repo_state};
 use std::fs;
@@ -372,6 +373,7 @@ fn adding_a_nested_repository_as_a_submodule_keeps_it_where_it_is() {
         read.remote_url().expect("a remote"),
         read.path.trim_end_matches('/'),
         None,
+        &NestedTrust::default(),
     )
     .expect("add as submodule");
     let gitmodules = fs::read_to_string(parent.join(".gitmodules")).expect(".gitmodules");
@@ -392,9 +394,15 @@ fn adding_a_nested_repository_as_a_submodule_keeps_it_where_it_is() {
     assert!(nested.join("draft.txt").exists());
 
     // One with no commit: git refuses, as the dialog says before.
-    let refused = add_submodule(root(parent), "https://example.invalid/e.git", "empty", None)
-        .expect_err("no commit")
-        .to_string();
+    let refused = add_submodule(
+        root(parent),
+        "https://example.invalid/e.git",
+        "empty",
+        None,
+        &NestedTrust::default(),
+    )
+    .expect_err("no commit")
+    .to_string();
     assert!(
         refused.contains("does not have a commit checked out"),
         "{refused}"
@@ -614,6 +622,132 @@ fn an_untrusted_nested_repository_that_runs_commands_is_not_embedded() {
         marker.exists(),
         "git status runs the filter of an embedded repository"
     );
+}
+
+/// Code review 2026-11-25 (phase 1, open point closed in phase 8): `git submodule add` of a URL
+/// at the path of a repository already there adds it as it is, with no clone and no trust
+/// check, however the path came (typed by hand in *Add Submodule…*): from then on every status of
+/// this repository looks inside it and runs its filter. Refused before git runs; trusted, added.
+#[cfg(unix)]
+#[test]
+fn a_submodule_added_on_an_untrusted_nested_repository_is_refused_until_trusted() {
+    let area = TestArea::new("nested_add_untrusted");
+    let parent = area.repo("parent");
+    commit_file(&parent, "README.md", "top\n");
+    let (nested, marker) = nested_with_a_filter(&area);
+    let url = "https://example.invalid/nested.git";
+
+    let refused = add_submodule(root(&parent), url, "nested", None, &NestedTrust::default())
+        .expect_err("untrusted")
+        .to_string();
+    assert!(
+        refused.starts_with(
+            "Not added as a submodule: 'nested' has settings of its own that run commands when \
+             git reads it (filter.evil.clean)"
+        ),
+        "{refused}"
+    );
+    assert!(!parent.join(".gitmodules").exists());
+    assert_eq!(git(&parent, &["ls-files", "-s", "--", "nested"]), "");
+    status(&parent);
+    assert!(!marker.exists(), "nothing ran");
+
+    let key = ctrlgit_core::trust::trust_key(root(&nested)).unwrap();
+    let trusted = NestedTrust {
+        trusted: vec![key],
+        ..Default::default()
+    };
+    add_submodule(root(&parent), url, "nested", None, &trusted).expect("trusted: added");
+    assert!(
+        git(&parent, &["ls-files", "-s", "--", "nested"]).starts_with("160000 "),
+        "recorded"
+    );
+}
+
+/// Code review 2026-11-25, M24 (counter-review of phase 8): an embedded repository (staged with
+/// `git add`, no `.gitmodules`) at another commit with work inside. Its diff is a gitlink's
+/// (`+Subproject commit <id>-dirty`), which the view tells from the diff itself, and a discard
+/// of its lines, which `git apply --reverse` takes and changes nothing with, is refused. A text
+/// file holding such lines is a text file: discarded as any other.
+#[test]
+fn a_gitlink_is_told_by_its_diff_and_its_lines_are_never_said_discarded() {
+    let area = TestArea::new("gitlink_hunk");
+    let parent = area.repo("parent");
+    commit_file(&parent, "README.md", "top\n");
+    let emb = area.repo("parent/emb");
+    let first = commit_file(&emb, "e.txt", "one\n");
+    let second = commit_file(&emb, "e.txt", "two\n");
+    git(&parent, &["add", "emb"]);
+    git(&parent, &["commit", "-qm", "embedded"]);
+    git(&emb, &["checkout", "-q", &first]);
+    fs::write(emb.join("e.txt"), "work inside\n").unwrap();
+
+    let diff = git(&parent, &["diff", "--submodule=short", "--", "emb"]);
+    assert!(diff.contains("-dirty"), "{diff}");
+    assert!(is_gitlink_diff(&diff), "{diff}");
+    let patch = format!(
+        "--- a/emb\n+++ b/emb\n@@ -1 +1 @@\n-Subproject commit {second}\n+Subproject commit {first}-dirty\n"
+    );
+    let refused = discard_hunk(root(&parent), &patch)
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        refused.starts_with("Nothing was discarded: 'emb' is a repository recorded at a commit"),
+        "{refused}"
+    );
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), first);
+
+    // A text file whose lines look the same.
+    let text = format!("Subproject commit {second}\n");
+    commit_file(&parent, "notes.txt", &text);
+    fs::write(
+        parent.join("notes.txt"),
+        format!("Subproject commit {first}\n"),
+    )
+    .unwrap();
+    let diff = git(&parent, &["diff", "--", "notes.txt"]);
+    assert!(!is_gitlink_diff(&diff), "{diff}");
+    let patch = format!(
+        "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-Subproject commit {second}\n+Subproject commit {first}\n"
+    );
+    discard_hunk(root(&parent), &patch).expect("a text file is discarded");
+    assert_eq!(fs::read_to_string(parent.join("notes.txt")).unwrap(), text);
+
+    // A type change from a gitlink to a file: its file part is text.
+    let typechange = format!(
+        "diff --git a/emb b/emb\ndeleted file mode 160000\nindex {}..0000000\n--- a/emb\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit {second}\ndiff --git a/emb b/emb\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/emb\n@@ -0,0 +1 @@\n+text\n",
+        &second[..7]
+    );
+    assert!(!is_gitlink_diff(&typechange));
+}
+
+/// Code review 2026-11-25, phase 8 (counter-review): a path git normalizes as text
+/// (`nosuch/../nested` is `nested`) is checked as git reads it, not through a folder that does
+/// not exist.
+#[cfg(unix)]
+#[test]
+fn a_submodule_added_through_dot_dot_on_an_untrusted_nested_repository_is_refused() {
+    let area = TestArea::new("nested_add_dotdot");
+    let parent = area.repo("parent");
+    commit_file(&parent, "README.md", "top\n");
+    let (_nested, marker) = nested_with_a_filter(&area);
+    for path in ["nosuch/../nested", "./nested/", "nested/."] {
+        let refused = add_submodule(
+            root(&parent),
+            "https://example.invalid/nested.git",
+            path,
+            None,
+            &NestedTrust::default(),
+        )
+        .expect_err(path)
+        .to_string();
+        assert!(
+            refused.starts_with("Not added as a submodule"),
+            "{path}: {refused}"
+        );
+    }
+    assert!(!parent.join(".gitmodules").exists());
+    assert!(!marker.exists());
 }
 
 /// Code review 2026-11-25, C1 (counter-review): a nested folder whose `.git` names a linked

@@ -89,6 +89,7 @@ fn e2e_a_dialog_past_an_edge_of_the_screen_fails_the_window_check() {
                 center: rect.center(),
                 rect,
                 toggled: None,
+                disabled: false,
             };
             let inside =
                 Rect::from_min_size(screen.center() - vec2(200.0, 150.0), vec2(400.0, 300.0));

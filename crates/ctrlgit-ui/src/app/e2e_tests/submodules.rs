@@ -828,7 +828,8 @@ fn e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back() {
 /// What Discard leaves of a submodule is said, never "Discarded": one at another commit with
 /// uncommitted changes stays there (git would carry them onto the other commit or refuse), the
 /// question says so first and the status bar says why after
-/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 41 and 42).
+/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 41 and 42). Alone, its Discard opens *Discard Submodule
+/// Changes…* instead of asking, then failing (code review 2026-11-25, B20).
 #[test]
 fn e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded() {
     run_isolated!(
@@ -844,9 +845,28 @@ fn e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded() {
                 submodule(app, "deps/lib").is_some_and(|s| s.changes == Some(1))
             });
 
-            // The question says it stays, from the sidebar.
+            // Alone: the dialog that shows what it holds and puts it back.
             d.app
                 .request_destructive(DestructiveAction::DiscardFiles(vec!["deps/lib".into()]));
+            d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_))),
+                "{:?}",
+                d.dialog_title()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+
+            // With a file discarded next to it: the question says it stays, the file's discard
+            // is said, then the submodule, with why and what puts it back.
+            fs::write(f.parent.join("README.md"), "# parent, edited\n").unwrap();
+            listed_at(&mut d, &f.second, Some("README.md"));
+            d.app
+                .request_destructive(DestructiveAction::DiscardFiles(vec![
+                    "README.md".into(),
+                    "deps/lib".into(),
+                ]));
             d.settle();
             assert!(
                 d.has_text_starting_with(
@@ -856,28 +876,7 @@ fn e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded() {
                 "{:?}",
                 d.visible_labels()
             );
-            // Asked anyway, it is refused for the submodule, with why and what puts it back.
             d.click_label("Discard changes");
-            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
-            let status = status_text(&d.app);
-            assert_eq!(
-                status,
-                "Discard failed: Could not put submodule 'deps/lib' back at the commit this \
-                 repository records: it has uncommitted changes in 1 file. Discard Submodule \
-                 Changes in its sidebar menu shows what it holds and puts it back."
-            );
-            assert!(super::super::is_failure_status(&status), "{status}");
-            assert_eq!(head_hash(&sub), f.second);
-            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "mine\n");
-
-            // With a file discarded next to it: the file's discard is said, then the submodule.
-            fs::write(f.parent.join("README.md"), "# parent, edited\n").unwrap();
-            listed_at(&mut d, &f.second, Some("README.md"));
-            d.app
-                .queue_destructive(DestructiveAction::DiscardFiles(vec![
-                    "README.md".into(),
-                    "deps/lib".into(),
-                ]));
             d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
             let status = status_text(&d.app);
             // "(in the Trash)" in between: the tests' bin is on.
@@ -895,6 +894,7 @@ fn e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded() {
                 "# parent\n"
             );
             assert_eq!(head_hash(&sub), f.second);
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "mine\n");
         }
     );
 }
@@ -1481,6 +1481,314 @@ fn e2e_a_pulled_submodule_url_is_said_and_synced_in_one_click() {
                 git_stdout(&work, &["config", "--get", "submodule.deps/lib.url"]).trim(),
                 moved
             );
+        }
+    );
+}
+
+/// The fixture's submodule moved to the library's second commit, with an uncommitted change
+/// inside: listed as a change of the parent's (its commit) with work inside.
+fn moved_with_work(f: &Fixture) -> PathBuf {
+    let sub = f.parent.join("deps/lib");
+    git(&sub, &["checkout", "-q", &f.second]);
+    fs::write(sub.join("lib.txt"), "v3 uncommitted\n").unwrap();
+    sub
+}
+
+fn moved_and_dirty(app: &CtrlGitApp) -> bool {
+    submodule(app, "deps/lib").is_some_and(|s| s.is_dirty() && s.is_moved())
+        && app
+            .repo_state
+            .as_ref()
+            .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "deps/lib"))
+}
+
+/// The list of changes as paths (not the tree), where each row is found by its Stage button.
+fn path_view(d: &mut Driver) {
+    if d.has("Path View") {
+        d.click_label("Path View");
+        d.settle();
+    }
+}
+
+/// Clicks the row of `path` in the list of changes (not the sidebar's row of the same name):
+/// the text left of its Stage button, on its line.
+fn click_change_row(d: &mut Driver, path: &str) {
+    let stage = d
+        .widget_matches(&format!("Stage {path}"))
+        .first()
+        .map(|w| w.rect)
+        .unwrap_or_else(|| panic!("no row for {path}: {:?}", d.visible_labels()));
+    let last = path.rsplit('/').next().unwrap_or(path);
+    let at = d
+        .texts
+        .iter()
+        .filter(|t| {
+            (t.center.y - stage.center().y).abs() < 8.0
+                && t.center.x < stage.min.x
+                && t.text.contains(last)
+        })
+        .max_by(|a, b| a.center.x.total_cmp(&b.center.x))
+        .map(|t| t.center)
+        .unwrap_or_else(|| panic!("no text of {path} on its row"));
+    d.click(at);
+    d.settle();
+}
+
+/// Code review 2026-11-25, M22: a submodule at another commit with work inside shows a panel
+/// above the diff of its commit. A file view left on from the row selected before hid that diff
+/// and the panel (with its buttons) and tried to open the submodule's folder every frame ("Is a
+/// directory"): a gitlink has no file view nor blame, and the panel's buttons work.
+#[test]
+fn e2e_the_panel_above_a_moved_submodules_diff_survives_a_file_view_left_on() {
+    run_isolated!(
+        "e2e_the_panel_above_a_moved_submodules_diff_survives_a_file_view_left_on",
+        |area| {
+            let f = fixture(area);
+            let sub = moved_with_work(&f);
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Changes");
+            d.run_until("the moved submodule listed", moved_and_dirty);
+            d.settle();
+            path_view(&mut d);
+
+            // The file view left on from the row selected before.
+            click_change_row(&mut d, "working.txt");
+            d.app.diff_file_mode = true;
+            d.settle();
+            assert!(d.app.diff_file_mode);
+            click_change_row(&mut d, "deps/lib");
+            d.run_until("its diff", |app| !app.diff_loading);
+            d.settle();
+            assert!(
+                d.has_text_starting_with("It also has uncommitted changes inside"),
+                "the panel shows with the file view left on: file mode {} {:?}",
+                d.app.diff_file_mode,
+                d.visible_labels()
+            );
+            assert!(!d.app.diff_file_mode && !d.app.diff_blame_active);
+            assert!(
+                d.app.editor_open_error.is_none() && !d.app.editors.contains_key("deps/lib"),
+                "the folder was never opened as a file"
+            );
+            // Its Edit toggle is off: a click opens no file view.
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle();
+            assert!(
+                !d.app.diff_file_mode && d.app.editor_open_error.is_none(),
+                "no file view of a gitlink"
+            );
+            assert!(d.has_text_starting_with("It also has uncommitted changes inside"));
+
+            // Its Discard Submodule Changes… opens its dialog.
+            let discard = format!(
+                "{} Discard Submodule Changes\u{2026}",
+                Codicon::Discard.glyph()
+            );
+            d.click_label(&discard);
+            d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_))),
+                "the panel's discard opens its dialog"
+            );
+            d.run_until("what would be discarded", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some()
+                )
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Its HEAD goes from"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+
+            // Its Open Submodule opens it in a tab.
+            let tabs = d.app.open_repo_tabs.len();
+            d.click_label(&format!("{} Open Submodule", Codicon::Folder.glyph()));
+            d.run_until("the submodule opened", |app| {
+                app.open_repo_tabs.len() > tabs
+            });
+            assert_eq!(
+                canonical_path(Path::new(&d.app.repo_root)).unwrap(),
+                canonical_path(&sub).unwrap()
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-25, M24: the diff of a submodule at another commit had the hunk buttons
+/// of a file's diff, and its Discard Hunk (`git apply --reverse` of a gitlink, which exits 0 and
+/// changes nothing) said "Discarded hunk" in green. A gitlink's diff has no hunk buttons (as
+/// Matteo chose, 26/11): its row's Stage and Discard are its own; and a discard of such a patch
+/// is refused, never said done.
+#[test]
+fn e2e_a_moved_submodules_diff_has_no_hunk_buttons() {
+    run_isolated!("e2e_a_moved_submodules_diff_has_no_hunk_buttons", |area| {
+        let f = fixture(area);
+        let sub = f.parent.join("deps/lib");
+        git(&sub, &["checkout", "-q", &f.second]);
+        let mut d = Driver::open(&f.parent);
+        d.click_label("Changes");
+        d.run_until("the moved submodule listed", |app| {
+            submodule(app, "deps/lib").is_some_and(|s| s.is_moved())
+        });
+        d.settle();
+        path_view(&mut d);
+        click_change_row(&mut d, "deps/lib");
+        d.run_until("its diff", |app| !app.diff_loading);
+        d.settle();
+        assert!(
+            d.has_text_starting_with("+Subproject commit")
+                || d.has_text_starting_with("Subproject commit"),
+            "its diff shows: {:?}",
+            d.visible_labels()
+        );
+        for button in ["Discard Hunk", "Stage Hunk"] {
+            assert!(!d.has(button), "{button}: {:?}", d.visible_labels());
+        }
+
+        // A patch of it given anyway: refused, the submodule where it was.
+        let patch = format!(
+            "--- a/deps/lib\n+++ b/deps/lib\n@@ -1 +1 @@\n-Subproject commit {}\n+Subproject commit {}\n",
+            f.first, f.second
+        );
+        let refused = ctrlgit_core::ops::discard_hunk(&f.parent.to_string_lossy(), &patch)
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            refused.starts_with(
+                "Nothing was discarded: 'deps/lib' is a repository recorded at a commit"
+            ),
+            "{refused}"
+        );
+        assert_eq!(head_hash(&sub), f.second);
+    });
+}
+
+/// Code review 2026-11-25, B19: *Discard All Unstaged* counted a submodule listed for the work
+/// inside it as one of the files it discards ("2 file(s)"), which it leaves.
+#[test]
+fn e2e_discard_all_unstaged_counts_no_submodule_as_a_file() {
+    run_isolated!(
+        "e2e_discard_all_unstaged_counts_no_submodule_as_a_file",
+        |area| {
+            let f = fixture(area);
+            fs::write(f.parent.join("deps/lib/lib.txt"), "edited inside\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Changes");
+            d.run_until("the submodule among the changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_work_inside_submodule("deps/lib"))
+            });
+            d.settle();
+            d.click_label("Discard");
+            d.settle();
+            assert!(
+                d.has_text_starting_with(
+                    "Discard all the unstaged changes (1 file(s))? What is staged is kept"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|l| l.starts_with("Submodule 'deps/lib' keeps the uncommitted changes")),
+                "the submodule it leaves is named: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard unstaged changes");
+            d.run_until("the discard done", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Discarded the unstaged changes of 1 file(s)"),
+                "{status}"
+            );
+            assert!(!f.parent.join("working.txt").exists());
+            assert_eq!(
+                fs::read_to_string(f.parent.join("deps/lib/lib.txt")).unwrap(),
+                "edited inside\n"
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-25, B20: Discard on the row of a submodule at another commit with work
+/// inside asked "Discard changes?", then failed (the discard leaves it at its commit, which it
+/// cannot move without losing that work). It opens *Discard Submodule Changes…*, which says what
+/// goes, as for a submodule changed inside only.
+#[test]
+fn e2e_discard_on_a_moved_submodule_with_work_inside_opens_its_discard() {
+    run_isolated!(
+        "e2e_discard_on_a_moved_submodule_with_work_inside_opens_its_discard",
+        |area| {
+            let f = fixture(area);
+            let sub = moved_with_work(&f);
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Changes");
+            d.run_until("the moved submodule listed", moved_and_dirty);
+            d.settle();
+            path_view(&mut d);
+            d.click_label("Discard changes\u{2026} deps/lib");
+            d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_))),
+                "dialog {:?}",
+                d.dialog_title()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                fs::read_to_string(sub.join("lib.txt")).unwrap(),
+                "v3 uncommitted\n"
+            );
+            assert_eq!(head_hash(&sub), f.second);
+        }
+    );
+}
+
+/// Code review 2026-11-25, B5: *Submodules on Push* is in *Submodules & Worktrees*, where its
+/// neighbours are, and *Submodule Commits Not Pushed* links there; nothing is pushed on the way.
+#[test]
+fn e2e_the_submodule_push_question_links_to_where_git_decides() {
+    run_isolated!(
+        "e2e_the_submodule_push_question_links_to_where_git_decides",
+        |area| {
+            let f = push_fixture(area, false);
+            let mut d = Driver::open(&f.parent);
+            d.app
+                .execute_palette_command(PaletteCommand::OpenIdentitySettings);
+            d.settle();
+            assert!(
+                !d.has("Submodules on Push (push.recurseSubmodules)"),
+                "moved out of Git & Identity"
+            );
+            d.app.active_tab = AppTab::Graph;
+            d.settle();
+
+            d.click_label("Push ↑1");
+            d.run_until("the question", asking);
+            d.settle();
+            d.click_label("Settings \u{2192} Submodules & Worktrees \u{2192} Submodules on Push");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "{}", status_text(&d.app));
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            assert_eq!(
+                d.app.settings_state.active_category,
+                crate::settings::SettingsCategory::SubmodulesWorktrees
+            );
+            assert!(
+                d.has("Submodules on Push (push.recurseSubmodules)"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!f.parent_pushed() && !f.lib_pushed());
         }
     );
 }

@@ -753,6 +753,8 @@ impl CtrlGitApp {
                         self.forget_resolved_stash_apply(&repo);
                         self.refresh_cursor = Some(cursor);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
+                        // The file the editor could not open may be there now.
+                        self.editor_open_error = None;
                         self.repo_state = Some(natural_order(repo));
                         self.maybe_auto_open_conflict_view();
                         self.settle_expectations();
@@ -791,6 +793,8 @@ impl CtrlGitApp {
                 }
             };
             if let Some(new_state) = maybe_state {
+                // The file the editor could not open may be there now.
+                self.editor_open_error = None;
                 // What stopped an operation is gone with it: read here, once git says so, not
                 // from the state drawn before this read (an operation a hook stopped as it
                 // started is not in that one yet).

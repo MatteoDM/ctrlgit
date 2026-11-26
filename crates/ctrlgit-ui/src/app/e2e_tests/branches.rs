@@ -1375,8 +1375,14 @@ fn e2e_submodule_add_deinit_and_sync() {
         // 3. Add submodule via core ops
         let parent_str = parent.to_string_lossy().to_string();
         let child_str = child.to_string_lossy().to_string();
-        ctrlgit_core::ops::add_submodule(&parent_str, &child_str, "deps/child", Some("main"))
-            .expect("add submodule");
+        ctrlgit_core::ops::add_submodule(
+            &parent_str,
+            &child_str,
+            "deps/child",
+            Some("main"),
+            &ctrlgit_core::ops::NestedTrust::default(),
+        )
+        .expect("add submodule");
 
         // Refresh app state
         d.app.refresh_state();

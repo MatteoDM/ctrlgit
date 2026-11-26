@@ -298,6 +298,9 @@ pub enum PromptModal {
         paths: Option<Vec<String>>,
         repositories: Vec<String>,
         others: bool,
+        /// Of `repositories`, those with no commit yet, which git refuses to stage (read before
+        /// the question): left out, and said.
+        without_commit: Vec<String>,
     },
     /// Send the open conflicts of a file to the AI? `send` is what goes, to whom.
     ResolveWithAi {
@@ -433,6 +436,15 @@ pub(super) enum DialogRun {
     },
     /// *Add as Submodule…* of this nested repository.
     AddNestedAsSubmodule(String),
+    /// *Add Submodule*: `git submodule add` of `url` at `path`, a repository already there
+    /// checked first.
+    AddSubmodule {
+        url: String,
+        path: String,
+        branch: Option<String>,
+    },
+    /// Open this page of the Settings.
+    OpenSettings(crate::settings::SettingsCategory),
     /// Put the conflict markers back in these files (`None`: all of the commit's).
     RestartConflicts(Option<Vec<String>>),
     /// Send what the user saw to the AI, about the file still open.
@@ -720,10 +732,9 @@ fn work_inside_note(
         .iter()
         .filter(|path| match action {
             DestructiveAction::DiscardFiles(paths) => paths.iter().any(|given| covers(given, path)),
-            DestructiveAction::DiscardUnstaged(files) => {
-                files.iter().any(|file| covers(&file.path, path))
-            }
-            DestructiveAction::DiscardAll { .. } => true,
+            // Every unstaged change: the submodules listed for their work inside are left out of
+            // its list (they are no file of this repository), and the discard leaves them.
+            DestructiveAction::DiscardUnstaged(_) | DestructiveAction::DiscardAll { .. } => true,
             _ => false,
         })
         .map(|path| format!("'{path}'"))
@@ -1927,7 +1938,10 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::StageNestedRepositories { paths, repositories, others } => {
+                    PromptModal::StageNestedRepositories { paths, repositories, others, without_commit } => {
+                        // Every repository with no commit: git would stage none of them, so the
+                        // ways that stage or add them are off, with why.
+                        let none_stageable = repositories.iter().all(|r| without_commit.contains(r));
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(super::nested_repos::stage_nested_question(repositories))
@@ -1947,6 +1961,16 @@ pub(super) fn render_prompt_modal(
                             )
                             .wrap(),
                         );
+                        if !without_commit.is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(super::nested_repos::without_commit_note(without_commit, none_stageable))
+                                        .color(warning()),
+                                )
+                                .wrap(),
+                            );
+                        }
                         ui.add_space(12.0);
                         let stage = |how| DialogRun::StageNested {
                             paths: paths.clone(),
@@ -1971,7 +1995,11 @@ pub(super) fn render_prompt_modal(
                                 } else {
                                     "Stage as Embedded Repositories"
                                 };
-                                if ui.add(solid_button(embed, Tone::Warning)).clicked() {
+                                if ui
+                                    .add_enabled(!none_stageable, solid_button(embed, Tone::Warning))
+                                    .on_disabled_hover_text(super::nested_repos::NO_COMMIT_YET)
+                                    .clicked()
+                                {
                                     *run = Some(stage(ctrlgit_core::ops::NestedStaging::Embed));
                                     close = true;
                                 }
@@ -1984,7 +2012,14 @@ pub(super) fn render_prompt_modal(
                             }
                             if let [one] = repositories.as_slice() {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.button(format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph())).clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            !none_stageable,
+                                            egui::Button::new(format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph())),
+                                        )
+                                        .on_disabled_hover_text(super::nested_repos::NO_COMMIT_YET)
+                                        .clicked()
+                                    {
                                         *run = Some(DialogRun::AddNestedAsSubmodule(one.clone()));
                                         close = true;
                                     }
@@ -3758,14 +3793,15 @@ Commits on your local branches will not be affected."
 
                         let can_submit = !url.trim().is_empty() && !path.trim().is_empty() && !no_commit;
 
+                        // The folder named may already be a repository (typed by hand too): it
+                        // is checked as Add as Submodule… checks one (`CtrlGitApp::add_submodule`).
+                        let add = || DialogRun::AddSubmodule {
+                            url: url.trim().to_string(),
+                            path: path.trim().to_string(),
+                            branch: Some(branch.trim().to_string()).filter(|b| !b.is_empty()),
+                        };
                         if enter_submits(ui) && can_submit {
-                            let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());
-                            let b_opt = if b.is_empty() { None } else { Some(b) };
-                            *run = DialogRun::job(queue(format!("Adding submodule '{p}'"), None, move |root| {
-                                ctrlgit_core::ops::add_submodule(root, &u, &p, b_opt.as_deref())
-                                    .map(|_| format!("Submodule '{p}' added successfully"))
-                                    .map_err(|e| format!("Failed to add submodule: {e}"))
-                            }));
+                            *run = Some(add());
                             close = true;
                         }
 
@@ -3777,13 +3813,7 @@ Commits on your local branches will not be affected."
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let btn = ui.add_enabled(can_submit, solid_button("Add Submodule", Tone::Accent));
                                 if btn.clicked() {
-                                    let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());
-                                    let b_opt = if b.is_empty() { None } else { Some(b) };
-                                    *run = DialogRun::job(queue(format!("Adding submodule '{p}'"), None, move |root| {
-                                        ctrlgit_core::ops::add_submodule(root, &u, &p, b_opt.as_deref())
-                                            .map(|_| format!("Submodule '{p}' added successfully"))
-                                            .map_err(|e| format!("Failed to add submodule: {e}"))
-                                    }));
+                                    *run = Some(add());
                                     close = true;
                                 }
                             });
