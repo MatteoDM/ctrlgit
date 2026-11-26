@@ -415,6 +415,17 @@ fn autostash_repo(area: &Area) -> PathBuf {
 
 const AUTOSTASH: &str = "CtrlGit autostash before checking out 'other'";
 
+/// The stash on top named as a checkout with autostash names its own: its message and the
+/// short id of its commit.
+fn autostash_on_top(repo: &Path) -> ops::AutostashName {
+    ops::AutostashName {
+        message: AUTOSTASH.to_string(),
+        id: git(repo, &["rev-parse", "--short", "stash@{0}"])
+            .trim()
+            .to_string(),
+    }
+}
+
 /// Code review 2026-11-25, A8 and its counter-review: the autostash of a cancelled checkout is
 /// found by its message and popped by its id, wherever it is in the list. Files already in
 /// conflict (a second autostash's pop, in Finish) make it say so and keep the stash, never
@@ -425,7 +436,7 @@ fn the_autostash_of_a_cancelled_checkout_is_popped_by_its_id_and_never_onto_conf
     let repo = autostash_repo(&area);
     std::fs::write(repo.join("m.txt"), "mine-m\n").unwrap();
     git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
-    let id = ops::autostash_id(root(&repo), AUTOSTASH)
+    let id = ops::autostash_id(root(&repo), &autostash_on_top(&repo))
         .unwrap()
         .expect("the autostash");
     // A second one with the same message, conflicting on `other`.
@@ -468,11 +479,43 @@ fn the_autostash_of_a_cancelled_checkout_is_popped_by_its_id_and_never_onto_conf
         1,
         "the other one"
     );
-    assert!(
-        ops::autostash_id(root(&repo), "not there")
-            .unwrap()
-            .is_none()
+    let mut other = autostash_on_top(&repo);
+    other.message = "not there".to_string();
+    assert!(ops::autostash_id(root(&repo), &other).unwrap().is_none());
+}
+
+/// Code review 2026-11-25, phase 6, left open: the autostash of a cancelled checkout dropped by
+/// hand, with an older stash of the same message in the list (a checkout of the same branch
+/// cancelled before), was taken for that one, found by its message, and Put Back or Finish
+/// applied it. It is found by the id git gave it: gone is gone.
+#[test]
+fn an_autostash_dropped_by_hand_is_never_taken_for_an_older_one_with_its_message() {
+    let area = Area::new("autostash_dropped");
+    let repo = autostash_repo(&area);
+    std::fs::write(repo.join("old.txt"), "an older autostash\n").unwrap();
+    git(
+        &repo,
+        &[
+            "stash", "push", "-q", "-u", "-m", AUTOSTASH, "--", "old.txt",
+        ],
     );
+    let older = git(&repo, &["rev-parse", "stash@{0}"]).trim().to_string();
+    std::fs::write(repo.join("m.txt"), "mine-m\n").unwrap();
+    git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
+    let name = autostash_on_top(&repo);
+    let id = ops::autostash_id(root(&repo), &name).unwrap();
+    assert_eq!(
+        id,
+        Some(git(&repo, &["rev-parse", "stash@{0}"]).trim().to_string())
+    );
+
+    git(&repo, &["stash", "drop", "-q", "stash@{0}"]);
+    assert_eq!(
+        ops::autostash_id(root(&repo), &name).unwrap(),
+        None,
+        "the older stash with the same message is not the one named"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "stash@{0}"]).trim(), older);
 }
 
 /// Counter-review of code review 2026-11-25, A8: an autostash holding an untracked file that is
@@ -485,7 +528,9 @@ fn an_autostash_whose_untracked_file_is_in_the_way_says_what_it_applied() {
     std::fs::write(repo.join("m.txt"), "mine-m\n").unwrap();
     std::fs::write(repo.join("u.txt"), "mine-u\n").unwrap();
     git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
-    let id = ops::autostash_id(root(&repo), AUTOSTASH).unwrap().unwrap();
+    let id = ops::autostash_id(root(&repo), &autostash_on_top(&repo))
+        .unwrap()
+        .unwrap();
     std::fs::write(repo.join("u.txt"), "in the way\n").unwrap();
 
     let popped = ops::pop_autostash_id(root(&repo), &id).unwrap();

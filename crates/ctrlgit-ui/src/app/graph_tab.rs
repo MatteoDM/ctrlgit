@@ -981,9 +981,14 @@ impl CtrlGitApp {
                         }
                     } else if nested {
                         let focused = ui.ctx().input(|i| i.focused);
+                        let refreshed = self
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.working.nested_without_commit.contains(&file.path))
+                            .then_some(crate::inspector::NESTED_NO_COMMIT_YET);
                         let read = self.nested_panel_read(&file.path, focused);
                         // Kept when None: the header's Open Repository may have set it.
-                        if let Some(action) = super::nested_repos::render_nested_repository(ui, &file.path, read.as_ref()) {
+                        if let Some(action) = super::nested_repos::render_nested_repository(ui, &file.path, read.as_ref(), refreshed) {
                             nested_action = Some(action);
                         }
                     } else if is_image_path(&file.path) {

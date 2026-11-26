@@ -1694,12 +1694,16 @@ impl CtrlGitApp {
             }
             PaletteCommand::TogglePullRequests => {
                 let on = !self.config.pull_requests_enabled;
-                self.set_pull_requests_enabled(on);
+                let closed = self.set_pull_requests_enabled(on);
                 let _ = ctrlgit_core::config::save_config(&self.config);
-                self.set_status(if on {
-                    "Pull requests turned on"
-                } else {
-                    "Pull requests turned off: no request is sent for them"
+                self.set_status(match (on, closed) {
+                    (true, _) => "Pull requests turned on".to_string(),
+                    (false, Some(closed)) => {
+                        format!("Pull requests turned off: no request is sent for them. {closed}")
+                    }
+                    (false, None) => {
+                        "Pull requests turned off: no request is sent for them".to_string()
+                    }
                 });
             }
             PaletteCommand::TogglePullRequestsAutoLoad => {

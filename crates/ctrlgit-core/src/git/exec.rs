@@ -1000,6 +1000,9 @@ fn git_command(
             cmd.arg("-c").arg(setting);
         }
     }
+    if command == Some("push") && only_as_on_demand_on_this_thread() {
+        cmd.arg("-c").arg("push.recurseSubmodules=on-demand");
+    }
     match command {
         // *Retry without pre-rebase*: `git rebase --no-verify` skips that hook alone (a file of
         // the hooks folder or one set in the settings); the commits replayed run theirs.
@@ -1465,6 +1468,32 @@ pub fn without_pre_rebase<T>(f: impl FnOnce() -> T) -> T {
 
 fn pre_rebase_skipped_on_this_thread() -> bool {
     WITHOUT_PRE_REBASE.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    // Set inside `only_as_on_demand`.
+    static ONLY_AS_ON_DEMAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` so that every `git push` it starts on this thread runs with
+/// `-c push.recurseSubmodules=on-demand`: the push of a submodule whose own setting is `only`,
+/// which git's `push --recurse-submodules=on-demand` reads as `on-demand` there
+/// (`--recurse-submodules=only-is-on-demand`, `submodule.c`, `push_submodule`; a value older gits
+/// refuse), where a plain `git push` would push its submodules and not it. *Push Submodules
+/// First* (`ops::push_submodules`).
+pub fn only_as_on_demand<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ONLY_AS_ON_DEMAND.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(ONLY_AS_ON_DEMAND.with(|current| current.replace(true)));
+    f()
+}
+
+fn only_as_on_demand_on_this_thread() -> bool {
+    ONLY_AS_ON_DEMAND.with(std::cell::Cell::get)
 }
 
 /// Whether the `git rebase` of `args` starts a rebase (where `pre-rebase` runs and `--no-verify`

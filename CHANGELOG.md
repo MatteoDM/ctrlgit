@@ -23,9 +23,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in the index only, as git's apply had changed it, also with `submodule.recurse=true`: nothing
   inside the submodule is touched. With *Move discarded files to the bin* on, the files it takes
   back (the stash's changes, what you resolved of its conflicts) go to the bin first, as a
-  discard's; a file in conflict you replaced with a folder makes it refuse instead of deleting
-  the folder. Offered while those conflicts are there and `HEAD` has not moved, and only when
-  none of the stash's files had changes of yours before the apply.
+  discard's; when the bin refuses them, it says that nothing was undone and why (and which files
+  the bin took before it refused, if any); a file in conflict you replaced with a folder makes it
+  refuse instead of deleting the folder. A file the stash added that you deleted since leaves
+  the index too (it is not in `HEAD` either), and the folders the stash created go once they are
+  empty, as `git reset --merge` leaves them. Offered while those conflicts are there and `HEAD`
+  has not moved, and only when none of the stash's files had changes of yours before the apply.
 - **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
   in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
@@ -94,7 +97,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   hook stopped stays with its repository: after another repository's tab, the panel still says
   *Stopped by a Hook* (*Dismiss* hides only the note), each repository keeps its own note above
   the graph, and a commit refused while another repository is shown keeps its message, its note
-  and *Commit without hooks* for the return. A commit you cancel while its hook runs is not said
+  and *Commit without hooks* for the return; a rebase, pull or push a hook stopped there gets its
+  note on the return too (with *Retry without pre-rebase* or *Push without hooks* while it can
+  still run again). A commit you cancel while its hook runs is not said
   as the hook's refusal, and offers no *Commit without hooks*. CtrlGit never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
@@ -117,7 +122,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   against its remote-tracking branches, read in process, commit by commit — and when one is missing
   **Submodule Commits Not Pushed** names the submodule, the commit and where its branch pushes:
   **Push Submodules First** (the submodule's branch, then the parent; if the submodule's remote
-  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*;
+  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*.
+  Each submodule to push is checked the same way against its own submodules, down to the last
+  level: the question names those too (`lib/inner`, recorded by `lib`, so pushed before it), and
+  *Push Submodules First* pushes the deepest first, never a submodule commit that records one no
+  remote has (`git push --recurse-submodules=on-demand` looks below a submodule only when that
+  submodule's own `push.recurseSubmodules` says so; where it is set, CtrlGit too leaves that level
+  to the `git push` it runs there);
   both push only the branch the question was about, never one checked out before the answer. A
   commit made on a detached HEAD in the submodule is named, with what to do: put it
   on a branch there. When you set `push.recurseSubmodules` or `submodule.recurse` in git, git
@@ -135,12 +146,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its right-click menu offers these instead of the file actions, and the palette has *Git: Open
   Nested Repository…* and *Git: Add Nested Repository as Submodule…*. One with no commit yet
   says so before git would refuse it: its panel, its row's menu and the question of a Stage show
-  *Add as Submodule…* and *Stage as Embedded Repository* off, with why. Its state is read only
-  once it is known to run nothing of its own: one whose read would run commands of its settings
-  (filters, `core.fsmonitor`, a `post-index-change` hook; other hooks, which a read never runs, do
-  not count), checked on a thread once per repository, and not trusted, shows its branch, commit
-  and remote, names the commands and offers *Open Repository*, which asks *Trust This
-  Repository?*; its changes are read once you trust it.
+  *Add as Submodule…* and *Stage as Embedded Repository* off, with why (the menu from the first
+  frame it opens: the refresh finds it has no commit from its files, and its panel's read says when
+  one was made since). Its state is read only once it is known to run nothing of its own: one whose
+  read would run commands of its settings (filters, `core.fsmonitor`, a `post-index-change` hook;
+  other hooks, which a read never runs, do not count), checked on a thread once per repository, and
+  not trusted, shows its branch, commit and remote, names the commands and offers *Open Repository*,
+  which asks *Trust This Repository?*; its changes are read once you trust it.
 - **A submodule whose URL git still takes from before `.gitmodules` changed is said, and synced
   in one click.** git copies a submodule's URL out of `.gitmodules` only when it is initialized:
   after a pull that changes it, `git submodule update` still clones from the old one
@@ -158,6 +170,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   git literally: syncing `lib[1]` never syncs `lib1` too.
 
 ### Changed
+- **Submodules are checked for changes every 5 seconds by default**, as the repository itself
+  (*Settings → Submodules & Worktrees → Check submodules for changes every*,
+  `ctrlgit.submodules.statusIntervalSeconds`), was 30: a change made in a submodule by another
+  program shows as soon as the repository's own. A value already saved in the settings stays; with
+  very large submodules, or an antivirus that makes reading files slow, raise it.
 - **A bigger app icon on Windows and Linux.** The planet and its ring fill the icon's tile, and the
   tile fills its square, as the other icons on the taskbar and in a dock do: on a dark taskbar,
   where the dark tile disappears, the old one read as a small planet. On Windows the title bar and
@@ -239,6 +256,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the new commit, as `git add` does, and a discard (one row, *Discard all* of the list, or
   *Discard all changes*) says it stays where it is, with the commit to check out in it, instead
   of saying it was discarded: git does not move such a repository.
+- **Resolving a conflict never reads through a symbolic link.** A conflicted file replaced by a
+  symbolic link is marked resolved as the link, as `git add` stages it, without reading what it
+  leads to: one linked to a device such as `/dev/zero` no longer reads until memory runs out, one
+  linked to a file outside the repository is no longer read (nor refused for the conflict markers in
+  it), and one linked to nothing is no longer staged as deleted. A FIFO in its place is refused
+  instead of waiting forever. The check for conflict markers reads a file in pieces, never whole,
+  once instead of twice; it finds the markers in a file that is not in UTF-8 too, as the check after
+  the merge tool did, and skips a binary file or one over 1 GB, which git never merges line by line.
+  A conflict of symbolic links is no longer opened in the external merge tool, which wrote its text
+  through the link: keep the current or the incoming version, as `git mergetool` asks. The merge
+  editor does not read a working file over 50 MB (it says so and offers the sides).
+- **A discard says which Git repositories it kept deeper inside a folder.** `git clean -fd`
+  keeps a repository of its own at any depth (`tools/vendor/` in a new `tools/` folder) and exits
+  without an error, so Discard of the folder, *Discard All Unstaged* and the graph's *Discard all*
+  said they were done while the repository stayed, unnamed when the list hides untracked files
+  (`status.showUntrackedFiles=no`). They now discard the rest and name each repository kept, with
+  why: CtrlGit does not delete repositories (a linked worktree is named as one, with *Remove
+  Worktree…* to remove it); when nothing else was there to discard they say *Nothing
+  discarded*. Nothing of a repository goes to the bin.
 - **A file view closed while a commit's file is still being read stays closed.** Esc, or the close
   button, right after following a link of the Markdown preview at a commit (or *Previous / Next
   File*) closed the view, which then opened again by itself when the file arrived.
@@ -289,9 +325,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dialog never mentioned. A nested submodule whose folder was deleted is no longer called "at
   another commit": the discard brings its folder back, not checked out, as git restores a deleted
   submodule. A file newly added to the submodule's index is deleted by the discard whether or not
-  the untracked files are, as a discard of files does. The discards that put many
-  submodules back now split their paths over several git commands, so a repository with hundreds
-  of them stays within Windows' command line.
+  the untracked files are, as a discard of files does. A repository of its own inside the
+  submodule, untracked or newly added to its index, is no longer counted among the untracked
+  files the discard deletes: `git clean -fd` keeps it, and the dialog and the end of the discard
+  say it stays (*Delete Submodule…* still counts it, its folder goes). *Delete Submodule…* takes the
+  submodule's settings out of `.gitmodules` (staged) and `.git/config` also when its name has `]`
+  (`lib[1]`: git's `--remove-section` finds no such section and left them) and when it was never
+  checked out (`git submodule init` writes them; they went only with *Also delete its clone*). The
+  discards that put many submodules back now split their paths over several git commands, so a
+  repository with hundreds of them stays within Windows' command line.
 - **A repository inside the repository runs none of its own commands until you trust it.** A
   folder with its own `.git` that is not a submodule (from an archive or a copied folder), once
   added as a submodule (*Add Submodule…* given its path, `nosuch/../nested` too) or staged as an
@@ -304,7 +346,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   those commands without asking. Each linked worktree is now asked about on its own once the
   worktrees have such settings (so, once the main worktree or a linked one is sparse, a linked
   worktree of a trusted repository that runs commands asks once more).
-  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too. A
+  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too, and so is
+  a repository's own `hook.<name>.event` that sets off a command of your global settings. A
   repository git skips (its folders not readable, owned by another user, an unknown extension) is
   read as it is, or said not read, instead of being taken as running nothing.
 - **Delete Submodule… deletes only that submodule's own clone.** With *Also delete its clone*,
@@ -313,7 +356,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   drive (`C:\Users\Public`, on Windows) or a link inside `.git/modules` reached a folder outside
   the repository. The clone is now the one git uses for that working tree, named so in the
   dialog, and a name that is not a plain folder name or a clone reached through a link is
-  refused before anything is deleted.
+  refused before anything is deleted. With `extensions.submodulePathConfig` (Git 2.52 and later)
+  the clone is the folder `submodule.<name>.gitdir` names (`.git/modules/lib%2fa`), where git
+  keeps it, instead of "no clone", and only one inside the `modules` folder of the Git directory
+  is deleted.
+- **Move Submodule… leaves no empty folders behind when git refuses the move.** The folders made
+  above the new path stayed, empty; they go again, each only while empty.
 - **Cancel in a linked worktree removes its own submodules' leftover locks**, not those of the
   main checkout's submodules, which a git there may be holding.
 - **A force push or a pull asked for one branch never acts on another one checked out since.**
@@ -436,14 +484,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Export Working Changes as Patch* don't count it; the graph's WIP row and the header of the
   changes count it apart from the files (*1 file modified, 1 submodule with changes inside*),
   and its panel has none of the diff's tools. It follows `submodule.<name>.ignore`, then
-  `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`,
-  as git does, and *Show submodule status*; the reading stays in process, at the same
-  intervals. A nested submodule is looked into only when it is a submodule of the index inside
-  its parent: a `.gitmodules` naming a path outside (`../..`) is never followed. One also at
-  another commit shows that work above the diff of its commit, also when the file view or blame
-  was on for the row before (which hid the panel and tried to open the folder on every frame),
-  and Discard on its row opens *Discard Submodule Changes…* instead of asking, then failing;
-  *Discard all* of the unstaged list does not count a submodule as one of its files.
+  `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`, as
+  git does (a submodule's own setting leaves out those of its nested submodules too), and *Show
+  submodule status*; the reading stays in process, at the same intervals. A nested submodule is
+  looked into only when it is a submodule of the index inside its parent: a `.gitmodules` naming a
+  path outside (`../..`) is never followed. One also at another commit shows that work above the
+  diff of its commit, also when the file view or blame was on for the row before (which hid the
+  panel and tried to open the folder on every frame), and Discard on its row opens *Discard
+  Submodule Changes…* instead of asking, then failing, also when what a checkout would cost is not
+  in the list (commits on no branch, or work inside a submodule set to `ignore = dirty`: read first,
+  on a thread); *Discard all* of the unstaged list does not count a submodule as one of its files.
 - **A submodule whose `ignore` is `all` is no longer listed for being at another commit**, as
   `git status` leaves it out (`submodule.<name>.ignore = all` in `.gitmodules` or the
   repository's configuration, else `diff.ignoreSubmodules = all`, in a nested submodule's own
@@ -457,7 +507,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   stash and said the branch was as it was; *Finish Checking Out* stashed that wrong copy again and
   said your changes were applied. Both now put back every file git wrote, yours included, and
   apply the autostash again (*Put Back* once the files are back, *Finish* once the checkout is
-  done), saying so, or saying why it stays in the stash.
+  done), saying so, or saying why it stays in the stash. The autostash is named with the id git
+  gave it (`'CtrlGit autostash before checking out …' (1a2b3c4)`) and found by it: an older stash
+  with the same message is never applied in its place, and two stashes named by *Finish* are told
+  apart.
 - **Apply Patch with the 3-way fallback no longer says "applied with conflicts" when git applied
   nothing.** git prints "Applied patch to '…' with conflicts" while it checks each file, then
   gives up when another file has unstaged changes: CtrlGit now says it was not applied (and what
@@ -468,6 +521,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   untracked files included (the default), a nested repository with no commit stopped the export,
   and one with a commit went into the patch as a gitlink no `git apply` uses. Such folders are now
   left out, as `git stash -u` leaves them out, and the dialog names them.
+- **Create Pull Request closes when pull requests are turned off.** Turning them off (Settings or
+  the palette) closed the *Pull Requests* dialog but left the *Create Pull Request* window open,
+  and its *Create* still sent the request. It now closes too and the status bar says so; what you
+  typed in it comes back when you open it again with pull requests on.
 - **Put Back works with a file whose name starts with a double quote** (possible on Linux and
   macOS), which git read as a quoted name and made the whole Put Back fail.
 - **Checking out a pull request with `gh`, `glab` or `az` no longer trusts the file system

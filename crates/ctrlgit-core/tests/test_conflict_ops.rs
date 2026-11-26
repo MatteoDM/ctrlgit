@@ -1435,3 +1435,31 @@ fn whole_conflicts_agree_with_git_on_random_merges() {
     assert!(conflicted > 200, "the cases are worth something: {summary}");
     assert!(same_as_git * 10 >= conflicted * 9, "{summary}");
 }
+
+/// *Mark Resolved* looks for conflict markers in the file's bytes: a file not in UTF-8 (Latin-1
+/// here) still has the markers git wrote in it, and was staged unchecked; a binary file (a NUL
+/// in its first 8000 bytes, as git tells one) never gets markers from git, so marker-like lines
+/// in it are its content.
+#[test]
+fn markers_are_found_in_a_file_not_in_utf8_and_not_looked_for_in_a_binary_one() {
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    let file = repo.path().join("conflict.txt");
+    std::fs::write(
+        &file,
+        b"caf\xe9\n<<<<<<< HEAD\ncurrent\n=======\nincoming\n>>>>>>> incoming\n",
+    )
+    .unwrap();
+    let error = mark_conflict_resolved(root, "conflict.txt").expect_err("markers remain");
+    assert!(
+        ctrlgit_core::ops::is_conflict_markers_error(&error),
+        "{error}"
+    );
+    std::fs::write(
+        &file,
+        b"\0binary\n<<<<<<< HEAD\n=======\n>>>>>>> incoming\n",
+    )
+    .unwrap();
+    mark_conflict_resolved(root, "conflict.txt").expect("a binary file is staged");
+    assert!(git(repo.path(), &["ls-files", "-u"]).is_empty());
+}

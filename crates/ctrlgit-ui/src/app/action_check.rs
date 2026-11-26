@@ -211,7 +211,7 @@ pub struct HalfDone {
     /// What the status said: "Checkout cancelled".
     pub cancelled: String,
     /// The stash holding the user's own changes, when a checkout with autostash was stopped.
-    pub stash: Option<String>,
+    pub stash: Option<ctrlgit_core::ops::AutostashName>,
     /// What was being checked out, when the command stopped was a checkout: it can be put back
     /// or finished (`half_done`).
     pub target: Option<String>,
@@ -254,7 +254,7 @@ impl HalfDone {
                 // too: what the list shows now is git's, wherever it was listed before.
                 Some(stash) => format!(
                     "git had already changed {files} {on}. Your own changes are kept in the \
-                     stash '{stash}': Discard {it} and apply the stash to go back to where you \
+                     stash {stash}: Discard {it} and apply the stash to go back to where you \
                      were."
                 ),
                 None => format!(
@@ -264,7 +264,7 @@ impl HalfDone {
             });
         }
         if let Some(stash) = self.stash.as_ref().filter(|_| written == 0) {
-            parts.push(format!("Your own changes are kept in the stash '{stash}'."));
+            parts.push(format!("Your own changes are kept in the stash {stash}."));
         } else if self.stash.is_none() && repo.stashes.len() > self.before.stashes {
             parts.push(
                 "git had already saved your changes in a stash (stash@{0}) and had not finished \
@@ -309,12 +309,10 @@ impl HalfDone {
 }
 
 /// The stash a cancelled checkout with autostash left the user's changes in, from its error
-/// ("… Your uncommitted changes are kept in the stash 'CtrlGit autostash …': …").
-pub fn autostash_named(error: &str) -> Option<String> {
-    const KEPT: &str = "kept in the stash '";
-    let start = error.find(KEPT)? + KEPT.len();
-    let rest = &error[start..];
-    rest.rfind("': ").map(|end| rest[..end].to_string())
+/// ("… Your uncommitted changes are kept in the stash 'CtrlGit autostash …' (1a2b3c4): …"),
+/// with the id git gave it when it made it: another stash with the same message is never it.
+pub fn autostash_named(error: &str) -> Option<ctrlgit_core::ops::AutostashName> {
+    ctrlgit_core::ops::AutostashName::named_in(error)
 }
 
 /// The first three of `paths` quoted, and how many more; whether it is just one.
@@ -515,12 +513,12 @@ mod tests {
         }
     }
 
-    fn half_done(before: &RepoState, stash: Option<&str>) -> HalfDone {
+    fn half_done(before: &RepoState, stash: Option<&ctrlgit_core::ops::AutostashName>) -> HalfDone {
         HalfDone {
             root: "/repo".to_string(),
             before: BeforeWrites::of(before),
             cancelled: "Checkout cancelled".to_string(),
-            stash: stash.map(str::to_string),
+            stash: stash.cloned(),
             target: None,
         }
     }
@@ -563,21 +561,24 @@ mod tests {
     fn a_cancelled_autostash_or_stash_says_where_the_changes_are() {
         let error = "Checkout failed: Error: Git error: git was stopped while it was updating \
                      the files. Cancelled before it finished\nYour uncommitted changes are kept \
-                     in the stash 'CtrlGit autostash before checking out 'other'': Git error: \
-                     Cancelled before it finished";
+                     in the stash 'CtrlGit autostash before checking out 'other'' (1a2b3c4): Git \
+                     error: Cancelled before it finished";
         let stash = autostash_named(error);
         assert_eq!(
-            stash.as_deref(),
-            Some("CtrlGit autostash before checking out 'other'")
+            stash,
+            Some(ctrlgit_core::ops::AutostashName {
+                message: "CtrlGit autostash before checking out 'other'".to_string(),
+                id: "1a2b3c4".to_string(),
+            })
         );
         let before = repo("c1", "main", &[], 0);
         let after = repo("c1", "main", &[change("M", "dir/a.txt")], 1);
         assert_eq!(
-            half_done(&before, stash.as_deref()).left(&after).as_deref(),
+            half_done(&before, stash.as_ref()).left(&after).as_deref(),
             Some(
                 "Checkout cancelled: git had already changed 1 file, which now shows as a change \
                  on 'main'. Your own changes are kept in the stash 'CtrlGit autostash before \
-                 checking out 'other'': Discard it and apply the stash to go back to where you \
+                 checking out 'other'' (1a2b3c4): Discard it and apply the stash to go back to where you \
                  were."
             )
         );
@@ -591,7 +592,7 @@ mod tests {
             1,
         );
         assert_eq!(
-            half_done(&before, stash.as_deref()).written(&after),
+            half_done(&before, stash.as_ref()).written(&after),
             ["a.txt", "many/"]
         );
         assert_eq!(half_done(&before, None).written(&after), ["many/"]);
@@ -615,17 +616,17 @@ mod tests {
             1,
         );
         assert_eq!(
-            half_done(&before, stash.as_deref()).written(&after),
+            half_done(&before, stash.as_ref()).written(&after),
             ["a.txt"]
         );
         // Nothing written yet: only where the changes are.
         assert_eq!(
-            half_done(&before, stash.as_deref())
+            half_done(&before, stash.as_ref())
                 .left(&repo("c1", "main", &[], 1))
                 .as_deref(),
             Some(
                 "Checkout cancelled: Your own changes are kept in the stash 'CtrlGit autostash \
-                 before checking out 'other''."
+                 before checking out 'other'' (1a2b3c4)."
             )
         );
         // A stash push stopped while it put the files back: saved, and still in the files.

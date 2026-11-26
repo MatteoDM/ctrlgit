@@ -114,9 +114,10 @@ fn source_runs_on_status(base: &Path, source: &str, command: &str) -> bool {
     if hook == Some("post-index-change") {
         return true;
     }
-    // A hook set in the settings (`hook.<name>.command`): its event is not looked at, any
-    // counts (one for `post-index-change` runs on `git status`).
-    if source.starts_with("hook.") && source.ends_with(".command") {
+    // A hook set in the settings (`hook.<name>.command`, or a command of the user's that its
+    // `hook.<name>.event` sets off): its event is not looked at, any counts (one for
+    // `post-index-change` runs on `git status`).
+    if source.starts_with("hook.") && (source.ends_with(".command") || source.ends_with(".event")) {
         return true;
     }
     match source.as_str() {
@@ -458,17 +459,25 @@ pub(crate) struct EmbeddedLeft {
     pub exactly: usize,
 }
 
+impl EmbeddedLeft {
+    /// Whether `path` (as the list writes it) is one of them.
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        let path = path.trim_end_matches('/');
+        self.left.iter().any(|(left, _)| left == path)
+    }
+}
+
 /// Adds what [`embedded_left`] found to the discard's result: `previous` is the discard's
 /// outcome so far, from `put_back_discarded_submodules` given the count of the other paths, so
-/// its `Refused` means nothing else was discarded. `given` counts the paths the discard was
-/// given (`usize::MAX` for everything, `.`). `Refused` ("Nothing was discarded") when they were
-/// all such repositories, else `PartlyDone`.
+/// its `Refused` means nothing else was discarded; `anything_else` says whether the discard
+/// changed anything besides them (an embedded repository given counts as nothing). `Refused`
+/// ("Nothing was discarded") when it did not, else `PartlyDone`.
 pub(crate) fn say_embedded_left(
     found: EmbeddedLeft,
-    given: usize,
+    anything_else: bool,
     previous: AppResult<()>,
 ) -> AppResult<()> {
-    let EmbeddedLeft { left, exactly } = found;
+    let EmbeddedLeft { left, .. } = found;
     if left.is_empty() {
         return previous;
     }
@@ -502,11 +511,7 @@ pub(crate) fn say_embedded_left(
         Err(AppError::Refused(text)) => AppError::Refused(format!("{text} {sentence}.")),
         Err(AppError::PartlyDone(text)) => AppError::PartlyDone(format!("{text} {sentence}.")),
         Err(other) => other,
-        Ok(()) if given == usize::MAX => AppError::PartlyDone(format!(
-            "Discarded everything else{}, but {sentence}.",
-            bin()
-        )),
-        Ok(()) if given > exactly => AppError::PartlyDone(format!(
+        Ok(()) if anything_else => AppError::PartlyDone(format!(
             "Discarded the other changes{}, but {sentence}.",
             bin()
         )),
@@ -646,6 +651,8 @@ mod tests {
             ("lfs.extension.evil.smudge", "x", true),
             ("hook.evil.command", "x", true),
             ("submodule lib: hook.evil.command", "x", true),
+            ("hook.Lint.event", "the user's command", true),
+            ("submodule lib: hook.lint.event", "x", true),
             ("settings", "(could not be read)", true),
             ("submodule", "lib (its settings could not be read)", true),
             ("submodule lib: filter.evil.clean", "x", true),

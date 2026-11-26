@@ -382,7 +382,8 @@ fn list_work_inside_submodules<'a>(
 /// (`--untracked-files=all`), so git lists a folder (`?? nested/`) only when it found a
 /// repository there and did not look inside; a probe of its `.git` (a folder, or the file of a
 /// worktree or of a submodule taken out of the index) says so for certain. One probe per such
-/// folder, on the refresh's thread, only when the status changed.
+/// folder, on the refresh's thread, only when the status changed; for each one found, a few
+/// more say whether it has a commit yet ([`crate::git::gitdir::has_no_commit_yet`]).
 fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
     working.nested_repositories = working
         .unstaged
@@ -390,6 +391,12 @@ fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
         .filter(|file| file.status == "?" && file.path.ends_with('/'))
         .filter(|file| std::fs::symlink_metadata(root.join(&file.path).join(".git")).is_ok())
         .map(|file| file.path.clone())
+        .collect();
+    working.nested_without_commit = working
+        .nested_repositories
+        .iter()
+        .filter(|path| crate::git::gitdir::has_no_commit_yet(&root.join(path)))
+        .cloned()
         .collect();
 }
 

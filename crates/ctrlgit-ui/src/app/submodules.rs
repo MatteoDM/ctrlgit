@@ -942,6 +942,10 @@ pub(super) fn render_discard_submodule(
     }
     let nested_moved = (!preview.nested_moved.is_empty())
         .then(|| ctrlgit_core::ops::nested_moved_note(&path, &preview.nested_moved));
+    // The repositories of their own inside it, which the discard leaves (code review
+    // 2026-11-25, phase 3): said, never listed among what goes.
+    let kept = (!preview.kept_repositories.is_empty())
+        .then(|| ctrlgit_core::ops::kept_repositories_note(&path, &preview.kept_repositories));
     if preview.is_empty() {
         sentence(
             ui,
@@ -952,6 +956,9 @@ pub(super) fn render_discard_submodule(
             }),
             text_secondary(),
         );
+        if let Some(kept) = kept {
+            sentence(ui, kept, text_secondary());
+        }
         ui.add_space(8.0);
         if safe_choice(ui, "Close", focus_now) {
             *close = true;
@@ -1018,6 +1025,9 @@ pub(super) fn render_discard_submodule(
     }
     if let Some(note) = nested_moved {
         sentence(ui, note, warning());
+    }
+    if let Some(kept) = kept {
+        sentence(ui, kept, text_secondary());
     }
     if !preview.changed.is_empty() || (form.remove_untracked && !preview.untracked.is_empty()) {
         sentence(ui, discard_note(), text_muted());

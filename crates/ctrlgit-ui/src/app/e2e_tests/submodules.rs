@@ -103,7 +103,11 @@ fn e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind() {
         |area| {
             let f = fixture(area);
             let sub = f.parent.join("deps/lib");
-            let mut d = Driver::open(&f.parent);
+            // An interval no tick of the test reaches: the read below comes from the window
+            // coming back, not from the time (5 s by default, which a slow machine can reach).
+            let mut config = test_config();
+            config.submodules_status_interval_seconds = 3600;
+            let mut d = Driver::open_with_config(&f.parent, config);
             d.settle();
             assert!(d.has("SUBMODULES"));
             let check = Codicon::Check.glyph();
@@ -115,7 +119,7 @@ fn e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind() {
             );
             assert!(d.icon_in(Codicon::Stack.glyph(), row_icons_area(&d, "deps/lib")));
 
-            // Uncommitted work inside: not read by an idle refresh before its interval (30 s)...
+            // Uncommitted work inside: not read by an idle refresh before its interval...
             fs::write(sub.join("lib.txt"), "edited\n").unwrap();
             fs::write(sub.join("new.txt"), "new\n").unwrap();
             d.app.refresh_incremental();
@@ -1332,6 +1336,86 @@ fn e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys() {
     );
 }
 
+/// Three levels: a commit of `deps/lib/inner` no remote has, recorded by a commit of `deps/lib`,
+/// recorded by the parent. The question names both, the deepest first and said to be recorded
+/// by the one above it; *Push Submodules First* pushes `inner`, then `lib`, then the parent, where
+/// git's `on-demand` would have pushed `lib` without `inner` (roadmap entry closed by phase 3 of
+/// the plan after the review of 2026-11-25).
+#[test]
+fn e2e_push_submodules_first_names_and_pushes_the_level_below() {
+    run_isolated!(
+        "e2e_push_submodules_first_names_and_pushes_the_level_below",
+        |area| {
+            let f = push_fixture(area, false);
+            // `inner.git`, added to the library and pushed there; the parent records it.
+            let inner_seed = area.join("inner_seed");
+            fs::create_dir_all(&inner_seed).unwrap();
+            git(&inner_seed, &["init", "-q", "-b", "main"]);
+            fs::write(inner_seed.join("inner.txt"), "i1\n").unwrap();
+            git(&inner_seed, &["add", "inner.txt"]);
+            git(&inner_seed, &["commit", "-qm", "inner i1"]);
+            git(area, &["clone", "-q", "--bare", "inner_seed", "inner.git"]);
+            let inner_remote = area.join("inner.git");
+            let lib = f.parent.join("deps/lib");
+            git(
+                &lib,
+                &[
+                    "submodule",
+                    "add",
+                    "-q",
+                    inner_remote.to_str().unwrap(),
+                    "inner",
+                ],
+            );
+            git(&lib, &["commit", "-qm", "add inner"]);
+            git(&lib, &["push", "-q", "origin", "main"]);
+            git(&f.parent, &["commit", "-qm", "lib with inner", "deps/lib"]);
+            git(&f.parent, &["push", "-q", "origin", "main"]);
+            // Now a commit of `inner`, recorded by `lib`, recorded by the parent: none pushed.
+            let inner = lib.join("inner");
+            git(&inner, &["checkout", "-q", "main"]);
+            fs::write(inner.join("inner.txt"), "i2\n").unwrap();
+            git(&inner, &["commit", "-qam", "inner i2"]);
+            let inner_commit = head_hash(&inner);
+            git(&lib, &["commit", "-qm", "inner at i2", "inner"]);
+            let lib_commit = head_hash(&lib);
+            git(&f.parent, &["commit", "-qm", "lib at i2", "deps/lib"]);
+            let published = |remote: &Path, commit: &str| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(remote)
+                    .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Push ↑1");
+            d.run_until("the question", asking);
+            d.settle();
+            let inner_named = format!("deps/lib/inner: commit {}", &inner_commit[..7]);
+            let lib_named = format!("deps/lib: commit {}", &lib_commit[..7]);
+            assert!(
+                d.has(&inner_named)
+                    && d.has(&lib_named)
+                    && d.has(
+                        "On its branch 'main', which pushes to 'origin'. Recorded by submodule \
+                         'deps/lib', so pushed before it."
+                    ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!published(&inner_remote, &inner_commit));
+            assert!(!published(&f.lib_remote, &lib_commit));
+
+            d.click_label("Push Submodules First");
+            d.run_until("all three pushed", |_| f.parent_pushed());
+            assert!(published(&inner_remote, &inner_commit), "inner went first");
+            assert!(published(&f.lib_remote, &lib_commit));
+        }
+    );
+}
+
 /// A pull that changes a submodule's URL in `.gitmodules` leaves git on the old one until
 /// `git submodule sync`: the status bar says so after the pull, the row shows it, *Edit
 /// Submodule* says which URL is which with *Sync URL* beside them, and the palette's second step
@@ -1789,6 +1873,140 @@ fn e2e_the_submodule_push_question_links_to_where_git_decides() {
                 d.visible_labels()
             );
             assert!(!f.parent_pushed() && !f.lib_pushed());
+        }
+    );
+}
+
+/// Code review 2026-11-25, B20 (the rest): Discard on the row of a submodule at another commit
+/// that a discard of files leaves there for what the list does not show asked "Discard
+/// changes?", then said it stays: a commit on no branch (its HEAD detached past the recorded
+/// commit), and work inside one set to `ignore = dirty`. Such a row is read first now, and
+/// opens *Discard Submodule Changes…*; one whose commit a branch has still gets the question.
+#[test]
+fn e2e_discard_on_a_moved_submodule_the_list_cannot_judge_opens_its_discard() {
+    run_isolated!(
+        "e2e_discard_on_a_moved_submodule_the_list_cannot_judge_opens_its_discard",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            let discard_row = |d: &mut Driver| {
+                d.app
+                    .request_destructive(DestructiveAction::DiscardFiles(vec!["deps/lib".into()]));
+                d.settle();
+            };
+            let opened_its_discard =
+                |d: &Driver| matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_)));
+
+            // At the library's second commit, detached, which its branch `main` has: the
+            // question, as before.
+            git(&sub, &["checkout", "-q", "--detach", &f.second]);
+            let mut d = Driver::open(&f.parent);
+            listed_at(&mut d, &f.second, None);
+            discard_row(&mut d);
+            assert!(!opened_its_discard(&d), "{:?}", d.dialog_title());
+            assert!(d.has("Discard changes"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // A commit on no branch: only its reflog would keep it after a checkout.
+            git(
+                &sub,
+                &["commit", "-q", "--allow-empty", "-m", "on no branch"],
+            );
+            let lone = head_hash(&sub);
+            listed_at(&mut d, &lone, None);
+            discard_row(&mut d);
+            assert!(opened_its_discard(&d), "{:?}", d.dialog_title());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(head_hash(&sub), lone);
+
+            // On a branch, with work inside that `ignore = dirty` keeps the list from reading.
+            git(&sub, &["checkout", "-q", "-B", "work"]);
+            fs::write(sub.join("lib.txt"), "mine\n").unwrap();
+            git(&f.parent, &["config", "submodule.deps/lib.ignore", "dirty"]);
+            refocused_until(&mut d, "the submodule read without its work", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| {
+                    s.changes.is_none() && s.head_branch.as_deref() == Some("work")
+                })
+            });
+            discard_row(&mut d);
+            assert!(opened_its_discard(&d), "{:?}", d.dialog_title());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "mine\n");
+        }
+    );
+}
+
+/// Code review 2026-11-25, B21 (the rest): the menu of a nested repository with no commit showed
+/// *Add as Submodule…* and *Stage as Embedded Repository…* on until the read of its panel came
+/// back (the right click starts it). The refresh finds it has no commit: off from the menu's
+/// first frame. A commit made in it since is seen by its panel's read.
+#[test]
+fn e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read() {
+    run_isolated!(
+        "e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read",
+        |area| {
+            let repo = fixture_repo(area);
+            let fresh = repo.join("fresh");
+            fs::create_dir_all(&fresh).unwrap();
+            git(&fresh, &["init", "-q", "-b", "main"]);
+            fs::write(fresh.join("todo.txt"), "todo\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("fresh/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("fresh/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+
+            let stage = "Stage as Embedded Repository\u{2026}".to_string();
+            let add = format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph());
+            // The right click by hand, frame by frame: the menu is checked on the frame it
+            // opens, which selects the row; its panel's read starts on the next one.
+            let pos = d.target("fresh").expect("its row");
+            d.step(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                d.step(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            assert!(
+                !d.app.inspector_state.nested_reads.contains_key("fresh/"),
+                "its panel was read already: the test checks nothing"
+            );
+            for label in [&stage, &add] {
+                let found = d.widget_matches(label);
+                assert!(!found.is_empty(), "{label}: {:?}", d.visible_labels());
+                assert!(
+                    found.iter().all(|widget| widget.disabled),
+                    "{label} is on before its panel's read"
+                );
+            }
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // A commit made in it: its panel's read says so, the refresh's word is old.
+            git(&fresh, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&fresh, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&fresh, &["add", "todo.txt"]);
+            git(&fresh, &["commit", "-qm", "first"]);
+            d.app.inspector_state.nested_reads.clear();
+            if let Some(panel) = d.app.nested_panel.as_mut() {
+                panel.read = None;
+            }
+            d.settle();
+            d.run_until("its panel read again", |app| {
+                app.inspector_state.nested_reads.get("fresh/") == Some(&None)
+            });
+            d.context_click_label("fresh");
+            d.settle();
+            assert_eq!(d.enabled(&stage), Some(true), "{:?}", d.visible_labels());
         }
     );
 }

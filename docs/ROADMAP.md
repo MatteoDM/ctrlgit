@@ -118,29 +118,32 @@ Pull request e CI (dallo stesso piano):
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
 
-Azioni che dicono "fatto" senza averlo fatto (code review 2026-11-21, prima della v0.24; i punti
-1–4 e 7 sono corretti nel `CHANGELOG.md`):
-- [ ] **Discard di una cartella non tracciata con un repository più in profondità**
-  (`ops/index.rs`, `refuse_nested_repositories`): il controllo guarda solo `.git` direttamente
-  nel percorso scelto. Con `?? tools/` e un clone in `tools/vendor/`, `git clean -fd tools/`
-  lascia `tools/vendor/` ed esce 0, e Discard dice fatto; *Discard all* (`discard_all`, `git
-  clean -fd` su tutto) non controlla nulla. Correzione proposta: dopo il `clean`, guardare se i
-  percorsi non tracciati esistono ancora (uno `stat` ciascuno, sul thread del job) e dire quali
-  repository sono rimasti e perché, come fa già il rifiuto; per *Discard all*, `git clean -nd`
-  prima (dice `Would skip repository …`) per nominarli nella conferma. Review 2026-11-25 (sezione
-  4): ancora aperta, riprodotta da `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed`
-  (in `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_submod.rs`, il test di regressione da copiare).
+Rimasti dalla fase 4 del piano dopo la review del 25/11 (Discard con un repository più in
+profondità; contro-revisione del 26/11/2026):
+- [ ] ***Discard Submodule Changes* con un repository annidato nel sottomodulo**
+  (`ops/submodule.rs`, `discard_submodule_changes`): `discard_changes_in` ora restituisce i
+  repository che `git clean -fd` ha lasciato, ma il discard del sottomodulo li ignora e dice
+  fatto (la riga `?? tools/vendor/` dell'anteprima arriva al `clean` senza il rifiuto di
+  `refuse_nested_repositories`). Non fatto lì perché `ops/submodule.rs` è della fase 5.
+- [ ] **Un repository annidato rotto si perde con il discard** (prima della fase 4, provato con
+  git): una cartella con un `.git` senza `HEAD` non è un repository per git, e `git clean -fd`
+  la cancella con tutti i suoi oggetti; con il Cestino acceso vi finiscono solo i file fuori da
+  `.git`. `holds_a_repository` vede già il `.git`: rifiutare, o mettere nel Cestino la cartella
+  intera.
+- [ ] **Un messaggio di discard preso per uno stop sui conflitti** (`app/conflicts.rs`,
+  `conflict_stop_message`): un errore il cui testo contiene "conflict" (il nome di un repository
+  o di un file, `conflict-dir/`) mentre ci sono file in conflitto diventa "Stopped on N
+  conflicted files"; vale per ogni errore di discard, non solo per questa fase.
 
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
 corretti in `e0bbb40`):
-- [ ] ***Push Submodules First* non controlla il livello sotto** (`ops/submodule_push.rs`,
-  `push_submodules`): pusha il branch del submodulo con `push`/`push_branch_to` senza
-  `unpushed_submodules` su di lui. Se il submodulo registra un commit di un suo submodulo che
-  nessun remote ha, parte senza chiedere: è proprio ciò che la regola di git-semantics vieta (git
-  con `on-demand` scende di livello). Correzione proposta: `unpushed_submodules(sub, …)` prima di
-  ogni push di submodulo, e chiedere o scendere. Review 2026-11-25 (sezione 4): riprodotta da
-  `flows_push_push_submodules_first_checks_the_level_below` (in `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_push.rs`).
+- [ ] **Il controllo dei sottomoduli prima del push legge `.gitmodules` dalla working tree**
+  (`ops/submodule_push.rs`, `unpushed_at`, a ogni livello): git lo legge dal commit spinto
+  (`submodule_from_path`). Un branch spinto che non è quello estratto (*Push To…* di un altro
+  branch, un branch trascinato) e che aggiunge o sposta un sottomodulo lo fa sfuggire al
+  controllo. Già così prima della fase 3 del piano dopo la review 2026-11-25 (trovato dalla sua
+  contro-revisione); ora vale anche ai livelli sotto.
 - [ ] ***Stage all* con molti repository annidati oltre la riga di comando di Windows**
   (`ops/index.rs`, `stage_all_keeping`; anche `stage_files_keeping`, dove le esclusioni non sono
   contate da `command_line_batches`): un `:(exclude,literal)…` per ogni submodulo nascosto e
@@ -171,30 +174,22 @@ corretti in `e0bbb40`):
   autostash `HalfDone::written` lo conta tra i file scritti da git. Più piccoli, dalla
   contro-revisione: un embedded con `repositoryformatversion=1` e un'estensione sconosciuta, che
   git non apre, è in lista; *Discard all* della lista con solo l'embedded e una riga di un
-  sottomodulo con lavoro dentro dice "Discarded the other changes"; `discard_files` (verso HEAD)
+  sottomodulo con lavoro dentro, o *Discard all changes* del grafo con solo l'embedded (l'uscita di `git reset` lo elenca), dicono "Discarded the other changes"; `discard_files` (verso HEAD)
   di un embedded in stage dice "Nothing was discarded" anche se toglie il commit dallo stage
   (nessun chiamante nell'interfaccia); con decine di embedded ogni tick apre ciascuno (config e
   HEAD), come fa `git status`.
-- [ ] **Punti aperti dei sottomoduli della review 2026-11-25** (fasi 1, 3 e 8): un sottomodulo con
-  `]` nel nome (`lib[1]`) cancellato lascia la sua sezione in `.gitmodules` e le chiavi in
-  `.git/config` (`git config --remove-section` fallisce con `]`: chiave per chiave con
-  `--unset-all`); la sezione `submodule.<nome>` di un sottomodulo mai clonato non si ripulisce più
-  senza clone; `submodule.<nome>.gitdir` (git ≥ 2.52) non è seguito (il clone resta e il dialogo
-  dice "no clone"); un annidato aggiunto all'indice del sottomodulo resta come repository non
-  tracciato dopo il discard; *Discard* sulla riga di un sottomodulo spostato (B20) apre *Discard
-  Submodule Changes…* per le modifiche tracciate e un'operazione in corso, non per i commit su
-  nessun branch né per un sottomodulo `ignore=dirty` (lì la domanda, poi il messaggio che non lo
-  rimette, come prima); il menu di un annidato senza commit o non fidato è grigio solo dopo la
-  lettura del suo pannello (il clic destro la avvia).
-
 Sicurezza e flusso:
-- [ ] **Le azioni sui conflitti leggono i file della working tree seguendo i symlink** (Medio;
-  contro-revisione della correzione della vista File, 26/11): `resolved_file_exists` e
-  `conflict_marker_sizes_to_check` (`ops/conflict.rs`) e la lettura dopo lo strumento esterno
-  (`mergetool.rs`) fanno `read_to_string` del percorso senza limite: un file in conflitto che è un
-  link a `/dev/zero` fa leggere *Mark Resolved* finché la memoria finisce. Correzione proposta:
-  per un link nessun controllo dei marcatori (git aggiunge il link), altrimenti una lettura di
-  `contained` con un limite; un test rosso prima.
+- [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
+  conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il
+  pulsante dell'editor dei conflitti è spento con il motivo, ma il menu del file e *Git: Open
+  Conflict in External Merge Tool* lo dicono solo dopo il clic (nella barra di stato, senza aprire
+  lo strumento). Serve sapere che il conflitto è di link senza leggere il disco: i modi delle righe
+  `u` di `git status --porcelain=v2` in `FileChange` (file della fase 2, per questo non fatto lì).
+- [ ] **Marcatori di conflitto non visti in casi limite** (Basso; stessa contro-revisione):
+  *Mark Resolved* salta i file binari e oltre 1023 MiB guardando il file della working tree, git
+  guarda i blob: con `working-tree-encoding=UTF-16` (marcatori con NUL, già così prima) o un file
+  sotto il limite che con `core.autocrlf` lo supera su disco, un file con marcatori si aggiunge
+  senza avviso.
 - [ ] **`contained` su Windows: un link assoluto dentro il repository scritto con altre maiuscole,
   un nome 8.3 o un'unità `subst` è rifiutato come "fuori"** (Basso; stessa contro-revisione):
   `strip_prefix` confronta maiuscole e minuscole; ora tocca anche l'editor, la vista file e il diff
@@ -206,36 +201,17 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
-- [ ] *Move Submodule* (`ops/submodule.rs`, `move_submodule`) crea le cartelle sopra il nuovo
-  percorso prima di `git mv`; se git rifiuta, restano vuote nella cartella di lavoro (code review
-  2026-11-21, punto 8). Correzione proposta: ricordare le cartelle create e toglierle (solo se
-  vuote) quando `git mv` fallisce. Review 2026-11-25 (sezione 4): ancora aperta, il
-  `create_dir_all` prima di `git mv` è invariato.
-- [ ] *Create Pull Request* aperta mentre si spengono le pull request (trovato il 21/11/2026 con
-  la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
-  dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
-  un'azione chiesta dall'utente. Review 2026-11-25 (sezione 4): riprodotta, *Create* invia ancora
-  (`flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off`, in
-  `reviews/CODE_REVIEW_2026-11-25_tests/e2e/flows_shell.rs`).
-- [ ] Punti minori della contro-revisione del 24/11/2026 (sottomoduli), ricontrollati dalla review
+- [ ] Il menu di un repository annidato non fidato (i suoi comandi girerebbero a una lettura)
+  mostra *Add as Submodule…* e *Stage as Embedded Repository…* grigi solo dopo la lettura del suo
+  pannello (il clic destro la avvia); il clic prima della risposta rifiuta comunque con il motivo.
+  La fase 5 del piano dopo la review (26/11/2026) ha tolto il caso "senza commit" (dal refresh,
+  scelta di Matteo); la fiducia resta dalla lettura del pannello: leggerla al refresh vorrebbe un
+  `git config --list` per annidato.
+- [ ] Punto minore della contro-revisione del 24/11/2026 (sottomoduli), ricontrollato dalla review
   2026-11-25 (sezione 4): `read_submodules` rilegge il `.git` e la `config` di ogni submodulo
   inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
-  sottomoduli: una cache per data e dimensione del file; `collect_uncommitted`
-  (`ops/submodule.rs`) conta tra i non tracciati un repository non tracciato dentro il submodulo,
-  che `git clean -fd` lascia (il submodulo annidato cancellato detto "at another commit" è corretto,
-  B16, fase 3); `with_nested_work` ignora lo `status.showUntrackedFiles=no` del submodulo stesso,
-  quindi può dire "untracked content" dove git non dice nulla (riprodotto:
-  `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too`, in
-  `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_submod.rs`).
-- [ ] Punti aperti di stash, autostash e hook della review 2026-11-25 (fasi 1, 4, 5 e 6): *Undo
-  Stash Apply* lascia tenuto e in stage (`AD`, e lo nomina) un file aggiunto dallo stash e
-  cancellato dopo l'apply, e lascia una cartella vuota lasciata dallo stash; il Cestino che rifiuta
-  dice "Restore stopped…"; `autostash_id` prende uno stash più vecchio con lo stesso messaggio se
-  quello giusto è stato tolto a mano, e in *Finish Checking Out* due note possono nominare due
-  stash con lo stesso nome; un rifiuto di `pre-rebase` arrivato mentre è mostrata un'altra scheda
-  resta solo nella barra di stato (nessuna nota al ritorno); un `hook.<nome>.event` locale che
-  attiva un `hook.<nome>.command` della config globale dell'utente non è contato dalla domanda di
-  fiducia (il comando è dell'utente).
+  sottomoduli: una cache per data e dimensione del file. Lasciato dalla fase 5 del piano dopo la
+  review (punto opzionale, 26/11/2026): nessun percorso per frame, costo solo a digest cambiato.
 - [ ] Menu dei rami (review 2026-11-25, fase 7, B22): le voci ora sono troncate con "…" invece
   che andare a capo, anche le note. (Esc durante la lettura di un file di un commit, `Alt+←` nelle
   Impostazioni di un sottomodulo e il suggerimento "D / Delete Drop" dell'editor del rebase,

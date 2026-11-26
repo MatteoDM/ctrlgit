@@ -33,10 +33,13 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 | `core/flows_push.rs` `flows_push_an_empty_pick_skipped_is_not_offered_again` | `integrate_and_replace_keeps_a_colleagues_empty_commit` |
 | `core/flows_push.rs` `flows_push_a_change_already_made_skipped_is_not_offered_again` | `integrate_and_replace_keeps_a_change_the_amend_already_made` |
 | `core/flows_push.rs` `flows_push_a_colleagues_commit_rewritten_by_a_reword_below_it_is_not_dropped` | `a_colleagues_commit_rewritten_by_a_reword_below_it_is_a_rewrite` |
+| `core/flows_push.rs` `flows_push_push_submodules_first_checks_the_level_below` (phase 3 of `PIANO_DOPO_REVIEW_2026-11-25.md`) | `push_submodules_first_checks_the_level_below` (`submodule_push.rs`) |
 | `core/flows_sec.rs` `flows_sec_nested_repository_filter_runs_without_trust` | `a_nested_repository_runs_none_of_its_commands_until_trusted` |
 | `core/flows_sec.rs` `flows_sec_delete_submodule_clone_stays_inside_git_modules` | `deleting_a_submodules_clone_never_deletes_outside_its_modules_folder` |
 | `core/flows_sec.rs` `flows_sec_markdown_image_symlink_to_device_is_refused` (and its child `flows_sec_inner_read_image_symlink`) | `a_markdown_image_symlinked_to_a_device_is_refused` (`contained_reads.rs`) |
 | `core/flows_submod.rs`: six of the eight | same names (`submodule_management.rs`) |
+| `core/flows_submod.rs` `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed` | same name, `discard_nested_repositories.rs` (post-review plan, phase 4) |
+| `core/flows_submod.rs` `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too` | same name (`submodule_management.rs`, after-review plan, phase 5) |
 | `e2e/flows_adv.rs`: the four that failed | same names |
 | `e2e/flows_flowa.rs` `flowa_dismissing_…`, `flowa_a_commit_cancelled_…`, `flowa_a_commit_refused_while_another_repository_…`, `flowa_each_repository_keeps_its_note_above_the_graph` | `e2e_` instead of `flowa_` |
 | `e2e/flows_flowa.rs` `flowa_a_drop_stopped_by_a_hook_is_still_said_after_another_repository` | covered by `e2e_the_hook_stop_survives_a_tab_switch` (same point, M4) |
@@ -56,19 +59,11 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 | `e2e/flows_markdown.rs`: `one_mouse_back_click…`, `unclosed_html_links…`, `tags_past_the_cap…`, `an_svg_declaring_a_huge_height…`, `a_huge_alt_text…` | `e2e_one_mouse_back_click_goes_back_one_link`, `unclosed_html_links_do_not_make_reading_quadratic`, `html_tags_past_the_cap_do_not_style_the_rest_of_the_document` (`markdown_limits.rs`), `e2e_an_svg_declaring_a_huge_height_keeps_the_view_finite`, `e2e_a_huge_alt_text_is_cut_like_a_block` |
 | `e2e/flows_markdown.rs` `flows_markdown_alt_left_after_a_link_goes_back_to_the_diff` | `e2e_alt_left_after_a_link_goes_back_to_the_working_trees_diff` |
 | `e2e/flows_shell.rs` `flows_shell_hidden_tabs_menu_stays_open_when_the_bar_is_laid_out_again` | same name |
+| `e2e/flows_shell.rs` `flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off` | `e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off` (`pull_request_window.rs`, fix plan after the review, phase 6) |
 
 ### Still failing, for points left open (in `docs/ROADMAP.md`)
 
-- `core/flows_push.rs` `flows_push_push_submodules_first_checks_the_level_below` — *Push Submodules First*
-  does not check the level below.
-- `core/flows_submod.rs` `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed` —
-  Discard of an untracked folder with a repository deeper inside.
-- `core/flows_submod.rs` `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too` —
-  `with_nested_work` and the submodule's own `status.showUntrackedFiles=no`.
-- `e2e/flows_shell.rs` `flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off` —
-  *Create Pull Request* left open while pull requests are turned off.
-
-They are the regression tests of those entries: copy them into the suite when the entry is fixed.
+None since the after-review plan (phases 3–6, 26/11/2026) copied the last four into the suite.
 
 ### Left here
 

@@ -303,3 +303,75 @@ fn a_hook_set_in_the_settings_is_listed() {
         sources(&repo)
     );
 }
+
+/// Code review 2026-11-25, phase 1, left open (Matteo's choice of 2026-11-26: it counts): the
+/// repository's own `hook.<name>.event` sets off a `hook.<name>.command` of the user's global
+/// settings, which git then runs on this repository's events (provable with git 2.54 and later:
+/// a commit runs it). Listed, named by the event's key, with the command it runs; the user's
+/// own hook, event included, is not the repository's. Runs in a child process whose global
+/// settings are a file of the test (`GIT_CONFIG_GLOBAL`), never the developer's.
+#[test]
+fn a_hook_event_set_here_for_the_users_global_command_is_listed() {
+    const CHILD: &str = "CTRLGIT_TRUST_GLOBAL_HOOK_CHILD";
+    let Ok(global) = std::env::var(CHILD) else {
+        let repo = repo("global_hook_parent");
+        let global = repo.base.join("global.gitconfig");
+        std::fs::write(
+            &global,
+            "[hook \"lint\"]\n\tcommand = npx lint-everything\n",
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "a_hook_event_set_here_for_the_users_global_command_is_listed",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &global)
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the child ran the test: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    };
+    let repo = repo("global_hook_child");
+    let listed = |repo: &Path| -> Vec<(String, String)> {
+        commands_run_by(repo.to_str().unwrap())
+            .into_iter()
+            .map(|c| (c.source, c.command))
+            .collect()
+    };
+    assert!(
+        listed(&repo).is_empty(),
+        "the user's hook alone: {:?}",
+        listed(&repo)
+    );
+    git(&repo, &["config", "hook.lint.event", "pre-commit"]);
+    assert_eq!(
+        listed(&repo),
+        [(
+            "hook.lint.event".to_string(),
+            "npx lint-everything".to_string()
+        )]
+    );
+    // The user's hook with its event in the global settings: the user's, not counted.
+    std::fs::write(
+        &global,
+        "[hook \"lint\"]\n\tcommand = npx lint-everything\n\tevent = pre-commit\n",
+    )
+    .unwrap();
+    git(&repo, &["config", "--unset", "hook.lint.event"]);
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+}

@@ -370,7 +370,13 @@ fn an_untracked_folder_goes_to_the_bin_whole_and_a_nested_repository_stays() {
     repo.write("vendor-d2/loose.txt", "loose\n");
     git(&repo.path().join("vendor-d2"), &["init", "-q", "inner"]);
 
-    discard_all(repo.root()).expect("discard all");
+    // The nested repository stays, and the discard says so.
+    match discard_all(repo.root()) {
+        Err(ctrlgit_core::AppError::PartlyDone(message)) => {
+            assert!(message.contains("'vendor-d2/inner/' stayed"), "{message}")
+        }
+        other => panic!("the repository kept is not named: {other:?}"),
+    }
 
     assert!(!repo.path().join("build-d1").exists());
     let operations: Vec<PathBuf> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
@@ -532,4 +538,67 @@ fn undo_stash_apply_bins_what_it_takes_back() {
     assert_eq!(in_the_bin("clash-e2.txt"), ["my resolution e2\n"]);
     assert_eq!(in_the_bin("added-e3.txt"), ["added e3\n"]);
     assert_eq!(git(repo.path(), &["status", "--porcelain"]), "");
+}
+
+/// Code review 2026-11-25, phase 4, left open: a bin that refuses the files of an *Undo Stash
+/// Apply* said "Restore stopped…", the words of another action. It says that nothing was
+/// undone, that every file is as it was, and why; and when the bin took some files before it
+/// refused, which ones are in it. (A folder that can't be written to makes the tests' bin
+/// refuse what is in it; not where the user can write anyway, as root.)
+#[cfg(unix)]
+#[test]
+fn undo_stash_apply_refused_by_the_bin_says_nothing_was_undone() {
+    use ctrlgit_core::ops::{stash_apply, undo_stash_apply};
+    use std::os::unix::fs::PermissionsExt;
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("clash-r1.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    repo.write("clash-r1.txt", "from the stash r1\n");
+    repo.write("sub/added-r2.txt", "added r2\n");
+    git(repo.path(), &["add", "--", "sub/added-r2.txt"]);
+    git(repo.path(), &["stash", "push", "-q", "-m", "wip"]);
+    repo.write("clash-r1.txt", "committed since\n");
+    git(repo.path(), &["commit", "-qam", "since"]);
+    assert!(stash_apply(repo.root(), "stash@{0}").is_err(), "conflict");
+    let before = git(repo.path(), &["status", "--porcelain"]);
+    let locked = |folder: &Path, locked: bool| {
+        let mode = if locked { 0o555 } else { 0o755 };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    locked(repo.path(), true);
+    if fs::write(repo.path().join("probe"), "").is_ok() {
+        // Root: the folder does not stop a rename.
+        locked(repo.path(), false);
+        return;
+    }
+    let error = undo_stash_apply(repo.root())
+        .expect_err("the bin refused")
+        .to_string();
+    locked(repo.path(), false);
+    let bin = ctrlgit_core::trash::bin_name();
+    assert!(
+        error.contains(&format!("Nothing was undone: the {bin} refused the files")),
+        "{error}"
+    );
+    assert!(error.contains("every file is as it was"), "{error}");
+    assert!(!error.contains("Restore"), "{error}");
+    assert_eq!(git(repo.path(), &["status", "--porcelain"]), before);
+    assert_eq!(repo.read("sub/added-r2.txt").as_deref(), Some("added r2\n"));
+
+    // The bin takes `clash-r1.txt`, then refuses what is in `sub/`: said, by name.
+    locked(&repo.path().join("sub"), true);
+    let error = undo_stash_apply(repo.root())
+        .expect_err("the bin refused")
+        .to_string();
+    locked(&repo.path().join("sub"), false);
+    assert!(
+        error.contains(&format!(
+            "Nothing was undone by git: the {bin} took 'clash-r1.txt', then refused the other files"
+        )),
+        "{error}"
+    );
+    assert_eq!(in_the_bin("clash-r1.txt").len(), 1);
+    assert_eq!(repo.read("sub/added-r2.txt").as_deref(), Some("added r2\n"));
 }

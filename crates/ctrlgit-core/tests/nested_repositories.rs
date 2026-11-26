@@ -1045,10 +1045,11 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
         "M emb"
     );
 
-    // The graph's Discard all changes with nothing else to discard.
+    // The graph's Discard all changes: `git reset` lists the repository among what it unstaged,
+    // which counts as something else (it is, when its commit was staged).
     let everything = message(ctrlgit_core::ops::discard_all(root(&parent)));
     assert!(
-        everything.starts_with("Discarded everything else") && everything.contains(", but 'emb'"),
+        everything.starts_with("Discarded the other changes") && everything.contains(", but 'emb'"),
         "{everything}"
     );
     assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
@@ -1096,4 +1097,87 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
         git(&parent, &["ls-files", "-s", "--", "emb"]),
         format!("160000 {other} 0\temb")
     );
+}
+
+/// A discard that leaves both a repository nested in an untracked folder (`git clean -fd` keeps
+/// it) and an embedded repository at another commit (`git restore` leaves it) names both, in
+/// one message: "Nothing was discarded" only when nothing else went (merge of phases 2 and 4 of
+/// the plan after review 2026-11-25).
+#[test]
+fn a_discard_names_both_a_repository_kept_in_a_folder_and_an_embedded_one() {
+    let area = TestArea::new("embedded_and_nested");
+    let (parent, recorded, other) = embedded_fixture(&area);
+    let short = &recorded[..7];
+    let emb = parent.join("emb");
+    let said = |result: Result<(), AppError>| match result {
+        Err(AppError::Refused(text)) => ("refused", text),
+        Err(AppError::PartlyDone(text)) => ("partly done", text),
+        other => panic!("not said: {other:?}"),
+    };
+    let embedded = format!(
+        "'emb' is an embedded repository (a folder recorded at a commit, with no .gitmodules \
+         entry) at another commit than the {short} this repository records"
+    );
+    let vendor = "'tools/vendor/' stayed: it is a Git repository, which CtrlGit does not delete.";
+
+    // A folder with a file and a repository inside, and the embedded repository.
+    let vendor_repo = area.repo("parent/tools/vendor");
+    commit_file(&vendor_repo, "v.txt", "vendor\n");
+    fs::write(parent.join("tools/readme.txt"), "tools\n").unwrap();
+    let (kind, text) = said(discard_unstaged_files(
+        root(&parent),
+        &["tools".to_string(), "emb".to_string()],
+    ));
+    assert_eq!(kind, "partly done", "{text}");
+    assert!(
+        text.starts_with("Discarded the other changes")
+            && text.contains(&format!(", but {embedded}"))
+            && text.contains(&format!("Also, {vendor}")),
+        "{text}"
+    );
+    assert!(!parent.join("tools/readme.txt").exists());
+    assert!(vendor_repo.join("v.txt").exists());
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
+
+    // Nothing else there: nothing was discarded, and both are named.
+    let (kind, text) = said(discard_unstaged_files(
+        root(&parent),
+        &["tools".to_string(), "emb".to_string()],
+    ));
+    assert_eq!(kind, "refused", "{text}");
+    assert!(
+        text.starts_with(&format!("Nothing was discarded: {embedded}"))
+            && text.contains(&format!("Also, {vendor}")),
+        "{text}"
+    );
+
+    // Discard all of the unstaged list: the same.
+    let list = ctrlgit_core::git::parse::parse_status(
+        &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
+    );
+    let listed: Vec<&str> = list.unstaged.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(listed, ["emb", "tools/vendor/"]);
+    let (kind, text) = said(discard_unstaged_changes(root(&parent), &list.unstaged));
+    assert_eq!(kind, "refused", "{text}");
+    assert!(
+        text.starts_with(&format!("Nothing was discarded: {embedded}"))
+            && text.contains(&format!("Also, {vendor}")),
+        "{text}"
+    );
+    // With a file changed too.
+    fs::write(parent.join("a.txt"), "changed\n").unwrap();
+    let list = ctrlgit_core::git::parse::parse_status(
+        &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
+    );
+    let (kind, text) = said(discard_unstaged_changes(root(&parent), &list.unstaged));
+    assert_eq!(kind, "partly done", "{text}");
+    assert!(
+        text.starts_with("Discarded the other changes")
+            && text.contains(&format!(", but {embedded}"))
+            && text.contains(&format!("Also, {vendor}")),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "one\n");
+    assert!(vendor_repo.join("v.txt").exists());
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
 }

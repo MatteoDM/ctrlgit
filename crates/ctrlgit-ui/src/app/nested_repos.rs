@@ -203,12 +203,24 @@ impl CtrlGitApp {
                     // Only for the repository it was read for: another row may be selected now
                     // (read on the next frame drawn).
                     if panel.path == answered {
-                        // Its row's menu says what its panel says (code review 2026-11-25, B21).
-                        app.inspector_state.nested_blocked = read
+                        // Its row's menu says what its panel says (code review 2026-11-25, B21),
+                        // for this row until it is read again; the others' kept, for the
+                        // repositories still listed.
+                        let listed = app
+                            .repo_state
                             .as_ref()
-                            .ok()
-                            .and_then(blocked_reason)
-                            .map(|why| (answered.clone(), why));
+                            .map(|repo| repo.working.nested_repositories.clone())
+                            .unwrap_or_default();
+                        let reads = &mut app.inspector_state.nested_reads;
+                        reads.retain(|path, _| listed.contains(path));
+                        match &read {
+                            Ok(repository) => {
+                                reads.insert(answered.clone(), blocked_reason(repository));
+                            }
+                            Err(_) => {
+                                reads.remove(&answered);
+                            }
+                        }
                         panel.read = Some(read);
                         panel.read_at = std::time::Instant::now();
                         // Read again when due, without waiting for a mouse move.
@@ -252,6 +264,7 @@ pub(crate) fn render_nested_repository(
     ui: &mut egui::Ui,
     path: &str,
     read: Option<&Result<NestedRepository, String>>,
+    refreshed: Option<&'static str>,
 ) -> Option<InspectorAction> {
     let mut action = None;
     let name = path.trim_end_matches('/');
@@ -259,9 +272,10 @@ pub(crate) fn render_nested_repository(
     // Its own settings run commands and it is not trusted: what would make this repository's
     // reads look inside it (a submodule, or staged) waits until it is.
     let untrusted = matches!(read, Some(Ok(repository)) if !repository.commands.is_empty());
+    // Until it is read, what the refresh found (no commit yet), as its row's menu says.
     let blocked = match read {
         Some(Ok(repository)) => blocked_reason(repository),
-        _ => None,
+        _ => refreshed,
     };
     ui.add_space(24.0);
     ui.vertical(|ui| {
@@ -418,7 +432,7 @@ pub(crate) fn blocked_reason(repository: &NestedRepository) -> Option<&'static s
 }
 
 /// Why a nested repository with no commit can be neither staged nor added as a submodule.
-pub(crate) const NO_COMMIT_YET: &str = "It has no commit yet: open it and commit there first";
+pub(crate) const NO_COMMIT_YET: &str = crate::inspector::NESTED_NO_COMMIT_YET;
 
 /// What a nested repository whose own settings run commands is told: which, and that its
 /// status is not read for them.
