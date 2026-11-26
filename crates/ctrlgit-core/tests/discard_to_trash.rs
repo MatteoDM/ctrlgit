@@ -602,3 +602,50 @@ fn undo_stash_apply_refused_by_the_bin_says_nothing_was_undone() {
     assert_eq!(in_the_bin("clash-r1.txt").len(), 1);
     assert_eq!(repo.read("sub/added-r2.txt").as_deref(), Some("added r2\n"));
 }
+
+/// [`undo_stash_apply_refused_by_the_bin_says_nothing_was_undone`] on Windows, where the bin
+/// refuses a file another program holds open without sharing its deletion (Excel, an editor,
+/// an antivirus scanning it).
+#[cfg(windows)]
+#[test]
+fn undo_stash_apply_refused_by_the_bin_for_a_file_in_use_says_nothing_was_undone() {
+    use ctrlgit_core::ops::{stash_apply, undo_stash_apply};
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("clash-r1.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    repo.write("clash-r1.txt", "from the stash r1\n");
+    repo.write("sub/added-r2.txt", "added r2\n");
+    git(repo.path(), &["add", "--", "sub/added-r2.txt"]);
+    git(repo.path(), &["stash", "push", "-q", "-m", "wip"]);
+    repo.write("clash-r1.txt", "committed since\n");
+    git(repo.path(), &["commit", "-qam", "since"]);
+    assert!(stash_apply(repo.root(), "stash@{0}").is_err(), "conflict");
+    let in_use = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(repo.path().join("sub/added-r2.txt"))
+        .expect("open without sharing its deletion");
+    let error = undo_stash_apply(repo.root())
+        .expect_err("the bin refused")
+        .to_string();
+    drop(in_use);
+    let bin = ctrlgit_core::trash::bin_name();
+    // The bin takes the files in order: `clash-r1.txt`, then refuses the one in use.
+    assert!(
+        error.contains(&format!(
+            "Nothing was undone by git: the {bin} took 'clash-r1.txt', then refused the other files"
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains("os error 32"),
+        "the reason, a file in use: {error}"
+    );
+    assert!(!error.contains("Restore"), "{error}");
+    assert_eq!(in_the_bin("clash-r1.txt").len(), 1);
+    assert_eq!(repo.read("sub/added-r2.txt").as_deref(), Some("added r2\n"));
+}

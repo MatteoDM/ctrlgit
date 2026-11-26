@@ -1256,7 +1256,7 @@ fn back_repo(area: &Path) -> (PathBuf, String, String) {
 }
 
 /// Waits until the file view's text is read (a file of a commit, on a worker) and drawn.
-fn read_shown(d: &mut Driver, what: &str) {
+pub(super) fn read_shown(d: &mut Driver, what: &str) {
     d.run_until(what, |app| {
         app.editor_revision_read.is_none()
             && app
@@ -1688,7 +1688,7 @@ fn e2e_the_view_menu_ticks_the_markdown_preview_and_its_row_stays_marked() {
 }
 
 /// Whether the preview of `doc` has read `url`, and how: "ready", "failed", "loading", "none".
-fn image_state(app: &CtrlGitApp, doc: &str, url: &str) -> &'static str {
+pub(super) fn image_state(app: &CtrlGitApp, doc: &str, url: &str) -> &'static str {
     let source = crate::markdown::Source {
         root: &app.repo_root,
         rev: None,

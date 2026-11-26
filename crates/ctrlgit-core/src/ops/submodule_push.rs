@@ -434,7 +434,8 @@ fn pushed_gitlinks(
 /// `git log -c --raw --root <tip> --not --remotes=<remote> -- <paths>` and `git ls-tree <tip>
 /// -- <paths>`: the gitlinks at `paths` the commits only `tip` has change, each commit's
 /// against all its parents (a merge's change is one from every parent, a root commit's every
-/// gitlink it has), and those `tip` records.
+/// gitlink it has), and those `tip` records. Both once per batch of paths that fits on a
+/// command line.
 pub fn pushed_gitlinks_cli(
     root: &str,
     tip: &str,
@@ -443,59 +444,64 @@ pub fn pushed_gitlinks_cli(
 ) -> AppResult<PushedGitlinks> {
     let pathspecs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
     let remotes = format!("--remotes={remote}");
-    let mut args = vec![
-        "log",
-        "-z",
-        "--format=%x00%H",
-        "--raw",
-        "-c",
-        "--root",
-        "--no-abbrev",
-        "--no-renames",
-        "--full-history",
-        // `submodule.<name>.ignore = all` and `diff.ignoreSubmodules` would hide the gitlinks;
-        // git's check looks at them whatever those say.
-        "--ignore-submodules=none",
-        tip,
-        "--not",
-        remotes.as_str(),
-        "--",
-    ];
-    args.extend(pathspecs.iter().map(String::as_str));
-    let log = git_exec(root, &args)?;
     let mut found = PushedGitlinks::default();
-    let mut fields = log.split('\0');
-    while let Some(field) = fields.next() {
-        let meta = field.trim_start_matches('\n');
-        if !meta.starts_with(':') {
-            continue;
+    // A pathspec per submodule, in as few commands as fit on a command line: with hundreds of
+    // submodules one command was past Windows' limit, and the push went on unchecked. Each
+    // path's changes are the same whatever other paths share its command.
+    for batch in crate::git::exec::command_line_runs(&pathspecs) {
+        let mut args = vec![
+            "log",
+            "-z",
+            "--format=%x00%H",
+            "--raw",
+            "-c",
+            "--root",
+            "--no-abbrev",
+            "--no-renames",
+            "--full-history",
+            // `submodule.<name>.ignore = all` and `diff.ignoreSubmodules` would hide the
+            // gitlinks; git's check looks at them whatever those say.
+            "--ignore-submodules=none",
+            tip,
+            "--not",
+            remotes.as_str(),
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        let log = git_exec(root, &args)?;
+        let mut fields = log.split('\0');
+        while let Some(field) = fields.next() {
+            let meta = field.trim_start_matches('\n');
+            if !meta.starts_with(':') {
+                continue;
+            }
+            let Some(path) = fields.next() else { break };
+            // `:<modes> <ids> <status>`, one colon, mode and id per parent, then the commit's.
+            let parents = meta.chars().take_while(|c| *c == ':').count();
+            let words: Vec<&str> = meta[parents..].split(' ').collect();
+            let (Some(mode), Some(id)) = (words.get(parents), words.get(2 * parents + 1)) else {
+                continue;
+            };
+            if *mode == "160000" && paths.contains(&path) {
+                found
+                    .changed
+                    .entry(path.to_string())
+                    .or_default()
+                    .insert(id.to_string());
+            }
         }
-        let Some(path) = fields.next() else { break };
-        // `:<modes> <ids> <status>`, one colon, mode and id per parent, then the commit's.
-        let parents = meta.chars().take_while(|c| *c == ':').count();
-        let words: Vec<&str> = meta[parents..].split(' ').collect();
-        let (Some(mode), Some(id)) = (words.get(parents), words.get(2 * parents + 1)) else {
-            continue;
-        };
-        if *mode == "160000" && paths.contains(&path) {
-            found
-                .changed
-                .entry(path.to_string())
-                .or_default()
-                .insert(id.to_string());
-        }
-    }
-    let mut args = vec!["ls-tree", "-z", tip, "--"];
-    args.extend(pathspecs.iter().map(String::as_str));
-    for entry in git_exec(root, &args)?.split('\0') {
-        let Some((meta, path)) = entry.split_once('\t') else {
-            continue;
-        };
-        let words: Vec<&str> = meta.split(' ').collect();
-        if let [mode, _, id] = words[..]
-            && mode == "160000"
-        {
-            found.at_tip.insert(path.to_string(), id.to_string());
+        let mut args = vec!["ls-tree", "-z", tip, "--"];
+        args.extend(batch.iter().map(String::as_str));
+        for entry in git_exec(root, &args)?.split('\0') {
+            let Some((meta, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let words: Vec<&str> = meta.split(' ').collect();
+            if let [mode, _, id] = words[..]
+                && mode == "160000"
+            {
+                found.at_tip.insert(path.to_string(), id.to_string());
+            }
         }
     }
     Ok(found)

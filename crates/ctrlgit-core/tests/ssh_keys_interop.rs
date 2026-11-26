@@ -53,11 +53,33 @@ fn which_ssh_keygen() -> Result<PathBuf, ()> {
 
 /// What `ssh-keygen -y` prints for `key` with `passphrase`, or why it refused.
 fn public_half(keygen: &Path, key: &Path, passphrase: &str) -> Result<String, String> {
-    let output = Command::new(keygen)
+    let mut child = Command::new(keygen)
         .args(["-y", "-P", passphrase, "-f"])
         .arg(key)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("start ssh-keygen");
+    // Refused the passphrase given, the system's OpenSSH on Windows (9.5p2) waits for another
+    // one, whatever its standard input, when its output is not a terminal: the test never
+    // ended. Still waiting after a while, it is a refusal only when it said so first.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().expect("wait for ssh-keygen").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("read ssh-keygen");
+            let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            assert!(
+                said.contains("incorrect passphrase"),
+                "{} still running after 10 s: {said:?}",
+                keygen.display()
+            );
+            return Err(said);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("read ssh-keygen");
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {

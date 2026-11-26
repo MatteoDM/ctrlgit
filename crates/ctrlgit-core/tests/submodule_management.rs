@@ -2476,6 +2476,9 @@ fn a_deleted_nested_submodule_is_not_called_at_another_commit() {
     git(&parent, &["submodule", "add", "-q", root(&mid), "mid"]);
     git(&parent, &["commit", "-qm", "mid"]);
     let sub = parent.join("mid");
+    // A clone `submodule add` made: without it, Git for Windows' `core.autocrlf` (its system
+    // settings, which the discard reads) would put `m.txt` back as `m\r\n`.
+    configure(&sub);
     // Not checked out: its folder is empty, and deleted it is ` D inner` in `mid`.
     std::fs::remove_dir(sub.join("inner")).unwrap();
     std::fs::write(sub.join("m.txt"), "changed\n").unwrap();
