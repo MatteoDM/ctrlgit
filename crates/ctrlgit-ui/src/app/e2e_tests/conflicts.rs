@@ -1798,6 +1798,41 @@ fn e2e_a_merge_refused_for_files_in_conflict_is_not_a_new_stop() {
     );
 }
 
+/// Plan after review 2026-11-25, phase 7 (roadmap "Un messaggio di discard preso per uno stop
+/// sui conflitti"): a discard refused for a folder named `conflict-dir/` while a merge has a
+/// file in conflict was said "Stopped on 1 conflicted file" (the word "conflict" in its text),
+/// and opened the conflict. A discard stops on no conflict: its own words are said.
+#[test]
+fn e2e_a_discard_error_naming_a_conflict_is_no_conflict_stop() {
+    run_isolated!(
+        "e2e_a_discard_error_naming_a_conflict_is_no_conflict_stop",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let nested = repo.join("conflict-dir");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "-q", "-b", "main"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.app.config.confirm_discard_files = false;
+            d.app
+                .request_destructive(DestructiveAction::DiscardFiles(vec![
+                    "conflict-dir/".into(),
+                ]));
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(
+                    "Discard failed: 'conflict-dir/' is a Git repository: CtrlGit does not \
+                     delete repositories."
+                ),
+                "{status}"
+            );
+            assert!(nested.join(".git").is_dir());
+        }
+    );
+}
+
 /// Review 2026-11-18, A4: *Discard All Changes* during a merge ends the merge too (`git reset`
 /// removes MERGE_HEAD). The question says so, its button too, and it is asked even with the
 /// discard questions turned off in Settings.

@@ -476,3 +476,100 @@ fn a_discard_of_only_kept_ones_never_says_the_other_changes_were_discarded() {
         "root\n"
     );
 }
+
+/// A repository with no `HEAD` at `path` under `parent` (git takes it for a plain folder, and
+/// `git clean -fd` deletes it with its `.git`), with the file `marker` and a commit: returns the
+/// folder and the commit's loose object, which must survive the discard.
+fn broken_repository(parent: &Path, path: &str, marker: &str) -> (PathBuf, PathBuf) {
+    let broken = nested_repository(parent, path, marker);
+    let commit = git(&broken, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::remove_file(broken.join(".git/HEAD")).expect("remove HEAD");
+    let object = broken
+        .join(".git/objects")
+        .join(&commit[..2])
+        .join(&commit[2..]);
+    assert!(object.is_file(), "{object:?}");
+    (broken, object)
+}
+
+/// Plan after review 2026-11-25, phase 7 (roadmap "Un repository annidato rotto si perde con il
+/// discard"): a folder with a `.git` but no `HEAD` deeper in an untracked folder is no repository
+/// for git, and `git clean -fd` deleted it with all its objects; the bin got only its files
+/// outside `.git`. It is kept as every repository is (Matteo, 2026-11-26) and named, by each
+/// discard; the rest of the folder goes.
+#[test]
+fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
+    let area = Area::new("broken");
+    let parent = area.parent();
+    let (broken, object) = broken_repository(&parent, "tools/broken", "broken_marker.txt");
+    let kept = |message: &str| {
+        assert!(
+            message.contains(
+                "'tools/broken/' stayed: it holds a .git that git cannot open (a broken or \
+                 half-copied repository)"
+            ),
+            "{message}"
+        );
+        assert!(object.is_file(), "the commit went: {message}");
+        assert_eq!(
+            fs::read_to_string(broken.join("broken_marker.txt"))
+                .ok()
+                .as_deref(),
+            Some("history\n"),
+            "{message}"
+        );
+        assert!(
+            !anywhere_in_the_bin("broken_marker.txt"),
+            "a file of the repository went to the bin"
+        );
+    };
+    let junk = || write(&parent, "tools/broken_junk.txt", "junk\n");
+
+    junk();
+    let message = partly_done(discard_unstaged_files(s(&parent), &["tools/".to_string()]));
+    assert!(
+        message.starts_with("Discarded the other changes"),
+        "{message}"
+    );
+    assert!(!parent.join("tools/broken_junk.txt").exists());
+    kept(&message);
+    // Nothing else there: nothing was discarded.
+    match discard_unstaged_files(s(&parent), &["tools/".to_string()]) {
+        Err(AppError::Refused(message)) => {
+            assert!(message.starts_with("Nothing was discarded"), "{message}");
+            kept(&message);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    junk();
+    let message = partly_done(discard_files(s(&parent), &["tools/".to_string()]));
+    assert!(!parent.join("tools/broken_junk.txt").exists());
+    kept(&message);
+
+    junk();
+    let list = ctrlgit_core::git::parse::parse_status(
+        &ctrlgit_core::repo::working_status(s(&parent)).expect("status"),
+    );
+    let message = partly_done(discard_unstaged_changes(s(&parent), &list.unstaged));
+    assert!(!parent.join("tools/broken_junk.txt").exists());
+    kept(&message);
+
+    junk();
+    write(&parent, "root.txt", "changed\n");
+    let message = partly_done(discard_all(s(&parent)));
+    assert!(!parent.join("tools/broken_junk.txt").exists());
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+    kept(&message);
+
+    // Its files staged (`git add -A` takes them, never its `.git`): *Discard all changes* sends
+    // the staged files to the bin with the other changes, then keeps the folder and its `.git`
+    // out of the clean (counter-review of phase 7: the `.git` went).
+    git(&parent, &["add", "-A"]);
+    let message = partly_done(discard_all(s(&parent)));
+    assert!(message.contains("'tools/broken/' stayed"), "{message}");
+    assert!(object.is_file(), "the commit went: {message}");
+}

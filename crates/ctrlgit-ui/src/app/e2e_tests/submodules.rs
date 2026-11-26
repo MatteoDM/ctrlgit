@@ -2011,3 +2011,91 @@ fn e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_r
         }
     );
 }
+
+/// Plan after review 2026-11-25, phase 7 (roadmap "File scritti dentro un sottomodulo da un
+/// `submodule update` annullato"): *Cancel* while *Update Submodule* checks the submodule out.
+/// git had written some of its files, which the parent's list does not show and which the next
+/// update refuses to overwrite: the status names the submodule and what puts it right instead
+/// of only "cancelled".
+#[test]
+fn e2e_a_submodule_update_cancelled_halfway_names_what_it_left() {
+    run_isolated!(
+        "e2e_a_submodule_update_cancelled_halfway_names_what_it_left",
+        |area| {
+            const FILES: usize = 40;
+            let f = fixture(area);
+            fs::create_dir_all(f.library.join("many")).unwrap();
+            for i in 0..FILES {
+                fs::write(
+                    f.library.join(format!("many/f{i:02}.txt")),
+                    format!("{i}\n"),
+                )
+                .unwrap();
+            }
+            git(&f.library, &["add", "many"]);
+            git(&f.library, &["commit", "-qm", "many"]);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["fetch", "-q", "origin"]);
+            git(&sub, &["checkout", "-q", "origin/main"]);
+            git(&f.parent, &["add", "deps/lib"]);
+            git(&f.parent, &["commit", "-qm", "lib with many files"]);
+            git(&sub, &["checkout", "-q", &f.first]);
+            // Every file git writes in the submodule from here on takes a fifth of a second.
+            let modules = f.parent.join(".git/modules/deps/lib");
+            fs::create_dir_all(modules.join("info")).unwrap();
+            fs::write(modules.join("info/attributes"), "*.txt filter=slow\n").unwrap();
+            git(&sub, &["config", "filter.slow.smudge", "sleep 0.2; cat"]);
+            git(&sub, &["config", "filter.slow.clean", "cat"]);
+            let written = || {
+                (0..FILES)
+                    .filter(|i| sub.join(format!("many/f{i:02}.txt")).is_file())
+                    .count()
+            };
+
+            // The filter is a command of the submodule's: both repositories trusted.
+            let trusted = [&f.parent, &sub]
+                .iter()
+                .map(|repo| {
+                    ctrlgit_core::trust::trust_key(repo.to_str().unwrap()).expect("a repository")
+                })
+                .collect();
+            let mut d = Driver::open_with_config(
+                &f.parent,
+                CtrlGitConfig {
+                    trusted_repositories: trusted,
+                    ..test_config()
+                },
+            );
+            d.settle();
+            let ctx = d.ctx.clone();
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::UpdateSubmodule {
+                    path: "deps/lib".to_string(),
+                    recursive: false,
+                },
+            );
+            d.run_until("git writing the files", |_| written() >= 3);
+            d.click_label("Cancel");
+            d.run_until("what the cancel left", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).contains("cancelled")
+            });
+            d.settle();
+            let status = status_text(&d.app);
+            assert_eq!(head_hash(&sub), f.first, "{status}");
+            assert!(
+                status.starts_with(
+                    "Update of submodule 'deps/lib' cancelled: git had already written files in \
+                     submodule 'deps/lib', which stays at its commit"
+                ),
+                "{status}"
+            );
+            assert!(
+                !modules.join("index.lock").exists(),
+                "the submodule's lock is removed"
+            );
+        }
+    );
+}

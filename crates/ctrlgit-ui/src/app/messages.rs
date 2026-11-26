@@ -397,6 +397,15 @@ impl CtrlGitApp {
                     let status = self.show_hook_stop(&label, stop);
                     self.set_status(status)
                 }
+                // Stage, Unstage and Discard stop on no conflict: their error is said as it is,
+                // even when a name in it holds "conflict" (`conflict-dir/`) while files are in
+                // conflict (plan after review 2026-11-25, phase 7).
+                (Err(message), Some(JobFollowUp::Expect { .. })) => {
+                    if is_lock_file_error(&message) {
+                        self.offer_stale_lock_removal();
+                    }
+                    self.set_status(message)
+                }
                 (Err(message), _) => {
                     if is_lock_file_error(&message) {
                         self.offer_stale_lock_removal();

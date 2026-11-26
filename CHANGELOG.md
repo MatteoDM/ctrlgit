@@ -187,7 +187,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   else* and offer *Pull* first, which brought the old version back (merged next to the new one,
   or replacing it). CtrlGit now looks at the commits only the remote has — fetching that branch
   first, the one the push really updates (a fork's `pushRemote`, a `remote.<name>.push` refspec
-  included) — and when all of them are yours and were part of your branch here (its
+  included), from where the push goes (a remote's `pushurl`: read from a mirror behind it, the
+  same commits were offered again and again, the lease refused each time) — and when all of them are yours and were part of your branch here (its
   reflog), **Replace the Remote Branch** lists them and offers **Force Push (with lease)** first,
   leased on the commit it lists, **Compare…** (range-diff of the two versions) and *Pull* last.
   Commits never in your branch but all with your email (another computer of yours, a branch
@@ -535,7 +536,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   offer to remove it 30 s later, which says another program may be using it.
 - ***Continue without hooks* and *Skip hooks when replaying commits* turn off every hook**: the
   hooks set in the settings (`hook.<name>.command` of Git 2.54 and later) ran anyway, as only the
-  hooks folder was moved aside.
+  hooks folder was moved aside. With Git 2.54, which reads `hook.<x>.enabled` only as the switch
+  of the hook named `x` (2.55 made it the event's too), each hook named in the settings is turned
+  off by its name (checked with Git 2.54, 2.55 and 2.56).
 - **A key pressed in a dialog or a menu reaches nothing behind it.** *Stay (Esc)* of *Leave This
   Repository?* also closed the interactive rebase editor behind it, and its plan was lost; so
   did Esc on a row's open action list, and the editor's letters, arrows and `Delete` acted
@@ -554,6 +557,32 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A branch's menu fits the window with a long branch name.** Its entries, which name the
   branch, are cut with "…" at the window's edge instead of without a mark, and at a large font
   the menu scrolls, so *Delete Branch* and the entries after it can be reached.
+
+- **A discard never deletes a repository git cannot open.** A folder with a `.git` but no valid
+  `HEAD` (a half-copied clone, a damaged repository) deeper in an untracked folder is no
+  repository for git, and `git clean -fd` deleted it with all its history (with the bin on, only
+  its files outside `.git` went there). Every discard now keeps it out of the clean, as git keeps a
+  repository, and names it, as it names the repositories it keeps.
+- **A discard says *Nothing was discarded* only when nothing was, and *Discarded the other
+  changes* only when something was.** A submodule with changes only inside it (at its recorded
+  commit) counted as a file discarded next to a submodule kept for its work or an embedded
+  repository; a tracked folder holding a kept submodule and a changed file said nothing was
+  discarded without the bin; and the graph's *Discard all changes* with nothing but such ones
+  said the other changes were discarded, from the gitlinks `git reset` lists. What went is now
+  counted, with no git command more in the common case (an in-process read of the index's
+  gitlinks; one `git status` only for a folder that holds a submodule).
+- **The error of a discard is never taken for a stop on conflicts.** A discard refused for a
+  folder named `conflict-dir/` while a merge had a file in conflict said *Stopped on 1 conflicted
+  file* and opened the conflict; Stage, Unstage and Discard say their own words.
+- ***Apply as Commit* of a patch the branch already has says nothing was committed.** git's 3-way
+  fallback skips it and exits 0 (*No changes -- Patch already applied.*); the status bar said
+  *Applying: …* as if it had been committed. A mailbox of several patches says how many were
+  committed and how many were already there.
+- **A submodule update cancelled halfway names what it left.** The files git had already written
+  in the submodule are changes inside it, which the parent's list does not show and which the
+  next update refuses to overwrite: the status bar said only *cancelled*, and now names the
+  submodule and *Discard Submodule Changes*, which puts them back and checks out the recorded
+  commit.
 
 ## [0.24.1] - 2026-11-22
 

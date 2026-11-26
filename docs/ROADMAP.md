@@ -118,18 +118,6 @@ Pull request e CI (dallo stesso piano):
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
 
-Rimasti dalla fase 4 del piano dopo la review del 25/11 (Discard con un repository più in
-profondità; contro-revisione del 26/11/2026):
-- [ ] **Un repository annidato rotto si perde con il discard** (prima della fase 4, provato con
-  git): una cartella con un `.git` senza `HEAD` non è un repository per git, e `git clean -fd`
-  la cancella con tutti i suoi oggetti; con il Cestino acceso vi finiscono solo i file fuori da
-  `.git`. `holds_a_repository` vede già il `.git`: rifiutare, o mettere nel Cestino la cartella
-  intera.
-- [ ] **Un messaggio di discard preso per uno stop sui conflitti** (`app/conflicts.rs`,
-  `conflict_stop_message`): un errore il cui testo contiene "conflict" (il nome di un repository
-  o di un file, `conflict-dir/`) mentre ci sono file in conflitto diventa "Stopped on N
-  conflicted files"; vale per ogni errore di discard, non solo per questa fase.
-
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
 corretti in `e0bbb40`):
@@ -168,13 +156,23 @@ corretti in `e0bbb40`):
   (git lo nasconde; con le letture in process spente era già così); dopo un checkout annullato con
   autostash `HalfDone::written` lo conta tra i file scritti da git. Più piccoli, dalla
   contro-revisione: un embedded con `repositoryformatversion=1` e un'estensione sconosciuta, che
-  git non apre, è in lista; *Discard all changes* del grafo con solo cose tenute (l'embedded, un
-  sottomodulo con lavoro dentro, un repository annidato) dice "Discarded the other changes":
-  l'uscita di `git reset` elenca i gitlink, e scartare `.` conta sempre come altro (i discard
-  della lista lo dicono giusto dal 26/11/2026, contro-revisione dell'unione); `discard_files`
+  git non apre, è in lista; `discard_files`
   (verso HEAD) di un embedded in stage dice "Nothing was discarded" anche se toglie il commit
   dallo stage (nessun chiamante nell'interfaccia); con decine di embedded ogni tick apre ciascuno
   (config e HEAD), come fa `git status`.
+Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
+- [ ] **Il rifiuto di un hook impostato nelle impostazioni non è riconosciuto come tale**
+  (`hooks.rs`, `active_hooks`): si legge solo la cartella degli hook, quindi un `pre-commit` o un
+  `pre-push` dato da `hook.<nome>.command` (Git 2.54 e dopo) che rifiuta non ha la nota con
+  *Commit/Push without hooks* né il retry; resta il messaggio di git. Con Git 2.54, 2.55 e 2.56.
+  Spegnerli funziona (anche con 2.54, corretto nella fase 7); manca solo riconoscerli: servono i
+  nomi e gli eventi dalla config che `trust` già legge all'apertura.
+- [ ] ***Discard all changes* e i file in stage di un repository rotto** (contro-revisione della
+  fase 7, 26/11/2026): con i file di una cartella dal `.git` rotto in stage (`git add -A`), il
+  `reset` li toglie dall'indice e il `clean` tiene la cartella con il suo `.git` (corretto), ma
+  quel togliere non conta come scartato (la lista di `reset` non lo dice): il messaggio può dire
+  "Nothing was discarded"; con il Cestino acceso quei file vanno nel Cestino (recuperabili).
+  Contarlo chiederebbe l'indice di prima letto per intero.
 Sicurezza e flusso:
 - [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
   conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il
@@ -198,6 +196,11 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
+- [ ] Un push su HTTP la cui connessione cade (fase 7 del piano dopo la review, provato con un
+  server finto): git scrive "RPC failed; curl 52 … the remote end hung up unexpectedly" e poi
+  "Everything up-to-date", che CtrlGit mostra in coda all'errore così com'è; nessuno stato resta a
+  metà. Con `http.postBuffer` piccolo (invio a pezzi) git invece resta in attesa finché si preme
+  *Cancel*. Si potrebbe togliere quella riga da un push fallito.
 - [ ] Il menu di un repository annidato non fidato (i suoi comandi girerebbero a una lettura)
   mostra *Add as Submodule…* e *Stage as Embedded Repository…* grigi solo dopo la lettura del suo
   pannello (il clic destro la avvia); il clic prima della risposta rifiuta comunque con il motivo.
@@ -216,9 +219,6 @@ Sicurezza e flusso:
 - [ ] Corsivo nell'anteprima Markdown (passata Windows del 24/11/2026): l'inclinazione sintetica di
   egui fa sembrare la parola in corsivo attaccata alla successiva ("*throwaway* repo"). Servirebbe
   un font corsivo vero.
-- [ ] File scritti dentro un sottomodulo da un `submodule update` annullato (fase 6, caso 46): la
-  lista del repository non li vede (`--ignore-submodules=dirty`), quindi il messaggio resta
-  "cancelled"; li segnala solo l'icona del sottomodulo al refresh dopo.
 - [ ] Layout a scala 150% (review 2026-11-16, W2): con lo zoom dell'app al 150% e la finestra
   larga 800 px i pannelli si sovrappongono (inspector tagliato sui due lati) e in *Settings* il
   testo a destra è tagliato. Provato solo con lo zoom dell'app, non con la scala di Windows.
@@ -373,19 +373,12 @@ sistemi che mancavano. I passi dettagliati sono in
   un passo loro nella sezione 13: *Undo Stash Apply* con l'antivirus (le letture dei file), e il
   pannello e il menu dei sottomoduli e dei repository annidati. W4 riguarda l'avvio
   (`placement::fitted_size`); la voce sulla scala del 125% e 150% della review 2026-11-18 resta.
-- [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): annullare un `submodule
-  update` mentre gira; un push interrotto dalla rete su HTTP o SSH; `git am` con "No changes"; le
-  quattro varianti dell'animazione d'avvio una per una (due viste); il drop del commit radice su una
-  storia enorme (legge tutta la storia, non misurato); un remote con `pushurl` diverso dall'URL (un
-  possibile ciclo di "stale info", Dedotto); un sottomodulo non estratto con la cartella in
-  `.git/modules` (git lo controlla prima del push, CtrlGit lo salta, Dedotto); drop e *Integrate
-  and Replace* su commit che toccano gitlink; hook insieme a LFS e al controllo dei sottomoduli;
-  *Sync URL* dal vivo; un SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora
-  limitato da `bounded_size`). Le CLI e i servizi veri restano quelli delle voci sopra. Su macOS
-  nulla di quella review è stato provato a run time (solo clippy): vale la voce *macOS* sopra.
-- [ ] **`hook.<evento>.enabled=false` con Git 2.54 e 2.55** (review 2026-11-25, fase 5): provato
-  solo con Git 2.56. Con le versioni prima gli hook da config (`hook.<nome>.command`) potrebbero
-  restare accesi in *Continue without hooks* e nei retry; le chiavi sconosciute sono innocue.
+- [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): le quattro varianti
+  dell'animazione d'avvio una per una (due viste: non nella fase 7 del piano dopo la review); un
+  SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora limitato da
+  `bounded_size`: serve una GPU vera). Gli altri sono stati provati nella fase 7 del piano dopo la
+  review (26/11/2026). Le CLI e i servizi veri restano quelli delle voci sopra. Su macOS nulla di
+  quella review è stato provato a run time (solo clippy): vale la voce *macOS* sopra.
 
 ## 3. Limiti noti
 

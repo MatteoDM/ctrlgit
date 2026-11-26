@@ -135,6 +135,13 @@ submodule update` refuses it. Tests: `an_embedded_repository_at_another_commit_i
 `e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded`
 (case 50).
 
+**A repository git cannot open** (a `.git` with no valid `HEAD`, `objects` or `refs`: a
+half-copied clone) is no repository for git, and `git clean -fd` deletes it with its history.
+Every discard keeps it out of the clean (`git clean -e /<folder>/`, `ops::index::broken_repositories`,
+git's `is_nonbare_repository_dir` ported) and names it, as it names a repository it kept (Matteo,
+2026-11-26). Tests: `a_broken_repository_in_an_untracked_folder_is_kept_and_named`,
+`a_broken_repository_stays_with_its_objects_without_the_bin`.
+
 **A submodule's URL.** git copies `.gitmodules`' URL into `submodule.<name>.url` and the
 clone's remote only at `init`, and never again until `git submodule sync` (not `init`, not
 `pull --recurse-submodules`). CtrlGit compares them on every read of the submodules

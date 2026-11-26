@@ -500,7 +500,7 @@ fn continue_operation_with(
 ) -> AppResult<()> {
     // Only when asked: a merge replays no commit, so the setting below is not about it.
     let merge_hooks = if skip_hooks {
-        crate::git::exec::no_hooks_args()?
+        crate::git::exec::no_hooks_args(root)?
     } else {
         Vec::new()
     };
@@ -568,7 +568,7 @@ fn continue_operation_with(
         }
         "am" => {
             let hooks_args = if skip_hooks {
-                crate::git::exec::no_hooks_args()?
+                crate::git::exec::no_hooks_args(root)?
             } else {
                 Vec::new()
             };
@@ -578,7 +578,7 @@ fn continue_operation_with(
         }
         "rebase" | "cherry-pick" | "revert" => {
             let hooks_args = if skip_hooks {
-                crate::git::exec::no_hooks_args()?
+                crate::git::exec::no_hooks_args(root)?
             } else {
                 Vec::new()
             };

@@ -463,10 +463,15 @@ fn a_submodule_without_remote_branches_or_not_checked_out_passes_as_in_git() {
     f.reads_agree("refs/heads/main", "origin");
     assert!(f.check().is_empty());
 
-    // Not checked out: nothing to look at.
+    // Not checked out, its clone still in `.git/modules` (plan after review 2026-11-25, phase
+    // 7: the review deduced git checks it there): git's check runs `rev-list` in the empty
+    // folder, fails ("not a git repository") and passes it, with Git 2.54, 2.55 and 2.56 alike.
+    // Nothing to look at, as in git.
     let f = Fixture::new("not_checked_out");
     f.record_new_lib_commit("v2");
     git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
+    assert!(f.parent.join(".git/modules/deps/lib").is_dir());
+    assert!(!f.git_check_refuses());
     assert!(f.check().is_empty());
 }
 

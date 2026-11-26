@@ -176,6 +176,9 @@ pub struct BeforeWrites {
     pub branch: Option<String>,
     pub changed: HashSet<String>,
     pub stashes: usize,
+    /// The submodules with changes inside them: the user's work, never files a stopped
+    /// `submodule update` wrote.
+    pub submodules_with_work: HashSet<String>,
 }
 
 impl BeforeWrites {
@@ -186,6 +189,12 @@ impl BeforeWrites {
             branch: repo.branch.clone(),
             changed: changed_paths(&repo.working).map(str::to_string).collect(),
             stashes: repo.stashes.len(),
+            submodules_with_work: repo
+                .submodules
+                .iter()
+                .filter(|sub| sub.changes.unwrap_or(0) > 0)
+                .map(|sub| sub.path.clone())
+                .collect(),
         }
     }
 }
@@ -222,13 +231,28 @@ impl HalfDone {
     /// is nothing more to say. HEAD did not move (git moves it last) and:
     /// - files are listed as changed that were not before: git had already written them, and
     ///   they now look like changes of the user's on the branch of before;
-    /// - a stash was added: git had saved the changes and not finished putting the files back.
+    /// - a stash was added: git had saved the changes and not finished putting the files back;
+    /// - a submodule still at another commit than the one recorded has changes inside it that
+    ///   it had not before: git was checking it out (`submodule update`, a checkout that updates
+    ///   submodules) and had written some of its files, which the next update refuses to
+    ///   overwrite; *Discard Submodule Changes* puts them back and checks the recorded commit
+    ///   out (plan after review 2026-11-25, phase 7).
     ///
     /// When HEAD moved the command had done its part, and "cancelled" says the rest.
     pub fn left(&self, repo: &RepoState) -> Option<String> {
         if repo.head != self.before.head {
             return None;
         }
+        let half_updated: Vec<String> = repo
+            .submodules
+            .iter()
+            .filter(|sub| {
+                sub.is_moved()
+                    && sub.changes.unwrap_or(0) > 0
+                    && !self.before.submodules_with_work.contains(&sub.path)
+            })
+            .map(|sub| format!("'{}'", sub.path))
+            .collect();
         let written = self.written(repo).len();
         let mut parts = Vec::new();
         if written > 0 {
@@ -271,6 +295,27 @@ impl HalfDone {
                  putting the files back: your changes are both in the stash and in the files."
                     .to_string(),
             );
+        }
+        if !half_updated.is_empty() {
+            let (submodule, stays, it, its) = match half_updated.as_slice() {
+                [one] => (
+                    format!("submodule {one}"),
+                    "stays at its commit",
+                    "it",
+                    "its sidebar menu",
+                ),
+                more => (
+                    format!("submodules {}", super::prompt_modal::listed_names(more)),
+                    "stay at their commits",
+                    "them",
+                    "their sidebar menus",
+                ),
+            };
+            parts.push(format!(
+                "git had already written files in {submodule}, which {stays}: they show as \
+                 changes inside {it}, and the next update refuses to overwrite them. Discard \
+                 Submodule Changes in {its} puts them back and checks out the commit recorded."
+            ));
         }
         (!parts.is_empty()).then(|| format!("{}: {}", self.cancelled, parts.join(" ")))
     }
@@ -521,6 +566,46 @@ mod tests {
             stash: stash.cloned(),
             target: None,
         }
+    }
+
+    /// Plan after review 2026-11-25, phase 7 (roadmap "File scritti dentro un sottomodulo da un
+    /// `submodule update` annullato"): a `submodule update` cancelled while it wrote the
+    /// submodule's files leaves it at its commit with those files as changes inside it, which
+    /// the list does not show (`--ignore-submodules=dirty`); the status said only "cancelled",
+    /// and the next update failed on them. It names the submodule and what puts it right; a
+    /// submodule whose work was there before is the user's and never named.
+    #[test]
+    fn a_cancelled_submodule_update_names_the_submodule_it_left_half_written() {
+        let submodule = |path: &str, head: &str, changes: i32| ctrlgit_core::types::Submodule {
+            path: path.to_string(),
+            recorded: Some("r1".to_string()),
+            head: Some(head.to_string()),
+            changes: Some(changes),
+            initialized: true,
+            ..Default::default()
+        };
+        let mut before = repo("c1", "main", &[], 0);
+        before.submodules = vec![submodule("sub", "old", 0), submodule("mine", "old", 2)];
+        let cancelled = HalfDone {
+            cancelled: "Update of submodule 'sub' cancelled".to_string(),
+            ..half_done(&before, None)
+        };
+        let mut after = before.clone();
+        after.submodules = vec![submodule("sub", "old", 7), submodule("mine", "old", 2)];
+        assert_eq!(
+            cancelled.left(&after).as_deref(),
+            Some(
+                "Update of submodule 'sub' cancelled: git had already written files in \
+                 submodule 'sub', which stays at its commit: they show as changes inside it, \
+                 and the next update refuses to overwrite them. Discard Submodule Changes in its \
+                 sidebar menu puts them back and checks out the commit recorded."
+            )
+        );
+        // Nothing written before the cancel: nothing more to say.
+        assert_eq!(cancelled.left(&before), None);
+        // At the recorded commit (the update went through): not half written.
+        after.submodules[0].head = Some("r1".to_string());
+        assert_eq!(cancelled.left(&after), None);
     }
 
     /// Case 46: a checkout cancelled halfway leaves the files git had written as changes on the
