@@ -36,7 +36,7 @@ not start it, propose the session instead of starting it. Commit first: a new se
 
 The brief is self-contained, in Italian, and says:
 
-- the repository (`D:\Local_projects\gitardo-app`), the branch and the commit it starts from;
+- the repository (`D:\Local_projects\ctrlgit`), the branch and the commit it starts from;
 - the plan file and the sections to read first (the phase's row, its decisions, the open points that touch it);
 - what the phase builds and what is **not** part of it (the next phases);
 - the decisions already taken that it must not reopen, and the questions it must ask Matteo instead of guessing;

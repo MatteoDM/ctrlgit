@@ -127,17 +127,32 @@ corretti in `e0bbb40`):
   branch, un branch trascinato) e che aggiunge o sposta un sottomodulo lo fa sfuggire al
   controllo. Già così prima della fase 3 del piano dopo la review 2026-11-25 (trovato dalla sua
   contro-revisione); ora vale anche ai livelli sotto.
-- [ ] ***Stage all* con molti repository annidati oltre la riga di comando di Windows**
-  (`ops/index.rs`, `stage_all_keeping`; anche `stage_files_keeping`, dove le esclusioni non sono
-  contate da `command_line_batches`): un `:(exclude,literal)…` per ogni submodulo nascosto e
-  repository lasciato fuori, senza lotti. Con circa 600 repository (o percorsi lunghi) si superano
-  i 32 767 caratteri, CreateProcess fallisce e *Stage all* fallisce. Stesso rischio nei ripieghi
-  con git del controllo prima del push (`pushed_gitlinks_cli`, oltre i 20 000 commit) e nel
-  `ls-files` di `parse::declared_submodules`: lì il push partirebbe senza controllo.
-  Correzione proposta: `--pathspec-from-file -` quando le esclusioni sono tante. Review 2026-11-25
-  (sezione 4, M25): i discard che rimettono molti sottomoduli ora vanno a lotti (fase 3), *Stage
-  all* e le esclusioni no; `pushed_gitlinks_cli` scatta anche in un clone shallow del padre, e un
-  suo errore fa partire il push senza controllo (Dedotto su Windows). Da provare con W3 (sezione 2).
+- [ ] **Il controllo prima del push in un clone shallow del padre** (`ops/submodule_push.rs`,
+  `pushed_gitlinks_cli`): il ripiego con git scatta anche in un clone shallow, e un suo errore fa
+  partire il push senza controllo (review 2026-11-25, sezione 4, M25; Dedotto). La riga di comando
+  troppo lunga di quel ripiego, di `parse::declared_submodules` e di *Stage all* con le esclusioni
+  è corretta dal 26/11/2026 (passata Windows; *Stage all* e Stage di una cartella all'unione con la
+  fase 7, i pathspec su standard input oltre il limite).
+- [ ] **Una domanda di git resta aperta dopo *Cancel*** (tutti i sistemi; passata Windows del
+  26/11/2026, W5): un `AskpassRequest` non si chiude quando il comando che l'ha posta finisce, così
+  il dialogo *File in Use* (e ogni domanda askpass) resta aperto per un git che non c'è più e copre
+  *Checkout Cancelled*.
+- [ ] **Un repository rotto sotto una cartella dal nome non UTF-8 si perde con il discard**
+  (Linux e macOS; `ops/index.rs`, `broken_repositories`): la visita salta le cartelle il cui nome
+  non è UTF-8, quindi `u/<0xff>/broken/` non riceve il suo `-e` e `git clean -fd -- u/` lo
+  cancella con gli oggetti (riprodotto con git dalla contro-revisione dell'unione del 26/11/2026;
+  così anche prima).
+- [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
+  `--allow-empty`): il `checkout -- .` di `discard_changes_in` fallisce con "pathspec '.' did not
+  match any file(s) known to git" e il discard si ferma prima del `clean`, senza cancellare i file
+  non tracciati (riprodotto dalla stessa contro-revisione; così anche prima).
+- [ ] **Più di qualche centinaio di repository rotti sotto un solo percorso** (`ops/index.rs`,
+  `clean_batches`): ogni `git clean` porta solo gli `-e` dei repository rotti che i suoi percorsi
+  raggiungono (unione della fase 7 con la passata Windows, 26/11/2026), ma un solo percorso, o
+  *Discard all* su `.`, con circa 800 repository rotti supera ancora la riga di comando di Windows
+  (os error 206) dopo che `restore`/`reset` hanno già lavorato. Da misurare anche il costo di
+  `broken_repositories` su Windows con l'antivirus: un `read_dir` per ogni cartella non tracciata a
+  ogni discard che pulisce (contro-revisione dell'unione).
 - [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
   `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
   submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
@@ -185,10 +200,6 @@ Sicurezza e flusso:
   guarda i blob: con `working-tree-encoding=UTF-16` (marcatori con NUL, già così prima) o un file
   sotto il limite che con `core.autocrlf` lo supera su disco, un file con marcatori si aggiunge
   senza avviso.
-- [ ] **`contained` su Windows: un link assoluto dentro il repository scritto con altre maiuscole,
-  un nome 8.3 o un'unità `subst` è rifiutato come "fuori"** (Basso; stessa contro-revisione):
-  `strip_prefix` confronta maiuscole e minuscole; ora tocca anche l'editor, la vista file e il diff
-  delle immagini. Da provare nella passata Windows insieme al link verso una condivisione UNC.
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
@@ -196,6 +207,11 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
+- [ ] **Il difftool con molti file su Windows**: mette tutti i percorsi scelti su una riga sola,
+  senza lotti (passata Windows del 26/11/2026).
+- [ ] **Il rifiuto di un percorso con `:`** (`contained`, `Refusal::Outside`): per `docs/C:x` (uno
+  stream o un'unità, rifiutato dalla passata Windows del 26/11/2026) il messaggio dice "(a symbolic
+  link)".
 - [ ] Un push su HTTP la cui connessione cade (fase 7 del piano dopo la review, provato con un
   server finto): git scrive "RPC failed; curl 52 … the remote end hung up unexpectedly" e poi
   "Everything up-to-date", che CtrlGit mostra in coda all'errore così com'è; nessuno stato resta a
@@ -360,19 +376,17 @@ sistemi che mancavano. I passi dettagliati sono in
   branch di HEAD (B16) rifiutati in modo pulito.
 - [ ] **Altri casi non provati** (review 2026-11-18, sezione 11): una bomba di decodifica vera
   nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.
-- [ ] **Windows, passata della review 2026-11-25** (fase 11 del suo piano, mai fatta; i passi in
-  `reviews/CODE_REVIEW_2026-11-25.md`, sezione 13): W1 *Delete Submodule…* con un nome con unità
-  (`C:\Users\Public\…`, `D:/x`) rifiutato senza toccare nulla fuori, e `--git-dir` della fiducia;
-  W2 un'immagine del README symlink verso `\\host\share\x.png` e fuori dal repository, non letta e
-  nessuna connessione SMB; W3 circa 600 sottomoduli dal percorso lungo, *Discard all*, *Stage all*
-  e il push senza "command line too long"; W4 la finestra a scala 125% e 150%, nitida dopo l'avvio;
-  W5 il checkout con l'autostash fermato da *File in Use*, *Put Back* e *Finish*, e `Delete` nel
-  grafo con *File in Use* aperto; W6 la nota dell'hook e il retry con un hook `sh` in CRLF e con
-  husky; W7 un clic del tasto indietro di un mouse vero fa un passo solo; W8 la skill `verify`
-  intera (suite mai lanciata su Windows in quella review). Le fasi 4 e 8 citano anche Windows senza
-  un passo loro nella sezione 13: *Undo Stash Apply* con l'antivirus (le letture dei file), e il
-  pannello e il menu dei sottomoduli e dei repository annidati. W4 riguarda l'avvio
-  (`placement::fitted_size`); la voce sulla scala del 125% e 150% della review 2026-11-18 resta.
+- [ ] **Windows, passata della review 2026-11-25** (i passi in
+  `reviews/CODE_REVIEW_2026-11-25.md`, sezione 13): fatta il 26/11/2026 su Windows 11 via SSH (W1,
+  W2, W3 per il push e *Discard all*, W5 headless con `ctrlgit.exe` vero come `GIT_ASK_YESNO`, W6,
+  W8; corretti `contained` con maiuscole, nomi 8.3, `subst` e percorsi con `:`, e i comandi oltre
+  la riga di comando del controllo prima del push). Restano: W4 la finestra a scala 125% e 150%,
+  nitida dopo l'avvio (`placement::fitted_size`; la voce della review 2026-11-18 resta), e W7 un
+  clic del tasto indietro di un mouse vero fa un passo solo, a mano su un desktop vero; *Stage all*
+  con circa 600 sottomoduli nascosti (corretto all'unione, da riprovare su Windows); il pannello e
+  il menu dei sottomoduli e dei repository annidati (fase 8 di quel piano) su Windows; *Undo Stash
+  Apply* misurato con l'antivirus (le letture dei file; fase 4 di quel piano: la passata ha aggiunto
+  solo test di correttezza con giunzioni e link).
 - [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): le quattro varianti
   dell'animazione d'avvio una per una (due viste: non nella fase 7 del piano dopo la review); un
   SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora limitato da
@@ -426,6 +440,14 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 
 ## 4. Test e infrastruttura
 
+- [ ] **Corsa sul flag globale `inproc` nei test di `nested_repositories`**: un test dello stesso
+  binario spegne le letture in-process e
+  `an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it` fallisce ("in-process
+  reads are off"; su Windows tre giri su tre nella suite, verde da solo; passata Windows del
+  26/11/2026).
+- [ ] **Due modi di spezzare la riga di comando**: `ops::index::command_line_batches` e
+  `git::exec::command_line_runs` (passata Windows) hanno lo stesso limite e stime diverse per
+  argomento (+16 e +3): unificarli.
 - [ ] **GitHub Actions ferme per la fatturazione.** Finché lo sono: le release si fanno in locale
   (Windows e Linux in Docker), e clippy per Linux va lanciato in Docker `rust:1-trixie` prima di
   ogni release.

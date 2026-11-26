@@ -2886,7 +2886,16 @@ fn deleting_a_submodule_with_gitmodules_changes_not_staged_is_refused_first() {
 fn sync_url_with_file_urls_lets_the_update_fetch_from_the_new_place() {
     let area = TestArea::new("sync_url_live");
     let a = &area.0;
-    let file_url = |name: &str| format!("file://{}", a.join(name).display());
+    // `file:///C:/…` on Windows: with `\` git and `relative_url` resolve `../lib1.git` to
+    // `file://C:\…/lib1.git`, which is no URL of the folder.
+    let file_url = |name: &str| {
+        let text = a.join(name).to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        }
+    };
     let seed = area.repo("lib-seed");
     std::fs::write(seed.join("lib.txt"), "one\n").unwrap();
     git(&seed, &["add", "lib.txt"]);

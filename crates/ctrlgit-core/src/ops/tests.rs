@@ -1097,6 +1097,126 @@ fn a_discard_puts_many_submodules_back_in_commands_that_fit_on_a_command_line() 
     assert_eq!(count("diff --name-only"), 3, "{commands:#?}");
 }
 
+/// Review 2026-11-25 (M25) and its Windows pass (W3): *Stage all* and Stage of a folder put an
+/// `:(exclude,literal)…` on the command line for each hidden submodule or repository left out,
+/// and with some 600 of them git never started on Windows (os error 206). Past what a command
+/// line takes, the pathspecs go on standard input, in one command.
+#[test]
+fn staging_with_many_paths_left_out_never_goes_past_a_command_line() {
+    let tmp = ScratchDir::new("ctrlgit_stage_exclusions_stdin");
+    setup_git(&tmp, &["init", "-q", "-b", "main"]);
+    setup_git(&tmp, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    let kept: Vec<String> = (0..40).map(|i| format!("dir/kept_folder_{i}")).collect();
+    std::fs::create_dir_all(tmp.join("dir/kept_folder_3")).unwrap();
+    std::fs::write(tmp.join("dir/kept_folder_3/x.txt"), "x\n").unwrap();
+    std::fs::write(tmp.join("dir/a.txt"), "a\n").unwrap();
+    std::fs::write(tmp.join("b.txt"), "b\n").unwrap();
+    let root = tmp.to_str().unwrap();
+    let staged = || setup_git(&tmp, &["diff", "--cached", "--name-only"]);
+
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(Some(300)));
+    let (files, files_commands) = crate::git::exec::record_commands(|| {
+        stage_files_keeping(root, &["dir/".to_string()], &kept)
+    });
+    let after_files = staged();
+    setup_git(&tmp, &["reset", "-q"]);
+    let (all, all_commands) = crate::git::exec::record_commands(|| stage_all_keeping(root, &kept));
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(None));
+
+    files.expect("the folder is staged");
+    assert_eq!(after_files, "dir/a.txt\n");
+    all.expect("everything is staged");
+    assert_eq!(staged(), "b.txt\ndir/a.txt\n");
+    for (repo, command) in files_commands.iter().chain(&all_commands) {
+        if repo == root && command.starts_with("git add") {
+            assert!(command.len() < 400, "{command}");
+        }
+    }
+}
+
+/// The counter-review of the fixes at the merge of phase 7 with the Windows pass (26/11/2026):
+/// folders given one inside another reached the same broken repository twice, and the discard
+/// named it twice.
+#[test]
+fn a_broken_repository_reached_by_two_folders_given_is_named_once() {
+    let tmp = ScratchDir::new("ctrlgit_broken_named_once");
+    setup_git(&tmp, &["init", "-q", "-b", "main"]);
+    setup_git(&tmp, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    std::fs::create_dir_all(tmp.join("a/b/broken/.git")).unwrap();
+    std::fs::write(tmp.join("a/b/broken/keep.txt"), "kept\n").unwrap();
+    std::fs::write(tmp.join("a/b/junk.txt"), "junk\n").unwrap();
+    let root = tmp.to_str().unwrap();
+
+    let result = discard_unstaged_files(root, &["a/".to_string(), "a/b/".to_string()]);
+
+    let Err(AppError::PartlyDone(message)) = &result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(message.matches("'a/b/broken/'").count(), 1, "{message}");
+    assert!(tmp.join("a/b/broken/keep.txt").is_file());
+    assert!(!tmp.join("a/b/junk.txt").exists());
+}
+
+/// The counter-review of the merge of the after-review plan's phase 7 with the Windows pass
+/// (26/11/2026): every `git clean` of a discard carried the excludes of all the broken
+/// repositories found, beside a full run of paths, and only the paths counted toward the budget:
+/// a few hundred broken repositories put the command past what Windows takes (os error 206).
+/// Each run now carries only those its own paths reach, and both count.
+#[test]
+fn each_clean_of_a_discard_keeps_out_only_the_broken_repositories_its_paths_reach() {
+    let tmp = ScratchDir::new("ctrlgit_clean_excludes_batches");
+    setup_git(&tmp, &["init", "-q", "-b", "main"]);
+    setup_git(&tmp, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    let folders: Vec<String> = (0..6).map(|i| format!("untracked_folder_{i}/")).collect();
+    for folder in &folders {
+        for j in 0..3 {
+            // A `.git` without `HEAD`, objects or refs: no repository for git.
+            let broken = tmp.join(folder).join(format!("broken_{j}"));
+            std::fs::create_dir_all(broken.join(".git")).unwrap();
+            std::fs::write(broken.join("keep.txt"), "kept\n").unwrap();
+        }
+        std::fs::write(tmp.join(folder).join("junk.txt"), "junk\n").unwrap();
+    }
+    let root = tmp.to_str().unwrap();
+
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(Some(300)));
+    let (result, commands) =
+        crate::git::exec::record_commands(|| discard_unstaged_files(root, &folders));
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(None));
+    assert!(
+        matches!(&result, Err(AppError::PartlyDone(message)) if message.contains("broken_0")),
+        "{result:?}"
+    );
+
+    for folder in &folders {
+        assert!(!tmp.join(folder).join("junk.txt").exists(), "{folder}");
+        for j in 0..3 {
+            assert!(
+                tmp.join(folder)
+                    .join(format!("broken_{j}/keep.txt"))
+                    .is_file(),
+                "{folder}broken_{j} went"
+            );
+        }
+    }
+    let cleans: Vec<String> = commands
+        .into_iter()
+        .filter(|(repo, command)| repo == root && command.contains(" clean -fd"))
+        .map(|(_, command)| command)
+        .collect();
+    assert!(cleans.len() > 1, "{cleans:#?}");
+    for clean in &cleans {
+        let (options, paths) = clean.split_once(" -- ").expect("a clean with paths");
+        for i in 0..6 {
+            let given = paths.contains(&format!("untracked_folder_{i}/"));
+            let kept_out = (0..3)
+                .filter(|j| options.contains(&format!("-e /untracked_folder_{i}/broken_{j}/")))
+                .count();
+            assert_eq!(kept_out, if given { 3 } else { 0 }, "{clean}");
+        }
+    }
+}
+
 /// Code review 2026-11-25, A4: the discard of a repository's changes deletes the untracked files
 /// it is given and no other (a `git clean -fd` of the whole tree deleted files never listed),
 /// and the folders those leave empty, also a folder emptied only once its subfolders went.

@@ -48,7 +48,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - **Line endings.** The Windows checkout is CRLF (`core.autocrlf=true`). Git Bash's `sed -i` silently turns a file into
   LF and a `\r` in its pattern never matches: edit with the Edit tool, or a Python script that reads and writes bytes
   (or uses `newline=""`) and asserts each replacement matched.
-- **Worktrees** (`.claude/worktrees/*`): build with `CARGO_TARGET_DIR=D:/Local_projects/gitardo-app/target` to reuse
+- **Worktrees** (`.claude/worktrees/*`): build with `CARGO_TARGET_DIR=D:/Local_projects/ctrlgit/target` to reuse
   the main checkout's dependencies. The Bash tool refuses compound commands that mention `git` there (even inside
   `ctrlgit`): split them, or put them in a script file.
 - Do not run the test suite while a Docker build is running: timing-sensitive tests fail.

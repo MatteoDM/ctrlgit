@@ -55,6 +55,29 @@ pub(super) fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> 
     Ok(())
 }
 
+/// Runs `git <command> -- <pathspecs>` once, with the pathspecs on standard input
+/// (`--pathspec-from-file=- --pathspec-file-nul`, Git 2.25 and later) when they would not fit on
+/// one command line: an exclusion (`:(exclude)…`) applies to every pathspec of its command, so
+/// pathspecs with exclusions cannot be split over runs as [`git_exec_paths`] splits paths.
+fn git_exec_pathspecs(root: &str, command: &[&str], pathspecs: &[String]) -> AppResult<()> {
+    let mut args: Vec<&str> = command.to_vec();
+    // As `command_line_batches` counts a path.
+    let length: usize = pathspecs.iter().map(|pathspec| pathspec.len() + 16).sum();
+    if length <= command_line_budget() {
+        args.push("--");
+        args.extend(pathspecs.iter().map(String::as_str));
+        git_exec(root, &args)?;
+    } else {
+        args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        let input: String = pathspecs
+            .iter()
+            .flat_map(|pathspec| [pathspec.as_str(), "\0"])
+            .collect();
+        git_exec_stdin(root, &args, &input)?;
+    }
+    Ok(())
+}
+
 /// Refuses `paths` (pathspecs, or paths as git listed them) when one stands for a file whose name
 /// is not UTF-8 ([`name_not_utf8`]): git would be handed a name that matches nothing.
 pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<()> {
@@ -179,11 +202,15 @@ pub fn stage_files_keeping(
         let mut kept = kept.to_vec();
         kept.extend(refused.iter().cloned());
         let excluded = excluded_pathspecs(&given, &kept);
-        // In front of `--`, so every batch of paths carries them (an exclusion alone would
-        // mean everything else).
-        let mut command = vec!["add"];
-        command.extend(excluded.iter().map(String::as_str));
-        git_exec_paths(root, &command, &literal_pathspecs(&left))
+        let mut pathspecs = literal_pathspecs(&left);
+        if excluded.is_empty() {
+            return git_exec_paths(root, &["add"], &pathspecs);
+        }
+        // One command: an exclusion goes with every path it excludes from (alone it would mean
+        // everything else), and hundreds of them would not fit beside every batch of paths.
+        refuse_names_not_utf8(root, &pathspecs)?;
+        pathspecs.extend(excluded);
+        git_exec_pathspecs(root, &["add"], &pathspecs)
     })
 }
 
@@ -194,13 +221,13 @@ pub fn stage_all_keeping(root: &str, kept: &[String]) -> AppResult<Vec<String>> 
         let mut kept = kept.to_vec();
         kept.extend(refused.iter().cloned());
         let excluded = excluded_pathspecs(&["."], &kept);
-        let mut args = vec!["add", "-A"];
-        if !excluded.is_empty() {
-            args.extend(["--", "."]);
-            args.extend(excluded.iter().map(String::as_str));
+        if excluded.is_empty() {
+            git_exec(root, &["add", "-A"])?;
+            return Ok(());
         }
-        git_exec(root, &args)?;
-        Ok(())
+        let mut pathspecs = vec![".".to_string()];
+        pathspecs.extend(excluded);
+        git_exec_pathspecs(root, &["add", "-A"], &pathspecs)
     })
 }
 
@@ -835,7 +862,9 @@ fn broken_repositories(root: &str, pathspecs: &[String]) -> AppResult<Vec<String
             }
         }
     }
+    // Folders given one inside another reach the same repositories twice.
     broken.sort_unstable();
+    broken.dedup();
     Ok(broken)
 }
 
@@ -887,12 +916,12 @@ fn git_keeps_as_a_repository(dir: &Path) -> bool {
 /// `git clean` arguments that keep the `folders` ([`broken_repositories`]) out: an exclude
 /// pattern each, anchored at the top (`/tools/broken/`) with git's wildcards escaped. `clean`
 /// keeps what is excluded, `-x` or not.
-fn keep_out(folders: &[String]) -> Vec<String> {
+fn keep_out<S: AsRef<str>>(folders: &[S]) -> Vec<String> {
     folders
         .iter()
         .flat_map(|folder| {
             let mut pattern = String::from("/");
-            for c in folder.trim_end_matches('/').chars() {
+            for c in folder.as_ref().trim_end_matches('/').chars() {
                 if matches!(c, '\\' | '*' | '?' | '[' | ' ') {
                     pattern.push('\\');
                 }
@@ -1415,18 +1444,79 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
     Ok(())
 }
 
+/// Whether `git clean` of `pathspec` reaches the `folder` (one of [`broken_repositories`], found
+/// under the pathspecs it is given): the whole tree, the folder itself, or one above it.
+fn pathspec_reaches(pathspec: &str, folder: &str) -> bool {
+    let path = pathspec
+        .strip_prefix(":(literal)")
+        .unwrap_or(pathspec)
+        .trim_end_matches('/');
+    let folder = folder.trim_end_matches('/');
+    path == "."
+        || path.is_empty()
+        || folder == path
+        || folder
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `paths` in runs for `git clean`, each with the excludes ([`keep_out`]) of the `broken` folders
+/// its paths reach and no other: excludes and paths both count toward the command line
+/// ([`command_line_batches`]), so hundreds of broken repositories never push a run past what
+/// Windows takes. One path whose own excludes are over the budget still goes alone.
+fn clean_batches<'a>(paths: &'a [String], broken: &[String]) -> Vec<(&'a [String], Vec<String>)> {
+    let budget = command_line_budget();
+    // `-e`, the pattern's `/`s and escapes, quotes and separators.
+    let exclude_cost = |folder: &str| folder.len() + 12;
+    let mut batches = Vec::new();
+    let (mut start, mut length) = (0, 0);
+    let mut reached: Vec<&str> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (idx, path) in paths.iter().enumerate() {
+        let its: Vec<&str> = broken
+            .iter()
+            .map(String::as_str)
+            .filter(|folder| pathspec_reaches(path, folder))
+            .collect();
+        let new_cost: usize = its
+            .iter()
+            .filter(|folder| !seen.contains(*folder))
+            .map(|folder| exclude_cost(folder))
+            .sum();
+        let cost = path.len() + 16 + new_cost;
+        if idx > start && length + cost > budget {
+            batches.push((&paths[start..idx], keep_out(&reached)));
+            (start, length) = (idx, 0);
+            reached.clear();
+            seen.clear();
+            length += path.len() + 16 + its.iter().map(|f| exclude_cost(f)).sum::<usize>();
+        } else {
+            length += cost;
+        }
+        for folder in its {
+            if seen.insert(folder) {
+                reached.push(folder);
+            }
+        }
+    }
+    if start < paths.len() {
+        batches.push((&paths[start..], keep_out(&reached)));
+    }
+    batches
+}
+
 /// A `git clean` (`command`) of `paths` run as [`run_or_one_by_one`] runs it; returns whether it
 /// removed anything, from its `Removing …` lines (git's messages are in English here: the
 /// environment sets `LC_MESSAGES=C`). A clean of no paths runs nothing. The `broken`
-/// repositories ([`broken_repositories`]) are kept out ([`keep_out`]).
+/// repositories ([`broken_repositories`]) are kept out ([`keep_out`]), each by the commands
+/// whose paths reach it ([`clean_batches`]).
 fn clean_reporting(
     root: &str,
     command: &[&str],
     paths: &[String],
     broken: &[String],
 ) -> AppResult<bool> {
-    let excludes = keep_out(broken);
-    let clean = |batch: &[String]| -> AppResult<bool> {
+    let clean = |batch: &[String], excludes: &[String]| -> AppResult<bool> {
         refuse_names_not_utf8(root, batch)?;
         let mut args: Vec<&str> = command.to_vec();
         args.extend(excludes.iter().map(String::as_str));
@@ -1437,12 +1527,14 @@ fn clean_reporting(
             .any(|line| line.starts_with("Removing ")))
     };
     let mut removed = false;
-    for batch in command_line_batches(paths) {
-        match clean(batch) {
+    for (batch, excludes) in clean_batches(paths, broken) {
+        match clean(batch, &excludes) {
             Ok(any) => removed |= any,
             Err(_) => {
                 for path in batch {
-                    removed |= clean(std::slice::from_ref(path))?;
+                    for (one, excludes) in clean_batches(std::slice::from_ref(path), broken) {
+                        removed |= clean(one, &excludes)?;
+                    }
                 }
             }
         }
