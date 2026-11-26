@@ -2393,3 +2393,76 @@ fn e2e_next_file_from_a_commits_preview_onto_a_submodule_shows_its_diff() {
         }
     );
 }
+
+/// Esc (or the close button) while a file of a commit is being read for the file view, a link
+/// of the preview followed: the view stays closed when the file arrives. It reopened by itself
+/// (code review 2026-11-25, closing).
+#[test]
+fn e2e_a_file_view_closed_while_its_file_is_read_stays_closed() {
+    run_isolated!(
+        "e2e_a_file_view_closed_while_its_file_is_read_stays_closed",
+        |area| {
+            let (repo, first, _head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &first, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read");
+            // A link to the guide at that commit, read on a worker; closed before it is shown.
+            d.app.open_file_at(
+                "docs/GUIDE.md".into(),
+                Some(first.clone()),
+                true,
+                None,
+                None,
+            );
+            assert!(
+                d.app.editor_revision_read.is_some(),
+                "the guide is being read"
+            );
+            d.app.close_file_view();
+            for _ in 0..40 {
+                d.settle();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle_until_still();
+            assert_eq!(
+                d.app.editor_file_path, None,
+                "the file view stays closed (revision {:?})",
+                d.app.editor_revision
+            );
+        }
+    );
+}
+
+/// In a submodule opened in CtrlGit, `Alt+←` on Settings leaves Settings, as the mouse's back
+/// button does: it opened the parent repository with Settings still shown (code review
+/// 2026-11-25, phase 10).
+#[test]
+fn e2e_alt_left_in_a_submodules_settings_leaves_settings_first() {
+    run_isolated!(
+        "e2e_alt_left_in_a_submodules_settings_leaves_settings_first",
+        |area| {
+            let repo = changed_docs_repo(area);
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+            let parent = fake_parent(&mut d, area);
+            d.app.active_tab = AppTab::Settings;
+            d.settle_until_still();
+            no_focus(&mut d);
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            for _ in 0..10 {
+                d.settle();
+            }
+            assert_eq!(d.app.active_tab, AppTab::Graph, "out of Settings");
+            assert_eq!(d.app.repo_root, root, "still in the submodule");
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            for _ in 0..10 {
+                d.settle();
+            }
+            assert_eq!(d.app.repo_root, parent, "then to the parent");
+        }
+    );
+}

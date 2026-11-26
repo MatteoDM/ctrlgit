@@ -361,7 +361,9 @@ fn e2e_no_hook_warning_without_a_hook_or_at_a_conflict() {
                         r.working.conflicts.is_empty() && r.hooks.has("prepare-commit-msg")
                     })
             });
-            d.settle();
+            // The panel is drawn again once the resolution is read: clicked while it still
+            // moves, the click can land beside the button (seen once in a full suite).
+            d.settle_until_still();
             d.click_label("Continue Rebase");
             d.run_until("the next conflict", |app| {
                 idle(app)

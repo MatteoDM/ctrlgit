@@ -550,7 +550,7 @@ pub fn render_rebase_editor(
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
+                    "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete / Backspace Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
                 ))
                 .font(font_small())
                 .color(text_secondary()),

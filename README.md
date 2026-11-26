@@ -242,7 +242,7 @@ ctrlgit-app/
 | **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
 | **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |
 | **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
-| **Back Navigation** | Mouse Button 4 / `Alt + Left` | One step a click: closes the diff or file shown; exits Settings (mouse only); in a submodule, the parent repository |
+| **Back Navigation** | Mouse Button 4 / `Alt + Left` | One step a click: closes the diff or file shown; exits Settings; in a submodule, the parent repository |
 | **Skip the Startup Animation** | Any key, click or wheel turn | Startup: it reaches nothing under the animation |
 
 The in-app cheat sheet lives under *Settings → Shortcuts*. On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and

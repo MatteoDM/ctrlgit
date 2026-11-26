@@ -456,7 +456,12 @@ impl CtrlGitApp {
             && !ui.ctx().egui_wants_keyboard_input()
             && !view_to_close
             && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
-        if return_to_parent_key
+        if return_to_parent_key && self.active_tab == AppTab::Settings {
+            // Out of Settings first, as the mouse's back button: in a submodule it opened the
+            // parent repository with Settings still shown (code review 2026-11-25, phase 10).
+            self.active_tab = AppTab::Graph;
+            self.back_keys_taken = true;
+        } else if return_to_parent_key
             && let Some(parent) = self
                 .repo_state
                 .as_ref()

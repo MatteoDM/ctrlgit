@@ -285,6 +285,9 @@ impl CtrlGitApp {
         if self.file_view_on_screen() {
             self.inspector_state.selected_file = None;
         }
+        // A file of a commit still being read (a link followed, Previous / Next File) is not
+        // shown once it arrives: the view closed reopened by itself (code review 2026-11-25).
+        self.editor_revision_read = None;
         self.editor_file_path = None;
         self.editor_file_content = None;
         self.editor_blame_result = None;

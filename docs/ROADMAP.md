@@ -235,13 +235,10 @@ Sicurezza e flusso:
   resta solo nella barra di stato (nessuna nota al ritorno); un `hook.<nome>.event` locale che
   attiva un `hook.<nome>.command` della config globale dell'utente non è contato dalla domanda di
   fiducia (il comando è dell'utente).
-- [ ] Tastiera e menu (review 2026-11-25): **Esc durante la lettura di un file di un commit**
-  aperto da un link dell'anteprima (Basso; contro-revisione dell'unione 7–9): `close_file_view`
-  (`app/markdown_view.rs`) non azzera `editor_revision_read`, e la vista si riapre quando la
-  lettura arriva; in un sottomodulo `Alt+←` con le Impostazioni aperte apre il repository padre,
-  dove il tasto indietro del mouse esce solo dalle Impostazioni (fase 10); il suggerimento in fondo
-  all'editor del rebase dice "D / Delete Drop" e non `Backspace`; le voci dei menu dei rami ora
-  sono troncate con "…" invece che andare a capo (fase 7, B22).
+- [ ] Menu dei rami (review 2026-11-25, fase 7, B22): le voci ora sono troncate con "…" invece
+  che andare a capo, anche le note. (Esc durante la lettura di un file di un commit, `Alt+←` nelle
+  Impostazioni di un sottomodulo e il suggerimento "D / Delete Drop" dell'editor del rebase,
+  nella stessa voce alla chiusura, corretti il 26/11/2026.)
 - [ ] Corsivo nell'anteprima Markdown (passata Windows del 24/11/2026): l'inclinazione sintetica di
   egui fa sembrare la parola in corsivo attaccata alla successiva ("*throwaway* repo"). Servirebbe
   un font corsivo vero.
@@ -487,6 +484,15 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   carico falliscono per tempi anche
   `e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal` e
   `e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to`, verdi da soli.
+- [ ] **Test instabile `e2e_no_hook_warning_without_a_hook_or_at_a_conflict`**: una volta nella
+  suite completa del 26/11/2026 (dopo la correzione dei symlink, `07a9e34`, a macchina scarica),
+  "timed out waiting for the next conflict" dopo il clic su *Continue Rebase*; non riprodotto in
+  386 giri del solo test sotto carico, anche con la suite UI in parallelo. Pista: il clic su
+  *Continue Rebase* perso mentre il pannello si ridisegna; il test ora aspetta il pannello fermo
+  prima del clic, come
+  `e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`, che
+  cliccava una riga mentre la lista si rileggeva (corretto lo stesso giorno, 100 giri su 100 sotto
+  carico). Da chiudere se non si rivede.
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
 - [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): su Windows

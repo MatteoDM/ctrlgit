@@ -3476,10 +3476,20 @@ fn e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_subm
                 "its work stays where it was"
             );
 
-            // Open Repository from the header of its panel (above the panel's own button).
+            // Open Repository from the header of its panel (above the panel's own button). The
+            // list is read again after the submodule was added: clicked while its rows still
+            // move, the click can land between them.
+            d.settle_until_still();
             d.click_label("empty");
             d.run_until("the repository read", |app| app.reads_pending == 0);
-            d.settle();
+            // The nested repository's trust check answers on a thread of its own (review
+            // 2026-11-25, phase 1), not counted in `reads_pending`: its panel, with the second
+            // *Open Repository*, may be drawn a few frames later.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.widget_matches(&open).len() < 2 && std::time::Instant::now() < deadline {
+                d.settle();
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let mut buttons: Vec<Pos2> = d
                 .widget_matches(&open)
                 .iter()

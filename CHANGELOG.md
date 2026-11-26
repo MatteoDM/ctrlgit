@@ -231,6 +231,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is shown) do the same as the eye.
 
 ### Fixed
+- **A file view closed while a commit's file is still being read stays closed.** Esc, or the close
+  button, right after following a link of the Markdown preview at a commit (or *Previous / Next
+  File*) closed the view, which then opened again by itself when the file arrived.
+- **`Alt+←` leaves Settings first**, as the mouse's back button does: in a submodule opened in
+  CtrlGit it opened the parent repository with Settings still shown.
 - **The Markdown preview reads only the repository's own files.** An image, a link to a Markdown
   file or the Markdown file itself that is a symbolic link is followed only while it stays inside
   the repository:

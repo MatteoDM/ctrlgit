@@ -156,7 +156,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Text("Mouse Back"),
         action: "Back to Graph",
         context: "Diff / File / Settings / Markdown preview",
-        description: "One step back a click (Thumb / Extra button 1): close the diff or the file shown, or exit Settings; in the Markdown preview, back along the links followed first, then to the diff it was opened from. Alt+Left does the same outside Settings, when no text field has the keys",
+        description: "One step back a click (Thumb / Extra button 1): close the diff or the file shown, or exit Settings; in the Markdown preview, back along the links followed first, then to the diff it was opened from. Alt+Left does the same when no text field has the keys",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::ReturnToParent]),
