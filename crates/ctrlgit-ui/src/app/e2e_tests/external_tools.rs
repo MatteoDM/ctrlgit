@@ -218,6 +218,64 @@ fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
     );
 }
 
+/// A conflicted file that is a symbolic link (here to a file outside the repository) is not
+/// merged in a tool, as `git mergetool` asks for a side instead: the merge editor's *Open in
+/// <tool>* is off and says why, and the conflict's menu entry says so in the status bar without
+/// running the tool, which wrote through the link.
+#[cfg(unix)]
+#[test]
+fn e2e_a_conflicted_symbolic_link_is_not_opened_in_the_merge_tool() {
+    run_isolated!(
+        "e2e_a_conflicted_symbolic_link_is_not_opened_in_the_merge_tool",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let outside = area.join("outside.txt");
+            fs::write(&outside, "outside\n").unwrap();
+            fs::remove_file(repo.join("conflict.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("conflict.txt")).unwrap();
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.merge_tool_command = r#"sh -c 'echo merged > "$1"' tool $MERGED"#.into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.click_label("C conflict.txt");
+            d.run_until("the merge editor", |app| {
+                app.inspector_state.conflict_editor.is_some()
+            });
+            crate::tool_probe::settle();
+            d.settle();
+            assert!(
+                d.has("The working-tree entry is a symbolic link; text preview is disabled."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Open in sh"), Some(false), "the editor's button");
+
+            d.context_click_label("C conflict.txt");
+            d.settle();
+            crate::tool_probe::settle();
+            d.settle();
+            let entry = d
+                .widgets
+                .iter()
+                .find(|w| w.label == "Open in sh" && !w.disabled)
+                .map(|w| w.center)
+                .unwrap_or_else(|| panic!("the menu's entry: {:?}", d.visible_labels()));
+            d.click(entry);
+            d.run_until("the refusal", |app| {
+                status_text(app).contains("symbolic link in conflict")
+            });
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "outside\n");
+            assert!(
+                fs::symlink_metadata(repo.join("conflict.txt"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the link is left as it was"
+            );
+        }
+    );
+}
+
 /// Review 2026-11-18, M30: a diff tool installed while CtrlGit runs is found when Settings is
 /// opened again: the tools were looked up again only the first time Settings opened in a session.
 #[cfg(unix)]

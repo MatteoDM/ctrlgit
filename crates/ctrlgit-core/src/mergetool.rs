@@ -262,6 +262,15 @@ pub(crate) fn private_temp_dir(prefix: &str) -> AppResult<PathBuf> {
 /// line endings follow `core.autocrlf` and `eol` like the file being merged.
 pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
     let stages = crate::ops::conflict_stage_entries(root, path)?;
+    prepare_merge_files_of(root, path, &stages)
+}
+
+/// [`prepare_merge_files`] with the conflict's stages already read.
+fn prepare_merge_files_of(
+    root: &str,
+    path: &str,
+    stages: &std::collections::HashMap<u8, (String, String)>,
+) -> AppResult<MergeFiles> {
     let dir = private_temp_dir("ctrlgit-merge")?;
     let file_name = Path::new(path)
         .file_name()
@@ -355,11 +364,230 @@ pub fn may_have_conflict_markers(text: &str) -> bool {
     marker_runs(text).next().is_some()
 }
 
-/// [`has_conflict_markers_of_size`] with the marker size git uses for `path`, read only when
-/// `text` has a line that could be one.
-pub fn file_has_conflict_markers(root: &str, path: &str, text: &str) -> bool {
-    may_have_conflict_markers(text)
-        && has_conflict_markers_of_size(text, conflict_marker_size(root, path))
+/// Whether the working file `path` still has conflict markers of the size git writes in it
+/// ([`working_file_markers`]; the `conflict-marker-size` attribute is read only when it has a
+/// line that could be one). A symbolic link, or a file that is not looked at, has none.
+pub fn file_has_conflict_markers(root: &str, path: &str) -> bool {
+    match working_file_markers(root, path) {
+        WorkingFileMarkers::Runs(runs) if !runs.is_empty() => {
+            runs.contains(&conflict_marker_size(root, path))
+        }
+        _ => false,
+    }
+}
+
+/// A file larger than this is never merged line by line by git (xdiff's `MAX_XDIFF_SIZE`, just
+/// under 1 GiB): git keeps one side of it whole, so it has no conflict markers to look for.
+const MAX_MERGED_TEXT_BYTES: u64 = 1023 * 1024 * 1024;
+
+/// The bytes git looks at for a NUL to call a file binary (`FIRST_FEW_BYTES`).
+const BINARY_HEAD_BYTES: u64 = 8000;
+
+/// What a look for conflict markers found at a path of the working tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkingFileMarkers {
+    /// Nothing at that path: the file was deleted.
+    Missing,
+    /// A symbolic link: `git add` stages the link, never what it leads to, so nothing is read.
+    Link,
+    /// Not looked at, or not past its first bytes: binary or larger than git merges as text
+    /// (git leaves no markers in either), or behind a folder that is a link out of the
+    /// repository (which `git add` refuses with its own message).
+    NotLooked,
+    /// The sizes of the lines that could be conflict markers in it (empty: none).
+    Runs(std::collections::BTreeSet<usize>),
+    /// Not a file to stage as it is: a folder, a device or FIFO, unreadable.
+    Refused(crate::contained::Refusal),
+}
+
+/// Looks for conflict markers in the working file `path`, as [`marker_runs`] reads them in its
+/// text decoded lossily (a file in another encoding still shows its markers). A symbolic link
+/// is never followed out of the repository nor read in place of the link (`git add` stages the
+/// link); the file is read in pieces, in memory that does not grow with it, and only up to the
+/// size git merges as text (review 2026-11-25: a conflict linked to `/dev/zero` was read until
+/// memory ran out).
+pub fn working_file_markers(root: &str, path: &str) -> WorkingFileMarkers {
+    use crate::contained::Refusal;
+    use std::io::Read;
+    match std::fs::symlink_metadata(Path::new(root).join(path)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return WorkingFileMarkers::Missing;
+        }
+        Ok(meta) if meta.file_type().is_symlink() => return WorkingFileMarkers::Link,
+        _ => {}
+    }
+    let (file, len) = match crate::contained::open_regular_file_within(root, path) {
+        Ok((_, meta)) if meta.len() > MAX_MERGED_TEXT_BYTES => {
+            return WorkingFileMarkers::NotLooked;
+        }
+        Ok((file, meta)) => (file, meta.len()),
+        Err(Refusal::Missing) => return WorkingFileMarkers::Missing,
+        Err(Refusal::Outside) => return WorkingFileMarkers::NotLooked,
+        Err(refusal) => return WorkingFileMarkers::Refused(refusal),
+    };
+    let mut reader = file.take(MAX_MERGED_TEXT_BYTES + 1);
+    let mut scan = MarkerScan::default();
+    // A small file in one read, a large one in pieces of 64 KB.
+    let mut buffer = vec![0u8; len.saturating_add(1).min(64 * 1024) as usize];
+    let mut read = 0u64;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                // A NUL in the first 8000 bytes makes the file binary to git
+                // (`buffer_is_binary`), which it never merges line by line.
+                let head = BINARY_HEAD_BYTES.saturating_sub(read).min(n as u64) as usize;
+                if buffer[..head].contains(&0) {
+                    return WorkingFileMarkers::NotLooked;
+                }
+                read += n as u64;
+                scan.feed(&buffer[..n]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                return WorkingFileMarkers::Refused(Refusal::Unreadable(error.to_string()));
+            }
+        }
+    }
+    if read > MAX_MERGED_TEXT_BYTES {
+        // It grew past the limit while it was read.
+        return WorkingFileMarkers::NotLooked;
+    }
+    WorkingFileMarkers::Runs(scan.finish())
+}
+
+/// [`marker_runs`] over bytes that come in pieces: the same lines found, with the character
+/// after a run decoded as `String::from_utf8_lossy` would (an invalid sequence is no space).
+#[derive(Default)]
+struct MarkerScan {
+    state: ScanState,
+    runs: std::collections::BTreeSet<usize>,
+}
+
+#[derive(Default, Clone, Copy)]
+enum ScanState {
+    #[default]
+    LineStart,
+    /// A run of `mark` at the start of the line, `len` long so far.
+    Run { mark: u8, len: usize },
+    /// After a run of `len`, a character of `need` bytes, `have` of them seen.
+    Char {
+        len: usize,
+        bytes: [u8; 4],
+        have: usize,
+        need: usize,
+    },
+    /// The rest of a line that is not a marker.
+    Rest,
+}
+
+impl MarkerScan {
+    fn feed(&mut self, bytes: &[u8]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            match self.state {
+                ScanState::Rest => match bytes[i..].iter().position(|b| *b == b'\n') {
+                    Some(at) => {
+                        i += at + 1;
+                        self.state = ScanState::LineStart;
+                    }
+                    None => return,
+                },
+                ScanState::LineStart => {
+                    self.state = match byte {
+                        b'<' | b'>' => ScanState::Run { mark: byte, len: 1 },
+                        b'\n' => ScanState::LineStart,
+                        _ => ScanState::Rest,
+                    };
+                    i += 1;
+                }
+                ScanState::Run { mark, len } if byte == mark => {
+                    self.state = ScanState::Run { mark, len: len + 1 };
+                    i += 1;
+                }
+                ScanState::Run { len, .. } => {
+                    let need = match byte {
+                        0x00..=0x7F => 1,
+                        0xC2..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF4 => 4,
+                        _ => 0,
+                    };
+                    match need {
+                        1 => {
+                            self.end_run(len, char::from(byte).is_whitespace());
+                            self.state = if byte == b'\n' {
+                                ScanState::LineStart
+                            } else {
+                                ScanState::Rest
+                            };
+                        }
+                        0 => {
+                            self.end_run(len, false);
+                            self.state = ScanState::Rest;
+                        }
+                        _ => {
+                            self.state = ScanState::Char {
+                                len,
+                                bytes: [byte, 0, 0, 0],
+                                have: 1,
+                                need,
+                            };
+                        }
+                    }
+                    i += 1;
+                }
+                ScanState::Char {
+                    len,
+                    mut bytes,
+                    have,
+                    need,
+                } => {
+                    if !(0x80..=0xBF).contains(&byte) {
+                        // Not a continuation: the character is invalid, and this byte (a line
+                        // end, perhaps) is read again as the rest of the line.
+                        self.end_run(len, false);
+                        self.state = ScanState::Rest;
+                        continue;
+                    }
+                    bytes[have] = byte;
+                    i += 1;
+                    if have + 1 == need {
+                        let space = std::str::from_utf8(&bytes[..need])
+                            .ok()
+                            .and_then(|text| text.chars().next())
+                            .is_some_and(char::is_whitespace);
+                        self.end_run(len, space);
+                        self.state = ScanState::Rest;
+                    } else {
+                        self.state = ScanState::Char {
+                            len,
+                            bytes,
+                            have: have + 1,
+                            need,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn end_run(&mut self, len: usize, then_space: bool) {
+        if len >= 3 && then_space {
+            self.runs.insert(len);
+        }
+    }
+
+    fn finish(mut self) -> std::collections::BTreeSet<usize> {
+        match self.state {
+            // The last line ends with the run.
+            ScanState::Run { len, .. } => self.end_run(len, true),
+            ScanState::Char { len, .. } => self.end_run(len, false),
+            ScanState::LineStart | ScanState::Rest => {}
+        }
+        self.runs
+    }
 }
 
 /// The size of the conflict markers git writes in `path`: its `conflict-marker-size`
@@ -410,7 +638,9 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
             merge_tool_name(command)
         ))
     })?;
-    let files = prepare_merge_files(root, path)?;
+    let stages = crate::ops::conflict_stage_entries(root, path)?;
+    refuse_symbolic_link_conflict(root, path, &stages)?;
+    let files = prepare_merge_files_of(root, path, &stages)?;
     let arguments = files.arguments(command);
     let mut tool = std::process::Command::new(&program);
     // `code --wait` is `code.cmd`: its `cmd.exe` would keep a console open as long as the tool.
@@ -424,15 +654,27 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
         .map_err(|error| {
             AppError::General(format!("Could not start {}: {error}", program.display()))
         })?;
-    // Lossy: a file in another encoding still shows the markers left in it.
-    let merged = std::fs::read(&files.merged)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
     Ok(MergeToolOutcome {
         tool: merge_tool_name(command),
         exit_success: status.success(),
-        markers_remain: file_has_conflict_markers(root, path, &merged),
+        markers_remain: file_has_conflict_markers(root, path),
     })
+}
+
+/// A conflict of symbolic links is not opened in a merge tool, as `git mergetool` asks for a
+/// side instead: the tool would merge the links' targets as text and write the result through
+/// the link in the working tree, to wherever it leads.
+fn refuse_symbolic_link_conflict(
+    root: &str,
+    path: &str,
+    stages: &std::collections::HashMap<u8, (String, String)>,
+) -> AppResult<()> {
+    if crate::ops::is_symbolic_link_conflict(root, path, stages) {
+        return Err(AppError::General(format!(
+            "'{path}' is a symbolic link in conflict: a merge tool cannot merge it. Use the current or the incoming version instead."
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -482,6 +724,39 @@ mod tests {
             may_have_conflict_markers("<<<<<<<<<< HEAD\n")
                 && !may_have_conflict_markers("=======\n")
         );
+    }
+
+    /// The scan of a file in pieces finds the lines [`marker_runs`] finds in its text decoded
+    /// lossily, wherever the pieces are cut.
+    #[test]
+    fn markers_read_in_pieces_are_those_of_the_whole_text() {
+        let samples: [&[u8]; 14] = [
+            b"a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> topic\n",
+            b"<<<<<<<",
+            b"<<<<<<<\r\n>>>>>>>>>> ten\n",
+            b"x\n>>>>>>> topic\r\n",
+            b"    <<<<<<< HEAD\n<<<<<<<x\n<<<>\n",
+            b"<<<<<<<\xc2\xa0nbsp\n",
+            b"<<<<<<<\xe3\x80\x80ideographic space\n",
+            b"<<<<<<<\xc2\n",
+            b"<<<<<<<\xe3\x80",
+            b"<<<<<<<\xff latin\n>>>>>>>\xe9t\xe9\n",
+            b"\xe9t\xe9\n<<<<<<< ours \xe9\n>>>>>>> \n",
+            b"\n\n<<<\n>>>",
+            b"<<<<<<<\x0b\n<<<<<<<\x0c\n",
+            b"",
+        ];
+        for sample in samples {
+            let text = String::from_utf8_lossy(sample);
+            let expected: std::collections::BTreeSet<usize> = marker_runs(&text).collect();
+            for piece in 1..=sample.len().max(1) {
+                let mut scan = MarkerScan::default();
+                for chunk in sample.chunks(piece) {
+                    scan.feed(chunk);
+                }
+                assert_eq!(scan.finish(), expected, "{text:?} in pieces of {piece}");
+            }
+        }
     }
 
     #[test]

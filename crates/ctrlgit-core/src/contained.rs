@@ -133,15 +133,7 @@ pub fn read_regular_file_within(
     path: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, Refusal> {
-    let full = regular_file_within(root, path)?;
-    let file = std::fs::File::open(&full).map_err(missing_or)?;
-    // The file opened, not a link put in its place since.
-    let meta = file
-        .metadata()
-        .map_err(|error| Refusal::Unreadable(error.to_string()))?;
-    if !meta.is_file() {
-        return Err(Refusal::NotRegular);
-    }
+    let (file, meta) = open_regular_file_within(root, path)?;
     if meta.len() > max_bytes {
         return Err(Refusal::TooLarge(meta.len()));
     }
@@ -153,6 +145,24 @@ pub fn read_regular_file_within(
         return Err(Refusal::TooLarge(bytes.len() as u64));
     }
     Ok(bytes)
+}
+
+/// The regular file `path` leads to inside `root` ([`regular_file_within`]), opened for a read
+/// that keeps its own limit (a scan in pieces), with the metadata of the file opened.
+pub fn open_regular_file_within(
+    root: &str,
+    path: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), Refusal> {
+    let full = regular_file_within(root, path)?;
+    let file = std::fs::File::open(&full).map_err(missing_or)?;
+    // The file opened, not a link put in its place since.
+    let meta = file
+        .metadata()
+        .map_err(|error| Refusal::Unreadable(error.to_string()))?;
+    if !meta.is_file() {
+        return Err(Refusal::NotRegular);
+    }
+    Ok((file, meta))
 }
 
 fn missing_or(error: std::io::Error) -> Refusal {

@@ -12,6 +12,24 @@ pub struct ConflictVersions {
     /// The conflicts of `working` with each side whole (see `conflict_text`), when they could
     /// be worked out.
     pub whole_conflicts: Option<Vec<crate::conflict_text::ConflictPiece>>,
+    /// A conflict of symbolic links, or one whose working file is now a link: resolved by
+    /// keeping a side, never in a merge tool.
+    pub symbolic_link: bool,
+}
+
+/// Whether `path`'s conflict is one of symbolic links (ours or theirs is one, as `git
+/// mergetool` asks), or its working file is now a link: a merge tool would merge the targets as
+/// text and write the result through the link, to wherever it leads.
+pub(crate) fn is_symbolic_link_conflict(
+    root: &str,
+    path: &str,
+    stages: &std::collections::HashMap<u8, (String, String)>,
+) -> bool {
+    [2u8, 3]
+        .iter()
+        .any(|stage| stages.get(stage).is_some_and(|(mode, _)| mode == "120000"))
+        || std::fs::symlink_metadata(Path::new(root).join(path))
+            .is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
@@ -155,6 +173,7 @@ pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersio
 fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     let stage_entries = conflict_stage_entries(root, path)?;
     let is_gitlink = stage_entries.values().any(|(mode, _)| mode == "160000");
+    let symbolic_link = is_symbolic_link_conflict(root, path, &stage_entries);
     // The three versions in one in-process read; git shows each one otherwise.
     let blobs: Vec<(u8, &str)> = (1..=3)
         .filter_map(|stage| match stage_entries.get(&stage) {
@@ -219,6 +238,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
                 "The working-tree entry is a submodule; choose one of its commits.".into()
             }),
             whole_conflicts: None,
+            symbolic_link,
         });
     }
     let working_result = if is_gitlink {
@@ -240,23 +260,29 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
                 None,
                 Some("The working-tree entry is not a regular file.".into()),
             ),
-            Ok(_) => match std::fs::read_to_string(full_path) {
-                Ok(content) if content.contains('\0') => (
+            // Through `contained`, at most what a diff reads unasked: a folder above it that is
+            // a link out of the repository is not followed, and a file grown huge is not read
+            // whole on the way to the editor.
+            Ok(_) => match crate::contained::read_regular_file_within(root, path, DIFF_SIZE_LIMIT)
+                .map(String::from_utf8)
+            {
+                Ok(Ok(content)) if !content.contains('\0') => (Some(content), None),
+                Ok(_) => (
                     None,
                     Some(
                         "The working file is binary or not UTF-8; use a side or external editor."
                             .into(),
                     ),
                 ),
-                Ok(content) => (Some(content), None),
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => (
+                Err(crate::contained::Refusal::TooLarge(len)) => (
                     None,
-                    Some(
-                        "The working file is binary or not UTF-8; use a side or external editor."
-                            .into(),
-                    ),
+                    Some(format!(
+                        "The working file is too large to edit here ({} MB); use a side or external editor.",
+                        len >> 20
+                    )),
                 ),
-                Err(error) => return Err(AppError::IoError(error)),
+                Err(crate::contained::Refusal::Missing) => (None, None),
+                Err(refusal) => (None, Some(refusal.describe("The working file"))),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
             Err(error) => return Err(AppError::IoError(error)),
@@ -287,6 +313,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
         working: working_result.0,
         working_error: working_result.1,
         whole_conflicts,
+        symbolic_link,
     })
 }
 
@@ -364,11 +391,10 @@ pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<()> {
 
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     let literal_path = format!(":(literal){path}");
-    let marker_size = conflict_marker_sizes_to_check(root, &[path])
-        .get(path)
-        .copied()
-        .unwrap_or(7);
-    if resolved_file_exists(root, path, Some(marker_size))? {
+    let (_, exists) = resolved_files(root, &[path.to_string()], false)
+        .pop()
+        .expect("one path, one answer");
+    if exists? {
         git_exec(root, &["add", "--", &literal_path])?;
     } else {
         git_exec(root, &["rm", "-f", "--", &literal_path])?;
@@ -387,25 +413,68 @@ pub fn is_conflict_markers_error(error: &AppError) -> bool {
     matches!(error, AppError::General(message) if message == CONFLICT_MARKERS_REMAIN)
 }
 
-/// Checks that `path` is a conflict that can be staged as it is on disk: whether it still
-/// exists (staged with `git add`) or was deleted (`git rm`). Conflict markers of `marker_size`
-/// left in it are an error; with `None` they are allowed.
-fn resolved_file_exists(root: &str, path: &str, marker_size: Option<usize>) -> AppResult<bool> {
-    conflict_stage_numbers(root, path)?;
-    let file_path = std::path::Path::new(root).join(path);
-    match std::fs::read_to_string(file_path) {
-        Ok(content) => {
-            if marker_size
-                .is_some_and(|size| crate::mergetool::has_conflict_markers_of_size(&content, size))
-            {
-                return Err(AppError::General(CONFLICT_MARKERS_REMAIN.to_string()));
-            }
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(true),
-        Err(error) => Err(AppError::IoError(error)),
-    }
+/// Checks that each of `paths` is a conflict that can be staged as it is on disk: whether it
+/// still exists (staged with `git add`) or was deleted (`git rm`). Conflict markers left in it,
+/// of the size git writes there, are an error unless `allow_markers`.
+///
+/// Each file is looked at once ([`crate::mergetool::working_file_markers`]): a symbolic link is
+/// staged as the link, never read through; a file is read in pieces, never whole; and the
+/// `conflict-marker-size` attribute is read with one `git check-attr`, only for the files with
+/// a line that could be a marker. With `allow_markers`, only whether something is there.
+fn resolved_files(
+    root: &str,
+    paths: &[String],
+    allow_markers: bool,
+) -> Vec<(String, AppResult<bool>)> {
+    use crate::mergetool::WorkingFileMarkers;
+    let looks: Vec<(&String, AppResult<WorkingFileMarkers>)> = paths
+        .iter()
+        .map(|path| {
+            let look = conflict_stage_numbers(root, path).map(|_| {
+                if allow_markers {
+                    // `lstat`: a link, or a FIFO, is not opened.
+                    match std::fs::symlink_metadata(Path::new(root).join(path)) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            WorkingFileMarkers::Missing
+                        }
+                        Ok(meta) if meta.is_dir() => {
+                            WorkingFileMarkers::Refused(crate::contained::Refusal::Folder)
+                        }
+                        _ => WorkingFileMarkers::NotLooked,
+                    }
+                } else {
+                    crate::mergetool::working_file_markers(root, path)
+                }
+            });
+            (path, look)
+        })
+        .collect();
+    let suspects: Vec<&str> = looks
+        .iter()
+        .filter(|(_, look)| matches!(look, Ok(WorkingFileMarkers::Runs(runs)) if !runs.is_empty()))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let sizes = crate::mergetool::conflict_marker_sizes(root, &suspects);
+    looks
+        .into_iter()
+        .map(|(path, look)| {
+            let exists = look.and_then(|look| match look {
+                WorkingFileMarkers::Missing => Ok(false),
+                WorkingFileMarkers::Link | WorkingFileMarkers::NotLooked => Ok(true),
+                WorkingFileMarkers::Runs(runs) => {
+                    if runs.contains(&sizes.get(path).copied().unwrap_or(7)) {
+                        Err(AppError::General(CONFLICT_MARKERS_REMAIN.to_string()))
+                    } else {
+                        Ok(true)
+                    }
+                }
+                WorkingFileMarkers::Refused(refusal) => {
+                    Err(AppError::General(refusal.describe(path)))
+                }
+            });
+            (path.clone(), exists)
+        })
+        .collect()
 }
 
 /// [`mark_conflict_resolved`] on every one of `paths`, with one `git add` (and one `git rm` for
@@ -425,23 +494,6 @@ pub fn mark_conflicts_resolved_with_markers(
     mark_conflicts_resolved_checked(root, paths, true)
 }
 
-/// The marker size of those of `paths` that have a line that could be a conflict marker, read
-/// with one `git check-attr` and only when there is such a file; the others use the default.
-fn conflict_marker_sizes_to_check(
-    root: &str,
-    paths: &[&str],
-) -> std::collections::HashMap<String, usize> {
-    let suspects: Vec<&str> = paths
-        .iter()
-        .copied()
-        .filter(|path| {
-            std::fs::read_to_string(Path::new(root).join(path))
-                .is_ok_and(|text| crate::mergetool::may_have_conflict_markers(&text))
-        })
-        .collect();
-    crate::mergetool::conflict_marker_sizes(root, &suspects)
-}
-
 fn mark_conflicts_resolved_checked(
     root: &str,
     paths: &[String],
@@ -449,17 +501,11 @@ fn mark_conflicts_resolved_checked(
 ) -> Vec<(String, AppError)> {
     let mut failures = Vec::new();
     let (mut add, mut remove) = (Vec::new(), Vec::new());
-    let sizes = if allow_markers {
-        Default::default()
-    } else {
-        conflict_marker_sizes_to_check(root, &paths.iter().map(String::as_str).collect::<Vec<_>>())
-    };
-    for path in paths {
-        let marker_size = (!allow_markers).then(|| sizes.get(path).copied().unwrap_or(7));
-        match resolved_file_exists(root, path, marker_size) {
-            Ok(true) => add.push(path.clone()),
-            Ok(false) => remove.push(path.clone()),
-            Err(error) => failures.push((path.clone(), error)),
+    for (path, exists) in resolved_files(root, paths, allow_markers) {
+        match exists {
+            Ok(true) => add.push(path),
+            Ok(false) => remove.push(path),
+            Err(error) => failures.push((path, error)),
         }
     }
     for (command, paths) in [(&["add"][..], add), (&["rm", "-f"][..], remove)] {
@@ -606,7 +652,8 @@ pub fn save_conflict_resolution_with(
             "The built-in conflict editor only supports regular text files".to_string(),
         ));
     }
-    let existing = std::fs::read(&full_path)
+    // The file being replaced, for its line endings: at most what a diff reads unasked.
+    let existing = crate::contained::read_regular_file_within(root, path, DIFF_SIZE_LIMIT)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     std::fs::write(&full_path, line_ending.apply(content, existing.as_deref()))?;

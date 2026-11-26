@@ -245,6 +245,7 @@ fn synthesizes_conflict_when_one_side_deleted_the_file() {
         working: None,
         working_error: None,
         whole_conflicts: None,
+        symbolic_link: false,
     };
     let mut state = ConflictEditorState::new("file.txt".into(), versions);
 
@@ -272,6 +273,7 @@ fn picking_the_empty_side_of_a_whole_file_conflict_draws() {
         working: Some("one\ntwo\n".into()),
         working_error: None,
         whole_conflicts: None,
+        symbolic_link: false,
     };
     let mut state = ConflictEditorState::new("file.txt".into(), versions);
     assert!(state.synthetic_conflict);
@@ -344,6 +346,7 @@ fn every_pick_on_every_small_conflict_draws() {
             working: current.map(Into::into),
             working_error: None,
             whole_conflicts: None,
+            symbolic_link: false,
         });
     }
 
@@ -456,6 +459,7 @@ fn renders_binary_conflict_without_text_markers() {
         working: None,
         working_error: Some("Binary file".into()),
         whole_conflicts: None,
+        symbolic_link: false,
     };
     let mut state = ConflictEditorState::new("image.png".into(), versions);
     let ctx = egui::Context::default();

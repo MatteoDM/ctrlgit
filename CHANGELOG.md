@@ -236,6 +236,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is shown) do the same as the eye.
 
 ### Fixed
+- **Resolving a conflict never reads through a symbolic link.** A conflicted file replaced by a
+  symbolic link is marked resolved as the link, as `git add` stages it, without reading what it
+  leads to: one linked to a device such as `/dev/zero` no longer reads until memory runs out, one
+  linked to a file outside the repository is no longer read (nor refused for the conflict markers in
+  it), and one linked to nothing is no longer staged as deleted. A FIFO in its place is refused
+  instead of waiting forever. The check for conflict markers reads a file in pieces, never whole,
+  once instead of twice; it finds the markers in a file that is not in UTF-8 too, as the check after
+  the merge tool did, and skips a binary file or one over 1 GB, which git never merges line by line.
+  A conflict of symbolic links is no longer opened in the external merge tool, which wrote its text
+  through the link: keep the current or the incoming version, as `git mergetool` asks. The merge
+  editor does not read a working file over 50 MB (it says so and offers the sides).
 - **A file view closed while a commit's file is still being read stays closed.** Esc, or the close
   button, right after following a link of the Markdown preview at a commit (or *Previous / Next
   File*) closed the view, which then opened again by itself when the file arrived.
