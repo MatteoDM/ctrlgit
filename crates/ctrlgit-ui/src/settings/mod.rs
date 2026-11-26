@@ -123,7 +123,7 @@ impl SettingsCategory {
                 "Commit graph pagination, column visibility, and lane color palette"
             }
             SettingsCategory::SubmodulesWorktrees => {
-                "Submodule update automation and worktree storage templates"
+                "Submodule update automation, what a push does with submodule commits, and worktree storage templates"
             }
             SettingsCategory::GitLfs => {
                 "Large File Storage (LFS) tracking, auto-prune, and file locks"
@@ -1155,7 +1155,13 @@ pub fn render_settings_content(
                     render_appearance_section(&mut hidden, &mut scratch, None);
                     render_git_identity_section(&mut hidden, &mut scratch, state, repo_root, None);
                     render_graph_view_section(&mut hidden, &mut scratch, None);
-                    render_submodules_worktrees_section(&mut hidden, &mut scratch, None);
+                    render_submodules_worktrees_section(
+                        &mut hidden,
+                        &mut scratch,
+                        state,
+                        repo_root,
+                        None,
+                    );
                     render_diff_blame_section(&mut hidden, &mut scratch, None);
                     render_editor_section(&mut hidden, &mut scratch, state, repo_root, None);
                     render_external_tools_section(
@@ -1182,7 +1188,13 @@ pub fn render_settings_content(
                 changed |= render_integrations_section(ui, config, state, Some(&filter_str));
                 changed |= render_ssh_section(ui, config, state, Some(&filter_str));
                 changed |= render_graph_view_section(ui, config, Some(&filter_str));
-                changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
+                changed |= render_submodules_worktrees_section(
+                    ui,
+                    config,
+                    state,
+                    repo_root,
+                    Some(&filter_str),
+                );
                 changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
                 render_large_repos_section(ui, state, repo_root, Some(&filter_str));
                 changed |= render_diff_blame_section(ui, config, Some(&filter_str));
@@ -1245,7 +1257,9 @@ pub fn render_settings_content(
                         changed |= render_graph_view_section(ui, config, None);
                     }
                     SettingsCategory::SubmodulesWorktrees => {
-                        changed |= render_submodules_worktrees_section(ui, config, None);
+                        changed |= render_submodules_worktrees_section(
+                            ui, config, state, repo_root, None,
+                        );
                     }
                     SettingsCategory::GitLfs => {
                         changed |= render_git_lfs_section(ui, config, state, repo_root, None);

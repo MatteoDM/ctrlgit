@@ -553,6 +553,31 @@ pub(super) fn render_question(
     let pushable = submodules
         .iter()
         .all(|s| s.branch.is_some() && s.remote.is_some());
+    // Where to have git decide instead, without this question (code review 2026-11-25, B5).
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("To have git decide on every push instead:")
+                .font(font_small())
+                .color(text_muted()),
+        );
+        let link = egui::Button::new(
+            egui::RichText::new("Settings \u{2192} Submodules & Worktrees \u{2192} Submodules on Push")
+                .font(font_small())
+                .color(accent()),
+        )
+        .frame(false);
+        if ui
+            .add(link)
+            .on_hover_text("Set push.recurseSubmodules for this repository or for all of them (nothing is pushed now)")
+            .clicked()
+        {
+            *run = Some(DialogRun::OpenSettings(
+                crate::settings::SettingsCategory::SubmodulesWorktrees,
+            ));
+            *close = true;
+        }
+    });
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if safe_choice(ui, "Cancel (Esc)", focus_now) {

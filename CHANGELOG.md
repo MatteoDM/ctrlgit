@@ -104,9 +104,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   **Push Submodules First** (the submodule's branch, then the parent; if the submodule's remote
   refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*. A commit made on a detached HEAD in the submodule is named, with what to do: put it
   on a branch there. When you set `push.recurseSubmodules` or `submodule.recurse` in git, git
-  decides, as in a terminal; **Settings → Git & Identity → Submodules on Push** sets
-  `push.recurseSubmodules` for the repository or for all of them. Without a `.gitmodules` the
-  push costs nothing more.
+  decides, as in a terminal; **Settings → Submodules & Worktrees → Submodules on Push**, which
+  the question links to, sets `push.recurseSubmodules` for the repository or for all of them.
+  Without a `.gitmodules` the push costs nothing more.
 - **A folder that is a Git repository of its own (not a submodule) is shown as one** in the list
   of changes, where git lists it as one untracked folder (`?? nested/`) and never looks inside:
   its row has the repository icon and says *Git repository* (in the tree it is one row, no
@@ -117,7 +117,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository already there, as its own hint suggests), and *Add to .gitignore* keeps it out;
   its right-click menu offers these instead of the file actions, and the palette has *Git: Open
   Nested Repository…* and *Git: Add Nested Repository as Submodule…*. One with no commit yet
-  says so before git would refuse it.
+  says so before git would refuse it: its panel, its row's menu and the question of a Stage show
+  *Add as Submodule…* and *Stage as Embedded Repository* off, with why.
 - **A submodule whose URL git still takes from before `.gitmodules` changed is said, and synced
   in one click.** git copies a submodule's URL out of `.gitmodules` only when it is initialized:
   after a pull that changes it, `git submodule update` still clones from the old one
@@ -238,7 +239,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   branch, commit and remote, names the commands and offers *Open
   Repository*, which asks; its changes are read once you trust it. *Add as Submodule…* (after
   which every refresh reads its status) and *Stage as Embedded Repository* (after which any `git
-  status` of the repository does) leave it out until then and say why.
+  status` of the repository does) leave it out until then and say why, and so does *Add
+  Submodule…* given the path of such a folder by hand.
 - **A worktree with settings of its own is asked about on its own.** The answer to *Trust This
   Repository?* (or a repository found to run nothing) covered all its worktrees, also when one of
   them had its own `config.worktree`, which the question never listed: opening the other ran
@@ -304,6 +306,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   above the diff of such a submodule had its own *Discard Submodule Changes…*, which did nothing:
   the panel below undid its click in the same frame. The panel's button, beside *Open Submodule*
   and what they do, is now the only one.
+- **The diff of a submodule no longer has hunk buttons.** Its change is the commit it records:
+  *Discard Hunk* ran `git apply --reverse` of that line, which changes nothing in the working
+  tree, and said *Discarded hunk*; the selected lines did the same. The diff of a submodule, or
+  of an embedded repository, now has no hunk buttons, no lines to pick, no file view and no
+  blame (*File History* stays): the row's *Stage* and *Discard* act on it, and a discard of such
+  a patch is refused.
 - **A rebase whose uncommitted changes clash when they are put back is no longer reported as
   completed.** git finishes the rebase, leaves the clashing files in conflict and keeps the
   changes in the stash, saying so only in its output; the interactive rebase editor said
@@ -397,7 +405,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`,
   as git does, and *Show submodule status*; the reading stays in process, at the same
   intervals. A nested submodule is looked into only when it is a submodule of the index inside
-  its parent: a `.gitmodules` naming a path outside (`../..`) is never followed.
+  its parent: a `.gitmodules` naming a path outside (`../..`) is never followed. One also at
+  another commit shows that work above the diff of its commit, also when the file view or blame
+  was on for the row before (which hid the panel and tried to open the folder on every frame),
+  and Discard on its row opens *Discard Submodule Changes…* instead of asking, then failing;
+  *Discard all* of the unstaged list does not count a submodule as one of its files.
 - **A submodule whose `ignore` is `all` is no longer listed for being at another commit**, as
   `git status` leaves it out (`submodule.<name>.ignore = all` in `.gitmodules` or the
   repository's configuration, else `diff.ignoreSubmodules = all`, in a nested submodule's own

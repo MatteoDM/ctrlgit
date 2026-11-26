@@ -25,8 +25,100 @@ pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
 }
 
 pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
+    refuse_submodule_patch(root, patch)?;
     git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
     Ok(())
+}
+
+/// A discard of the lines of a gitlink (a submodule's entry, or an embedded repository's: a
+/// `Subproject commit <id>` line) is refused: `git apply --reverse` of one exits 0 and leaves the
+/// repository at its commit, so the discard would be said done while nothing changed (code
+/// review 2026-11-25, M24). The diff view offers no hunk buttons for one ([`is_gitlink_diff`]);
+/// this keeps any other way from saying it. Only a patch whose every changed line is such a
+/// commit (`-dirty` after it when there is work inside), on a folder that is a repository: a
+/// text file with such lines is discarded as any other.
+fn refuse_submodule_patch(root: &str, patch: &str) -> AppResult<()> {
+    let mut changed = patch
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .filter(|line| {
+            (line.starts_with('+') || line.starts_with('-'))
+                && !line.starts_with("+++ ")
+                && !line.starts_with("--- ")
+        })
+        .peekable();
+    if changed.peek().is_none() || !changed.all(|line| is_commit_line(&line[1..])) {
+        return Ok(());
+    }
+    // The name as `build_selected_patch` writes it: C-quoted when it has to be.
+    let path = patch.lines().find_map(|line| {
+        let (side, prefix) = if let Some(rest) = line.strip_prefix("--- ") {
+            (rest, "a/")
+        } else {
+            (line.strip_prefix("+++ ")?, "b/")
+        };
+        super::sparse::c_unquoted(side.trim_end_matches('\t'))
+            .strip_prefix(prefix)
+            .map(str::to_string)
+    });
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if !Path::new(root).join(&path).join(".git").exists() {
+        return Ok(());
+    }
+    Err(AppError::Refused(format!(
+        "Nothing was discarded: '{path}' is a repository recorded at a commit (a submodule, or an \
+         embedded repository), and its change is the commit it is at, not lines. Discard \
+         Submodule Changes\u{2026} puts a submodule back; in an embedded repository, check out \
+         the commit recorded"
+    )))
+}
+
+/// `line` (without its `+`, `-` or ` `) is a gitlink's line in a diff, `Subproject commit <id>`,
+/// with `-dirty` after the id when the repository has work inside.
+fn is_commit_line(line: &str) -> bool {
+    line.strip_prefix("Subproject commit ").is_some_and(|id| {
+        let id = id.trim_end();
+        let id = id.strip_suffix("-dirty").unwrap_or(id);
+        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Whether `diff` (one path's, as git or the in-process reader writes it) is the diff of a
+/// gitlink: every section's header says mode `160000` (`index a..b 160000`, `new file mode
+/// 160000`, `deleted file mode 160000`) and every changed line is a commit. A submodule's entry,
+/// or an embedded repository's, declared in `.gitmodules` or not; not a type change between a
+/// gitlink and a file, whose file part is text. Such a diff is a few hundred bytes: a longer one
+/// is not looked into, so drawing a large diff costs nothing here.
+pub fn is_gitlink_diff(diff: &str) -> bool {
+    if diff.len() > 4096 {
+        return false;
+    }
+    let mut sections = 0usize;
+    let mut header_is_gitlink = false;
+    let mut in_header = false;
+    for line in diff.lines() {
+        if line.starts_with("diff ") {
+            if sections > 0 && !header_is_gitlink {
+                return false;
+            }
+            sections += 1;
+            header_is_gitlink = false;
+            in_header = true;
+        } else if in_header {
+            if line.starts_with("@@") {
+                in_header = false;
+            } else if line.ends_with(" 160000") || line.contains(" mode 160000") {
+                header_is_gitlink = true;
+            }
+        } else if let Some(rest) = line.strip_prefix(['+', '-', ' '])
+            && !is_commit_line(rest)
+        {
+            return false;
+        }
+    }
+    sections > 0 && header_is_gitlink
 }
 
 pub fn stage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
@@ -44,6 +136,7 @@ pub fn unstage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
 }
 
 pub fn discard_selected_patch(root: &str, patch: &str) -> AppResult<()> {
+    refuse_submodule_patch(root, patch)?;
     git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
     Ok(())
 }

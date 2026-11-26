@@ -727,6 +727,11 @@ pub struct CtrlGitApp {
     pub diff_file_mode: bool,
     /// Working-tree files open in the editor, by path, with their unsaved edits.
     pub editors: HashMap<String, CodeEditor>,
+    /// Why the working-tree file at this path could not be opened in the editor: said by the
+    /// file view without trying again every frame (each try opens the file; code review
+    /// 2026-11-25, M22). Tried again when the file view is turned on, and after a refresh that
+    /// read the working tree.
+    pub(crate) editor_open_error: Option<(String, String)>,
     /// The committed file the File mode shows: (revision, path, contents or why there are none).
     diff_file_snapshot: Option<(String, String, Result<std::sync::Arc<str>, String>)>,
     /// The caret, selection and search of that read-only file.
@@ -1398,6 +1403,7 @@ impl CtrlGitApp {
             diff_blame_active: false,
             diff_file_mode: false,
             editors: HashMap::new(),
+            editor_open_error: None,
             diff_file_snapshot: None,
             diff_file_view: CodeViewState::default(),
             diff_history_active: false,
@@ -2392,15 +2398,20 @@ impl CtrlGitApp {
     /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
     fn request_destructive(&mut self, action: DestructiveAction) {
         // A submodule listed only for the work inside it: discarding it is discarding that
-        // work, which *Discard Submodule Changes* shows before it goes.
+        // work, which *Discard Submodule Changes* shows before it goes. So is one at another
+        // commit with uncommitted changes inside: a discard of files leaves it at its commit
+        // (moving it would cost that work), so it would ask, then fail (code review 2026-11-25,
+        // B20).
         if let DestructiveAction::DiscardFiles(paths) = &action
             && !paths.is_empty()
-            && paths.iter().all(|path| self.is_work_inside_submodule(path))
+            && paths.iter().all(|path| {
+                self.is_work_inside_submodule(path) || self.is_moved_submodule_with_work(path)
+            })
         {
             match paths.as_slice() {
                 [path] => self.open_discard_submodule(&path.clone()),
                 _ => self.set_status(
-                    "Nothing discarded: the changes of these submodules are inside them. Discard \
+                    "Nothing discarded: these submodules have uncommitted changes inside them. Discard \
                      Submodule Changes (a submodule's row, or its menu in the sidebar) shows and \
                      discards them one submodule at a time",
                 ),
@@ -2431,6 +2442,18 @@ impl CtrlGitApp {
             );
             return;
         }
+        // A submodule listed for the work inside it only is no file of this repository's: the
+        // discard leaves it (it is named in the question), and it is not counted as one
+        // (code review 2026-11-25, B19).
+        let action = match action {
+            DestructiveAction::DiscardUnstaged(files) => DestructiveAction::DiscardUnstaged(
+                files
+                    .into_iter()
+                    .filter(|file| !self.is_work_inside_submodule(&file.path))
+                    .collect(),
+            ),
+            other => other,
+        };
         let confirm = match &action {
             // Ending a merge, a cherry-pick or a revert is asked whatever the setting: turning
             // off the question of a discard doesn't say yes to that.
@@ -5028,6 +5051,10 @@ impl eframe::App for CtrlGitApp {
                 how,
             }) => self.stage_nested(paths, repositories, how),
             Some(DialogRun::AddNestedAsSubmodule(path)) => self.add_nested_as_submodule(path),
+            Some(DialogRun::AddSubmodule { url, path, branch }) => {
+                self.add_submodule(url, path, branch)
+            }
+            Some(DialogRun::OpenSettings(category)) => self.open_settings_page(category),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);
                 self.refresh_after_git_action();

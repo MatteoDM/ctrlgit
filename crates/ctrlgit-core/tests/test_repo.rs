@@ -741,7 +741,14 @@ fn test_submodule_crud_ops() {
     let child_root = child_dir.to_str().unwrap();
 
     // 1. Add submodule
-    ctrlgit_core::ops::add_submodule(parent_root, child_root, "deps/child", Some("main")).unwrap();
+    ctrlgit_core::ops::add_submodule(
+        parent_root,
+        child_root,
+        "deps/child",
+        Some("main"),
+        &ctrlgit_core::ops::NestedTrust::default(),
+    )
+    .unwrap();
     assert!(
         parent_dir.join(".gitmodules").exists(),
         ".gitmodules must exist"

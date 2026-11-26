@@ -18,7 +18,19 @@ impl CtrlGitApp {
     /// commit (or comparison) shown has it, read-only.
     pub(super) fn render_editor_file_body(&mut self, ui: &mut egui::Ui, file_path: &str) {
         if !self.editors.contains_key(file_path) {
-            match CodeEditor::open(&self.repo_root, file_path) {
+            // Tried once, not on every frame (code review 2026-11-25, M22).
+            let known = self
+                .editor_open_error
+                .as_ref()
+                .filter(|(path, _)| path == file_path)
+                .map(|(_, error)| error.clone());
+            let opened = match known {
+                Some(error) => Err(error),
+                None => CodeEditor::open(&self.repo_root, file_path).inspect_err(|error| {
+                    self.editor_open_error = Some((file_path.to_string(), error.clone()));
+                }),
+            };
+            match opened {
                 Ok(mut editor) => {
                     editor.go_to_spot(
                         EditTarget::of_view(&self.editor_view),
@@ -137,6 +149,15 @@ impl CtrlGitApp {
         };
         if self.inspector_state.is_working_tree {
             if !self.editors.contains_key(&file.path) {
+                // Tried once: not again on every frame (M22).
+                if let Some((_, error)) = self
+                    .editor_open_error
+                    .as_ref()
+                    .filter(|(path, _)| *path == file.path)
+                {
+                    let error = error.clone();
+                    return message(ui, &error);
+                }
                 match CodeEditor::open(&self.repo_root, &file.path) {
                     Ok(mut editor) => {
                         editor.go_to_spot(
@@ -145,10 +166,15 @@ impl CtrlGitApp {
                         );
                         self.editors.insert(file.path.clone(), editor);
                     }
-                    Err(_) if file.status.contains('D') => {
-                        return message(ui, "The file is deleted in the working tree.");
+                    Err(error) => {
+                        let error = if file.status.contains('D') {
+                            "The file is deleted in the working tree.".to_string()
+                        } else {
+                            error
+                        };
+                        self.editor_open_error = Some((file.path.clone(), error.clone()));
+                        return message(ui, &error);
                     }
-                    Err(error) => return message(ui, &error),
                 }
             }
             let Some(editor) = self.editors.get_mut(&file.path) else {

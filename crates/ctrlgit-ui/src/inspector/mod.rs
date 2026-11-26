@@ -217,6 +217,11 @@ pub struct InspectorState {
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
+    /// The nested repository (as listed, `nested/`) whose panel's read says it can be neither
+    /// added as a submodule nor staged yet, and why (no commit, not trusted): its row's menu
+    /// shows those entries off with the reason (code review 2026-11-25, B21). Set by that read
+    /// only: the menu reads nothing.
+    pub nested_blocked: Option<(String, &'static str)>,
     /// The step of the operation the conflict editor's file was read at
     /// (`operation_panel::operation_message_key`): a skip or a continue that stops on the same
     /// file in conflict again is another step, whose conflict the editor reads anew.
@@ -338,6 +343,7 @@ impl Default for InspectorState {
             is_staged: false,
             conflict_editor: None,
             conflict_editor_step: None,
+            nested_blocked: None,
             diff_selection: DiffSelectionState::default(),
             scroll_to_selected: false,
             cached_commit_hash: None,
@@ -1680,7 +1686,7 @@ pub fn render_inspector(
                                     &repo.working.skip_worktree,
                                     &mut state.unstaged_folders,
                                     &mut state.scroll_to_selected,
-                                    SubmoduleRows::of(repo),
+                                    SubmoduleRows::of(repo, state.nested_blocked.as_ref()),
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1790,7 +1796,12 @@ pub fn render_inspector(
                                     && !(state.selected_files.len() > 1
                                         && state.selected_files.contains(&f_path))
                                 {
-                                    if let Some(action) = nested_repository_menu(ui, &f_path) {
+                                    let blocked = state
+                                        .nested_blocked
+                                        .as_ref()
+                                        .filter(|(path, _)| *path == f_path)
+                                        .map(|(_, why)| *why);
+                                    if let Some(action) = nested_repository_menu(ui, &f_path, blocked) {
                                         requested_action = Some(action);
                                     }
                                     return;
@@ -1944,7 +1955,7 @@ pub fn render_inspector(
                             paint_file_status(ui.painter(), s_rect, &file.status);
 
                             // File path text; a submodule with work inside says it, as git does.
-                            let hint = SubmoduleRows::of(repo).hint(&file.path);
+                            let hint = SubmoduleRows::of(repo, None).hint(&file.path);
                             paint_row_path(ui, &resp, row_rect, 22.0, 44.0, file, is_selected, hint);
 
                             // Discard (✕) and Stage (+) buttons
@@ -3281,6 +3292,8 @@ pub struct SubmoduleRows<'a> {
     pub submodules: &'a [ctrlgit_core::types::Submodule],
     pub work_inside: &'a [String],
     pub nested: &'a [String],
+    /// [`InspectorState::nested_blocked`].
+    pub nested_blocked: Option<&'a (String, &'static str)>,
 }
 
 /// What a row that is a repository says beside its name: its icon, its words after the name,
@@ -3311,12 +3324,21 @@ pub const NESTED_REPOSITORY_WORDS: &str = "Git repository";
 
 impl<'a> SubmoduleRows<'a> {
     /// The unstaged list's, from the state shown.
-    pub fn of(repo: &'a RepoState) -> Self {
+    pub fn of(repo: &'a RepoState, nested_blocked: Option<&'a (String, &'static str)>) -> Self {
         Self {
             submodules: &repo.submodules,
             work_inside: &repo.working.work_inside_submodules,
             nested: &repo.working.nested_repositories,
+            nested_blocked,
         }
+    }
+
+    /// Why the nested repository `path` can be neither added as a submodule nor staged yet, as
+    /// its panel's last read found ([`InspectorState::nested_blocked`]).
+    pub fn nested_blocked(&self, path: &str) -> Option<&'static str> {
+        self.nested_blocked
+            .filter(|(blocked, _)| blocked == path)
+            .map(|(_, why)| *why)
     }
 
     /// What the row of `path` says after its name: a submodule's state in `git status`'s words
@@ -3394,8 +3416,13 @@ pub(crate) fn work_inside_submodule_menu(ui: &mut Ui, path: &str) -> Option<Insp
 /// The right-click menu of an untracked folder that is a Git repository of its own (`nested/`):
 /// it is opened, added as a submodule, staged as git would (an embedded repository, asked
 /// first) or ignored; the file actions (edit, stash, history, discard, which never deletes a
-/// repository) don't apply.
-pub(crate) fn nested_repository_menu(ui: &mut Ui, path: &str) -> Option<InspectorAction> {
+/// repository) don't apply. `blocked`: why it can be neither added nor staged yet (no commit,
+/// not trusted), when its panel's read found it; those two entries are then off, with why.
+pub(crate) fn nested_repository_menu(
+    ui: &mut Ui,
+    path: &str,
+    blocked: Option<&'static str>,
+) -> Option<InspectorAction> {
     let mut action = None;
     if ui
         .button(format!("{} Open Repository", Codicon::Repo.glyph()))
@@ -3406,14 +3433,18 @@ pub(crate) fn nested_repository_menu(ui: &mut Ui, path: &str) -> Option<Inspecto
         crate::popup::close(ui);
     }
     if ui
-        .button(format!(
-            "{} Add as Submodule\u{2026}",
-            Codicon::Stack.glyph()
-        ))
+        .add_enabled(
+            blocked.is_none(),
+            egui::Button::new(format!(
+                "{} Add as Submodule\u{2026}",
+                Codicon::Stack.glyph()
+            )),
+        )
         .on_hover_text(
             "Record it as a submodule (git submodule add): this repository keeps its commit and \
              the URL it is cloned from",
         )
+        .on_disabled_hover_text(blocked.unwrap_or_default())
         .clicked()
     {
         action = Some(InspectorAction::AddNestedAsSubmodule(path.to_string()));
@@ -3421,8 +3452,12 @@ pub(crate) fn nested_repository_menu(ui: &mut Ui, path: &str) -> Option<Inspecto
     }
     ui.separator();
     if ui
-        .button("Stage as Embedded Repository\u{2026}")
+        .add_enabled(
+            blocked.is_none(),
+            egui::Button::new("Stage as Embedded Repository\u{2026}"),
+        )
         .on_hover_text("What git add does: records its commit only, after asking")
+        .on_disabled_hover_text(blocked.unwrap_or_default())
         .clicked()
     {
         action = Some(InspectorAction::StageFiles(vec![path.to_string()]));

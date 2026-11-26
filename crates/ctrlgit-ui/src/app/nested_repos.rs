@@ -106,6 +106,22 @@ impl CtrlGitApp {
         );
     }
 
+    /// *Add Submodule*: `git submodule add` of `url` at `path`. A folder there that is already
+    /// a repository (typed by hand, or a nested one) is checked as *Add as Submodule…* checks
+    /// one, on the job's thread: one whose own settings run commands is refused until trusted
+    /// (`ops::add_submodule`).
+    pub(crate) fn add_submodule(&mut self, url: String, path: String, branch: Option<String>) {
+        let trust = self.nested_trust();
+        self.queue_local_job(&format!("Adding submodule '{path}'"), None, move |root| {
+            ctrlgit_core::ops::add_submodule(root, &url, &path, branch.as_deref(), &trust)
+                .map(|_| format!("Submodule '{path}' added successfully"))
+                .map_err(|e| match e {
+                    ctrlgit_core::AppError::Refused(message) => message,
+                    other => format!("Failed to add submodule: {other}"),
+                })
+        });
+    }
+
     /// Runs what a nested repository's menu, panel or confirmation asked.
     pub(crate) fn nested_repository_action(&mut self, action: InspectorAction) {
         match action {
@@ -187,6 +203,12 @@ impl CtrlGitApp {
                     // Only for the repository it was read for: another row may be selected now
                     // (read on the next frame drawn).
                     if panel.path == answered {
+                        // Its row's menu says what its panel says (code review 2026-11-25, B21).
+                        app.inspector_state.nested_blocked = read
+                            .as_ref()
+                            .ok()
+                            .and_then(blocked_reason)
+                            .map(|why| (answered.clone(), why));
                         panel.read = Some(read);
                         panel.read_at = std::time::Instant::now();
                         // Read again when due, without waiting for a mouse move.
@@ -237,6 +259,10 @@ pub(crate) fn render_nested_repository(
     // Its own settings run commands and it is not trusted: what would make this repository's
     // reads look inside it (a submodule, or staged) waits until it is.
     let untrusted = matches!(read, Some(Ok(repository)) if !repository.commands.is_empty());
+    let blocked = match read {
+        Some(Ok(repository)) => blocked_reason(repository),
+        _ => None,
+    };
     ui.add_space(24.0);
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
@@ -337,7 +363,7 @@ pub(crate) fn render_nested_repository(
             }
             if ui
                 .add_enabled(
-                    !no_commit && !untrusted,
+                    blocked.is_none(),
                     egui::Button::new(format!(
                         "{} Add as Submodule\u{2026}",
                         Codicon::Stack.glyph()
@@ -347,7 +373,7 @@ pub(crate) fn render_nested_repository(
                     "Record it as a submodule (git submodule add): its commit and the URL it is \
                      cloned from",
                 )
-                .on_disabled_hover_text(disabled_hover(untrusted))
+                .on_disabled_hover_text(blocked.unwrap_or_default())
                 .clicked()
             {
                 action = Some(InspectorAction::AddNestedAsSubmodule(path.to_string()));
@@ -362,11 +388,11 @@ pub(crate) fn render_nested_repository(
             }
             if ui
                 .add_enabled(
-                    !no_commit && !untrusted,
+                    blocked.is_none(),
                     egui::Button::new("Stage as Embedded Repository\u{2026}"),
                 )
                 .on_hover_text("What git add does: records its commit only, after asking")
-                .on_disabled_hover_text(disabled_hover(untrusted))
+                .on_disabled_hover_text(blocked.unwrap_or_default())
                 .clicked()
             {
                 action = Some(InspectorAction::StageFiles(vec![path.to_string()]));
@@ -376,16 +402,23 @@ pub(crate) fn render_nested_repository(
     action
 }
 
-/// Why *Add as Submodule…* and *Stage as Embedded Repository…* are off in a nested
-/// repository's panel.
-fn disabled_hover(untrusted: bool) -> &'static str {
-    if untrusted {
-        "Its own settings run commands: open it and trust it first, or reading this \
-         repository would run them"
+/// Why *Add as Submodule…* and *Stage as Embedded Repository…* are off for a nested repository,
+/// in its panel and its row's menu; `None` when they are not.
+pub(crate) fn blocked_reason(repository: &NestedRepository) -> Option<&'static str> {
+    if !repository.commands.is_empty() {
+        Some(
+            "Its own settings run commands: open it and trust it first, or reading this \
+             repository would run them",
+        )
+    } else if repository.head.is_none() {
+        Some(NO_COMMIT_YET)
     } else {
-        "It has no commit yet: open it and commit there first"
+        None
     }
 }
+
+/// Why a nested repository with no commit can be neither staged nor added as a submodule.
+pub(crate) const NO_COMMIT_YET: &str = "It has no commit yet: open it and commit there first";
 
 /// What a nested repository whose own settings run commands is told: which, and that its
 /// status is not read for them.
@@ -458,6 +491,29 @@ pub(crate) fn stage_nested_question(repositories: &[String]) -> String {
              of this repository get empty folders with no way to fetch them.",
             super::prompt_modal::listed_names(more)
         ),
+    }
+}
+
+/// What the confirmation of a Stage says of the nested repositories with no commit yet:
+/// git refuses them, so they stay untracked; `all` when every one it covers has none.
+pub(crate) fn without_commit_note(without_commit: &[String], all: bool) -> String {
+    let names: Vec<String> = without_commit.iter().map(|r| format!("'{r}'")).collect();
+    let (has, it) = if names.len() == 1 {
+        ("has", "it")
+    } else {
+        ("have", "them")
+    };
+    let listed = super::prompt_modal::listed_names(&names);
+    if all {
+        format!(
+            "{listed} {has} no commit yet: git stages a repository, or adds it as a submodule, \
+             only at a commit. Open {it} and commit there first."
+        )
+    } else {
+        format!(
+            "{listed} {has} no commit yet, which git needs to stage a repository: {it} would stay \
+             untracked. Open {it} and commit there first."
+        )
     }
 }
 

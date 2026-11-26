@@ -3890,3 +3890,214 @@ fn e2e_a_nested_worktree_with_settings_of_its_own_asks_before_it_opens() {
         }
     );
 }
+
+/// Code review 2026-11-25, B21: a nested repository with no commit yet. Its panel said so and
+/// kept its buttons off, but its row's menu and the question of a Stage offered *Add as
+/// Submodule…* and *Stage as Embedded Repository*, which git refuses. They are off there too,
+/// with why, and the question says it; what else the Stage covers is staged as asked.
+#[test]
+fn e2e_a_nested_repository_with_no_commit_is_offered_nothing_git_refuses() {
+    run_isolated!(
+        "e2e_a_nested_repository_with_no_commit_is_offered_nothing_git_refuses",
+        |area| {
+            let repo = fixture_repo(area);
+            let fresh = repo.join("fresh");
+            fs::create_dir_all(&fresh).unwrap();
+            git(&fresh, &["init", "-q", "-b", "main"]);
+            fs::write(fresh.join("todo.txt"), "todo\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("fresh/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("fresh/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("fresh");
+            d.run_until("the repository read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                d.has_text_starting_with("It has no commit yet"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // Its row's menu: the two entries git would refuse are off, as on its panel.
+            d.context_click_label("fresh");
+            d.settle();
+            let stage = "Stage as Embedded Repository\u{2026}".to_string();
+            let add = format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph());
+            for label in [&stage, &add] {
+                let found = d.widget_matches(label);
+                assert!(
+                    found.len() >= 2,
+                    "the panel's and the menu's {label}: {:?}",
+                    d.visible_labels()
+                );
+                assert!(
+                    found.iter().all(|widget| widget.disabled),
+                    "{label} is off everywhere"
+                );
+            }
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // Stage all: the question says it, and its ways that would stage it are off.
+            d.click_label("Stage all");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage a Git Repository"));
+            assert!(
+                d.has_text_starting_with(
+                    "'fresh/' has no commit yet: git stages a repository, or adds it as a \
+                     submodule, only at a commit."
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Stage as Embedded Repository"), Some(false));
+            d.click_label("Stage as Embedded Repository");
+            d.settle();
+            assert_eq!(
+                d.dialog_title().as_deref(),
+                Some("Stage a Git Repository"),
+                "a click on it does nothing"
+            );
+            assert_eq!(d.enabled("Stage the Rest"), Some(true));
+            d.click_label("Stage the Rest");
+            d.run_until("the rest staged", jobs_and_their_refresh_done);
+            let staged = git_stdout(&repo, &["diff", "--cached", "--name-only"]);
+            assert!(
+                staged.contains("dir/b.txt") && !staged.contains("fresh"),
+                "{staged}"
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-25 (phase 1, open point closed in phase 8): *Add Submodule…* with the
+/// path of a nested repository typed by hand added it as it was, without the trust check *Add
+/// as Submodule…* makes: from then on every status of this repository looked inside it, running
+/// its filter. Refused the same way, before git runs.
+#[cfg(unix)]
+#[test]
+fn e2e_add_submodule_typed_on_an_untrusted_nested_repository_is_refused() {
+    run_isolated!(
+        "e2e_add_submodule_typed_on_an_untrusted_nested_repository_is_refused",
+        |area| {
+            let repo = fixture_repo(area);
+            let nested = repo.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "-q", "-b", "main"]);
+            git(&nested, &["config", "user.name", "Nested"]);
+            git(&nested, &["config", "user.email", "nested@example.invalid"]);
+            fs::write(nested.join("a.txt"), "a\n").unwrap();
+            git(&nested, &["add", "a.txt"]);
+            git(&nested, &["commit", "-qm", "a"]);
+            let marker = area.join("RAN_BY_NESTED");
+            fs::write(nested.join(".gitattributes"), "a.txt filter=evil\n").unwrap();
+            git(
+                &nested,
+                &[
+                    "config",
+                    "filter.evil.clean",
+                    &format!("touch '{}'; cat", marker.display()),
+                ],
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            fs::write(nested.join("a.txt"), "a\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("nested/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::AddSubmodule,
+            );
+            d.settle();
+            if let Some(PromptModal::AddSubmodule { url, path, .. }) = &mut d.app.prompt_modal {
+                *url = "https://example.invalid/nested.git".to_string();
+                *path = "nested".to_string();
+            } else {
+                panic!("no Add Submodule: {:?}", d.dialog_title());
+            }
+            d.settle();
+            d.click_label("Add Submodule");
+            d.run_until("the add done", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(
+                    "Not added as a submodule: 'nested' has settings of its own that run \
+                     commands when git reads it (filter.evil.clean)"
+                ),
+                "{status}"
+            );
+            assert!(!repo.join(".gitmodules").exists());
+            assert!(
+                git_stdout(&repo, &["ls-files", "-s", "--", "nested"])
+                    .trim()
+                    .is_empty()
+            );
+            assert!(!marker.exists(), "its filter ran");
+        }
+    );
+}
+
+/// Code review 2026-11-25, M22 and M24 (counter-review of phase 8): an embedded repository (a
+/// gitlink with no `.gitmodules`, as *Stage as Embedded Repository* records one) moved to another
+/// commit and staged. Its diff is a commit, not text: told from the diff itself, it has no hunk
+/// buttons, and a file view left on from the row before does not try to open its folder.
+#[test]
+fn e2e_an_embedded_repositorys_diff_has_no_hunk_buttons_nor_file_view() {
+    run_isolated!(
+        "e2e_an_embedded_repositorys_diff_has_no_hunk_buttons_nor_file_view",
+        |area| {
+            let repo = fixture_repo(area);
+            let emb = repo.join("emb");
+            fs::create_dir_all(&emb).unwrap();
+            git(&emb, &["init", "-q", "-b", "main"]);
+            git(&emb, &["config", "user.name", "Emb"]);
+            git(&emb, &["config", "user.email", "emb@example.invalid"]);
+            fs::write(emb.join("e.txt"), "one\n").unwrap();
+            git(&emb, &["add", "e.txt"]);
+            git(&emb, &["commit", "-qm", "one"]);
+            let first = head_hash(&emb);
+            fs::write(emb.join("e.txt"), "two\n").unwrap();
+            git(&emb, &["commit", "-qam", "two"]);
+            git(&repo, &["add", "emb"]);
+            git(&repo, &["commit", "-qm", "embedded"]);
+            git(&emb, &["checkout", "-q", &first]);
+            git(&repo, &["add", "emb"]);
+
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("emb staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "emb"))
+            });
+            d.settle();
+            // The file view left on from the row before.
+            d.click_label("b.txt");
+            d.run_until("its diff", |app| !app.diff_loading);
+            d.app.diff_file_mode = true;
+            d.settle();
+            d.click_label("emb");
+            d.run_until("its diff", |app| !app.diff_loading);
+            d.settle();
+            assert!(d.app.inspector_state.is_staged, "the staged diff");
+            assert!(!d.app.diff_file_mode, "no file view of a gitlink");
+            // While its diff was read (the row before's still shown), it was not known to be a
+            // gitlink: one try at opening the folder at most, kept, never one per frame.
+            assert!(!d.app.editors.contains_key("emb"));
+            assert!(
+                d.has_text_starting_with("+Subproject commit")
+                    || d.has_text_starting_with("Subproject commit"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Unstage Hunk"), "{:?}", d.visible_labels());
+        }
+    );
+}

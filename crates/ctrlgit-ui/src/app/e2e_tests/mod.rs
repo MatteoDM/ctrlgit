@@ -355,6 +355,8 @@ struct Widget {
     /// Where it is drawn (a window's node covers the whole window).
     rect: Rect,
     toggled: Option<Toggled>,
+    /// Drawn but off (`add_enabled(false, …)`): a click on it does nothing.
+    disabled: bool,
 }
 
 /// Feeds real input events through the same `logic` + `ui` path eframe uses, and finds
@@ -561,6 +563,7 @@ impl Driver {
                             pos2(bounds.x1 as f32, bounds.y1 as f32),
                         ),
                         toggled: node.toggled(),
+                        disabled: node.is_disabled(),
                     })
                 })
                 .collect();
@@ -815,6 +818,15 @@ impl Driver {
             .iter()
             .filter(|hit| hit.text == label && hit.clip.contains(hit.center))
             .count()
+    }
+
+    /// Whether the widget labelled `label` (the first one found) is on: `None` when there is
+    /// none.
+    fn enabled(&self, label: &str) -> Option<bool> {
+        self.widgets
+            .iter()
+            .find(|widget| widget.label == label)
+            .map(|widget| !widget.disabled)
     }
 
     /// Whether a toggle widget with this label is currently selected.

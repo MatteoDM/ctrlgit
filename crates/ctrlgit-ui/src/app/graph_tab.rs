@@ -615,11 +615,21 @@ impl CtrlGitApp {
                         self.diff_blame_active = false;
                         self.diff_history_active = false;
                     }
-                    if inside_only {
-                        // Its panel is all there is (and its Edit and Blame toggles are hidden):
-                        // a file view or blame left on from the row before would hide the panel
-                        // and its buttons, and the file view would open a folder every frame.
-                        // History stays: its toggle shows here, and the submodule has one.
+                    // A gitlink (a submodule's entry, or an embedded repository's): its diff is
+                    // the commit it records, and it has no text of its own here. A file view or
+                    // blame left on from the row before would hide its diff and the panel above
+                    // it (with its buttons), and the file view would try to open a folder (code
+                    // review 2026-11-25, M22). Told by its diff's header (a few hundred bytes,
+                    // longer ones are not looked into); while that is read, by the submodules
+                    // declared. History stays: the repository has one.
+                    let gitlink = if diff.is_empty() || self.diff_loading {
+                        self.repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.submodules.iter().any(|s| s.path == file.path))
+                    } else {
+                        ctrlgit_core::ops::is_gitlink_diff(diff)
+                    };
+                    if gitlink || inside_only {
                         self.diff_file_mode = false;
                         self.diff_blame_active = false;
                     }
@@ -627,7 +637,9 @@ impl CtrlGitApp {
                     let is_hex = self.is_hex_diff_active(diff, &file.path);
                     let sel_count = self.inspector_state.diff_selection.selected_changes;
                     let is_image = is_image_path(&file.path);
-                    let has_text_selection = is_working_tree && !is_hex && !is_image && sel_count > 0;
+                    // A gitlink's lines are commits, not text: no line of them is staged or
+                    // discarded (`git apply` of one changes nothing in the working tree, M24).
+                    let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0;
                     // What applies to what is shown stays lit, the rest stays in its place.
                     let diff_shown = self.diff_shown();
                     let text_diff_shown = diff_shown && !is_hex;
@@ -694,7 +706,7 @@ impl CtrlGitApp {
                                     self.inspector_state.diff_selection.view.find.request_open();
                                 }
                                 // Hidden when blame is turned off in Settings.
-                                if self.config.blame_enabled && toolbar::blame_toggle(ui, self.diff_blame_active, !is_hex && !nested) {
+                                if self.config.blame_enabled && toolbar::blame_toggle(ui, self.diff_blame_active, !is_hex && !nested && !gitlink) {
                                     self.diff_blame_active = !self.diff_blame_active;
                                     self.diff_file_mode = false;
                                     self.diff_history_active = false;
@@ -703,15 +715,18 @@ impl CtrlGitApp {
                                     }
                                 }
                                 let toggle_file = if is_working_tree {
-                                    toolbar::edit_toggle(ui, self.diff_file_mode, !is_hex && !nested)
+                                    toolbar::edit_toggle(ui, self.diff_file_mode, !is_hex && !nested && !gitlink)
                                 } else {
-                                    toolbar::committed_file_toggle(ui, self.diff_file_mode, !is_hex)
+                                    toolbar::committed_file_toggle(ui, self.diff_file_mode, !is_hex && !gitlink)
                                 };
                                 if toggle_file {
                                     self.diff_file_mode = !self.diff_file_mode;
                                     self.diff_blame_active = false;
                                     self.diff_history_active = false;
                                     if self.diff_file_mode && is_working_tree {
+                                        // Asked again: a file that could not be opened is tried
+                                        // once more.
+                                        self.editor_open_error = None;
                                         let target = self.diff_edit_target();
                                         let spot = self.inspector_state.diff_selection.file_spot();
                                         if let Some(editor) = self.editors.get_mut(&file.path) {
@@ -1010,7 +1025,10 @@ impl CtrlGitApp {
                     } else {
                         // Lines read in another encoding than UTF-8 can't be staged one by one.
                         // With whitespace changes hidden, the lines are mapped back to the real diff.
+                        // A gitlink's diff has no hunk buttons nor lines to pick: its row's Stage,
+                        // and Discard (Discard Submodule Changes… for work inside), are its own.
                         let selectable = self.inspector_state.is_working_tree
+                            && !gitlink
                             && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
                         if let Some(sub) = &work_inside {
                             // At another commit too: the work inside above the commit's diff.
@@ -1282,6 +1300,8 @@ impl CtrlGitApp {
                     if self.editor_edit_mode {
                         self.editor_blame_active = false;
                         self.editor_history_active = false;
+                        // Asked again: a file that could not be opened is tried once more.
+                        self.editor_open_error = None;
                         let target = EditTarget::of_view(&self.editor_view);
                         let spot = self.editor_view.scrolled;
                         if let Some(editor) = self.editors.get_mut(file_path) {

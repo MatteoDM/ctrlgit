@@ -527,21 +527,6 @@ pub(super) fn render_git_identity_section(
     if matches_filter(
         filter,
         &[
-            "submodule",
-            "submodules",
-            "push",
-            "recurse",
-            "on-demand",
-            "push.recursesubmodules",
-            "git config",
-        ],
-    ) {
-        render_push_submodules_card(ui, state, repo_root);
-    }
-
-    if matches_filter(
-        filter,
-        &[
             "trust",
             "trusted",
             "security",
@@ -801,6 +786,8 @@ pub(super) fn render_editor_section(
 pub(super) fn render_submodules_worktrees_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
@@ -854,6 +841,23 @@ pub(super) fn render_submodules_worktrees_section(
                 }
             },
         );
+    }
+
+    // Here, where submodule settings are looked for (code review 2026-11-25, B5): *Submodule
+    // Commits Not Pushed* links to it.
+    if matches_filter(
+        filter,
+        &[
+            "submodule",
+            "submodules",
+            "push",
+            "recurse",
+            "on-demand",
+            "push.recursesubmodules",
+            "git config",
+        ],
+    ) {
+        render_push_submodules_card(ui, state, repo_root);
     }
 
     if matches_filter(
