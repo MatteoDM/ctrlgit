@@ -1,7 +1,7 @@
 //! A repository hook that stops an operation is said in line where the user looks, with the way
 //! on (docs/reviews/PIANO_DISCARD_DROP_HOOKS.md, phase 3): the operation panel's warning and
-//! *Continue without hooks*, *Commit without hooks* in the commit's note, *Push without hooks*
-//! and *Retry without hooks* above the graph. Nothing is said when there is no hook, or when a
+//! *Continue without hooks*, *Commit without hooks* in the commit's note, *Push without hooks*,
+//! *Retry without pre-rebase* and *Retry without any hooks* above the graph. Nothing is said when there is no hook, or when a
 //! conflict stopped it. Hooks are `sh` scripts, which Git for Windows runs too.
 
 use super::*;
@@ -271,8 +271,8 @@ fn e2e_a_push_refused_by_pre_push_can_be_pushed_without_hooks() {
     );
 }
 
-/// `pre-rebase` refuses the rebase before anything starts: *Retry without hooks* runs the same
-/// rebase again without them.
+/// `pre-rebase` refuses the rebase before anything starts: *Retry without pre-rebase* runs the
+/// same rebase again without that hook.
 #[test]
 fn e2e_a_rebase_refused_by_pre_rebase_is_retried_without_hooks() {
     run_isolated!(
@@ -306,7 +306,7 @@ fn e2e_a_rebase_refused_by_pre_rebase_is_retried_without_hooks() {
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("Retry without hooks");
+            d.click_label("Retry without pre-rebase");
             d.run_until("the rebase", |app| idle(app) && app.hook_notice.is_none());
             assert_eq!(
                 git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(),
@@ -452,7 +452,7 @@ fn drop_third(d: &mut Driver, repo: &Path) {
 }
 
 /// `pre-rebase` refuses a drop: the note says *the drop*, in place of the note an earlier
-/// refused rebase left, and *Retry without hooks* runs the drop again, not that rebase.
+/// refused rebase left, and *Retry without pre-rebase* runs the drop again, not that rebase.
 #[test]
 fn e2e_a_drop_refused_by_pre_rebase_is_retried_without_hooks() {
     run_isolated!(
@@ -502,7 +502,7 @@ fn e2e_a_drop_refused_by_pre_rebase_is_retried_without_hooks() {
             assert!(!d.has("The 'pre-rebase' hook stopped the rebase"));
             assert_eq!(super::rewrite::rev(&repo, "HEAD"), tip);
 
-            d.click_label("Retry without hooks");
+            d.click_label("Retry without pre-rebase");
             d.run_until("the drop", |app| {
                 idle(app)
                     && app
@@ -835,7 +835,7 @@ fn e2e_a_reword_refused_by_prepare_commit_msg_keeps_the_message_typed() {
 }
 
 /// The last commit's message changed from its dialog is a `git commit --amend`: a `commit-msg`
-/// hook that refuses it is said with *Retry without hooks*, which keeps the message typed.
+/// hook that refuses it is said with *Retry without any hooks*, which keeps the message typed.
 #[test]
 fn e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks() {
     run_isolated!(
@@ -882,7 +882,7 @@ fn e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks() {
                 git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
                 "second"
             );
-            d.click_label("Retry without hooks");
+            d.click_label("Retry without any hooks");
             d.run_until("the reword", |app| idle(app) && app.hook_notice.is_none());
             assert_eq!(
                 git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
@@ -1124,7 +1124,7 @@ fn e2e_a_post_checkout_hook_that_fails_is_said_after_the_checkout() {
             assert!(d.has("npm install failed (offline)"));
             assert!(d.has_text_starting_with("Switched to 'feature': the checkout is done"));
             assert!(d.has("Open Hooks Folder"));
-            assert!(!d.has("Retry without hooks"));
+            assert!(!d.has("Retry without pre-rebase") && !d.has("Retry without any hooks"));
             // The status bar says it as the note does: done, with a warning, never a failure.
             let status = status_text(&d.app);
             assert!(crate::app::is_warning_status(&status), "{status}");
@@ -1820,6 +1820,618 @@ fn e2e_continue_without_hooks_that_stops_on_a_conflict_shows_a_clean_panel() {
                 (now - abort_at).abs() < 2.0,
                 "the buttons are back at the bottom: {abort_at} then {now}"
             );
+        }
+    );
+}
+
+// Code review of 2026-11-25, phase 5: hooks and operations in progress.
+
+/// A second repository, `area/second/repo`, with a change for the driver to wait for.
+fn second_repo(area: &Path) -> PathBuf {
+    let second = area.join("second");
+    fs::create_dir_all(&second).expect("create the second area");
+    fixture_repo(&second)
+}
+
+/// Shows the repository `repo` (another tab, or back) and waits for it to be read.
+fn switch_to(d: &mut Driver, repo: &Path) {
+    let root = repo.to_string_lossy().into_owned();
+    d.app.open_repository(root.clone());
+    d.run_until("the repository to be shown", |app| {
+        app.repo_root == root && idle(app) && app.repo_state.is_some()
+    });
+    d.settle();
+}
+
+fn shows(d: &Driver, text: &str) -> bool {
+    d.visible_labels().iter().any(|label| label.contains(text))
+}
+
+/// Drops "third" (a rebase) with a `prepare-commit-msg` hook that refuses the detached HEAD: the
+/// drop stops at once on "fourth", the operation panel saying so.
+fn drop_stopped_by_a_hook(area: &Path) -> (PathBuf, Driver) {
+    let repo = clean_drop_fixture(area);
+    hook(
+        &repo,
+        "prepare-commit-msg",
+        "git symbolic-ref -q HEAD >/dev/null || { echo 'GEN: no branch name, no ticket' >&2; exit 1; }",
+    );
+    let mut d = open(&repo);
+    d.settle();
+    super::rewrite::select_rows(&mut d, &repo, &[("HEAD~1", "third")]);
+    d.key(Key::Delete, Modifiers::NONE);
+    d.run_until("the question", super::rewrite::drop_asked);
+    d.settle_until_still();
+    d.click_label("Drop Commit");
+    d.run_until("the drop to stop", |app| {
+        idle(app) && app.inspector_state.hook_stop.is_some()
+    });
+    d.settle();
+    assert!(d.has("Drop Stopped by a Hook"), "{:?}", d.visible_labels());
+    (repo, d)
+}
+
+/// The operation panel of a drop stopped by a hook: the title names the hook as the reason, its
+/// changes are *Staged Files*, never resolutions.
+fn assert_said_as_a_hooks_stop(d: &Driver, step: &str) {
+    let labels = d.visible_labels();
+    assert!(d.has("Drop Stopped by a Hook"), "{step}: {labels:?}");
+    assert!(
+        d.has("The 'prepare-commit-msg' hook stopped the drop"),
+        "{step}: {labels:?}"
+    );
+    for wrong in [
+        "Drop Conflicts",
+        "Resolved Files",
+        "Restart conflicts",
+        "all conflicts resolved",
+        "All conflicts resolved",
+    ] {
+        assert!(!shows(d, wrong), "{step}: '{wrong}' in {labels:?}");
+    }
+}
+
+/// M4: a drop stopped by `prepare-commit-msg`; another repository's tab, and back. Nothing
+/// changed in the repository: the panel still says the hook stopped it (it said *Drop
+/// Conflicts*, "all conflicts resolved", *Restart conflicts*).
+#[test]
+fn e2e_the_hook_stop_survives_a_tab_switch() {
+    run_isolated!("e2e_the_hook_stop_survives_a_tab_switch", |area| {
+        let other = second_repo(area);
+        let (repo, mut d) = drop_stopped_by_a_hook(area);
+        assert_said_as_a_hooks_stop(&d, "before");
+
+        // Another commit selected, then the changes again: still said.
+        let first = super::rewrite::rev(&repo, "HEAD~1");
+        if let Some(row) = d.commit_row(&first[..7], "second") {
+            d.click(row);
+            d.settle();
+        }
+        d.app.show_working_changes();
+        d.settle();
+        assert_said_as_a_hooks_stop(&d, "after another commit was selected");
+
+        switch_to(&mut d, &other);
+        assert!(!d.has("Drop Stopped by a Hook"), "not the other's");
+        assert!(
+            d.app.inspector_state.hook_stop.is_none(),
+            "the other repository has no hook's stop"
+        );
+        switch_to(&mut d, &repo);
+        d.app.show_working_changes();
+        d.settle();
+        assert_eq!(
+            d.app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.operation.as_deref()),
+            Some("rebase"),
+            "the drop is still in progress"
+        );
+        assert_said_as_a_hooks_stop(&d, "after a visit to another repository");
+        assert!(d.has("Continue without hooks"), "{:?}", d.visible_labels());
+    });
+}
+
+/// M5: *Dismiss* on the operation panel's hook note hides the note; the step is still one a
+/// hook stopped, never in conflict, and *Continue without hooks* is still there.
+#[test]
+fn e2e_dismissing_the_panels_hook_note_does_not_turn_it_into_resolved_conflicts() {
+    run_isolated!(
+        "e2e_dismissing_the_panels_hook_note_does_not_turn_it_into_resolved_conflicts",
+        |area| {
+            let (_repo, mut d) = drop_stopped_by_a_hook(area);
+            d.click_label("Dismiss");
+            d.settle();
+            assert!(!d.has("The 'prepare-commit-msg' hook stopped the drop"));
+            let labels = d.visible_labels();
+            for wrong in [
+                "Resolved Files",
+                "Restart conflicts",
+                "Restart Conflicts",
+                "all conflicts resolved",
+                "All conflicts resolved",
+            ] {
+                assert!(!shows(&d, wrong), "'{wrong}' in {labels:?}");
+            }
+            assert!(d.has("Drop Stopped by a Hook"), "{labels:?}");
+            assert!(d.has("Continue without hooks"), "{labels:?}");
+        }
+    );
+}
+
+/// M6: a commit cancelled while its `pre-commit` hook runs: the user stopped it, not the hook,
+/// and *Commit without hooks* is not offered.
+#[test]
+fn e2e_a_commit_cancelled_while_its_hook_runs_is_not_put_on_the_hook() {
+    run_isolated!(
+        "e2e_a_commit_cancelled_while_its_hook_runs_is_not_put_on_the_hook",
+        |area| {
+            let repo = fixture_repo(area);
+            hook(&repo, "pre-commit", "sleep 6\nexit 0");
+            let mut d = open(&repo);
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("Stage all");
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            d.app.inspector_state.commit_message = "Slow lint".into();
+            d.settle();
+            d.click_label("Commit changes to 1 file");
+            d.run_until("the commit to run", |app| app.running_here().is_some());
+            d.settle();
+            d.click_label("Cancel");
+            d.run_until("the commit to end", |app| {
+                idle(app) && app.inspector_state.commit_error.is_some()
+            });
+            d.settle();
+            let status = status_text(&d.app);
+            assert!(
+                d.app.inspector_state.commit_hook_stop.is_none(),
+                "cancelled by the user, said as a hook's refusal: {:?} / {status}",
+                d.app.inspector_state.commit_hook_stop
+            );
+            assert!(!d.has("Commit without hooks"), "{:?}", d.visible_labels());
+            assert_eq!(d.app.inspector_state.commit_message, "Slow lint");
+        }
+    );
+}
+
+/// B11: a commit refused by a slow `pre-commit` while another repository is shown: coming back,
+/// the message is in the box and the note says the hook stopped it, with *Commit without hooks*.
+#[test]
+fn e2e_a_commit_refused_while_another_repository_is_shown_keeps_its_message() {
+    run_isolated!(
+        "e2e_a_commit_refused_while_another_repository_is_shown_keeps_its_message",
+        |area| {
+            let other = second_repo(area);
+            let repo = fixture_repo(area);
+            hook(
+                &repo,
+                "pre-commit",
+                "sleep 3\necho 'lint-staged: 3 problems' >&2\nexit 1",
+            );
+            let mut d = open(&repo);
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("Stage all");
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            d.app.inspector_state.commit_message = "A message I typed".into();
+            d.settle();
+            d.click_label("Commit changes to 1 file");
+            d.run_until("the commit to run", |app| app.local_jobs_pending > 0);
+            let root = other.to_string_lossy().into_owned();
+            d.app.open_repository(root.clone());
+            d.run_until("the commit to be refused", |app| {
+                app.repo_root == root && idle(app)
+            });
+            d.settle();
+            assert!(
+                d.app.inspector_state.commit_error.is_none()
+                    && d.app.inspector_state.commit_message.is_empty(),
+                "the other repository's box"
+            );
+            switch_to(&mut d, &repo);
+            d.click_label("Changes");
+            d.settle();
+            let labels = d.visible_labels();
+            assert_eq!(
+                d.app.inspector_state.commit_message, "A message I typed",
+                "the message typed is back in the box: {labels:?}"
+            );
+            assert!(
+                d.has_text_starting_with("The 'pre-commit' hook stopped the commit"),
+                "{labels:?}"
+            );
+            assert!(d.has("Commit without hooks"), "{labels:?}");
+        }
+    );
+}
+
+/// A repository with a remote whose `pre-push` hook refuses every push.
+fn push_refusing_repo(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    let remote = area.join("origin.git");
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    hook(
+        &repo,
+        "pre-push",
+        "echo 'tests failed: 2 of 40' >&2\nexit 1",
+    );
+    repo
+}
+
+/// B10: two repositories whose pushes `pre-push` refused: each keeps its note above the graph.
+#[test]
+fn e2e_each_repository_keeps_its_note_above_the_graph() {
+    run_isolated!(
+        "e2e_each_repository_keeps_its_note_above_the_graph",
+        |area| {
+            let first = push_refusing_repo(area);
+            let second_area = area.join("second");
+            fs::create_dir_all(&second_area).expect("second area");
+            let second = push_refusing_repo(&second_area);
+            let mut d = open(&first);
+            d.settle();
+            d.app.execute_palette_command(PaletteCommand::Push);
+            d.run_until("the first push to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.app.config.trusted_repositories.push(
+                ctrlgit_core::trust::trust_key(second.to_str().expect("UTF-8")).expect("repo"),
+            );
+            switch_to(&mut d, &second);
+            d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+            assert!(
+                !d.has("The 'pre-push' hook stopped the push"),
+                "not the first's"
+            );
+            d.app.execute_palette_command(PaletteCommand::Push);
+            d.run_until("the second push to be refused", |app| {
+                idle(app)
+                    && app
+                        .hook_notice
+                        .as_ref()
+                        .is_some_and(|n| n.root == app.repo_root)
+            });
+            switch_to(&mut d, &first);
+            assert!(
+                d.has("The 'pre-push' hook stopped the push"),
+                "the first repository's note: {:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("Push without hooks"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// `topic` and `release` off `main`, `topic` checked out, a `pre-rebase` hook that refuses
+/// every rebase; the tip of `release`.
+fn rebase_refusing_repo(area: &Path) -> (PathBuf, String) {
+    let repo = fixture_repo(area);
+    git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+    git(&repo, &["checkout", "-q", "-b", "release", "HEAD~1"]);
+    fs::write(repo.join("r.txt"), "r\n").expect("write r.txt");
+    git(&repo, &["add", "r.txt"]);
+    git(&repo, &["commit", "-qm", "release work"]);
+    git(&repo, &["checkout", "-q", "-b", "topic", "main~1"]);
+    fs::write(repo.join("t.txt"), "t\n").expect("write t.txt");
+    git(&repo, &["add", "t.txt"]);
+    git(&repo, &["commit", "-qm", "topic work"]);
+    hook(
+        &repo,
+        "pre-rebase",
+        "echo 'never rebase a published branch' >&2\nexit 1",
+    );
+    fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+    let release = git_stdout(&repo, &["rev-parse", "release"])
+        .trim()
+        .to_string();
+    (repo, release)
+}
+
+/// A7: `pre-rebase` refuses rebasing `topic` onto `main`; the user checks out `release` in a
+/// terminal. The note goes with the refresh that sees it, and a retry asked meanwhile (the note
+/// still drawn) never rebases `release`: it is refused with the sentence of every such refusal.
+#[test]
+fn e2e_a_rebase_retry_never_rebases_a_branch_checked_out_since() {
+    run_isolated!(
+        "e2e_a_rebase_retry_never_rebases_a_branch_checked_out_since",
+        |area| {
+            let (repo, release) = rebase_refusing_repo(area);
+            let mut d = open(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(d.has("The 'pre-rebase' hook stopped the rebase"));
+            // In a terminal, before any refresh sees it: the note is still drawn.
+            git(&repo, &["checkout", "-q", "release"]);
+            d.click_label("Retry without pre-rebase");
+            d.run_until("the retry", |app| {
+                idle(app) && status_text(app).starts_with("Nothing was rebased")
+            });
+            assert_eq!(
+                status_text(&d.app),
+                "Nothing was rebased: 'topic' is no longer checked out. Check it out and rebase again."
+            );
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "release"]).trim(),
+                release,
+                "the retry rebased 'release', a branch never asked to rebase"
+            );
+
+            // Refused again, then the checkout: the refresh that sees it takes the note away.
+            git(&repo, &["checkout", "-q", "topic"]);
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused again", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            git(&repo, &["checkout", "-q", "release"]);
+            d.app.refresh_state();
+            d.run_until("the refresh", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("release"))
+            });
+            d.settle();
+            assert!(
+                d.app.hook_notice.is_none(),
+                "the note outlived the checkout"
+            );
+            assert!(
+                !d.has("Retry without pre-rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "release"]).trim(), release);
+        }
+    );
+}
+
+/// A7: the branch refused moved since (a commit made in a terminal): the retry is refused too,
+/// never rebasing what the hook did not see.
+#[test]
+fn e2e_a_rebase_retry_never_rebases_a_branch_moved_since() {
+    run_isolated!(
+        "e2e_a_rebase_retry_never_rebases_a_branch_moved_since",
+        |area| {
+            let (repo, _) = rebase_refusing_repo(area);
+            let mut d = open(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "more topic work"],
+            );
+            let topic = git_stdout(&repo, &["rev-parse", "topic"])
+                .trim()
+                .to_string();
+            d.click_label("Retry without pre-rebase");
+            d.run_until("the retry", |app| {
+                idle(app) && status_text(app).starts_with("Nothing was rebased")
+            });
+            assert_eq!(
+                status_text(&d.app),
+                "Nothing was rebased: 'topic' has moved since the hook stopped it. Rebase again."
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "topic"]).trim(), topic);
+        }
+    );
+}
+
+/// B4: *Retry without pre-rebase* is `git rebase --no-verify`: the hooks of the commits the
+/// rebase replays still run (`post-rewrite` here), as git runs them; a pull refused by
+/// `pre-rebase` says that its retry turns every hook off.
+#[test]
+fn e2e_a_retry_without_pre_rebase_runs_the_other_hooks() {
+    run_isolated!(
+        "e2e_a_retry_without_pre_rebase_runs_the_other_hooks",
+        |area| {
+            let (repo, _) = rebase_refusing_repo(area);
+            hook(
+                &repo,
+                "post-rewrite",
+                "echo rewritten > \"$(git rev-parse --git-dir)/rewritten-by-hook\"",
+            );
+            let mut d = open(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                !d.has("Retry without any hooks"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Retry without pre-rebase");
+            d.run_until("the rebase", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(),
+                "second",
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(
+                repo.join(".git/rewritten-by-hook").is_file(),
+                "post-rewrite did not run: every hook was off"
+            );
+        }
+    );
+}
+
+/// B4: a pull that rebases, refused by `pre-rebase`: `git pull --no-verify` still runs that
+/// hook, so the retry turns every hook off and its button says so (*Retry without any hooks*);
+/// it pulls only into the branch refused.
+#[test]
+fn e2e_a_pull_refused_by_pre_rebase_is_retried_with_every_hook_off() {
+    run_isolated!(
+        "e2e_a_pull_refused_by_pre_rebase_is_retried_with_every_hook_off",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            let remote = area.join("origin.git");
+            git(
+                &repo,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            git(&repo, &["push", "-q", "-u", "origin", "main"]);
+            // Theirs, pushed from another clone.
+            git(area, &["clone", "-q", remote.to_str().unwrap(), "theirs"]);
+            let theirs = area.join("theirs");
+            git(&theirs, &["config", "user.name", "T"]);
+            git(&theirs, &["config", "user.email", "t@example.invalid"]);
+            fs::write(theirs.join("theirs.txt"), "theirs\n").expect("write theirs.txt");
+            git(&theirs, &["add", "theirs.txt"]);
+            git(&theirs, &["commit", "-qm", "theirs"]);
+            git(&theirs, &["push", "-q", "origin", "main"]);
+            // Mine, here.
+            fs::write(repo.join("mine.txt"), "mine\n").expect("write mine.txt");
+            git(&repo, &["add", "mine.txt"]);
+            git(&repo, &["commit", "-qm", "mine"]);
+            git(&repo, &["config", "pull.rebase", "true"]);
+            hook(&repo, "pre-rebase", "echo 'never rebase main' >&2\nexit 1");
+            hook(
+                &repo,
+                "post-rewrite",
+                "echo rewritten > \"$(git rev-parse --git-dir)/rewritten-by-hook\"",
+            );
+            fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+            let mut d = open(&repo);
+            d.settle();
+            d.app.execute_palette_command(PaletteCommand::Pull);
+            d.run_until("the pull to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("The 'pre-rebase' hook stopped the pull"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.has("Retry without pre-rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Retry without any hooks");
+            d.run_until("the pull", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s", "-2"]).trim(),
+                "mine\ntheirs",
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(
+                !repo.join(".git/rewritten-by-hook").exists(),
+                "every hook is off for the pull's retry"
+            );
+        }
+    );
+}
+
+/// A7 (counter-review): a branch whose name is also a tag's. What the retry ran on is read as
+/// the refresh reads the branch (`topic`, never `heads/topic`): the note stays until HEAD moves.
+#[test]
+fn e2e_a_retry_note_stays_for_a_branch_named_like_a_tag() {
+    run_isolated!(
+        "e2e_a_retry_note_stays_for_a_branch_named_like_a_tag",
+        |area| {
+            let (repo, _) = rebase_refusing_repo(area);
+            git(&repo, &["tag", "topic", "main"]);
+            let mut d = open(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused", |app| {
+                idle(app) && app.hook_notice.is_some()
+            });
+            d.app.refresh_state();
+            d.run_until("the refresh", idle);
+            d.settle();
+            assert!(
+                d.app.hook_notice.is_some(),
+                "the note went at a refresh that saw nothing move"
+            );
+            d.click_label("Retry without pre-rebase");
+            d.run_until("the rebase", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s", "refs/heads/topic~1"]).trim(),
+                "second",
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// A7 (counter-review): another branch checked out while the slow `pre-rebase` runs (here by
+/// the hook itself, as a terminal would): which branch it refused is not known, so nothing is
+/// offered to retry and `release` is never rebased.
+#[test]
+fn e2e_a_checkout_while_the_hook_runs_leaves_nothing_to_retry() {
+    run_isolated!(
+        "e2e_a_checkout_while_the_hook_runs_leaves_nothing_to_retry",
+        |area| {
+            let (repo, release) = rebase_refusing_repo(area);
+            hook(
+                &repo,
+                "pre-rebase",
+                "git checkout -q release\necho 'never rebase a published branch' >&2\nexit 1",
+            );
+            let mut d = open(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused and read again", |app| {
+                idle(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branch.as_deref() == Some("release"))
+            });
+            d.settle();
+            assert!(d.app.hook_notice.is_none(), "{:?}", d.visible_labels());
+            assert!(!d.has("Retry without pre-rebase"));
+            assert_eq!(git_stdout(&repo, &["rev-parse", "release"]).trim(), release);
         }
     );
 }

@@ -2046,10 +2046,34 @@ un `AppError::PartlyDone` che nomina i file e lo stash, e Undo con file in confl
 del testo grezzo di git. (b) Il marcatore `ctrlgit-rebase/drop` lasciato da un drop interrotto da
 terminale faceva chiamare *Drop Conflicts* un rebase successivo: ora contiene tip e base e vale
 solo se coincidono con `rebase-merge/orig-head` e `onto`. (c) Il percorso `reset --keep` non
-spostava i rami impilati (il rebase sì): ora li porta alla base con `update-ref`; Undo rimette
-solo il ramo corrente, e la guida lo dice. (d) La conferma ripianificava su qualunque ramo fosse
+spostava i rami impilati (il rebase sì): ora li porta alla base con `update-ref`; Undo rimetteva
+solo il ramo corrente, e la guida lo diceva. **Rivisto il 26/11/2026** (code review del 25/11, B2,
+scelta di Matteo): Undo e Redo riportano anche i rami impilati che il drop ha spostato
+(`ops/undo.rs`, `branches_moved_along`). Un ramo è del drop se la sua ultima voce di reflog è lo
+spostamento, con il soggetto esatto (`ctrlgit-drop` sul percorso `reset --keep`; sul percorso
+rebase git scrive per gli `update-ref` sempre `rewritten during rebase`, qualunque
+`GIT_REFLOG_ACTION`: verificato con git 2.56; un ramo che era estratto durante un drop o un Undo ha
+invece `…: updating HEAD` e non conta), scritta entro 60 secondi dalla voce del ramo estratto che si
+annulla (lo spostamento di un drop precedente non conta: la contro-revisione l'ha trovato con un
+ramo impilato in un drop di un altro ramo), se è ancora dove il drop l'ha lasciato, se la posizione
+di prima è nella storia del ramo prima del drop e se non è estratto in un altro worktree; i candidati sono solo i rami tra la merge base delle due punte e la punta attuale
+(`for-each-ref --contains <base> --merged <punta>`), poi `update-ref <ref> <prima> <dopo>`, che non
+tocca un ramo mosso nel frattempo. Undo e Redo scrivono `ctrlgit-undo reset keep` /
+`ctrlgit-redo reset keep` anche nel reflog dei rami impilati, e il passo successivo li riconosce
+allo stesso modo. Un ramo impilato che `update-ref` non sposta (un lock) è detto nel messaggio
+dell'Undo, che non fallisce: HEAD è già tornato. Un ramo senza reflog (`core.logAllRefUpdates=false`
+alla sua creazione) resta dove il drop l'ha messo. Test: `undo_of_a_drop_puts_a_stacked_branch_back_too`,
+`undo_of_a_reset_drop_puts_a_stacked_branch_back_too`,
+`undo_of_a_drop_leaves_a_branch_it_did_not_move_or_moved_since`,
+`undo_and_redo_of_a_drop_move_back_only_what_it_moved`,
+`undo_of_a_drop_says_a_stacked_branch_it_could_not_move_back`. (d) La conferma ripianificava su qualunque ramo fosse
 attivo: `drop_planned` rifiuta se ramo o tip sono cambiati. (e) Una selezione di centinaia di
-commit superava la riga di comando di Windows: argomenti a pezzi da 200.
+commit superava la riga di comando di Windows: argomenti a pezzi da 200. (f) Code review del
+25/11, M7: con file in conflitto e nessuna operazione in corso (uno stash applicato in conflitto)
+git rifiuta il drop (`--autostash`, `reset --keep`) solo dopo la domanda: `drop_plan` lo rifiuta
+prima ("resolve or undo the conflicts first", i file non uniti letti in process, sul thread della
+domanda) e la palette non lo offre. Test `a_drop_is_refused_before_the_question_while_files_are_in_conflict`,
+`e2e_drop_is_not_offered_while_a_stash_apply_left_conflicts`.
 
 Test: `a_merge_in_the_range_or_selected_is_refused_never_flattened`,
 `changes_that_clash_with_the_result_are_said_and_kept_in_the_stash`,

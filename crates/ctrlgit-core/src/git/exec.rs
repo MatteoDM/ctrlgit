@@ -967,17 +967,28 @@ fn git_command(
     if command != Some("config") {
         ignore_fsmonitor(&mut cmd);
     }
-    if let Some(dir) = command
-        .filter(|command| {
-            (hooks_skipped_on_this_thread() && *command != "config")
-                || (skip_hooks_when_replaying() && replays_commits(command))
-        })
-        .and_then(|_| no_hooks_dir())
+    if command.is_some_and(|command| {
+        (hooks_skipped_on_this_thread() && command != "config")
+            || (skip_hooks_when_replaying() && replays_commits(command))
+    }) && let Some(off) = no_hooks_config()
     {
-        cmd.arg("-c")
-            .arg(format!("core.hooksPath={}", dir.display()));
+        for setting in off {
+            cmd.arg("-c").arg(setting);
+        }
     }
-    cmd.args(str_args);
+    match command {
+        // *Retry without pre-rebase*: `git rebase --no-verify` skips that hook alone (a file of
+        // the hooks folder or one set in the settings); the commits replayed run theirs.
+        Some("rebase") if pre_rebase_skipped_on_this_thread() && starts_a_rebase(str_args) => {
+            let at = subcommand_at(str_args).map_or(0, |at| at + 1);
+            cmd.args(&str_args[..at]);
+            cmd.arg("--no-verify");
+            cmd.args(&str_args[at..]);
+        }
+        _ => {
+            cmd.args(str_args);
+        }
+    }
 
     // No terminal prompts: questions go to CtrlGit's dialog, or nowhere.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
@@ -1406,6 +1417,71 @@ fn hooks_skipped_on_this_thread() -> bool {
     WITHOUT_HOOKS.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    // Set inside `without_pre_rebase`: a rebase this thread starts skips `pre-rebase` alone.
+    static WITHOUT_PRE_REBASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` so that every rebase it starts on this thread runs with `--no-verify`, which skips
+/// the `pre-rebase` hook and nothing else: *Retry without pre-rebase*, after that hook refused
+/// a rebase, a drop or an interactive rebase (code review of 2026-11-25, B4). The hooks of the
+/// commits replayed (`prepare-commit-msg`, `post-rewrite`, Git LFS's `post-checkout`) still run,
+/// as with `git rebase --no-verify`. A `git pull --rebase --no-verify` still runs `pre-rebase`
+/// (checked with git 2.56): a pull is retried with [`without_hooks`].
+pub fn without_pre_rebase<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WITHOUT_PRE_REBASE.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(WITHOUT_PRE_REBASE.with(|current| current.replace(true)));
+    f()
+}
+
+fn pre_rebase_skipped_on_this_thread() -> bool {
+    WITHOUT_PRE_REBASE.with(std::cell::Cell::get)
+}
+
+/// Whether the `git rebase` of `args` starts a rebase (where `pre-rebase` runs and `--no-verify`
+/// is taken), not one that goes on with or ends the rebase in progress.
+fn starts_a_rebase(args: &[&str]) -> bool {
+    !args.iter().any(|arg| {
+        matches!(
+            *arg,
+            "--continue" | "--abort" | "--skip" | "--quit" | "--edit-todo" | "--show-current-patch"
+        )
+    })
+}
+
+/// The settings (`-c` values) a git runs with to skip every hook of the repository: the hooks
+/// folder somewhere no hook is ([`no_hooks_dir`]), and each event off (`hook.<event>.enabled`),
+/// which also turns off the hooks set in the settings (`hook.<name>.command`), which a hooks
+/// folder alone leaves running (checked with git 2.56; whether 2.54 and 2.55, which have those
+/// hooks, have the switch too is not checked). A git without the keys ignores them. `None` when
+/// no such folder can be made.
+pub fn no_hooks_config() -> Option<Vec<String>> {
+    let dir = no_hooks_dir()?;
+    let mut settings = vec![format!("core.hooksPath={}", dir.display())];
+    settings.extend(
+        crate::trust::HOOK_NAMES
+            .iter()
+            .map(|event| format!("hook.{event}.enabled=false")),
+    );
+    Some(settings)
+}
+
+/// [`no_hooks_config`] as `git` arguments (`-c <setting>` each), for a command built by hand.
+pub fn no_hooks_args() -> crate::error::AppResult<Vec<String>> {
+    let settings = no_hooks_config().ok_or_else(|| {
+        crate::error::AppError::GitError("Could not create an empty hooks folder.".to_string())
+    })?;
+    Ok(settings
+        .into_iter()
+        .flat_map(|setting| ["-c".to_string(), setting])
+        .collect())
+}
+
 static SKIP_HOOKS_WHEN_REPLAYING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -1423,14 +1499,17 @@ pub fn skip_hooks_when_replaying() -> bool {
 /// The git command of `args`, after the options git itself takes first (`-c <name>=<value>`,
 /// `-C <path>`, flags): `rebase` in `-c commit.cleanup=scissors rebase --continue`.
 fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
-    let mut args = args.iter();
-    while let Some(&arg) = args.next() {
+    subcommand_at(args).map(|at| args[at])
+}
+
+/// Where [`git_subcommand`] is in `args`.
+fn subcommand_at(args: &[&str]) -> Option<usize> {
+    let mut at = 0;
+    while let Some(&arg) = args.get(at) {
         match arg {
-            "-c" | "-C" => {
-                args.next();
-            }
-            _ if arg.starts_with('-') => {}
-            _ => return Some(arg),
+            "-c" | "-C" => at += 2,
+            _ if arg.starts_with('-') => at += 1,
+            _ => return Some(at),
         }
     }
     None

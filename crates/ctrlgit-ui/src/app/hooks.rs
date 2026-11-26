@@ -7,9 +7,10 @@
 //! - a refused commit: **Commit without hooks** in the commit's error note
 //!   (`InspectorState::commit_hook_stop`);
 //! - a push refused by `pre-push`, a rebase or pull refused by `pre-rebase`, a revert stopped with
-//!   nothing in progress: a note above the graph ([`HookNotice`]) with **Push without hooks** or
-//!   **Retry without hooks**, which runs the same action again with every hook skipped
-//!   (`git::exec::without_hooks`);
+//!   nothing in progress: a note above the graph ([`HookNotice`], one per repository) with **Push
+//!   without hooks**, **Retry without pre-rebase** (`git rebase --no-verify`,
+//!   `git::exec::without_pre_rebase`) or **Retry without any hooks** (`git::exec::without_hooks`),
+//!   which runs the same action again only on the branch and commit it was refused on;
 //! - a checkout whose `post-checkout` hook failed is done, and said so by the core
 //!   (`ops::POST_CHECKOUT_FAILED`).
 //!
@@ -26,6 +27,57 @@ use std::sync::Arc;
 pub(crate) type AsyncAction = Arc<dyn Fn(String) -> Result<(), String> + Send + Sync>;
 /// A job of the repository's queue that can run again without hooks.
 pub(crate) type JobAction = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+/// What was checked out when the action failed, written on its thread: the retry runs only
+/// there (code review of 2026-11-25, A7).
+pub(crate) type RanOn = Arc<std::sync::Mutex<Option<FailedOn>>>;
+
+/// Where an action a hook may refuse failed ([`RanOn`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedOn {
+    /// What was checked out once it failed.
+    pub at: ctrlgit_core::ops::CheckedOut,
+    /// HEAD was not the same when it started (another branch checked out, a commit made, while
+    /// a slow hook ran): which one the hook refused is not known, so nothing is retried.
+    pub moved_while_running: bool,
+}
+
+thread_local! {
+    // What the retryable action running on this thread acts on: read as it starts, and again by
+    // a job that checks a branch out first (`acts_on_what_is_checked_out_now`).
+    static STARTED_ON: std::cell::RefCell<Option<ctrlgit_core::ops::CheckedOut>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// For a retryable job that checks out the branch it acts on first (a branch dropped on another
+/// to rebase it): what it acts on is what is checked out now, not what was when it started.
+pub(crate) fn acts_on_what_is_checked_out_now(root: &str) {
+    STARTED_ON.with(|started| {
+        *started.borrow_mut() = Some(ctrlgit_core::ops::checked_out(root));
+    });
+}
+
+/// Runs `action`, a retryable action of `root`, noting in `ran_on` where it failed when it does
+/// ([`FailedOn`]): HEAD read as it starts and once it failed (in process when possible, on its
+/// thread), never on the window's frames.
+fn run_noting_where<T, E>(
+    root: &str,
+    ran_on: &RanOn,
+    action: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    acts_on_what_is_checked_out_now(root);
+    let result = action();
+    let started = STARTED_ON.with(|started| started.borrow_mut().take());
+    if result.is_err()
+        && let Ok(mut slot) = ran_on.lock()
+    {
+        let at = ctrlgit_core::ops::checked_out(root);
+        *slot = Some(FailedOn {
+            moved_while_running: started.as_ref() != Some(&at),
+            at,
+        });
+    }
+    result
+}
 
 /// The last action started that a hook may refuse before anything is in progress (`pre-rebase`
 /// on a rebase or `git pull --rebase`), kept to run it again without hooks.
@@ -35,6 +87,7 @@ pub(crate) enum Retryable {
         root: String,
         label: &'static str,
         action: AsyncAction,
+        ran_on: RanOn,
     },
     Job {
         root: String,
@@ -42,6 +95,7 @@ pub(crate) enum Retryable {
         /// What the note shows of it (the message of a reword).
         detail: Option<String>,
         job: JobAction,
+        ran_on: RanOn,
     },
 }
 
@@ -84,6 +138,95 @@ impl Retryable {
             } => r == root && l == label,
         }
     }
+
+    /// What was checked out when it failed (`None` before it did).
+    pub(crate) fn ran_on(&self) -> Option<FailedOn> {
+        let (Self::Async { ran_on, .. } | Self::Job { ran_on, .. }) = self;
+        ran_on.lock().ok().and_then(|ran_on| ran_on.clone())
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::Async { label, .. } => label,
+            Self::Job { label, .. } => label,
+        }
+    }
+}
+
+/// "rebased" and "Rebase": what a refused retry of the action `label` says was not done, and
+/// how it is asked again.
+fn retry_words(label: &str) -> (&'static str, &'static str) {
+    let lower = label
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_ascii_lowercase();
+    if lower.starts_with("pull") {
+        ("pulled", "Pull")
+    } else if lower.contains("cherry-pick") {
+        ("cherry-picked", "Cherry-pick")
+    } else if lower.starts_with("dropping ") {
+        ("dropped", "Drop the commits")
+    } else if lower.starts_with("reword") {
+        ("reworded", "Reword")
+    } else {
+        ("rebased", "Rebase")
+    }
+}
+
+/// Refuses a retry of `label` once what is checked out in `root` is not what it failed on
+/// (`ran_on`): another branch checked out since (in a terminal, an Undo of a checkout), or the
+/// branch moved. A retry never acts on another branch than the one refused, as a push never
+/// pushes one checked out since ("Nothing was pushed: '<b>' is no longer checked out…").
+pub(crate) fn still_where_it_failed(
+    root: &str,
+    ran_on: Option<&FailedOn>,
+    label: &str,
+) -> Result<(), String> {
+    let Some(failed) = ran_on else {
+        return Ok(());
+    };
+    let (done, again) = retry_words(label);
+    if failed.moved_while_running {
+        return Err(format!(
+            "Nothing was {done}: HEAD moved while the hook ran (a checkout or a commit elsewhere), \
+             so which branch it refused is not known. {again} again."
+        ));
+    }
+    let was = &failed.at;
+    let now = ctrlgit_core::ops::checked_out(root);
+    if now == *was {
+        return Ok(());
+    }
+    Err(match &was.branch {
+        Some(branch) if now.branch.as_deref() != Some(branch.as_str()) => format!(
+            "Nothing was {done}: '{branch}' is no longer checked out. Check it out and {} again.",
+            again.to_ascii_lowercase()
+        ),
+        Some(branch) => format!(
+            "Nothing was {done}: '{branch}' has moved since the hook stopped it. {again} again."
+        ),
+        None => {
+            format!("Nothing was {done}: HEAD has moved since the hook stopped it. {again} again.")
+        }
+    })
+}
+
+/// Whether CtrlGit's own refusal of a retry is `error` ([`still_where_it_failed`]): said as it
+/// is, never as "<action> failed: …".
+pub(crate) fn is_retry_refusal(error: &str) -> bool {
+    error.starts_with("Nothing was ")
+        && (error.contains(" is no longer checked out.")
+            || error.contains(" since the hook stopped it.")
+            || error.contains(" moved while the hook ran "))
+}
+
+/// Whether the retry of what `stop` stopped needs only `pre-rebase` skipped: a rebase, drop or
+/// interactive rebase that hook alone refused, which `git rebase --no-verify` runs with every
+/// other hook (code review of 2026-11-25, B4). A pull cannot: `git pull --rebase --no-verify`
+/// still runs `pre-rebase` (git 2.56).
+fn skips_pre_rebase_only(stop: &HookStop) -> bool {
+    stop.operation == HookedOperation::RebaseStart
+        && !stop.hooks.is_empty()
+        && stop.hooks.iter().all(|hook| hook == "pre-rebase")
 }
 
 /// What the note above the graph offers to do without hooks.
@@ -224,12 +367,16 @@ impl CtrlGitApp {
             return;
         }
         let action: AsyncAction = Arc::new(action);
+        let ran_on = RanOn::default();
         self.retryable = Some(Retryable::Async {
             root: self.repo_root.clone(),
             label,
             action: action.clone(),
+            ran_on: ran_on.clone(),
         });
-        self.run_git_action_async(label, move |root| action(root));
+        self.run_git_action_async(label, move |root| {
+            run_noting_where(&root.clone(), &ran_on, || action(root))
+        });
     }
 
     /// [`CtrlGitApp::queue_local_job`] for a job a hook may refuse before anything is in
@@ -251,13 +398,17 @@ impl CtrlGitApp {
         job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     ) -> bool {
         let job: JobAction = Arc::new(job);
+        let ran_on = RanOn::default();
         self.retryable = Some(Retryable::Job {
             root: self.repo_root.clone(),
             label: label.to_string(),
             detail,
             job: job.clone(),
+            ran_on: ran_on.clone(),
         });
-        self.queue_local_job(label, None, move |root| job(root))
+        self.queue_local_job(label, None, move |root| {
+            run_noting_where(root, &ran_on, || job(root))
+        })
     }
 
     /// A pull in `mode`, which `pre-rebase` (a pull that rebases) may refuse.
@@ -304,13 +455,48 @@ impl CtrlGitApp {
         ctrlgit_core::hooks::hook_stop(operation, error, &repo.hooks, conflicted)
     }
 
-    /// Forgets the hook that stopped the operation in progress once a read of the repository
-    /// (`repo`, just read) says no operation is: from a read, never from the state drawn, which
-    /// may predate an operation a hook stopped as it started.
-    pub(crate) fn forget_hook_stop_when_over(&mut self, repo: &ctrlgit_core::types::RepoState) {
+    /// Settles what hooks left said against a read of the repository (`repo`, just read): from a
+    /// read, never from the state drawn, which may predate an operation a hook stopped as it
+    /// started. The hook that stopped the operation in progress goes once no operation is; a
+    /// note above the graph offering to retry an action goes once HEAD is no longer where the
+    /// action failed (another branch checked out, the branch moved: the retry would refuse);
+    /// a commit refused while another repository was shown gets its hook named with this
+    /// read's hooks. No git call: the refresh read them.
+    pub(crate) fn settle_hook_notes(&mut self, repo: &ctrlgit_core::types::RepoState) {
         if repo.operation.is_none() {
             self.inspector_state.hook_stop = None;
         }
+        let moved = |failed: &FailedOn| {
+            failed.moved_while_running
+                || failed.at.branch != repo.branch
+                || failed.at.tip != repo.head
+        };
+        if let Some(notice) = &self.hook_notice
+            && notice.root == repo.root
+            && let HookRetry::Again(retryable) = &notice.retry
+            && retryable.ran_on().as_ref().is_some_and(moved)
+        {
+            self.hook_notice = None;
+        }
+        if let Some(conflicted) = self.inspector_state.commit_hook_unread.take()
+            && let Some(error) = self.inspector_state.commit_error.as_deref()
+        {
+            self.inspector_state.commit_hook_stop = ctrlgit_core::hooks::hook_stop(
+                HookedOperation::Commit,
+                error,
+                &repo.hooks,
+                conflicted,
+            );
+        }
+    }
+
+    /// Takes away the note above the graph of `root`, shown or kept for its return: an action of
+    /// it a hook may stop ended, and the note is always the last such action's.
+    pub(crate) fn forget_hook_notice(&mut self, root: &str) {
+        if self.hook_notice.as_ref().is_some_and(|n| n.root == root) {
+            self.hook_notice = None;
+        }
+        self.forget_kept_hook_notice(root);
     }
 
     /// Notes that the action `label` of this repository runs without hooks: a failure of it is
@@ -356,6 +542,7 @@ impl CtrlGitApp {
         if in_progress.is_some() {
             self.hook_notice = None;
             self.inspector_state.hook_stop = Some(stop);
+            self.inspector_state.hook_note_dismissed = false;
             // The panel is where the operation is finished: shown, not a commit's details.
             self.show_working_changes();
             return status;
@@ -513,10 +700,31 @@ impl CtrlGitApp {
                           (git lfs push). The hook stays in the repository.",
                 enabled: !busy,
             }),
+            HookRetry::Again(_) if skips_pre_rebase_only(&notice.stop) => Some(WithoutHooks {
+                label: "Retry without pre-rebase",
+                tooltip: "Run it again with git rebase --no-verify, which skips the pre-rebase hook \
+                          alone: the hooks of the commits it replays (prepare-commit-msg, \
+                          post-rewrite) still run. Only on the branch and commit it was refused \
+                          on. The hook stays in the repository.",
+                enabled: !busy,
+            }),
+            HookRetry::Again(_) if notice.stop.operation == HookedOperation::Pull => {
+                Some(WithoutHooks {
+                    label: "Retry without any hooks",
+                    tooltip: "Run the pull again with every hook of the repository off, this \
+                              once: git cannot skip pre-rebase alone for a pull, so \
+                              prepare-commit-msg, post-merge, post-rewrite and Git LFS's \
+                              post-checkout do not run either. Only on the branch and commit it \
+                              was refused on. The hooks stay in the repository.",
+                    enabled: !busy,
+                })
+            }
             HookRetry::Again(_) => Some(WithoutHooks {
-                label: "Retry without hooks",
-                tooltip: "Run it again, this once without the repository's hooks. The hooks stay \
-                          in the repository.",
+                label: "Retry without any hooks",
+                tooltip: "Run it again with every hook of the repository off, this once \
+                          (prepare-commit-msg too, which --no-verify leaves running). Only on \
+                          the branch and commit it was refused on. The hooks stay in the \
+                          repository.",
                 enabled: !busy,
             }),
             HookRetry::Nothing => None,
@@ -534,7 +742,7 @@ impl CtrlGitApp {
         match clicked {
             Some(HookNoteClick::WithoutHooks) => {
                 self.hook_notice = None;
-                self.run_without_hooks(notice.retry);
+                self.run_without_hooks(notice.retry, &notice.stop);
             }
             Some(HookNoteClick::OpenFolder) => self.open_hooks_folder(),
             Some(HookNoteClick::ShowOutput) => self.show_git_console(),
@@ -544,7 +752,7 @@ impl CtrlGitApp {
         }
     }
 
-    fn run_without_hooks(&mut self, retry: HookRetry) {
+    fn run_without_hooks(&mut self, retry: HookRetry, stop: &HookStop) {
         match retry {
             HookRetry::Push(PushAgain::Branch {
                 request,
@@ -568,21 +776,47 @@ impl CtrlGitApp {
                 }
             }
             HookRetry::Push(PushAgain::Tags(names)) => self.push_tags(names, true),
-            HookRetry::Again(Retryable::Async { label, action, .. }) => {
-                if self.git_action_running() {
-                    self.set_status("A Git operation is already running");
-                    return;
+            HookRetry::Again(retryable) => {
+                // Only where it failed, checked on its thread first; `pre-rebase` alone skipped
+                // when that is the hook that refused it, else every hook (a failure of the
+                // latter is never put on a hook).
+                let ran_on = retryable.ran_on();
+                let pre_rebase_only = skips_pre_rebase_only(stop);
+                let label = retryable.label().to_string();
+                if !pre_rebase_only {
+                    self.runs_without_hooks(&label);
                 }
-                self.runs_without_hooks(label);
-                self.run_git_action_async(label, move |root| {
-                    ctrlgit_core::git::exec::without_hooks(|| action(root))
-                });
-            }
-            HookRetry::Again(Retryable::Job { label, job, .. }) => {
-                self.runs_without_hooks(&label);
-                if !self.queue_local_job(&label, None, move |root| {
-                    ctrlgit_core::git::exec::without_hooks(|| job(root))
-                }) {
+                let started = match retryable {
+                    Retryable::Async { label, action, .. } => {
+                        if self.git_action_running() {
+                            self.set_status("A Git operation is already running");
+                            false
+                        } else {
+                            self.run_git_action_async(label, move |root| {
+                                still_where_it_failed(&root, ran_on.as_ref(), label)?;
+                                if pre_rebase_only {
+                                    ctrlgit_core::git::exec::without_pre_rebase(|| action(root))
+                                } else {
+                                    ctrlgit_core::git::exec::without_hooks(|| action(root))
+                                }
+                            });
+                            true
+                        }
+                    }
+                    Retryable::Job { label, job, .. } => {
+                        let named = label.clone();
+                        self.queue_local_job(&label, None, move |root| {
+                            still_where_it_failed(root, ran_on.as_ref(), &named)?;
+                            if pre_rebase_only {
+                                ctrlgit_core::git::exec::without_pre_rebase(|| job(root))
+                            } else {
+                                ctrlgit_core::git::exec::without_hooks(|| job(root))
+                            }
+                        })
+                    }
+                };
+                if !started && !pre_rebase_only {
+                    // Never queued: nothing will end to take the mark away.
                     self.ran_without_hooks(&self.repo_root.clone(), &label);
                 }
             }

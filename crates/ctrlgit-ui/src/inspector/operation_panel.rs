@@ -281,7 +281,12 @@ pub fn render_operation_panel(
             let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
             // A hook stopped the last Continue: said first, where the user looks, with the
             // way on. A conflict is never a hook's doing.
-            if let Some(stop) = state.hook_stop.clone().filter(|_| conflicts.is_empty()) {
+            // *Dismiss* hides the note alone: the step is still the hook's.
+            if let Some(stop) = state
+                .hook_stop
+                .clone()
+                .filter(|_| conflicts.is_empty() && !state.hook_note_dismissed)
+            {
                 let title = format!("{} stopped the {}", stop.who(), operation_noun(repo, kind));
                 let settings = kind != "merge" && !ctrlgit_core::git::exec::skip_hooks_when_replaying();
                 let clicked = hook_note::hook_note(
@@ -314,7 +319,7 @@ pub fn render_operation_panel(
                     Some(HookNoteClick::OpenFolder) => action = Some(InspectorAction::OpenHooksFolder),
                     Some(HookNoteClick::ShowOutput) => action = Some(InspectorAction::ShowGitConsole),
                     Some(HookNoteClick::Settings) => action = Some(InspectorAction::OpenHookSettings),
-                    Some(HookNoteClick::Dismiss) => state.hook_stop = None,
+                    Some(HookNoteClick::Dismiss) => state.hook_note_dismissed = true,
                     None => {}
                 }
                 ui.add_space(6.0);
@@ -382,7 +387,10 @@ pub fn render_operation_panel(
             );
             ui.add_space(6.0);
             let continuing = ctrlgit_core::hooks::HookedOperation::continuing(kind);
-            if state.hook_stop.is_none()
+            // The note of a hook's stop has *Continue without hooks*; once dismissed, the
+            // discreet button below has it again.
+            let hook_note_shown = state.hook_stop.is_some() && !state.hook_note_dismissed;
+            if !hook_note_shown
                 && let Some(operation) = continuing
             {
                 hook_note::hooks_run_here(ui, &repo.hooks, operation);
@@ -404,7 +412,7 @@ pub fn render_operation_panel(
                 // another branch's issue id) can stop the replay: git leaves no conflict, and
                 // Continue would stop the same way. Discreet until a hook did; then it is the
                 // warning's first button.
-                if !ctrlgit_core::git::exec::skip_hooks_when_replaying() && state.hook_stop.is_none() {
+                if !ctrlgit_core::git::exec::skip_hooks_when_replaying() && !hook_note_shown {
                     let without = ui
                         .add_enabled(
                             can_continue,
@@ -427,7 +435,7 @@ pub fn render_operation_panel(
                     }
                 }
                 ui.add_space(4.0);
-            } else if state.hook_stop.is_none()
+            } else if !hook_note_shown
                 && continuing.is_some_and(|operation| !repo.hooks.run_by(operation).is_empty())
             {
                 // `git commit` finishes a merge: its hooks can refuse it.

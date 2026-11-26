@@ -1,5 +1,6 @@
 //! What belongs to one repository rather than to the window: its searches and filters, the
-//! commit being written, the comparison. Each repository keeps its own for as long as CtrlGit
+//! commit being written (and the refusal of the last one), the comparison, what its hooks
+//! stopped. Each repository keeps its own for as long as CtrlGit
 //! runs, as its terminals do (`terminal.rs`), so what was typed in one never shows in another.
 //!
 //! The rest stays shared on purpose: the repository list's filter (it lists all of them), the
@@ -50,6 +51,18 @@ pub(super) struct RepoView {
     reflog_ref: String,
     reflog_filter: String,
     file_encodings: HashMap<String, String>,
+    /// The last commit refused, with the hook that refused it (`InspectorState::commit_error`,
+    /// `commit_hook_stop`, `commit_hook_unread`): its note and *Commit without hooks* wait for
+    /// the return (code review of 2026-11-25, B11).
+    commit_error: Option<String>,
+    commit_hook_stop: Option<ctrlgit_core::hooks::HookStop>,
+    commit_hook_unread: Option<bool>,
+    /// The hook that stopped the operation in progress, and whether its note was dismissed
+    /// (`InspectorState::hook_stop`): the operation panel still says it on the return (M4).
+    hook_stop: Option<ctrlgit_core::hooks::HookStop>,
+    hook_note_dismissed: bool,
+    /// The note above the graph of a hook that stopped an action of this repository (B10).
+    hook_notice: Option<super::hooks::HookNotice>,
 }
 
 impl Default for RepoView {
@@ -87,6 +100,12 @@ impl Default for RepoView {
             reflog_ref: "HEAD".to_string(),
             reflog_filter: String::new(),
             file_encodings: HashMap::new(),
+            commit_error: None,
+            commit_hook_stop: None,
+            commit_hook_unread: None,
+            hook_stop: None,
+            hook_note_dismissed: false,
+            hook_notice: None,
         }
     }
 }
@@ -186,11 +205,7 @@ impl CtrlGitApp {
 
     fn take_repo_view(&mut self) -> RepoView {
         let inspector = &mut self.inspector_state;
-        // A refused commit was this repository's: it does not follow to the next one.
-        inspector.commit_error = None;
-        inspector.commit_hook_stop = None;
-        inspector.hook_stop = None;
-        // Nor does the place in the history of its messages.
+        // The place in the history of its messages does not follow to the next one.
         inspector.history_pos = None;
         let sidebar = &mut self.sidebar_state;
         RepoView {
@@ -226,6 +241,14 @@ impl CtrlGitApp {
             reflog_ref: std::mem::take(&mut self.reflog_state.selected_ref),
             reflog_filter: std::mem::take(&mut self.reflog_state.filter),
             file_encodings: std::mem::take(&mut self.file_encodings),
+            // A refused commit, a hook's stop and its note are this repository's: kept for the
+            // return, never shown in the next one.
+            commit_error: inspector.commit_error.take(),
+            commit_hook_stop: inspector.commit_hook_stop.take(),
+            commit_hook_unread: inspector.commit_hook_unread.take(),
+            hook_stop: inspector.hook_stop.take(),
+            hook_note_dismissed: std::mem::take(&mut inspector.hook_note_dismissed),
+            hook_notice: self.hook_notice.take(),
         }
     }
 
@@ -270,6 +293,14 @@ impl CtrlGitApp {
         inspector.signoff = view.signoff;
         inspector.template_offered = view.template_offered;
         inspector.template_prefill = view.template_prefill;
+        inspector.commit_error = view.commit_error;
+        inspector.commit_hook_stop = view.commit_hook_stop;
+        inspector.commit_hook_unread = view.commit_hook_unread;
+        // Forgotten by the first read that finds no operation in progress (`settle_hook_notes`).
+        inspector.hook_stop = view.hook_stop;
+        inspector.hook_note_dismissed = view.hook_note_dismissed;
+        // One note per repository: another's is never shown here (`render_hook_banner`).
+        self.hook_notice = view.hook_notice;
 
         self.sidebar_state.tab = view.sidebar_tab;
         self.sidebar_state.files_filter = view.files_filter;
@@ -295,6 +326,50 @@ impl CtrlGitApp {
         self.editor_view = CodeViewState::default();
         self.diff_file_view = CodeViewState::default();
         self.inspector_state.diff_selection.view.find = FindState::default();
+    }
+
+    /// A commit of `root`, not shown, that git refused with `error`: its message waits in that
+    /// repository's box (after what was typed there since, as for the repository shown), with
+    /// the refusal's note; the hook that refused it is named on the return, from the hooks the
+    /// refresh reads then (`check_hook`: whether files were in conflict; `None` when it ran
+    /// without hooks).
+    pub(super) fn keep_refused_commit(
+        &mut self,
+        root: &str,
+        (summary, description): (String, String),
+        error: String,
+        check_hook: Option<bool>,
+    ) {
+        // A tab closed meanwhile keeps nothing (its view went with it).
+        if !self.open_repo_tabs.iter().any(|tab| tab == root) {
+            return;
+        }
+        let view = self.repo_views.entry(root.to_string()).or_default();
+        let untouched = view.template_prefill.as_ref().is_some_and(|(s, d)| {
+            view.commit_message.trim() == s.trim() && view.commit_description.trim() == d.trim()
+        });
+        if untouched
+            || (view.commit_message.trim().is_empty() && view.commit_description.trim().is_empty())
+        {
+            view.commit_message = summary;
+            view.commit_description = description;
+        } else {
+            let refused = crate::inspector::panel_kit::full_message(&summary, &description);
+            if !view.commit_description.is_empty() {
+                view.commit_description.push_str("\n\n");
+            }
+            view.commit_description.push_str(&refused);
+        }
+        view.commit_error = Some(error);
+        view.commit_hook_stop = None;
+        view.commit_hook_unread = check_hook;
+    }
+
+    /// The note above the graph kept for the return to `root` goes ([`Self::forget_hook_notice`]).
+    pub(super) fn forget_kept_hook_notice(&mut self, root: &str) {
+        if let Some(view) = self.repo_views.get_mut(root) {
+            view.hook_notice = None;
+        }
     }
 
     /// The message generated for a repository left meanwhile waits there, unless one was written.

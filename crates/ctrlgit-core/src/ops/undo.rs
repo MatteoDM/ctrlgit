@@ -107,7 +107,7 @@ fn keep_reset(root: &str, to: &str, env: &[(&str, &str)]) -> AppResult<()> {
 /// Where the branch checked out was before the drop that is its last reflog entry
 /// ([`crate::interactive_rebase::DROP_REFLOG_ACTION`]): the branch's own reflog has one entry
 /// for the whole drop, rebase or reset, and the one before it is the old tip.
-fn before_drop(root: &str) -> AppResult<String> {
+fn before_drop(root: &str) -> AppResult<(String, i64)> {
     let cannot = || {
         AppError::Refused(
             "Cannot undo the drop: the branch's history of moves no longer says where it was."
@@ -120,22 +120,186 @@ fn before_drop(root: &str) -> AppResult<String> {
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
     let log = git_exec(
         root,
-        &["reflog", "show", "-n", "2", "--format=%H%x00%gs", &branch],
+        &[
+            "reflog",
+            "show",
+            "-n",
+            "2",
+            "--date=unix",
+            "--format=%H%x00%gs%x00%gd",
+            &branch,
+        ],
     )
     .map_err(|_| cannot())?;
-    let entries: Vec<(&str, &str)> = log
-        .lines()
-        .filter_map(|line| line.split_once('\0'))
-        .collect();
+    let entries = reflog_entries(&log);
     match entries[..] {
-        [(tip, subject), (before, _)]
+        [(tip, subject, when), (before, _, _)]
             if tip == head
                 && subject.starts_with(crate::interactive_rebase::DROP_REFLOG_ACTION) =>
         {
-            Ok(before.to_string())
+            Ok((before.to_string(), when))
         }
         _ => Err(cannot()),
     }
+}
+
+/// The entries of a reflog read with `--date=unix --format=%H%x00%gs%x00%gd`: commit, subject,
+/// and when (the seconds in `<ref>@{<seconds>}`; 0 when not read).
+fn reflog_entries(log: &str) -> Vec<(&str, &str, i64)> {
+    log.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\0');
+            let commit = parts.next()?;
+            let subject = parts.next()?;
+            let when = parts
+                .next()
+                .and_then(|selector| selector.rsplit_once("@{"))
+                .and_then(|(_, rest)| rest.trim_end_matches('}').parse().ok())
+                .unwrap_or(0);
+            Some((commit, subject, when))
+        })
+        .collect()
+}
+
+/// How far apart in time the move of the branch checked out and that of a branch it took along
+/// may be: written by the same command, a second or two apart (a rebase's `update-ref` lines
+/// at its end, with the branch's own `(finish)` entry; `update-ref` right after a reset).
+const SAME_MOVE_SECONDS: i64 = 60;
+
+/// The reflog subject git writes for a branch an `update-ref` line of a rebase moved
+/// (`--update-refs`, the drop's stacked branches), whatever `GIT_REFLOG_ACTION` says.
+const REWRITTEN_DURING_REBASE: &str = "rewritten during rebase";
+
+/// The local branches other than the one checked out that the move of HEAD from `before` to
+/// `after`, at `when` (the seconds of its reflog entry), took along, and where each was: those
+/// whose last reflog entry is such a move (its subject one of `moved_by` exactly: the branch
+/// checked out gets `…: updating HEAD` or `… (finish): …`, never these), written within
+/// [`SAME_MOVE_SECONDS`] of it (an earlier drop's move is not this one's), still on the commit it
+/// left them on, from a commit `before` has, to one between the two tips' merge base and `after`. A drop moves its stacked
+/// branches so ([`crate::interactive_rebase::DROP_REFLOG_ACTION`] on the reset path, git's
+/// [`REWRITTEN_DURING_REBASE`] on the rebase's), and Undo and Redo move them back the same way
+/// (code review of 2026-11-25, B2). A branch moved since, or checked out in another worktree,
+/// stays where it is. A handful of git commands: the candidates are only the branches between
+/// the merge base and `after`.
+fn branches_moved_along(
+    root: &str,
+    before: &str,
+    after: &str,
+    moved_by: &[&str],
+    when: i64,
+) -> AppResult<Vec<(String, String, String)>> {
+    let Ok(base) = git_exec(root, &["merge-base", before, after]) else {
+        return Ok(Vec::new());
+    };
+    let base = base.trim();
+    let current = git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+    let listed = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)",
+            "--contains",
+            base,
+            "--merged",
+            after,
+            "refs/heads",
+        ],
+    )?;
+    let candidates: Vec<(&str, &str)> = listed
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .filter(|(name, _)| *name != current)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let elsewhere: std::collections::HashSet<String> =
+        git_exec(root, &["worktree", "list", "--porcelain"])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("branch "))
+            .map(|name| name.trim().to_string())
+            .collect();
+    let mut moved = Vec::new();
+    for (name, tip) in candidates {
+        if elsewhere.contains(name) {
+            continue;
+        }
+        let Ok(log) = git_exec(
+            root,
+            &[
+                "reflog",
+                "show",
+                "-n",
+                "2",
+                "--date=unix",
+                "--format=%H%x00%gs%x00%gd",
+                name,
+            ],
+        ) else {
+            continue;
+        };
+        let entries = reflog_entries(&log);
+        let [(last, subject, moved_at), (was, _, _)] = entries[..] else {
+            continue;
+        };
+        if last != tip
+            || !moved_by.contains(&subject.trim())
+            || (moved_at - when).abs() > SAME_MOVE_SECONDS
+        {
+            continue;
+        }
+        // Moved by an earlier rewrite, which `before` does not hold: not this move's.
+        if git_exec(root, &["merge-base", "--is-ancestor", was, before]).is_err() {
+            continue;
+        }
+        moved.push((name.to_string(), was.to_string(), tip.to_string()));
+    }
+    Ok(moved)
+}
+
+/// The stacked branches Undo or Redo moved with the branch checked out (short names), and those
+/// it could not move, with git's reason.
+#[derive(Debug, Default)]
+struct Along {
+    moved: Vec<String>,
+    left: Vec<(String, String)>,
+}
+
+/// Puts each branch of `moved` ([`branches_moved_along`]) back where it was, only while it is
+/// still where it was found (`update-ref <ref> <was> <tip>`), recording `reflog` as the move.
+/// Each on its own: HEAD has moved already, so one git refuses (a lock, a branch moved a moment
+/// ago) is said, never an Undo said failed.
+fn move_branches_back(root: &str, moved: &[(String, String, String)], reflog: &str) -> Along {
+    let mut along = Along::default();
+    for (name, was, tip) in moved {
+        let short = name.trim_start_matches("refs/heads/").to_string();
+        match git_exec(root, &["update-ref", "-m", reflog, name, was, tip]) {
+            Ok(_) => along.moved.push(short),
+            Err(error) => along
+                .left
+                .push((short, error.to_string().trim().to_string())),
+        }
+    }
+    along.moved.sort();
+    along
+}
+
+/// `", and 'a' and 'b' with it"`: the stacked branches Undo or Redo moved with the branch, and
+/// those it could not.
+fn along_note(along: &Along) -> String {
+    let quoted: Vec<String> = along.moved.iter().map(|name| format!("'{name}'")).collect();
+    let mut note = match quoted.as_slice() {
+        [] => String::new(),
+        [one] => format!(", and {one} with it"),
+        [rest @ .., last] => format!(", and {} and {last} with it", rest.join(", ")),
+    };
+    for (name, error) in &along.left {
+        note.push_str(&format!("; '{name}' could not be moved back ({error})"));
+    }
+    note
 }
 
 fn was_undo(entry: &str) -> bool {
@@ -183,17 +347,47 @@ impl HeadMove {
     }
 
     /// Moves HEAD back to where it was before the reflog entry `at` (`HEAD@{at+1}`), writing
-    /// `<action> <tag>` in the reflog.
-    fn run(self, root: &str, action: &str, at: usize) -> AppResult<()> {
+    /// `<action> <tag>` in the reflog. A drop (`Keep`) takes back along the stacked branches the
+    /// move being reversed took (their last entry `<reversed> keep`, the Undo or Redo before):
+    /// their short names.
+    fn run(self, root: &str, action: &str, at: usize, reversed: &str) -> AppResult<Along> {
         let reflog = format!("{action} {}", self.tag());
         let env = [("GIT_REFLOG_ACTION", reflog.as_str())];
         let before = format!("HEAD@{{{}}}", at + 1);
         match self {
-            HeadMove::Commit => git_exec_env(root, &["reset", "--soft", &before], &env).map(|_| ()),
-            HeadMove::Reset => git_exec_env(root, &["reset", "--keep", &before], &env)
-                .or_else(|_| git_exec_env(root, &["reset", "--mixed", &before], &env))
-                .map(|_| ()),
-            HeadMove::Keep => keep_reset(root, &before, &env),
+            HeadMove::Commit => {
+                git_exec_env(root, &["reset", "--soft", &before], &env)?;
+                Ok(Along::default())
+            }
+            HeadMove::Reset => {
+                git_exec_env(root, &["reset", "--keep", &before], &env)
+                    .or_else(|_| git_exec_env(root, &["reset", "--mixed", &before], &env))?;
+                Ok(Along::default())
+            }
+            HeadMove::Keep => {
+                let target = git_exec(root, &["rev-parse", &before])?.trim().to_string();
+                let after = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+                let moved_by = format!("{reversed} {}", self.tag());
+                // When the move reversed was written: the time of `HEAD@{at}`.
+                let count = (at + 1).to_string();
+                let when = git_exec(
+                    root,
+                    &[
+                        "reflog",
+                        "show",
+                        "-n",
+                        &count,
+                        "--date=unix",
+                        "--format=%H%x00%gs%x00%gd",
+                        "HEAD",
+                    ],
+                )?;
+                let when = reflog_entries(&when).last().map_or(0, |entry| entry.2);
+                let stacked =
+                    branches_moved_along(root, &target, &after, &[moved_by.as_str()], when)?;
+                keep_reset(root, &target, &env)?;
+                Ok(move_branches_back(root, &stacked, &reflog))
+            }
         }
     }
 }
@@ -241,7 +435,7 @@ fn published_note(root: &str, commit: &str) -> String {
 
 /// Undoes the last thing that moved HEAD, when CtrlGit can put it back exactly: a commit or
 /// amend (its changes come back staged), a reset, a branch checkout, or a drop of commits
-/// (`reset --keep` to the tip before it). Anything else — a
+/// (`reset --keep` to the tip before it, the stacked branches it moved put back too). Anything else — a
 /// merge, pull, rebase, cherry-pick or revert, the first commit, or anything while one of those
 /// is in progress — is refused with the reason, since moving HEAD back would leave its changes
 /// in the working tree as if they were the user's own.
@@ -258,12 +452,25 @@ pub fn undo(root: &str) -> AppResult<String> {
         return Ok("Undid branch checkout".to_string());
     }
     if last.starts_with(crate::interactive_rebase::DROP_REFLOG_ACTION) {
-        let before = before_drop(root)?;
+        let (before, when) = before_drop(root)?;
+        let after = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+        let stacked = branches_moved_along(
+            root,
+            &before,
+            &after,
+            &[
+                crate::interactive_rebase::DROP_REFLOG_ACTION,
+                REWRITTEN_DURING_REBASE,
+            ],
+            when,
+        )?;
         let reflog = format!("{UNDO_RESET} {}", HeadMove::Keep.tag());
         keep_reset(root, &before, &[("GIT_REFLOG_ACTION", reflog.as_str())])?;
+        let along = move_branches_back(root, &stacked, &reflog);
         return Ok(format!(
-            "Undid the drop: the branch is back at {}",
-            &before[..7.min(before.len())]
+            "Undid the drop: the branch is back at {}{}",
+            &before[..7.min(before.len())],
+            along_note(&along)
         ));
     }
     let head_move = if last.starts_with("commit:") || last.starts_with("commit (amend):") {
@@ -285,14 +492,17 @@ pub fn undo(root: &str) -> AppResult<String> {
         )));
     };
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
-    head_move.run(root, UNDO_RESET, at)?;
+    let along = head_move.run(root, UNDO_RESET, at, REDO_RESET)?;
     let note = match head_move {
         HeadMove::Commit => published_note(root, &head),
-        HeadMove::Reset | HeadMove::Keep => String::new(),
+        HeadMove::Reset => String::new(),
+        HeadMove::Keep => along_note(&along),
     };
     Ok(match head_move {
         HeadMove::Commit => format!("Undid the last commit; its changes are staged{note}"),
-        HeadMove::Reset | HeadMove::Keep => "Undid the reset".to_string(),
+        HeadMove::Reset => "Undid the reset".to_string(),
+        // A drop redone, undone again.
+        HeadMove::Keep => format!("Undid the drop{note}"),
     })
 }
 
@@ -314,7 +524,11 @@ pub fn redo(root: &str) -> AppResult<String> {
         reverse_checkout(root, from, to, REDO_TAG)?;
         Ok("Redid branch checkout".to_string())
     } else {
-        HeadMove::of_entry(&last).run(root, REDO_RESET, at)?;
-        Ok("Redid the undone commit / reset".to_string())
+        let head_move = HeadMove::of_entry(&last);
+        let along = head_move.run(root, REDO_RESET, at, UNDO_RESET)?;
+        Ok(match head_move {
+            HeadMove::Keep => format!("Redid the drop{}", along_note(&along)),
+            HeadMove::Commit | HeadMove::Reset => "Redid the undone commit / reset".to_string(),
+        })
     }
 }

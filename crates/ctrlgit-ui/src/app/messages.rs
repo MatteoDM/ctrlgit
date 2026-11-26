@@ -231,10 +231,8 @@ impl CtrlGitApp {
             let hooks_off = self.ran_without_hooks(&root, &label);
             // A hooked action of the repository that ended replaces the note of an earlier
             // one: a hook that stopped this one puts up its own, with this action to retry.
-            if hooks::hooked_operation_of(&label).is_some()
-                && self.hook_notice.as_ref().is_some_and(|n| n.root == root)
-            {
-                self.hook_notice = None;
+            if hooks::hooked_operation_of(&label).is_some() {
+                self.forget_hook_notice(&root);
             }
             // A skipped commit takes the panel's note of the hook that stopped it along: the
             // next stop (a conflict, an `edit`) is not that hook's; a hook that stops the next
@@ -246,6 +244,12 @@ impl CtrlGitApp {
                 self.inspector_state.hook_stop = None;
             }
             let stopped = result.as_ref().err().cloned();
+            // Cancelled by the user while a hook ran: never the hook's refusal (code review of
+            // 2026-11-25, M6). Nor is a run without hooks.
+            let hooks_off = hooks_off
+                || stopped
+                    .as_deref()
+                    .is_some_and(ctrlgit_core::git::exec::is_cancelled);
             let result = result.map_err(cancelled_message);
             let cancelled = result.as_ref().err().cloned().unwrap_or_default();
             let checkout = match &follow_up {
@@ -255,6 +259,24 @@ impl CtrlGitApp {
             self.writes_ended(&root, stopped.as_deref(), &cancelled, checkout);
             if root != self.repo_root {
                 // A job queued before switching repository: a failure there is still reported.
+                // A refused commit keeps its message and note in that repository (B11).
+                if let (
+                    Err(message),
+                    Some(JobFollowUp::Commit {
+                        summary,
+                        description,
+                        ..
+                    }),
+                ) = (&result, &follow_up)
+                {
+                    let conflicted = conflicts.as_ref().is_some_and(|paths| !paths.is_empty());
+                    self.keep_refused_commit(
+                        &root,
+                        (summary.clone(), description.clone()),
+                        message.clone(),
+                        (!hooks_off).then_some(conflicted),
+                    );
+                }
                 match &follow_up {
                     Some(JobFollowUp::LfsSettings(action)) => {
                         self.settings_state.lfs_action_done(action, &result)
@@ -727,7 +749,7 @@ impl CtrlGitApp {
                         repo.apply_working(snapshot);
                         // An operation aborted in a terminal moves no ref: only this read says
                         // it is over, and what stopped it goes with it.
-                        self.forget_hook_stop_when_over(&repo);
+                        self.settle_hook_notes(&repo);
                         self.forget_resolved_stash_apply(&repo);
                         self.refresh_cursor = Some(cursor);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
@@ -748,6 +770,12 @@ impl CtrlGitApp {
                 }
                 Some((RefreshOutcome::Unchanged, cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    // The state shown is this read's: what hooks left is settled against it
+                    // (a return to a repository shown from the cache).
+                    if let Some(repo) = self.repo_state.take() {
+                        self.settle_hook_notes(&repo);
+                        self.repo_state = Some(repo);
+                    }
                     // Nothing changed since the last read: what the jobs expected is checked
                     // against the state shown.
                     self.settle_expectations();
@@ -766,7 +794,7 @@ impl CtrlGitApp {
                 // What stopped an operation is gone with it: read here, once git says so, not
                 // from the state drawn before this read (an operation a hook stopped as it
                 // started is not in that one yet).
-                self.forget_hook_stop_when_over(&new_state);
+                self.settle_hook_notes(&new_state);
                 if let Some(solo) = self.solo_ref.clone() {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
@@ -859,6 +887,12 @@ impl CtrlGitApp {
             self.git_actions.remove(&root);
             // Forgotten however it ended (cancelled, in a repository no longer shown).
             let hooks_off = self.ran_without_hooks(&root, &label);
+            // A hooked action of the repository that ended replaces the note of an earlier
+            // one, shown or kept for the return: a hook that stopped this one puts up its own,
+            // with this action to retry.
+            if hooks::hooked_operation_of(&label).is_some() {
+                self.forget_hook_notice(&root);
+            }
             self.writes_ended(
                 &root,
                 result.as_ref().err().map(String::as_str),
@@ -922,13 +956,6 @@ impl CtrlGitApp {
                 .err()
                 .filter(|_| !hooks_off)
                 .and_then(|error| self.hook_stop_for(&label, error, conflicts.as_deref()));
-            // A hooked action of the repository that ended replaces the note of an earlier
-            // one: a hook that stopped this one puts up its own, with this action to retry.
-            if hooks::hooked_operation_of(&label).is_some()
-                && self.hook_notice.as_ref().is_some_and(|n| n.root == root)
-            {
-                self.hook_notice = None;
-            }
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
             let status = match result {
@@ -1023,6 +1050,8 @@ impl CtrlGitApp {
                     let stop = hook_stop.take().expect("checked by the guard");
                     Some(self.show_hook_stop(&label, stop))
                 }
+                // A retry refused before it ran: CtrlGit's own sentence, as it is.
+                Err(error) if hooks::is_retry_refusal(&error) => Some(error),
                 Err(error) => {
                     let stopped = self.conflict_stop_message(&error, conflicts.as_deref());
                     if stopped.is_some() {

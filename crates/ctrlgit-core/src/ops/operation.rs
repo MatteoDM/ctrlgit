@@ -134,6 +134,42 @@ pub fn current_branch_name(root: &str) -> Option<String> {
         .filter(|branch| !branch.is_empty())
 }
 
+/// What is checked out: the branch (`None` when detached) and its commit (`None` on an unborn
+/// branch). Read in process when possible.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CheckedOut {
+    pub branch: Option<String>,
+    pub tip: Option<String>,
+}
+
+/// [`CheckedOut`] in the repository at `root`: what an action ran on, for a retry that must act
+/// on that alone.
+pub fn checked_out(root: &str) -> CheckedOut {
+    let tip = if crate::git::inproc::enabled()
+        && let Ok(tip) = crate::git::inproc_state::head_commit(root)
+    {
+        tip
+    } else {
+        git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .map(|tip| tip.trim().to_string())
+            .filter(|tip| !tip.is_empty())
+    };
+    // As the refresh reads it (`RepoState::branch`): the full name without `refs/heads/`, never
+    // `heads/x` (what `--short` prints for a branch named as a tag is too).
+    let branch = if crate::git::inproc::enabled()
+        && let Ok(branch) = crate::git::inproc_state::head_branch(root)
+    {
+        branch
+    } else {
+        git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
+            .ok()
+            .map(|name| name.trim().replace("refs/heads/", ""))
+            .filter(|name| !name.is_empty())
+    };
+    CheckedOut { branch, tip }
+}
+
 /// Describes the in-progress `kind` operation ("merge", "rebase", "cherry-pick", "revert").
 pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
@@ -436,8 +472,9 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
 /// Continues a rebase, cherry-pick, revert, patch or merge that a repository hook stopped
 /// (`prepare-commit-msg` on a rebase's detached HEAD, `commit-msg` on another branch's issue id,
 /// `pre-merge-commit`), this once without the hooks: every hook git would run is skipped
-/// (`-c core.hooksPath=` an empty place), `prepare-commit-msg` included, which `--no-verify`
-/// leaves running.
+/// (`-c core.hooksPath=` an empty place, and every `hook.<event>.enabled=false` for the hooks set
+/// in the settings: `git::exec::no_hooks_config`), `prepare-commit-msg` included, which
+/// `--no-verify` leaves running.
 pub fn continue_operation_without_hooks(
     root: &str,
     kind: &str,
@@ -463,12 +500,9 @@ fn continue_operation_with(
 ) -> AppResult<()> {
     // Only when asked: a merge replays no commit, so the setting below is not about it.
     let merge_hooks = if skip_hooks {
-        let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {
-            AppError::GitError("Could not create an empty hooks folder.".to_string())
-        })?;
-        Some(format!("core.hooksPath={}", dir.display()))
+        crate::git::exec::no_hooks_args()?
     } else {
-        None
+        Vec::new()
     };
     // "Skip hooks when replaying commits" covers the commit of the stopped step too, which a
     // continue with a typed message makes with `git commit`.
@@ -519,10 +553,7 @@ fn continue_operation_with(
     }
     match kind {
         "merge" => {
-            let mut args: Vec<&str> = match &merge_hooks {
-                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
-                None => Vec::new(),
-            };
+            let mut args: Vec<&str> = merge_hooks.iter().map(String::as_str).collect();
             match message.map(str::trim).filter(|message| !message.is_empty()) {
                 Some(message) => {
                     // As typed in the box: its lines starting with `#` are part of it.
@@ -536,34 +567,22 @@ fn continue_operation_with(
             }
         }
         "am" => {
-            let hooks_path = if skip_hooks {
-                let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {
-                    AppError::GitError("Could not create an empty hooks folder.".to_string())
-                })?;
-                Some(format!("core.hooksPath={}", dir.display()))
+            let hooks_args = if skip_hooks {
+                crate::git::exec::no_hooks_args()?
             } else {
-                None
+                Vec::new()
             };
-            let mut args: Vec<&str> = match &hooks_path {
-                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
-                None => Vec::new(),
-            };
+            let mut args: Vec<&str> = hooks_args.iter().map(String::as_str).collect();
             args.extend(["am", "--continue"]);
             git_exec_env(root, &args, no_editor)?;
         }
         "rebase" | "cherry-pick" | "revert" => {
-            let hooks_path = if skip_hooks {
-                let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {
-                    AppError::GitError("Could not create an empty hooks folder.".to_string())
-                })?;
-                Some(format!("core.hooksPath={}", dir.display()))
+            let hooks_args = if skip_hooks {
+                crate::git::exec::no_hooks_args()?
             } else {
-                None
+                Vec::new()
             };
-            let hooks: Vec<&str> = match &hooks_path {
-                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
-                None => Vec::new(),
-            };
+            let hooks: Vec<&str> = hooks_args.iter().map(String::as_str).collect();
             // The message written above is the one typed in the box, without git's comments:
             // its lines starting with `#` are kept. A rebase commits it through the editor, so
             // `scissors` cuts only the template git appends below its `>8` line. A cherry-pick

@@ -733,6 +733,8 @@ impl CtrlGitApp {
                 self.queue_retryable_job(&label, move |root| {
                     if current.as_deref() != Some(branch.as_str()) {
                         check_out_first(root, &branch, "rebase")?;
+                        // The rebase acts on the branch just checked out.
+                        super::hooks::acts_on_what_is_checked_out_now(root);
                     }
                     rebase(root, &onto, None)
                         .map(|moved| {

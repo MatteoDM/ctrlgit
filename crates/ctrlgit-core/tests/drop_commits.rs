@@ -515,6 +515,216 @@ fn undo_puts_the_dropped_commits_back_and_redo_drops_them_again() {
     }
 }
 
+/// Code review of 2026-11-25, B2 (Matteo's choice, 26/11): Undo of a drop puts back the
+/// branches stacked on its commits that it moved (`--update-refs`), and Redo moves them again.
+#[test]
+fn undo_of_a_drop_puts_a_stacked_branch_back_too() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let two = repo.hash("two");
+    repo.git(&["branch", "stacked", &two]);
+    // On the base, never moved by the drop.
+    repo.git(&["branch", "below", &repo.hash("root")]);
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+    let moved = repo.git(&["rev-parse", "stacked"]);
+    assert_ne!(moved, two, "moved by the drop");
+    let message = undo(repo.root()).expect("undo");
+    assert_eq!(
+        repo.git(&["rev-parse", "stacked"]),
+        two,
+        "after Undo, 'stacked' still lacks commit 'one': {}",
+        repo.git(&["log", "--format=%s", "stacked"])
+            .replace('\n', " ")
+    );
+    assert_eq!(
+        message,
+        format!(
+            "Undid the drop: the branch is back at {}, and 'stacked' with it",
+            &repo.head()[..7]
+        )
+    );
+    assert_eq!(repo.git(&["rev-parse", "below"]), repo.hash("root"));
+    assert_eq!(repo.git(&["log", "--format=%s", "stacked~1", "-1"]), "one");
+
+    let message = redo(repo.root()).expect("redo");
+    assert_eq!(message, "Redid the drop, and 'stacked' with it");
+    assert_eq!(repo.git(&["rev-parse", "stacked"]), moved);
+    let message = undo(repo.root()).expect("undo again");
+    assert_eq!(message, "Undid the drop, and 'stacked' with it");
+    assert_eq!(repo.git(&["rev-parse", "stacked"]), two);
+}
+
+/// The reset form of the drop (nothing after the commits): a branch on a dropped commit went
+/// to the base; Undo puts it back, Redo takes it to the base again.
+#[test]
+fn undo_of_a_reset_drop_puts_a_stacked_branch_back_too() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let two = repo.hash("two");
+    let one = repo.hash("one");
+    repo.git(&["branch", "feat", &two]);
+    // At the base already: not the drop's.
+    repo.git(&["branch", "at-base", &one]);
+    drop_commits(repo.root(), &[two.clone(), repo.hash("three")]).expect("drop");
+    assert_eq!(repo.git(&["rev-parse", "feat"]), one);
+    undo(repo.root()).expect("undo");
+    assert_eq!(
+        repo.git(&["rev-parse", "feat"]),
+        two,
+        "feat left at the base"
+    );
+    assert_eq!(repo.git(&["rev-parse", "at-base"]), one);
+    redo(repo.root()).expect("redo");
+    assert_eq!(repo.git(&["rev-parse", "feat"]), one);
+    assert_eq!(repo.head(), one);
+}
+
+/// A stacked branch moved since the drop (a commit on it), or moved by an earlier drop, is left
+/// where it is by Undo: only what this drop moved goes back.
+#[test]
+fn undo_of_a_drop_leaves_a_branch_it_did_not_move_or_moved_since() {
+    let repo = TestRepo::new(&["one", "two", "three", "four"]);
+    repo.git(&["branch", "stacked", &repo.hash("two")]);
+    // An earlier drop moves 'stacked'; a later one, of the tip, does not touch it.
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("first drop");
+    let after_first = repo.git(&["rev-parse", "stacked"]);
+    drop_commits(repo.root(), &[repo.hash("four")]).expect("second drop");
+    undo(repo.root()).expect("undo the second drop");
+    assert_eq!(
+        repo.git(&["rev-parse", "stacked"]),
+        after_first,
+        "the first drop's move is not this Undo's"
+    );
+
+    // Moved since: a commit made on it (in another worktree, say).
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    repo.git(&["branch", "stacked", &repo.hash("two")]);
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+    let tree = repo.git(&["rev-parse", "stacked^{tree}"]);
+    let more = repo.git(&["commit-tree", &tree, "-p", "stacked", "-m", "more"]);
+    repo.git(&[
+        "update-ref",
+        "-m",
+        "commit: more",
+        "refs/heads/stacked",
+        &more,
+    ]);
+    let message = undo(repo.root()).expect("undo");
+    assert!(!message.contains("stacked"), "{message}");
+    assert_eq!(repo.git(&["rev-parse", "stacked"]), more);
+    assert_eq!(repo.subjects(), "three two one root");
+}
+
+/// Undo and Redo of a drop move back only the branches that drop (or the Undo before) took along
+/// (counter-review of phase 5): never a branch that was checked out during an earlier drop or
+/// Undo (its entry says `… : updating HEAD`), nor one an earlier drop moved as a stacked branch
+/// (written long before this drop).
+#[test]
+fn undo_and_redo_of_a_drop_move_back_only_what_it_moved() {
+    // Checked out during an earlier drop, then main's drop undone.
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let one = repo.hash("one");
+    let two = repo.hash("two");
+    repo.git(&["branch", "x", &two]);
+    repo.git(&["checkout", "-q", "x"]);
+    drop_commits(repo.root(), std::slice::from_ref(&two)).expect("drop two on x");
+    assert_eq!(repo.git(&["rev-parse", "x"]), one);
+    repo.git(&["checkout", "-q", "main"]);
+    drop_commits(repo.root(), std::slice::from_ref(&two)).expect("drop two on main");
+    let message = undo(repo.root()).expect("undo main's drop");
+    assert_eq!(repo.git(&["rev-parse", "x"]), one, "{message}");
+    assert!(!message.contains("'x'"), "{message}");
+
+    // Undone and redone while checked out (`ctrlgit-redo reset keep: updating HEAD`), then main's
+    // drop undone, redone and undone again: x, at the base, is never main's drop's.
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let one = repo.hash("one");
+    let two = repo.hash("two");
+    repo.git(&["branch", "x", &two]);
+    repo.git(&["checkout", "-q", "x"]);
+    drop_commits(repo.root(), std::slice::from_ref(&two)).expect("drop two on x");
+    undo(repo.root()).expect("undo on x");
+    redo(repo.root()).expect("redo on x");
+    assert_eq!(repo.git(&["rev-parse", "x"]), one);
+    repo.git(&["checkout", "-q", "main"]);
+    drop_commits(repo.root(), std::slice::from_ref(&two)).expect("drop two on main");
+    for step in ["undo", "redo", "undo again"] {
+        let message = if step == "redo" {
+            redo(repo.root())
+        } else {
+            undo(repo.root())
+        }
+        .expect(step);
+        assert_eq!(repo.git(&["rev-parse", "x"]), one, "{step}: {message}");
+        assert!(!message.contains("'x'"), "{step}: {message}");
+    }
+
+    // Moved as a stacked branch by an earlier drop elsewhere (an hour before, as its reflog
+    // says), then main's drop undone.
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let one = repo.hash("one");
+    repo.git(&["branch", "x", &repo.hash("two")]);
+    let earlier = common::git()
+        .args(["update-ref", "-m", "ctrlgit-drop", "refs/heads/x", &one])
+        .current_dir(repo.path())
+        .env("GIT_COMMITTER_DATE", "@1000000000 +0000")
+        .output()
+        .expect("run git");
+    assert!(earlier.status.success());
+    // x was at two before that earlier move.
+    let reflog = repo.git(&["reflog", "show", "--format=%H %gs", "x"]);
+    assert!(reflog.contains("ctrlgit-drop"), "{reflog}");
+    drop_commits(repo.root(), &[repo.hash("two")]).expect("drop two on main");
+    let message = undo(repo.root()).expect("undo main's drop");
+    assert_eq!(repo.git(&["rev-parse", "x"]), one, "{message}");
+}
+
+/// A stacked branch Undo cannot move back (a lock left on it) is said in Undo's message; the
+/// branch checked out is back and the other stacked branches move: HEAD has moved already, so
+/// the Undo is never said failed.
+#[test]
+fn undo_of_a_drop_says_a_stacked_branch_it_could_not_move_back() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let two = repo.hash("two");
+    let three = repo.hash("three");
+    repo.git(&["branch", "s", &two]);
+    repo.git(&["branch", "t", &three]);
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+    let moved = repo.git(&["rev-parse", "s"]);
+    fs::write(repo.path().join(".git/refs/heads/s.lock"), "").expect("lock");
+    let message = undo(repo.root()).expect("undone");
+    let _ = fs::remove_file(repo.path().join(".git/refs/heads/s.lock"));
+    assert_eq!(repo.subjects(), "three two one root");
+    assert_eq!(repo.git(&["rev-parse", "t"]), three, "{message}");
+    assert_eq!(repo.git(&["rev-parse", "s"]), moved);
+    assert!(message.contains(", and 't' with it"), "{message}");
+    assert!(message.contains("'s' could not be moved back"), "{message}");
+}
+
+/// Code review of 2026-11-25, M7: a stash applied in conflict leaves files unmerged with no
+/// operation in progress; git refuses a drop then (`--autostash`, `reset --keep`), so the drop
+/// is refused before the question.
+#[test]
+fn a_drop_is_refused_before_the_question_while_files_are_in_conflict() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let two = repo.hash("two");
+    fs::write(repo.path().join("one.txt"), "mine\n").expect("edit");
+    repo.git(&["stash", "-q"]);
+    repo.commit("one.txt", "theirs\n", "four");
+    assert!(
+        ctrlgit_core::ops::stash_apply(repo.root(), "stash@{0}").is_err(),
+        "conflict"
+    );
+    assert!(!repo.git(&["ls-files", "--unmerged"]).is_empty());
+    let head = repo.head();
+    let plan = drop_plan(repo.root(), std::slice::from_ref(&two));
+    assert_eq!(
+        refused(&plan.expect_err("refused before the question")),
+        "Some files are in conflict: resolve or undo the conflicts first, then drop the commits."
+    );
+    let dropped = drop_commits(repo.root(), &[two]);
+    assert!(dropped.is_err());
+    assert_eq!(repo.head(), head, "nothing changed");
+}
+
 #[test]
 fn undo_of_a_drop_refuses_to_lose_uncommitted_changes() {
     let repo = TestRepo::new(&["one", "two"]);
