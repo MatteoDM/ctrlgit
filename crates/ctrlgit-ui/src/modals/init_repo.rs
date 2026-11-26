@@ -890,7 +890,7 @@ impl InitForm {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
-                        "No account is connected: connect one in the Clone tab or in Settings → Integrations.",
+                        "No account is connected: connect one in the Clone tab or in Settings → Cloud & Forge Integrations.",
                     )
                     .font(font_small())
                     .color(warning()),

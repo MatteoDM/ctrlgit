@@ -82,8 +82,16 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [x] **Client fsmonitor in process**: chiuso il 21/11/2026. La fase 5 della revisione vista git
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3) ha misurato su Windows che il monitor non
   accelera `git status` (lo fa `core.fscache`): parlare con il suo daemon non servirebbe. Quello
-  che rallenta il refresh è la lettura in-process, due volte più lenta di `git status`: se ne
-  decide nella fase 7 di quella revisione, con i numeri del PC aziendale.
+  che rallenta il refresh è la lettura in-process: il seguito è la voce qui sotto.
+- [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
+  (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
+  sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su
+  Linux pari), perché gix fa uno `stat` per file e `git status` legge le cartelle in blocco con
+  `core.fscache`. La scelta — far cronometrare a `status_choice` i due lettori anche senza sparse
+  index sui repository grandi, sempre con il monitor spento — era rimandata alla fase 7 di quella
+  revisione (passata sul PC aziendale), chiusa il 21/11/2026 senza passata: non ha più un posto
+  dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
+  binario di prova, da ricreare come dice la fase 7).
 - [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
   il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`). Restano: provare il
   walker di gix per un ordine nativo «figli prima dei genitori» (apertura sul kernel con e senza commit-graph

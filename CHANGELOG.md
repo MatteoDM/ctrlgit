@@ -16,11 +16,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Undo Stash Apply… for a stash that git left in conflict.** Applying or popping a stash (or
   the changes put back after a checkout with autostash) that conflicts leaves no operation to
   abort, so the bar above the graph had only *Resolve Conflicts*. It now also offers *Undo Stash
-  Apply…* (and the stash's menu in the sidebar, and *Git: Undo Stash Apply…* in the palette):
-  after asking, the stash's files go back as in `HEAD`, the stash stays in the list, and the
-  files you changed or staged since the apply are kept. Offered while those conflicts are there
-  and `HEAD` has not moved, and only when none of the stash's files had changes of yours before
-  the apply.
+  Apply…* (and the stash's menu in the sidebar, and *Git: Undo Stash Apply…* in the palette).
+  Its question lists the files that go back as in `HEAD`, those removed, those left untracked
+  and those kept: every file you changed or staged since the apply is kept as it is, and named
+  when done, and the stash stays in the list. A submodule's commit the stash changed goes back
+  in the index only, as git's apply had changed it, also with `submodule.recurse=true`: nothing
+  inside the submodule is touched. With *Move discarded files to the bin* on, the files it takes
+  back (the stash's changes, what you resolved of its conflicts) go to the bin first, as a
+  discard's; a file in conflict you replaced with a folder makes it refuse instead of deleting
+  the folder. Offered while those conflicts are there and `HEAD` has not moved, and only when
+  none of the stash's files had changes of yours before the apply.
 - **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
   in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
@@ -35,7 +40,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   files): revert them instead. **Undo** puts the dropped commits back, and the branches stacked
   on them that the drop moved, and Redo drops them again, also after a drop stopped and then
   continued or skipped to its end. Nothing is dropped if the
-  branch moved or another one was checked out while the question was open. Its hooks are said as
+  branch moved or another one was checked out while the question was open; while files are in
+  conflict (a stash applied in conflict, with no operation in progress) it is refused before the
+  question, and the palette doesn't offer it. Its hooks are said as
   for any rebase: `pre-rebase` refusing it gets **Retry without pre-rebase**, `prepare-commit-msg`
   stopping it on a replayed commit the operation panel's note at once; uncommitted changes that
   conflict on the way back keep git's words in the status bar. `Delete` waits while a dialog
@@ -68,8 +75,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   where it goes), a rebase or drop refused by `pre-rebase` **Retry without pre-rebase** (`git
   rebase --no-verify`: the hooks of the commits replayed still run), a pull **Retry without any
   hooks** (git cannot skip `pre-rebase` alone for a pull), and so does the last commit's message
-  changed from its dialog when a commit hook refuses it (the message kept); a retry runs only on
-  the branch and commit refused. A reword of the
+  changed from its dialog when a commit hook refuses it (the message kept). A retry runs only on
+  the branch and commit refused: after a checkout or a commit since (in a terminal too, or while
+  the hook ran) nothing runs and the status bar says why (*Nothing was rebased: 'topic' is no
+  longer checked out. Check it out and rebase again.*), and the note goes as soon as CtrlGit sees
+  HEAD move. The retries and *Commit without hooks* also turn off the hooks set in the settings
+  (`hook.<name>.command` of Git 2.54 and later). A reword of the
   rebase editor that `prepare-commit-msg` refuses (`--no-verify` still runs it) is said at once,
   its new message in the operation panel to keep or correct, and continuing gives the commit that
   message: git alone would go on with the old one. A hook is named only when it exists, nothing
@@ -79,8 +90,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   say discreetly which hooks run there; a checkout whose `post-checkout` hook failed gets a note
   saying the checkout is done. The palette has **Git: Continue Rebase Without Hooks**, named for
   the operation in progress (*Drop*, *Cherry-pick*, …; a merge is *Git: Commit and Merge Without
-  Hooks*, as its panel's button), and **Git: Open Hooks Folder** (`.husky` for husky). CtrlGit
-  never removes or changes a hook.
+  Hooks*, as its panel's button), and **Git: Open Hooks Folder** (`.husky` for husky). What a
+  hook stopped stays with its repository: after another repository's tab, the panel still says
+  *Stopped by a Hook* (*Dismiss* hides only the note), each repository keeps its own note above
+  the graph, and a commit refused while another repository is shown keeps its message, its note
+  and *Commit without hooks* for the return. A commit you cancel while its hook runs is not said
+  as the hook's refusal, and offers no *Commit without hooks*. CtrlGit never removes or changes a hook.
 - **A new logo and app icon: a planet with a ring.** The planet is a commit (HEAD, a ring with
   its dot), the ring a lane with commits in orbit, in the blue and green of the Classic graph
   lanes (fixed, whatever lanes the theme uses); no text. It replaces the branch icon on Windows, macOS and Linux.
@@ -88,8 +103,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   geometric seals (*Resonance Wave*, *Control Astrolabe*, *Portal Engraving*, *Flamel
   Convergence*), one per start in turn, on the theme's background and in its graph's lane colors.
   Each ends with its outer circle tilting into the logo's ring around the planet, then fades into
-  the window. It covers the start without delaying it: the repository loads underneath. Any key or click skips
-  it, and that key runs no shortcut. **Settings → Appearance → Startup Animation** chooses
+  the window. It covers the start without delaying it: the repository loads underneath. Any key,
+  click or wheel turn skips it and reaches nothing under it (that key runs no shortcut). **Settings → Appearance → Startup Animation** chooses
   *Cinematic* (2.4 s, the default), *Quick* (1.3 s) or *Off* (`ctrlgit.ui.startupAnimation`);
   *Play*, *View → Play Startup Animation* and the palette's *View: Play Startup Animation* play
   it now.
@@ -102,7 +117,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   against its remote-tracking branches, read in process, commit by commit — and when one is missing
   **Submodule Commits Not Pushed** names the submodule, the commit and where its branch pushes:
   **Push Submodules First** (the submodule's branch, then the parent; if the submodule's remote
-  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*. A commit made on a detached HEAD in the submodule is named, with what to do: put it
+  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*;
+  both push only the branch the question was about, never one checked out before the answer. A
+  commit made on a detached HEAD in the submodule is named, with what to do: put it
   on a branch there. When you set `push.recurseSubmodules` or `submodule.recurse` in git, git
   decides, as in a terminal; **Settings → Submodules & Worktrees → Submodules on Push**, which
   the question links to, sets `push.recurseSubmodules` for the repository or for all of them.
@@ -118,7 +135,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its right-click menu offers these instead of the file actions, and the palette has *Git: Open
   Nested Repository…* and *Git: Add Nested Repository as Submodule…*. One with no commit yet
   says so before git would refuse it: its panel, its row's menu and the question of a Stage show
-  *Add as Submodule…* and *Stage as Embedded Repository* off, with why.
+  *Add as Submodule…* and *Stage as Embedded Repository* off, with why. Its state is read only
+  once it is known to run nothing of its own: one whose read would run commands of its settings
+  (filters, `core.fsmonitor`, a `post-index-change` hook; other hooks, which a read never runs, do
+  not count), checked on a thread once per repository, and not trusted, shows its branch, commit
+  and remote, names the commands and offers *Open Repository*, which asks *Trust This
+  Repository?*; its changes are read once you trust it.
 - **A submodule whose URL git still takes from before `.gitmodules` changed is said, and synced
   in one click.** git copies a submodule's URL out of `.gitmodules` only when it is initialized:
   after a pull that changes it, `git submodule update` still clones from the old one
@@ -132,7 +154,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in the tooltip and *Edit Submodule* without a warning, and an inactive submodule, which git
   doesn't sync, is not compared. A relative URL is resolved as git resolves it, against the
   branch's remote, the only remote, `origin` or the repository's folder; the URLs are read with
-  the submodules' other settings, in process, with no git process of their own.
+  the submodules' other settings, in process, with no git process of their own. A path goes to
+  git literally: syncing `lib[1]` never syncs `lib1` too.
 
 ### Changed
 - **A bigger app icon on Windows and Linux.** The planet and its ring fill the icon's tile, and the
@@ -154,8 +177,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   created again) get the same dialog with *Pull* first, and replacing them asks for confirmation.
   Someone else's commits — including one you pulled and then reset away — keep **Push Rejected**,
   which now names them with their authors, and its force push confirmation says which of them it
-  would delete. *Force with Lease* of a branch pushed to a fork leases on the fork's branch. **Force Push…** is also in the *Repository* menu and the command palette
-  (*Git: Force Push Current Branch…*), and its confirmation says what it replaces.
+  would delete. A colleague's commit you pulled that a reword or a rebase of an older commit below
+  it rewrote is known as re-applied, not as one you dropped. *Force with Lease* of a branch pushed
+  to a fork leases on the fork's branch. **Force Push…** is also in the *Repository* menu and the
+  command palette (*Git: Force Push Current Branch…*), and its confirmation names the remote
+  branch the push really replaces (a fork's, for a branch that pushes to the fork).
 - **A branch you rewrote here shows *Force Push ↑N* on the toolbar**, as GitHub Desktop does.
   When every commit only its upstream has (as last fetched) is yours and was part of the branch
   here, the Push button turns into *Force Push* in the warning colour, and its click — like
@@ -169,9 +195,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   version (`git cherry-pick -x`) and then replace the remote branch with a lease — the dialog
   says what happens before it runs. A conflict stops it like any cherry-pick; once resolved and
   continued, the next push knows their commits as re-applied and offers to replace the remote
-  branch. A commit of theirs whose change your branch already has stops it too, and the status
-  says to skip it (*Continue* would refuse an empty commit); files someone else locked in Git LFS
-  are named as for any push. It is not offered when it would delete a colleague's commit you
+  branch. A commit of theirs that is empty, or whose change your branch already makes, is
+  re-applied as an empty commit that says where it comes from, and so is one whose conflict you
+  resolve by keeping your version, when you continue: it counts as re-applied, never offered
+  again (an empty commit counts only by that line, never because the branch has another empty
+  one). Files someone else locked in Git LFS are named as for any push. It is not offered when it would delete a colleague's commit you
   pulled and then reset away, or for a merge commit.
 - **Commit and Push after amending a pushed commit asks to replace the remote one** (the
   button says *Amend Last Commit and Push…*) instead of stopping with "needs a force push":
@@ -209,9 +237,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one to a file outside it is not shown (*… leads out of the repository*), one to a device such as
   `/dev/zero` no longer reads until memory runs out, and one to a network share is never opened.
   No image is read past 20 MB, whatever its size says.
-- **The mouse's back button goes back one step a click**: it counted twice, so from a diff's
-  Markdown preview it closed the diff too, between the preview's links it skipped a page, in a
-  submodule it went past its parent, and out of Settings it also closed the diff open behind.
+- **The mouse's back button goes back one step a click**: it counted twice, so between the
+  preview's links it skipped a page, in a submodule it went past its parent, and out of Settings
+  it also closed the diff open behind.
   With a diff or a file open in a submodule, the back button and `Alt+←` close that before going
   back to the parent repository.
 - **Previous / Next File from a commit's file in the file view shows that commit's version**
@@ -230,7 +258,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   matched others (`lib1`): *Delete Submodule…* deinitialized and removed both, deleting the other's
   uncommitted work, and a discard checked the other out at its recorded commit without the check
   that keeps commits on no branch. Every submodule command now names its path literally
-  (`:(literal)`), as *Sync URL* already did: delete, deinitialize, update, update from remote and
+  (`:(literal)`): delete, deinitialize, update, update from remote and
   the discards. *Delete Submodule…* and *Discard Submodule Changes…* now count the untracked files a
   submodule's `status.showUntrackedFiles=no` hides (`git submodule deinit -f` deleted them with the
   folder while the dialog said nothing was lost), and *Also delete its untracked files* deletes
@@ -244,28 +272,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the untracked files are, as a discard of files does. The discards that put many
   submodules back now split their paths over several git commands, so a repository with hundreds
   of them stays within Windows' command line.
-- **Undo Stash Apply keeps what you did after the apply, and nothing inside a submodule.** A file
-  the stash brought without conflict and that you then changed or staged went back as in `HEAD`
-  all the same, while the question said your other changes were kept. The question now lists
-  the files that go back as in `HEAD`, those removed, those left untracked and those kept, and
-  every file changed or staged since the apply is kept as it is and named when done; a file in
-  conflict you replaced with a folder makes it refuse instead of deleting the folder. With `submodule.recurse=true` the
-  undo put a submodule of the stash back at its recorded commit and lost the work inside it: a
-  submodule's commit now goes back in the index only, as git's apply had changed it, and nothing
-  inside the submodule is touched. With *Move discarded files to the bin* on, the files it takes
-  back (the stash's changes, what you resolved of its conflicts) go to the bin first, as a
-  discard's. A stash applied in conflict by an earlier version of CtrlGit is not offered for undo.
 - **A repository inside the repository runs none of its own commands until you trust it.** A
-  folder with its own `.git` that is not a submodule (from an archive or a copied folder) was
-  read when its row was selected, status included, which runs the filters, `core.fsmonitor` and
-  `post-index-change` hook of its own settings with no *Trust This Repository?*. Its panel now
-  checks what that read would run first (on a thread, once per repository; other hooks, which a
-  read never runs, do not count): one that would run something and is not trusted shows its
-  branch, commit and remote, names the commands and offers *Open
-  Repository*, which asks; its changes are read once you trust it. *Add as Submodule…* (after
-  which every refresh reads its status) and *Stage as Embedded Repository* (after which any `git
-  status` of the repository does) leave it out until then and say why, and so does *Add
-  Submodule…* given the path of such a folder by hand.
+  folder with its own `.git` that is not a submodule (from an archive or a copied folder), once
+  added as a submodule (*Add Submodule…* given its path, `nosuch/../nested` too) or staged as an
+  embedded repository, had its status read by every later refresh (or `git status`), which runs
+  the filters, `core.fsmonitor` and `post-index-change` hook of its own settings with no *Trust
+  This Repository?*. Both now leave such a folder out until you trust it, and say why.
 - **A worktree with settings of its own is asked about on its own.** The answer to *Trust This
   Repository?* (or a repository found to run nothing) covered all its worktrees, also when one of
   them had its own `config.worktree`, which the question never listed: opening the other ran
@@ -290,23 +302,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   remote branch, deleting what others had pushed there, and said it had force-pushed `main`; its
   *Pull* (and the one of *Replace the Remote Branch*) pulled into `feature`. A force push now
   goes only while the branch it names is checked out, and names that branch in the push itself;
-  otherwise nothing is pushed, or pulled, and the status says why. *Push Anyway* and *Push
-  Submodules First* of *Submodule Commits Not Pushed* likewise push only the branch the question
-  was about, never one checked out before the answer, which the submodules' check had not seen.
-- **The confirmation of *Force Push…* names the branch it replaces** where the push goes
-  elsewhere than the upstream: a fork's branch that pushes to the fork (`pushRemote`) was
-  confirmed as replacing `origin/main`, while the push replaced `fork/main`.
-- ***Integrate and Replace* keeps a colleague's commit that is empty, or that the branch already
-  makes.** It stopped at it ("is now empty"), and once skipped the same commit was offered again
-  at every push, with only a force push without a lease left; it is now re-applied as an empty
-  commit that says where it comes from, and so is one whose conflict you resolve by keeping your
-  version, when you continue.
-- **A colleague's commit rewritten under its own new id is not taken for one deleted.** A
-  colleague's commit pulled, then rewritten by a reword or a rebase of an older commit below it,
-  is in the branch again; a refused push said the user had it and dropped it, and offered *Pull*
-  first, which would have brought both old versions back. It is known as re-applied: *Replace the
-  Remote Branch* offers to replace the old version. An empty commit is known as re-applied only by
-  the line that says where it was picked from, never because the branch has another empty commit.
+  otherwise nothing is pushed, or pulled, and the status says why.
 - **Commits dated before their parents no longer count as unpushed.** With a remote whose
   commits were made with a clock behind (a board without a clock battery, a virtual machine
   resumed), the ↑ count of a branch counted commits the remote has, and a push asked about
@@ -319,18 +315,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   conflict of the commit before (and its picks); it now shows the new one. When it stopped on a
   conflict after *Continue without hooks* (or a Continue with the message edited), the
   Description showed git's cut line, *Do not modify or remove the line above*, which is not
-  part of the message. And once a hook's note went away, the commit message and the *Continue*
-  and *Abort* buttons stayed halfway up the panel instead of going back to the bottom.
+  part of the message.
 - **The window opens in the middle of the screen on Windows**, and the startup animation with it:
   Windows put it at a cascading spot near the top left corner. It is centered on the work area of
   its monitor (the screen without the taskbar), and on a screen too small for it, it fits the
   screen instead of going under the taskbar. Its size is fitted to the primary monitor, where
   Windows opens a new window: started from a taskbar on a larger second monitor, it opens no
   larger than the primary one allows.
-- **One Discard Submodule Changes… for a submodule with changes inside, and it works.** The bar
-  above the diff of such a submodule had its own *Discard Submodule Changes…*, which did nothing:
-  the panel below undid its click in the same frame. The panel's button, beside *Open Submodule*
-  and what they do, is now the only one.
 - **The diff of a submodule no longer has hunk buttons.** Its change is the commit it records:
   *Discard Hunk* ran `git apply --reverse` of that line, which changes nothing in the working
   tree, and said *Discarded hunk*; the selected lines did the same. The diff of a submodule, or
@@ -360,8 +351,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   sideways swipe, or the scroll bar at the bottom of the column. It reaches as far as the rows in
   view need, a commit selected with the keyboard or jumped to brings its lane into view, and
   each open repository keeps its own position.
-- **The title bar of a few dialogs covers them whole again.** *Push Rejected*, *Submodule
-  Commits Not Pushed*, *Remove Git Lock File* and the dialog asked before leaving a repository
+- **The title bar of a few dialogs covers them whole again.** *Push Rejected*, *Remove Git Lock
+  File* and the dialog asked before leaving a repository
   or quitting were wider than their window: their title bar stopped short of the right edge,
   off-centre above the text. The window is now made as wide as their lines need.
 - **Every page of Settings fits a narrow window, at any interface font size.** In a window
@@ -394,8 +385,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   reset its uncommitted files, with nothing in the bin, while the confirmation said they stay.
   Every discard and restore now passes `--no-recurse-submodules`; a submodule at another commit
   is put back as before, only when that costs none of its work.
-- **Sync URL syncs only the submodule named**: its path goes to git literally, so a submodule at
-  `lib[1]` no longer syncs `lib1` too.
 - **A submodule whose name has a space is no longer missing.** `git submodule add <url>
   "Third Party/x"` names it after its path, and `.gitmodules` was read up to the first space of
   that name: the submodule was left out of the sidebar, of the list of changes, of *Discard* and
@@ -467,31 +456,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   stopped by force (it had not ended two seconds after being asked to), CtrlGit removed any
   `index.lock` that appeared while it ran, a terminal's git's too; such a lock is now left to the
   offer to remove it 30 s later, which says another program may be using it.
-- **A retry without hooks never acts on another branch.** *Retry without hooks* after
-  `pre-rebase` refused a rebase or a pull rebased whatever branch was checked out when clicked,
-  with the hook off: after a checkout in a terminal (or an *Undo* of a checkout) it rewrote a
-  branch nobody asked to rebase. The retry now runs only on the branch and commit it was refused
-  on, else nothing runs and the status bar says *Nothing was rebased: 'topic' is no longer
-  checked out. Check it out and rebase again.* (or that the branch moved, also while the hook
-  ran); the note goes as soon as CtrlGit sees HEAD move.
-- **A retry turns off only the hook that refused it, and says so.** A rebase or drop refused by
-  `pre-rebase` turned every hook off on its retry (`prepare-commit-msg`, `post-rewrite`, Git
-  LFS's `post-checkout` too); it is now **Retry without pre-rebase**, `git rebase --no-verify`.
-  A pull, which git cannot run without `pre-rebase` alone, says **Retry without any hooks**. Every
-  way on that turns all hooks off (*Continue without hooks*, *Commit without hooks* after
-  `prepare-commit-msg`, *Skip hooks when replaying commits*, the retries) now also turns off the
-  hooks set in the settings (`hook.<name>.command` of recent Git versions), which ran anyway.
-- **What a hook stopped stays with its repository.** Another repository's tab and back, the
-  operation panel of a drop or rebase a hook stopped said *Drop Conflicts*, *all conflicts
-  resolved* and *Restart conflicts*, and *Dismiss* on its note did the same; it now still says
-  *Stopped by a Hook* (*Dismiss* hides only the note). The note above the graph is kept per
-  repository instead of one for the whole app, and a commit refused while another repository was
-  shown keeps its message, its note and *Commit without hooks* for the return.
-- **A commit cancelled while its hook runs is not said as the hook's refusal**, and offers no
-  *Commit without hooks*.
-- **Dropping commits is refused before the question while files are in conflict** (a stash
-  applied in conflict, with no operation in progress), and the palette no longer offers it then:
-  git refused it only after the confirmation.
+- ***Continue without hooks* and *Skip hooks when replaying commits* turn off every hook**: the
+  hooks set in the settings (`hook.<name>.command` of Git 2.54 and later) ran anyway, as only the
+  hooks folder was moved aside.
 - **A key pressed in a dialog or a menu reaches nothing behind it.** *Stay (Esc)* of *Leave This
   Repository?* also closed the interactive rebase editor behind it, and its plan was lost; so
   did Esc on a row's open action list, and the editor's letters, arrows and `Delete` acted

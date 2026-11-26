@@ -123,6 +123,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Stretch the selection along the history, as Shift + Click does; Enter opens the selected commit's first file, as a double-click",
     },
     ShortcutDef {
+        keys: Keys::Text("Shift + Wheel"),
+        action: "Scroll the Lanes Sideways",
+        context: "Graph",
+        description: "With the pointer over the commit list, when its lanes are wider than the Graph column (a trackpad's sideways swipe works too)",
+    },
+    ShortcutDef {
         keys: Keys::Text("↑ / ↓  ·  Enter  ·  Esc"),
         action: "Move Through the Refs",
         context: "Sidebar",
@@ -149,14 +155,14 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: Keys::Text("Mouse Back"),
         action: "Back to Graph",
-        context: "Diff / Settings / Markdown preview",
-        description: "Return directly to commit graph (Thumb / Extra button 1); in the Markdown preview, back along the links followed first",
+        context: "Diff / File / Settings / Markdown preview",
+        description: "One step back a click (Thumb / Extra button 1): close the diff or the file shown, or exit Settings; in the Markdown preview, back along the links followed first, then to the diff it was opened from. Alt+Left does the same outside Settings, when no text field has the keys",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::ReturnToParent]),
         action: "Return to the Main Repository",
         context: "Submodule / Worktree",
-        description: "From a submodule opened in CtrlGit, open the repository that contains it again",
+        description: "From a submodule opened in CtrlGit, open the repository that contains it again; a diff or a file shown closes first (the mouse's back button works too)",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::WordWrap]),
@@ -174,7 +180,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::ReturnToParent]),
         action: "Back Along the Preview's Links",
         context: "Markdown preview",
-        description: "Go back to the page shown before the last link followed in the preview (the mouse's back button works too)",
+        description: "Go back to the page shown before the last link followed in the preview, then to the diff the preview was opened from (the mouse's back button works too)",
     },
     ShortcutDef {
         keys: Keys::Text("↑ / ↓  ·  Page Up / Page Down  ·  Home / End"),
@@ -264,7 +270,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Text("P / R / E / S / F / C / D / X  ·  Ctrl + ↑ / ↓"),
         action: "Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run, Move",
         context: "Rebase Editor",
-        description: "Set the action of the selected rows (Ctrl/Shift + Click or Shift + ↑ / ↓ select several; Delete drops them), or move the row up and down, in the interactive rebase editor",
+        description: "Set the action of the selected rows (Ctrl/Shift + Click or Shift + ↑ / ↓ select several; Delete or Backspace drops them), or move the row up and down, in the interactive rebase editor",
     },
     ShortcutDef {
         keys: Keys::Text("G / B / S"),
@@ -277,6 +283,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         action: "Reset Splitter Width",
         context: "Splitters",
         description: "Reset left sidebar or right inspector splitters to standard default width",
+    },
+    ShortcutDef {
+        keys: Keys::Text("Any Key  ·  Click  ·  Wheel"),
+        action: "Skip the Startup Animation",
+        context: "Startup",
+        description: "Skip the animation the window opens with; the key, click or wheel turn reaches nothing under it",
     },
 ];
 

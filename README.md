@@ -84,10 +84,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
 
 ### 🛡️ Safety & Guardrails
-- **Never-Automatic Force Push**: When Git rejects a push due to divergence or rebasing, CtrlGit prompts an explicit confirmation modal with:
-  - **Force with Lease (Safe)** (`--force-with-lease`): Overwrites remote only if no collaborator has pushed since your last fetch.
-  - **Force (--force)**: Explicit override.
-  - **Cancel (Esc)**: Abort without touching the remote.
+- **Never-Automatic Force Push**: a push Git rejects is explained before anything is forced. When every commit only the remote has is yours and was part of your branch (an amend, a reword, a rebase, a reset), **Replace the Remote Branch** lists them and offers *Force Push (with lease)*, *Compare…* or *Pull*, and the toolbar's Push already reads **Force Push ↑N**; when someone else pushed, **Push Rejected** names their commits and authors and offers *Pull*, *Integrate and Replace* (their commits re-applied on top of yours, then a leased force push) or *Force Push…*, whose confirmation says which of their commits it would delete. A force push is leased (`--force-with-lease`) unless you choose *Force*, and it pushes only the branch it names, while that branch is checked out. See [the User Guide, section 7](docs/USER_GUIDE.md#7-safe-force-push-with-lease).
 - **UTF-8 Multibyte Boundary Protection**: Safe string slicing guarantees preventing CLI logging panics when parsing non-ASCII or multibyte character output.
 - **Safe Terminal Spawning**: Launches native external terminals (`kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`, etc.) via detached process groups without blocking or crashing the parent UI.
 
@@ -138,7 +135,9 @@ ctrlgit-app/
 ├── apps/
 │   └── ctrlgit/                  # Main desktop entry point
 │       ├── assets/               # Application icons and desktop assets
-│       └── src/main.rs           # eframe native window configuration & runner
+│       ├── src/main.rs           # eframe native window configuration & runner
+│       ├── src/placement.rs      # Where the window opens on Windows: its size and position on the screen
+│       └── src/windows_window.rs # Windows: the window fitted to the screen, centered, with the .exe's icons
 ├── crates/
 │   ├── ctrlgit-core/             # Headless domain logic, parsers, and Git CLI execution
 │   │   ├── src/
@@ -176,6 +175,7 @@ ctrlgit-app/
 │           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
 │           ├── settings/         # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
+│           ├── splash/           # The startup animation over the window: four seals, the logo's ring
 │           └── theme.rs          # Theme presets (13), palette tokens & typography
 └── docs/                         # Detailed architectural & user guides
     ├── ARCHITECTURE.md           # Deep dive into engine internals, lanes, and memory model
@@ -217,18 +217,19 @@ ctrlgit-app/
 | **Toggle Sidebar** | `Ctrl + Shift + B` | Global |
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
-| **Back to Parent Repository** | `Alt + Left` | Submodule |
+| **Back to Parent Repository** | `Alt + Left` / mouse back | Submodule, with no diff or file open (one open closes first) |
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Toggle Markdown Preview** | `Ctrl + Shift + V` | File view / Diff of a `.md` file |
-| **Back Along the Preview's Links** | `Alt + Left` / mouse back | Markdown preview |
+| **Back Along the Preview's Links** | `Alt + Left` / mouse back | Markdown preview: the links followed, then the diff it was opened from |
 | **Scroll the Preview** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Markdown preview, under the pointer or after a click in it |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view / Compare |
-| **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X` (`Delete` drops too), `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor, on the selected rows (`Ctrl + Click`, `Shift + Click`, `Shift + ↑` / `↓`) |
+| **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X` (`Delete` / `Backspace` drop too), `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor, on the selected rows (`Ctrl + Click`, `Shift + Click`, `Shift + ↑` / `↓`) |
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
 | **Select Commit Range** | `Shift + Click`, or `Shift + ↑` / `Shift + ↓` | Commit Graph |
+| **Scroll the Lanes Sideways** | `Shift` + wheel, a trackpad's sideways swipe | Commit Graph, when its lanes are wider than the Graph column |
 | **Open the Selected Commit** | `Enter` | Commit Graph: its first file, as a double-click |
 | **Drop the Selected Commits** | `Delete` (`⌫` on macOS) | Commit Graph: commits of the branch checked out, asks first; Undo puts them back |
 | **Move Through the Refs** | `↑` / `↓`, `Enter` to check out, `Esc` to leave | Sidebar, after a click on a branch, tag, worktree or stash |
@@ -241,7 +242,8 @@ ctrlgit-app/
 | **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
 | **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |
 | **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
-| **Back Navigation** | Mouse Button 4 | Diff / Settings / Submodule |
+| **Back Navigation** | Mouse Button 4 / `Alt + Left` | One step a click: closes the diff or file shown; exits Settings (mouse only); in a submodule, the parent repository |
+| **Skip the Startup Animation** | Any key, click or wheel turn | Startup: it reaches nothing under the animation |
 
 The in-app cheat sheet lives under *Settings → Shortcuts*. On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and
 `Shift` is `⇧`: the menus, the command palette and the cheat sheet write the keys that way there.

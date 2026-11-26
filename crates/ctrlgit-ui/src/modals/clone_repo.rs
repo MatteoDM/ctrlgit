@@ -272,7 +272,7 @@ impl CloneRepoModal {
 
     /// Draws the window, when open. `config` holds the accounts the Clone tab lists and the
     /// recent repositories of the Open tab; `settings` the state of the account forms it shares
-    /// with Settings → Integrations. Returns what the user asked for.
+    /// with Settings → Cloud & Forge Integrations. Returns what the user asked for.
     pub fn render(
         &mut self,
         ctx: &egui::Context,

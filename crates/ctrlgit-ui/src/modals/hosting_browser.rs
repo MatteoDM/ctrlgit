@@ -1,9 +1,9 @@
 //! The services of the Repository Management window's *Clone* tab, as GitKraken lists them:
 //! *Clone with URL*, then each hosting service with its account — the cloud ones of
 //! `config.integrations` and the company servers of `custom_hosts`. A service without an
-//! account shows the form of Settings → Integrations that connects it; a connected one its
-//! namespaces (organizations, groups, workspaces, projects, collections) and the repositories
-//! of the one picked, with a fuzzy search.
+//! account shows the form of Settings → Cloud & Forge Integrations that connects it; a connected
+//! one its namespaces (organizations, groups, workspaces, projects, collections) and the
+//! repositories of the one picked, with a fuzzy search.
 //!
 //! Every request goes through [`gcm::CredentialManager::call`] on a thread of its own, never in
 //! a frame: with the account's token, or with the one Git Credential Manager gives, which may
