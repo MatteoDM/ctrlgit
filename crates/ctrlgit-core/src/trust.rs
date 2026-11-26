@@ -127,6 +127,14 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
                 command: e.value.clone(),
             }),
     );
+    found.extend(
+        hooks_set_off_here(&entries)
+            .into_iter()
+            .map(|hook| RepoCommand {
+                source: named(hook.source),
+                ..hook
+            }),
+    );
 
     // Hooks: those of the repository's own folder, unless a hooks path is set (the user's own
     // when global; already listed above when the repository sets it).
@@ -283,6 +291,72 @@ fn parse_scoped_listing(bytes: &[u8]) -> Vec<Entry> {
         });
     }
     entries
+}
+
+/// The hooks set in the settings whose command is not the repository's (the user's global
+/// settings, the system's) but whose event it sets (`hook.<name>.event` in its own settings):
+/// the repository chooses when git runs that command, so it counts, named by the event's key
+/// (code review 2026-11-25, phase 1, left open; Matteo's choice of 2026-11-26). A command the
+/// repository sets itself is listed as `hook.<name>.command` already. As git reads them: the
+/// command is the last value (none, or an empty one, runs nothing); an empty `event` clears the
+/// events listed before it; `hook.<name>.enabled=false` turns the hook off.
+fn hooks_set_off_here(entries: &[Entry]) -> Vec<RepoCommand> {
+    // `hook.<name>.event`: the section and the key are lower case in git's listing, the name
+    // as written.
+    let hook_name = |key: &str, field: &str| -> Option<String> {
+        let rest = key.strip_prefix("hook.")?;
+        let name = rest.strip_suffix(field)?.strip_suffix('.')?;
+        (!name.is_empty()).then(|| name.to_string())
+    };
+    let own = |e: &Entry| e.scope == "local" || e.scope == "worktree";
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries.iter().filter(|e| own(e)) {
+        if let Some(name) = hook_name(&entry.key, "event")
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    let mut found: Vec<RepoCommand> = Vec::new();
+    for name in names {
+        let named = |field: &str| -> Vec<&Entry> {
+            entries
+                .iter()
+                .filter(|e| hook_name(&e.key, field).as_deref() == Some(name.as_str()))
+                .collect()
+        };
+        // The events git keeps: an empty value clears those before it.
+        let mut events: Vec<&Entry> = Vec::new();
+        for event in named("event") {
+            if event.value.trim().is_empty() {
+                events.clear();
+            } else {
+                events.push(event);
+            }
+        }
+        let Some(event) = events.into_iter().find(|e| own(e)) else {
+            continue;
+        };
+        let off = named("enabled").last().is_some_and(|enabled| {
+            matches!(
+                enabled.value.trim().to_ascii_lowercase().as_str(),
+                "false" | "no" | "off" | "0"
+            )
+        });
+        if off {
+            continue;
+        }
+        if let Some(command) = named("command").last().copied()
+            && !own(command)
+            && !command.value.trim().is_empty()
+        {
+            found.push(RepoCommand {
+                source: event.key.clone(),
+                command: command.value.clone(),
+            });
+        }
+    }
+    found
 }
 
 /// Whether git runs `value` as a command for the setting `key` (`section.name` or
@@ -548,6 +622,73 @@ fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hook_event_set_here_for_a_command_set_elsewhere_counts() {
+        let entry = |scope: &str, key: &str, value: &str| Entry {
+            scope: scope.to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
+        };
+        let listed = |entries: &[Entry]| -> Vec<(String, String)> {
+            hooks_set_off_here(entries)
+                .into_iter()
+                .map(|c| (c.source, c.command))
+                .collect()
+        };
+        // The user's command, set off by this repository's event.
+        assert_eq!(
+            listed(&[
+                entry("global", "hook.Lint.command", "npx lint"),
+                entry("local", "hook.Lint.event", "pre-commit"),
+                entry("local", "hook.Lint.event", "pre-push"),
+            ]),
+            [("hook.Lint.event".to_string(), "npx lint".to_string())]
+        );
+        // Set off in a worktree's own settings, by the system's command.
+        assert_eq!(
+            listed(&[
+                entry("system", "hook.x.command", "run-x"),
+                entry("worktree", "hook.x.event", "post-index-change"),
+            ]),
+            [("hook.x.event".to_string(), "run-x".to_string())]
+        );
+        // Listed as the repository's own command already; its event set by the user; another
+        // name (subsections are case-sensitive); no command, or an empty one, runs nothing.
+        for entries in [
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("local", "hook.l.command", "own"),
+                entry("local", "hook.l.event", "pre-commit"),
+            ],
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("global", "hook.l.event", "pre-commit"),
+            ],
+            vec![
+                entry("global", "hook.L.command", "user"),
+                entry("local", "hook.l.event", "pre-commit"),
+            ],
+            vec![entry("local", "hook.l.event", "pre-commit")],
+            vec![
+                entry("global", "hook.l.command", ""),
+                entry("local", "hook.l.event", "pre-commit"),
+            ],
+            // An empty event clears the ones before it; the hook turned off.
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("local", "hook.l.event", "pre-commit"),
+                entry("local", "hook.l.event", ""),
+            ],
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("global", "hook.l.enabled", "false"),
+                entry("local", "hook.l.event", "pre-commit"),
+            ],
+        ] {
+            assert!(listed(&entries).is_empty(), "{:?}", listed(&entries));
+        }
+    }
 
     #[test]
     fn settings_that_run_commands_are_told_from_the_others() {

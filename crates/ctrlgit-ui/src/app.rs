@@ -1030,6 +1030,9 @@ pub struct CtrlGitApp {
     /// A repository hook stopped an action with nothing left in progress (`pre-push`,
     /// `pre-rebase`): the note above the graph, with the way on (`app/hooks.rs`).
     hook_notice: Option<hooks::HookNotice>,
+    /// An action of the repository shown that a hook may have stopped while another one was
+    /// shown: said by the first read of it (`settle_hook_notes`).
+    hook_unread: Option<hooks::UnreadHookStop>,
     /// The last action a hook may refuse before anything is in progress, kept to run it again
     /// without hooks.
     retryable: Option<hooks::Retryable>,
@@ -1561,6 +1564,7 @@ impl CtrlGitApp {
             before_writes: HashMap::new(),
             half_done: None,
             hook_notice: None,
+            hook_unread: None,
             retryable: None,
             hooks_off: Vec::new(),
             last_push: None,
@@ -2098,17 +2102,20 @@ impl CtrlGitApp {
     }
 
     /// Turns the pull requests on or off (Settings, the palette): off forgets the list read,
-    /// drops the answer of a read still running and closes the dialog that shows them; on reads
-    /// them again when they load by themselves.
-    pub(crate) fn set_pull_requests_enabled(&mut self, on: bool) {
+    /// drops the answer of a read still running and closes the dialog that shows them, and the
+    /// *Create Pull Request* window, whose *Create* would still send one; on reads them again
+    /// when they load by themselves. Returns what closing that window did, to say.
+    pub(crate) fn set_pull_requests_enabled(&mut self, on: bool) -> Option<String> {
         self.config.pull_requests_enabled = on;
         if on {
             self.auto_load_pull_requests();
+            None
         } else {
             self.forget_pull_requests();
             if matches!(self.prompt_modal, Some(PromptModal::PullRequests { .. })) {
                 self.prompt_modal = None;
             }
+            self.close_create_pr_turned_off()
         }
     }
 
@@ -4713,7 +4720,9 @@ impl eframe::App for CtrlGitApp {
         );
         if pull_requests != self.pull_requests_settings_seen {
             self.pull_requests_settings_seen = pull_requests;
-            self.set_pull_requests_enabled(pull_requests.0);
+            if let Some(closed) = self.set_pull_requests_enabled(pull_requests.0) {
+                self.set_status(format!("Pull requests turned off. {closed}"));
+            }
         }
         self.stop_ai_turned_off();
         self.fill_pending_secrets();

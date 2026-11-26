@@ -80,22 +80,47 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
 
 /// With *Move discarded files to the bin* on, the `paths` with work no commit holds go to the
 /// bin as they are, before a restore replaces them, as a discard does. When the bin refuses
-/// them nothing is restored.
-pub(super) fn trash_before_restoring(root: &str, paths: &[String]) -> AppResult<()> {
+/// them nothing is restored, and the error says so, starting with `nothing_done` ("Nothing was
+/// restored", "Nothing was undone"), and why: the bin's answer, and the files it took before it
+/// refused (a bin moves them one by one), which are no longer where they were.
+pub(super) fn trash_before_restoring(
+    root: &str,
+    paths: &[String],
+    nothing_done: &str,
+) -> AppResult<()> {
     if !crate::trash::discards_go_to_trash() {
         return Ok(());
     }
-    let files: Vec<std::path::PathBuf> = uncommitted_paths(root, paths)?
+    let listed = uncommitted_paths(root, paths)?;
+    let files: Vec<(&String, std::path::PathBuf)> = listed
         .iter()
-        .map(|path| std::path::Path::new(root).join(path))
-        .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .map(|path| (path, std::path::Path::new(root).join(path)))
+        .filter(|(_, path)| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
         .collect();
-    crate::trash::move_to_trash(&files).map_err(|error| {
-        AppError::General(format!(
-            "Restore stopped before git ran: the files could not be moved to the {}: {error}. To go on without it, turn off Settings → Confirmations → Move discarded files to the {} (the palette's Preferences: Confirmations).",
-            crate::trash::bin_name(),
-            crate::trash::bin_name()
-        ))
+    let full: Vec<std::path::PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+    crate::trash::move_to_trash(&full).map_err(|error| {
+        let bin = crate::trash::bin_name();
+        // One look at the disk per file, only once the bin refused.
+        let taken: Vec<&str> = files
+            .iter()
+            .filter(|(_, path)| path.symlink_metadata().is_err())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let off = format!(
+            "turn off Settings → Confirmations → Move discarded files to the {bin} (the palette's Preferences: Confirmations)"
+        );
+        AppError::General(match taken.as_slice() {
+            [] => format!(
+                "{nothing_done}: the {bin} refused the files it would replace ({error}), so git did not run and every file is as it was. To go on without the {bin}, {off}."
+            ),
+            [one] => format!(
+                "{nothing_done} by git: the {bin} took '{one}', then refused the other files ({error}). '{one}' is in the {bin}; the rest is as it was. Put it back from the {bin}, or {off}."
+            ),
+            [first, ..] => format!(
+                "{nothing_done} by git: the {bin} took {} of the files ('{first}'…), then refused the others ({error}). Those are in the {bin}; the rest is as it was. Put them back from the {bin}, or {off}.",
+                taken.len()
+            ),
+        })
     })
 }
 
@@ -142,7 +167,7 @@ pub fn restore_file_from(
             return Err(AppError::General(format!("'{rev}' has no file '{path}'.")));
         }
     };
-    trash_before_restoring(root, &[path.to_string()])?;
+    trash_before_restoring(root, &[path.to_string()], "Nothing was restored")?;
     let source = format!("--source={rev}");
     let pathspec = format!(":(literal){path}");
     git_exec(
@@ -253,7 +278,7 @@ pub fn restore_files_from(
     removed.dedup();
     let source = format!("--source={rev}");
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
-    trash_before_restoring(root, &all)?;
+    trash_before_restoring(root, &all, "Nothing was restored")?;
     for batch in command_line_batches(&all) {
         let mut args = vec![
             "restore".to_string(),

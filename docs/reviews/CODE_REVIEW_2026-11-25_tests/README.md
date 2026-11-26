@@ -59,13 +59,11 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 | `e2e/flows_markdown.rs`: `one_mouse_back_click…`, `unclosed_html_links…`, `tags_past_the_cap…`, `an_svg_declaring_a_huge_height…`, `a_huge_alt_text…` | `e2e_one_mouse_back_click_goes_back_one_link`, `unclosed_html_links_do_not_make_reading_quadratic`, `html_tags_past_the_cap_do_not_style_the_rest_of_the_document` (`markdown_limits.rs`), `e2e_an_svg_declaring_a_huge_height_keeps_the_view_finite`, `e2e_a_huge_alt_text_is_cut_like_a_block` |
 | `e2e/flows_markdown.rs` `flows_markdown_alt_left_after_a_link_goes_back_to_the_diff` | `e2e_alt_left_after_a_link_goes_back_to_the_working_trees_diff` |
 | `e2e/flows_shell.rs` `flows_shell_hidden_tabs_menu_stays_open_when_the_bar_is_laid_out_again` | same name |
+| `e2e/flows_shell.rs` `flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off` | `e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off` (`pull_request_window.rs`, fix plan after the review, phase 6) |
 
 ### Still failing, for points left open (in `docs/ROADMAP.md`)
 
-- `e2e/flows_shell.rs` `flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off` —
-  *Create Pull Request* left open while pull requests are turned off.
-
-They are the regression tests of those entries: copy them into the suite when the entry is fixed.
+None since the after-review plan (phases 3–6, 26/11/2026) copied the last four into the suite.
 
 ### Left here
 

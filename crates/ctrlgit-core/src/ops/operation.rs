@@ -4,7 +4,7 @@
 use super::*;
 
 /// The short id git gives `rev` (`core.abbrev`), or `None` when `rev` names nothing.
-fn short_hash(root: &str, rev: &str) -> Option<String> {
+pub(super) fn short_hash(root: &str, rev: &str) -> Option<String> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::short_id(root, rev) {
             Ok(hash) => return hash,

@@ -20,8 +20,9 @@ pub struct CancelledCheckout {
     pub from: Option<String>,
     /// The files git had already written (not listed before the checkout).
     pub paths: Vec<String>,
-    /// The stash holding the user's own changes, after a checkout with autostash.
-    pub stash: Option<String>,
+    /// The stash holding the user's own changes, after a checkout with autostash, by the id git
+    /// gave it.
+    pub stash: Option<ctrlgit_core::ops::AutostashName>,
     /// Whether a checkout goes through a stash when the user's changes are in the way.
     pub autostash: bool,
 }
@@ -42,11 +43,15 @@ impl CancelledCheckout {
     }
 }
 
-/// The commit id of the autostash `stash` names, read before anything changes: a second
-/// autostash with the same message (Finish, with a file of the user's in the way) is never
-/// taken for it. `Ok(None)` without an autostash, or when it is no longer in the list (applied
-/// or dropped by hand since: [`stash_gone`] says so).
-fn autostash_before(root: &str, stash: Option<&str>) -> Result<Option<String>, String> {
+/// The full commit id of the autostash `stash` names, by the id git gave it when the cancelled
+/// checkout made it: another stash with the same message (an older one, a second autostash
+/// made by Finish with a file of the user's in the way) is never taken for it. `Ok(None)`
+/// without an autostash, or when it is no longer in the list (applied or dropped by hand
+/// since: [`stash_gone`] says so).
+fn autostash_before(
+    root: &str,
+    stash: Option<&ctrlgit_core::ops::AutostashName>,
+) -> Result<Option<String>, String> {
     let Some(stash) = stash else {
         return Ok(None);
     };
@@ -55,10 +60,10 @@ fn autostash_before(root: &str, stash: Option<&str>) -> Result<Option<String>, S
 }
 
 /// What to add when the autostash of the cancelled checkout was no longer there to apply.
-fn stash_gone(stash: Option<&str>, id: Option<&str>) -> String {
+fn stash_gone(stash: Option<&ctrlgit_core::ops::AutostashName>, id: Option<&str>) -> String {
     match (stash, id) {
         (Some(stash), None) => format!(
-            ". The stash '{stash}' is no longer in the list of stashes: nothing was applied from it"
+            ". The stash {stash} is no longer in the list of stashes: nothing was applied from it"
         ),
         _ => String::new(),
     }
@@ -70,7 +75,7 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
     let (paths, from, target) = (form.paths.clone(), form.where_from(), form.target.clone());
     let stash = form.stash.clone();
     queue(format!("Putting back {from}"), None, move |root| {
-        let autostash = autostash_before(root, stash.as_deref())?;
+        let autostash = autostash_before(root, stash.as_ref())?;
         let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
         let kept = kept_sentence(&done.kept, &target);
@@ -78,8 +83,8 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
             Some(kept) => format!("{message}. {kept}"),
             None => message,
         };
-        let (Some(id), Some(stash)) = (autostash.as_deref(), stash.as_deref()) else {
-            let gone = stash_gone(stash.as_deref(), autostash.as_deref());
+        let (Some(id), Some(stash)) = (autostash.as_deref(), stash.as_ref()) else {
+            let gone = stash_gone(stash.as_ref(), autostash.as_deref());
             return Ok(with_kept(if gone.is_empty() {
                 format!(
                     "Put back {} file(s): {from} is as it was before the checkout",
@@ -97,23 +102,23 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
                 done.put_back
             ))),
             Ok(AutostashPopped::Conflicts) => Err(with_kept(format!(
-                "Put back {} file(s); your changes from the stash '{stash}' conflict with the \
+                "Put back {} file(s); your changes from the stash {stash} conflict with the \
                  files: resolve the conflicts (the stash is kept)",
                 done.put_back
             ))),
             Ok(AutostashPopped::UntrackedKept(why)) => Err(with_kept(format!(
                 "Put back {} file(s) and applied your changes to tracked files again, but not \
-                 your untracked files, which are kept in the stash '{stash}': {why}",
+                 your untracked files, which are kept in the stash {stash}: {why}",
                 done.put_back
             ))),
             Ok(AutostashPopped::NotApplied(why)) => Err(with_kept(format!(
                 "Put back {} file(s), but your changes could not be applied again and are kept \
-                 in the stash '{stash}': {why}",
+                 in the stash {stash}: {why}",
                 done.put_back
             ))),
             Err(e) => Err(with_kept(format!(
                 "Put back {} file(s), but your changes could not be applied again and are kept \
-                 in the stash '{stash}': {e}",
+                 in the stash {stash}: {e}",
                 done.put_back
             ))),
         }
@@ -147,7 +152,7 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         target: target.clone(),
     });
     queue(format!("Checking out '{target}'"), follow_up, move |root| {
-        let first_stash = autostash_before(root, stash.as_deref())?;
+        let first_stash = autostash_before(root, stash.as_ref())?;
         let put_back = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
         // A file of the user's left as it is goes with the checkout, as any change does, or
@@ -162,8 +167,9 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         } else {
             run()
         };
-        let still_kept =
-            |stash: &str| format!("Your own changes are still kept in the stash '{stash}'.");
+        let still_kept = |stash: &ctrlgit_core::ops::AutostashName| {
+            format!("Your own changes are still kept in the stash {stash}.")
+        };
         let done = done.map_err(|e| {
             let failed = failed("Checkout failed", e);
             match &stash {
@@ -175,8 +181,8 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
             Some(kept) => format!("{message}. {kept}"),
             None => message,
         };
-        let (Some(id), Some(stash)) = (first_stash.as_deref(), stash.as_deref()) else {
-            let gone = stash_gone(stash.as_deref(), first_stash.as_deref());
+        let (Some(id), Some(stash)) = (first_stash.as_deref(), stash.as_ref()) else {
+            let gone = stash_gone(stash.as_ref(), first_stash.as_deref());
             return Ok(with_kept(format!("{done}{gone}")));
         };
         use ctrlgit_core::ops::AutostashPopped;
@@ -185,12 +191,12 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
                 "{done}; your uncommitted changes were applied again from the stash"
             ))),
             Ok(AutostashPopped::Conflicts) => Err(with_kept(format!(
-                "{done}; your uncommitted changes from the stash '{stash}' conflict with it: \
+                "{done}; your uncommitted changes from the stash {stash} conflict with it: \
                  resolve the conflicts (the stash is kept)"
             ))),
             Ok(AutostashPopped::UntrackedKept(why)) => Err(with_kept(format!(
                 "{done}; your changes to tracked files were applied again, but not your \
-                 untracked files, which are kept in the stash '{stash}': {why}"
+                 untracked files, which are kept in the stash {stash}: {why}"
             ))),
             Ok(AutostashPopped::NotApplied(why)) => Err(with_kept(format!(
                 "{done}, but your uncommitted changes could not be applied again: {why}. {}",
@@ -240,7 +246,7 @@ pub(super) fn render_cancelled_checkout(
         ui.add_space(4.0);
         sentence(
             ui,
-            format!("Your own changes are kept in the stash '{stash}'."),
+            format!("Your own changes are kept in the stash {stash}."),
             text_secondary(),
         );
     }

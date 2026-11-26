@@ -276,6 +276,11 @@ impl CtrlGitApp {
                         message.clone(),
                         (!hooks_off).then_some(conflicted),
                     );
+                } else if let Err(message) = &result
+                    && !hooks_off
+                {
+                    // Any other action a hook stopped is said on the return too.
+                    self.keep_hook_stop_unread(&root, &label, message, conflicts.as_deref());
                 }
                 match &follow_up {
                     Some(JobFollowUp::LfsSettings(action)) => {
@@ -929,6 +934,12 @@ impl CtrlGitApp {
             // this one alone (no force-push prompt, no conflict hint for the wrong repository).
             if root != self.repo_root {
                 let name = repo_display_name(&root);
+                // A hook that stopped it is said on the return, with the way on.
+                if let Err(error) = &result
+                    && !hooks_off
+                {
+                    self.keep_hook_stop_unread(&root, &label, error, conflicts.as_deref());
+                }
                 match result {
                     Ok(()) => self.set_status(format!("{label} completed in {name}")),
                     Err(error) => self.set_status(format!(

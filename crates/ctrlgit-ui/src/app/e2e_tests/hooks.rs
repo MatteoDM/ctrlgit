@@ -2212,6 +2212,61 @@ fn e2e_a_rebase_retry_never_rebases_a_branch_checked_out_since() {
     );
 }
 
+/// Phase 6 of the plan after review 2026-11-25 (left open by the review's phase 5): a rebase
+/// refused by a slow `pre-rebase` while another repository is shown was said in the status bar
+/// only. Coming back, the note above the graph says the hook stopped it, with *Retry without
+/// pre-rebase*, which rebases the branch refused, as for a refused commit (B11).
+#[test]
+fn e2e_a_rebase_refused_while_another_repository_is_shown_is_said_on_the_return() {
+    run_isolated!(
+        "e2e_a_rebase_refused_while_another_repository_is_shown_is_said_on_the_return",
+        |area| {
+            let other = second_repo(area);
+            let (repo, _) = rebase_refusing_repo(area);
+            hook(
+                &repo,
+                "pre-rebase",
+                "sleep 3\necho 'never rebase a published branch' >&2\nexit 1",
+            );
+            let mut d = open(&repo);
+            d.settle();
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to run", |app| !idle(app));
+            let root = other.to_string_lossy().into_owned();
+            d.app.open_repository(root.clone());
+            d.run_until("the rebase to be refused", |app| {
+                app.repo_root == root && idle(app) && app.repo_state.is_some()
+            });
+            d.settle();
+            assert!(
+                !d.has("The 'pre-rebase' hook stopped the rebase"),
+                "not the other repository's: {:?}",
+                d.visible_labels()
+            );
+
+            switch_to(&mut d, &repo);
+            let labels = d.visible_labels();
+            assert!(
+                d.has("The 'pre-rebase' hook stopped the rebase"),
+                "said on the return: {labels:?} / {}",
+                status_text(&d.app)
+            );
+            assert!(d.has("Retry without pre-rebase"), "{labels:?}");
+            d.click_label("Retry without pre-rebase");
+            d.run_until("the rebase", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(),
+                "second",
+                "topic rebased onto main: {}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
 /// A7: the branch refused moved since (a commit made in a terminal): the retry is refused too,
 /// never rebasing what the hook did not see.
 #[test]
@@ -2295,6 +2350,82 @@ fn e2e_a_retry_without_pre_rebase_runs_the_other_hooks() {
     );
 }
 
+/// `main` with a commit of mine and one of theirs on `origin`, `pull.rebase` on, the given
+/// `pre-rebase` hook and a `post-rewrite` one that leaves a mark.
+fn pull_refusing_repo(area: &Path, pre_rebase: &str) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+    git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    let remote = area.join("origin.git");
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    // Theirs, pushed from another clone.
+    git(area, &["clone", "-q", remote.to_str().unwrap(), "theirs"]);
+    let theirs = area.join("theirs");
+    git(&theirs, &["config", "user.name", "T"]);
+    git(&theirs, &["config", "user.email", "t@example.invalid"]);
+    fs::write(theirs.join("theirs.txt"), "theirs\n").expect("write theirs.txt");
+    git(&theirs, &["add", "theirs.txt"]);
+    git(&theirs, &["commit", "-qm", "theirs"]);
+    git(&theirs, &["push", "-q", "origin", "main"]);
+    // Mine, here.
+    fs::write(repo.join("mine.txt"), "mine\n").expect("write mine.txt");
+    git(&repo, &["add", "mine.txt"]);
+    git(&repo, &["commit", "-qm", "mine"]);
+    git(&repo, &["config", "pull.rebase", "true"]);
+    hook(&repo, "pre-rebase", pre_rebase);
+    hook(
+        &repo,
+        "post-rewrite",
+        "echo rewritten > \"$(git rev-parse --git-dir)/rewritten-by-hook\"",
+    );
+    fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+    repo
+}
+
+/// Counter-review of phase 6 of the plan after review 2026-11-25: the same for an action of the
+/// git-action thread, a pull refused by a slow `pre-rebase` while another repository is shown:
+/// its note is there on the return, with *Retry without any hooks*.
+#[test]
+fn e2e_a_pull_refused_while_another_repository_is_shown_is_said_on_the_return() {
+    run_isolated!(
+        "e2e_a_pull_refused_while_another_repository_is_shown_is_said_on_the_return",
+        |area| {
+            let other = second_repo(area);
+            let repo = pull_refusing_repo(area, "sleep 3\necho 'never rebase main' >&2\nexit 1");
+            let mut d = open(&repo);
+            d.settle();
+            d.app.execute_palette_command(PaletteCommand::Pull);
+            d.run_until("the pull to run", |app| app.git_action_running());
+            let root = other.to_string_lossy().into_owned();
+            d.app.open_repository(root.clone());
+            d.run_until("the pull to be refused", |app| {
+                app.repo_root == root && idle(app) && app.repo_state.is_some()
+            });
+            d.settle();
+            assert!(!d.has("The 'pre-rebase' hook stopped the pull"));
+            switch_to(&mut d, &repo);
+            let labels = d.visible_labels();
+            assert!(
+                d.has("The 'pre-rebase' hook stopped the pull"),
+                "said on the return: {labels:?} / {}",
+                status_text(&d.app)
+            );
+            d.click_label("Retry without any hooks");
+            d.run_until("the pull", |app| idle(app) && app.hook_notice.is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s", "-2"]).trim(),
+                "mine\ntheirs",
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
 /// B4: a pull that rebases, refused by `pre-rebase`: `git pull --no-verify` still runs that
 /// hook, so the retry turns every hook off and its button says so (*Retry without any hooks*);
 /// it pulls only into the branch refused.
@@ -2303,36 +2434,7 @@ fn e2e_a_pull_refused_by_pre_rebase_is_retried_with_every_hook_off() {
     run_isolated!(
         "e2e_a_pull_refused_by_pre_rebase_is_retried_with_every_hook_off",
         |area| {
-            let repo = fixture_repo(area);
-            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
-            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-            let remote = area.join("origin.git");
-            git(
-                &repo,
-                &["remote", "add", "origin", remote.to_str().unwrap()],
-            );
-            git(&repo, &["push", "-q", "-u", "origin", "main"]);
-            // Theirs, pushed from another clone.
-            git(area, &["clone", "-q", remote.to_str().unwrap(), "theirs"]);
-            let theirs = area.join("theirs");
-            git(&theirs, &["config", "user.name", "T"]);
-            git(&theirs, &["config", "user.email", "t@example.invalid"]);
-            fs::write(theirs.join("theirs.txt"), "theirs\n").expect("write theirs.txt");
-            git(&theirs, &["add", "theirs.txt"]);
-            git(&theirs, &["commit", "-qm", "theirs"]);
-            git(&theirs, &["push", "-q", "origin", "main"]);
-            // Mine, here.
-            fs::write(repo.join("mine.txt"), "mine\n").expect("write mine.txt");
-            git(&repo, &["add", "mine.txt"]);
-            git(&repo, &["commit", "-qm", "mine"]);
-            git(&repo, &["config", "pull.rebase", "true"]);
-            hook(&repo, "pre-rebase", "echo 'never rebase main' >&2\nexit 1");
-            hook(
-                &repo,
-                "post-rewrite",
-                "echo rewritten > \"$(git rev-parse --git-dir)/rewritten-by-hook\"",
-            );
-            fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+            let repo = pull_refusing_repo(area, "echo 'never rebase main' >&2\nexit 1");
             let mut d = open(&repo);
             d.settle();
             d.app.execute_palette_command(PaletteCommand::Pull);

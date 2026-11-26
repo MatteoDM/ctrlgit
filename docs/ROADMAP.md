@@ -200,12 +200,6 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
-- [ ] *Create Pull Request* aperta mentre si spengono le pull request (trovato il 21/11/2026 con
-  la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
-  dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
-  un'azione chiesta dall'utente. Review 2026-11-25 (sezione 4): riprodotta, *Create* invia ancora
-  (`flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off`, in
-  `reviews/CODE_REVIEW_2026-11-25_tests/e2e/flows_shell.rs`).
 - [ ] Il menu di un repository annidato non fidato (i suoi comandi girerebbero a una lettura)
   mostra *Add as Submodule…* e *Stage as Embedded Repository…* grigi solo dopo la lettura del suo
   pannello (il clic destro la avvia); il clic prima della risposta rifiuta comunque con il motivo.
@@ -217,15 +211,6 @@ Sicurezza e flusso:
   inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
   sottomoduli: una cache per data e dimensione del file. Lasciato dalla fase 5 del piano dopo la
   review (punto opzionale, 26/11/2026): nessun percorso per frame, costo solo a digest cambiato.
-- [ ] Punti aperti di stash, autostash e hook della review 2026-11-25 (fasi 1, 4, 5 e 6): *Undo
-  Stash Apply* lascia tenuto e in stage (`AD`, e lo nomina) un file aggiunto dallo stash e
-  cancellato dopo l'apply, e lascia una cartella vuota lasciata dallo stash; il Cestino che rifiuta
-  dice "Restore stopped…"; `autostash_id` prende uno stash più vecchio con lo stesso messaggio se
-  quello giusto è stato tolto a mano, e in *Finish Checking Out* due note possono nominare due
-  stash con lo stesso nome; un rifiuto di `pre-rebase` arrivato mentre è mostrata un'altra scheda
-  resta solo nella barra di stato (nessuna nota al ritorno); un `hook.<nome>.event` locale che
-  attiva un `hook.<nome>.command` della config globale dell'utente non è contato dalla domanda di
-  fiducia (il comando è dell'utente).
 - [ ] Menu dei rami (review 2026-11-25, fase 7, B22): le voci ora sono troncate con "…" invece
   che andare a capo, anche le note. (Esc durante la lettura di un file di un commit, `Alt+←` nelle
   Impostazioni di un sottomodulo e il suggerimento "D / Delete Drop" dell'editor del rebase,

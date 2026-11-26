@@ -973,3 +973,86 @@ fn e2e_a_benchmark_starts_nothing_that_goes_on_the_network() {
         }
     );
 }
+
+/// Roadmap (low priority, review 2026-11-25 `flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off`):
+/// pull requests turned off closed the *Pull Requests* dialog but left *Create Pull Request*
+/// open, and its *Create* still sent the request. It closes too and says so (Matteo's choice of
+/// 2026-11-26), from the palette and from Settings; what was typed comes back once they are on
+/// again.
+#[test]
+fn e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off() {
+    run_isolated!(
+        "e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off",
+        |area| {
+            let repo = fixture_repo(area);
+            // A hosting service on 127.0.0.1 where nothing listens: every read fails at once,
+            // nothing leaves the machine.
+            let server = "http://127.0.0.1:9";
+            git(
+                &repo,
+                &["remote", "add", "origin", &format!("{server}/acme/app.git")],
+            );
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            let mut d = Driver::open(&repo);
+            d.app.config.forge_ci_status = false;
+            d.app
+                .config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: server.to_string(),
+                    username: "ada".to_string(),
+                    token: "srv-token".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::GitHubEnterprise),
+                    ..Default::default()
+                });
+            ctrlgit_core::config::save_config(&d.app.config).expect("save the account");
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            d.app.open_create_pull_request("feature", Some("main"));
+            d.settle();
+            {
+                let w = d.app.create_pr.as_mut().expect("the window opens");
+                w.title = "Typed title".into();
+                w.edited = true;
+            }
+
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::TogglePullRequests,
+            );
+            d.settle();
+            assert!(!d.app.config.pull_requests_enabled, "pull requests are off");
+            assert!(
+                d.app.create_pr.is_none(),
+                "Create Pull Request is still open with pull requests turned off: {:?}",
+                d.app.create_pr.as_ref().map(|w| w.head.label())
+            );
+            assert_eq!(
+                status_text(&d.app),
+                "Pull requests turned off: no request is sent for them. Create Pull Request was \
+                 closed: nothing was created (what was typed in it is kept for when they are on \
+                 again)."
+            );
+
+            // On again: the window opens with what was typed. Off from Settings: closed too.
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::TogglePullRequests,
+            );
+            d.settle();
+            d.app.open_create_pull_request("feature", Some("main"));
+            d.settle();
+            assert_eq!(
+                d.app.create_pr.as_ref().map(|w| w.title.as_str()),
+                Some("Typed title")
+            );
+            d.app.config.pull_requests_enabled = false;
+            d.settle();
+            assert!(d.app.create_pr.is_none(), "closed from Settings too");
+            assert_eq!(
+                status_text(&d.app),
+                "Pull requests turned off. Create Pull Request was closed: nothing was created \
+                 (what was typed in it is kept for when they are on again)."
+            );
+        }
+    );
+}

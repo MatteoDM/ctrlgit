@@ -300,52 +300,72 @@ pub fn checkout_with_autostash<T>(
         )
         .ok()
     };
-    let before = stash_tip();
+    let tip = || stash_tip().map(|tip| tip.trim().to_string());
+    let before = tip();
     let message = format!("CtrlGit autostash before checking out '{target}'");
+    // The stash git made, by its commit, once it is made: what is popped and named, never
+    // another with the same message (code review 2026-11-25, A8).
+    let made = || tip().filter(|now| !now.is_empty() && Some(now) != before.as_ref());
     if let Err(e) = git_exec(
         root,
         &["stash", "push", "--include-untracked", "-m", &message],
     ) {
         // Saved, but the files could not be cleaned: the changes are in both places, and
         // applying the stash now would collide with them.
-        if stash_tip() != before {
+        if let Some(id) = made() {
             return Err(AppError::PartlyDone(format!(
-                "{} It is the stash '{message}'; '{target}' was not checked out.",
-                stash_saved_but_not_cleaned(&git_message(&e))
+                "{} It is the stash {}; '{target}' was not checked out.",
+                stash_saved_but_not_cleaned(&git_message(&e)),
+                AutostashName::of(root, &message, &id)
             )));
         }
         return Err(AppError::General(format!(
             "{refused}\nStashing the changes failed: {e}"
         )));
     }
-    if stash_tip() == before {
+    let Some(id) = made() else {
         // Nothing was stashed: popping now would apply a stash of the user's.
         return Err(refused);
-    }
+    };
+    // Named only when a message needs it: the short id may cost a git process.
+    let named = || AutostashName::of(root, &message, &id);
+    // Gone from the list before it could be applied (a hook dropped it): said as it is, never
+    // "kept in the stash".
+    let gone = || {
+        format!(
+            "your uncommitted changes were stashed as {}, which is no longer in the list of stashes: nothing was applied from it",
+            named()
+        )
+    };
     match checkout() {
         Ok(done) => {
-            let note = match pop_autostash(root, "stash@{0}") {
+            let note = match pop_autostash_of(root, &id) {
                 Ok(()) => "your uncommitted changes were stashed and applied again".to_string(),
+                Err(e) if e == AUTOSTASH_GONE => gone(),
                 Err(_)
                     if git_exec(root, &["ls-files", "--unmerged"])
                         .is_ok_and(|out| !out.trim().is_empty()) =>
                 {
                     format!(
-                        "your uncommitted changes conflict with it: resolve the conflicts (they are also kept in the stash '{message}')"
+                        "your uncommitted changes conflict with it: resolve the conflicts (they are also kept in the stash {})",
+                        named()
                     )
                 }
                 Err(e) => format!(
-                    "your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
+                    "your uncommitted changes could not be applied again and are kept in the stash {}: {e}",
+                    named()
                 ),
             };
             Ok((done, Some(note)))
         }
         // Switched, with files left behind: the changes come back as after a checkout.
         Err(AppError::PartlyDone(left)) => {
-            let note = match pop_autostash(root, "stash@{0}") {
+            let note = match pop_autostash_of(root, &id) {
                 Ok(()) => super::AUTOSTASH_APPLIED.to_string(),
+                Err(e) if e == AUTOSTASH_GONE => upper_first(&gone()),
                 Err(e) => format!(
-                    "Your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
+                    "Your uncommitted changes could not be applied again and are kept in the stash {}: {e}",
+                    named()
                 ),
             };
             // Before a post-checkout hook's words, if any: CtrlGit's own, never the hook's.
@@ -353,12 +373,89 @@ pub fn checkout_with_autostash<T>(
                 &left, &note,
             )))
         }
-        Err(error) => Err(match pop_autostash(root, "stash@{0}") {
+        Err(error) => Err(match pop_autostash_of(root, &id) {
             Ok(()) => error,
+            Err(e) if e == AUTOSTASH_GONE => {
+                AppError::General(format!("{error}\n{}", upper_first(&gone())))
+            }
             Err(e) => AppError::General(format!(
-                "{error}\nYour uncommitted changes are kept in the stash '{message}': {e}"
+                "{error}\nYour uncommitted changes are kept in the stash {}: {e}",
+                named()
             )),
         }),
+    }
+}
+
+/// What [`pop_autostash_of`] says when the stash is no longer in the list.
+const AUTOSTASH_GONE: &str = "it is no longer in the list of stashes";
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// [`pop_autostash`] of the stash whose commit is `id`, wherever it is in the list: a stash
+/// made meanwhile (a `post-checkout` hook's) is never taken for it. One `git stash list`
+/// (the price of never popping another: the stash on top is not known to be it).
+fn pop_autostash_of(root: &str, id: &str) -> Result<(), String> {
+    let at = git_exec(root, &["stash", "list", "--format=%H"])
+        .map_err(|e| e.to_string())?
+        .lines()
+        .position(|line| line.trim() == id)
+        .ok_or_else(|| AUTOSTASH_GONE.to_string())?;
+    pop_autostash(root, &format!("stash@{{{at}}}"))
+}
+
+/// An autostash as CtrlGit names it: the message it was saved with and the short id of its
+/// commit, as git names its own ("Created autostash: 1a2b3c4"). The id tells it from another
+/// stash with the same message (an older one left in the list, a second autostash made by
+/// *Finish Checking Out*), and finds it again ([`autostash_id`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutostashName {
+    /// "CtrlGit autostash before checking out '…'".
+    pub message: String,
+    /// The short id of its commit (`core.abbrev`).
+    pub id: String,
+}
+
+impl AutostashName {
+    /// The name of the stash `id` (a full commit id) saved as `message`.
+    fn of(root: &str, message: &str, id: &str) -> Self {
+        let id =
+            super::operation::short_hash(root, id).unwrap_or_else(|| id.chars().take(12).collect());
+        Self {
+            message: message.to_string(),
+            id,
+        }
+    }
+
+    /// The autostash a message of CtrlGit's names: "… kept in the stash '<message>' (<id>)…",
+    /// or "It is the stash '<message>' (<id>)". The message ends where `' (` starts: it holds
+    /// a branch or commit name, never a space.
+    pub fn named_in(text: &str) -> Option<Self> {
+        const NAMES: [&str; 2] = ["kept in the stash '", "It is the stash '"];
+        let start = NAMES
+            .iter()
+            .filter_map(|name| text.find(name).map(|at| at + name.len()))
+            .min()?;
+        let rest = &text[start..];
+        let end = rest.find("' (")?;
+        let after = &rest[end + 3..];
+        let close = after.find(')')?;
+        let id = &after[..close];
+        (id.len() >= 4 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| Self {
+            message: rest[..end].to_string(),
+            id: id.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for AutostashName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'{}' ({})", self.message, self.id)
     }
 }
 
@@ -378,16 +475,18 @@ fn pop_autostash(root: &str, stash: &str) -> Result<(), String> {
     }
 }
 
-/// The stash a checkout with autostash saved as `message` ("CtrlGit autostash before checking
-/// out '…'", what a cancelled one names), by its commit id: the most recent with that message.
-/// `None` when there is none any more. One `git stash list`.
-pub fn autostash_id(root: &str, message: &str) -> AppResult<Option<String>> {
+/// The full commit id of the autostash `name` names (what a cancelled checkout with autostash
+/// said, [`AutostashName`]): the stash whose commit starts with its id and whose message is its
+/// message. `None` when it is no longer in the list (applied, or dropped by hand): never
+/// another stash with the same message. One `git stash list`.
+pub fn autostash_id(root: &str, name: &AutostashName) -> AppResult<Option<String>> {
     // `On <branch>: <message>`, or `On (no branch): <message>`.
-    let suffix = format!(": {message}");
+    let suffix = format!(": {}", name.message);
+    let short = name.id.to_ascii_lowercase();
     Ok(git_exec(root, &["stash", "list", "--format=%H%x00%gs"])?
         .lines()
         .filter_map(|line| line.split_once('\0'))
-        .find(|(_, subject)| subject.ends_with(&suffix))
+        .find(|(id, subject)| id.starts_with(&short) && subject.ends_with(&suffix))
         .map(|(id, _)| id.to_string()))
 }
 

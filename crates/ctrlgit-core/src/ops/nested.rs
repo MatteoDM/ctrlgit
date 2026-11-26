@@ -114,9 +114,10 @@ fn source_runs_on_status(base: &Path, source: &str, command: &str) -> bool {
     if hook == Some("post-index-change") {
         return true;
     }
-    // A hook set in the settings (`hook.<name>.command`): its event is not looked at, any
-    // counts (one for `post-index-change` runs on `git status`).
-    if source.starts_with("hook.") && source.ends_with(".command") {
+    // A hook set in the settings (`hook.<name>.command`, or a command of the user's that its
+    // `hook.<name>.event` sets off): its event is not looked at, any counts (one for
+    // `post-index-change` runs on `git status`).
+    if source.starts_with("hook.") && (source.ends_with(".command") || source.ends_with(".event")) {
         return true;
     }
     match source.as_str() {
@@ -457,6 +458,8 @@ mod tests {
             ("lfs.extension.evil.smudge", "x", true),
             ("hook.evil.command", "x", true),
             ("submodule lib: hook.evil.command", "x", true),
+            ("hook.Lint.event", "the user's command", true),
+            ("submodule lib: hook.lint.event", "x", true),
             ("settings", "(could not be read)", true),
             ("submodule", "lib (its settings could not be read)", true),
             ("submodule lib: filter.evil.clean", "x", true),
