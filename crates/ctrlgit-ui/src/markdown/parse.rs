@@ -441,6 +441,26 @@ struct Reader {
     tight_next: bool,
 }
 
+/// The most of an image's alt text kept, in bytes: as much as a block of text shows.
+pub const MAX_ALT_BYTES: usize = 64 << 10;
+
+/// `text` cut to at most `max` bytes at a character, with `…` where it was cut.
+pub fn cut_to(mut text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push('…');
+    text
+}
+
+/// The HTML tags kept open at once: past them, a tag has no effect (review 2026-11-25, M15).
+const MAX_OPEN_TAGS: usize = 256;
+
 /// Reads `text` into blocks. Runs on a worker: a long text takes a while.
 pub fn parse(text: &str) -> Doc {
     if text.len() > MAX_PREVIEW_BYTES {
@@ -930,6 +950,9 @@ impl Reader {
     /// An image read, from Markdown or an `<img>`: a block of its own when it is the
     /// repository's, its alt text in the text otherwise.
     fn image(&mut self, url: String, alt: String, width: Option<Dim>, height: Option<Dim>) {
+        // Drawn in one line where the image is not shown: a 2 MB `alt` was laid out whole on
+        // every frame that showed it (review 2026-11-25, M17).
+        let alt = cut_to(alt, MAX_ALT_BYTES);
         if !is_repository_image(&url) {
             self.push_image_text(&url, &alt);
             return;
@@ -1033,6 +1056,13 @@ impl Reader {
     }
 
     fn html_open(&mut self, name: &str, token: &super::html::Token) {
+        // A runaway document of unclosed tags: past the cap a tag has no effect. Its link, kept
+        // open to the end and walked at every block, made reading quadratic (650 KB of `<a
+        // href>` took minutes), and its bold styled the rest of the document, as no close took
+        // it back (review 2026-11-25, M15, B14).
+        if self.html_open.len() >= MAX_OPEN_TAGS && !super::html::is_void(name) {
+            return;
+        }
         let effect = match name {
             "img" => {
                 if let Some(src) = token.attr("src").filter(|src| !src.trim().is_empty()) {
@@ -1109,10 +1139,7 @@ impl Reader {
         if centers {
             self.center += 1;
         }
-        // A runaway document of unclosed tags does not grow this without end.
-        if self.html_open.len() < 256 {
-            self.html_open.push((name.to_string(), effect, centers));
-        }
+        self.html_open.push((name.to_string(), effect, centers));
     }
 
     /// Closes the innermost `name` open, and any tag left open inside it.

@@ -191,11 +191,35 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for a file opened from **Files**, after following a link or stepping to another file, or with
   another commit selected since, to the file's source). From the *Staged* list it goes back to
   the staged diff, and a file staged meanwhile shows the diff its row now shows. `Alt+←` and the
-  mouse's back button go back to that diff too, after the links followed. The separate *Source*
-  (`</>`) button is gone; `Ctrl+Shift+V`, *View: Toggle Markdown Preview* and the *View* menu do
-  the same as the eye.
+  mouse's back button go back to that diff too, after the links followed (and back along them
+  first), one step a click. While the preview is shown, the row of the file it came from stays
+  marked in its list. The diff of a Markdown file deleted in the working tree has the eye too: it
+  shows the file as the last commit has it. The separate *Source* (`</>`) button is gone;
+  `Ctrl+Shift+V`, *View: Toggle Markdown Preview* and the *View* menu (ticked while the preview
+  is shown) do the same as the eye.
 
 ### Fixed
+- **The Markdown preview reads only the repository's own files.** An image, a link to a Markdown
+  file or the Markdown file itself that is a symbolic link is followed only while it stays inside
+  the repository:
+  one to a file outside it is not shown (*… leads out of the repository*), one to a device such as
+  `/dev/zero` no longer reads until memory runs out, and one to a network share is never opened.
+  No image is read past 20 MB, whatever its size says.
+- **The mouse's back button goes back one step a click**: it counted twice, so from a diff's
+  Markdown preview it closed the diff too, between the preview's links it skipped a page, in a
+  submodule it went past its parent, and out of Settings it also closed the diff open behind.
+  With a diff or a file open in a submodule, the back button and `Alt+←` close that before going
+  back to the parent repository.
+- **Previous / Next File from a commit's file in the file view shows that commit's version**
+  ("at" the commit), not the working tree's, with its row marked in the commit's list.
+- **A README with many HTML tags left open reads quickly**, and the tags past the 256 kept open
+  do nothing: 650 KB of unclosed `<a href>` took minutes ("Reading the Markdown…"), and a
+  257th `<b>` made the rest of the document bold.
+- **An SVG declaring an enormous size no longer breaks the Markdown preview**: its size is kept
+  within 16 384 points a side, its proportions kept (`height="3e38"` made the page's positions
+  infinite), and it is drawn no larger than the graphics card takes.
+- **An image's alt text is cut like a long paragraph** (at 64 KB) in the Markdown preview: a
+  2 MB `alt` was laid out whole on every frame that showed it.
 - **Submodule actions act on the submodule named, and the discard deletes only what it lists.**
   A submodule whose path has `[`, `*` or `?` (`lib[1]`) was handed to git as a pattern, which also
   matched others (`lib1`): *Delete Submodule…* deinitialized and removed both, deleting the other's

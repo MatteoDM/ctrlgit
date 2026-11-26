@@ -493,6 +493,11 @@ impl CtrlGitApp {
         }
 
         let selected = self.inspector_state.selected_file.as_ref()?;
+        // Only marked, while the file view shows the file in place of its diff (a Markdown
+        // preview opened from it, Previous / Next File there): no diff is read over it.
+        if self.inspector_state.diff_content.is_none() && self.editor_file_path.is_some() {
+            return None;
+        }
         let staged = repo
             .working
             .staged

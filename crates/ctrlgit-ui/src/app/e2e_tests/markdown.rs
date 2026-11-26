@@ -490,17 +490,16 @@ fn e2e_the_eyes_way_back_follows_what_changed_meanwhile() {
                 app.editor_file_path.as_deref() == Some("README.md")
             });
             markdown_shown(&mut d, "the README read");
-            // The file view opens the files it steps to from the working tree.
+            // The file view steps to the files as that commit has them (review 2026-11-25, M14:
+            // the working tree's were shown). Folders first: the guide is before the README.
             d.app.step_inspector_file(false);
-            d.settle();
-            if d.app.editor_file_path.as_deref() != Some("docs/GUIDE.md") {
-                d.app.step_inspector_file(false);
-            }
             d.run_until("the guide in the file view", |app| {
                 app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+                    && app.editor_revision_read.is_none()
                     && app.editor_file_content.is_some()
             });
             markdown_shown(&mut d, "the guide read");
+            assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
             assert!(d.app.markdown_preview_visible(), "the preview stays on");
             assert_eq!(d.toggled(&eye), Some(true));
             d.click_label(&eye);
@@ -511,8 +510,8 @@ fn e2e_the_eyes_way_back_follows_what_changed_meanwhile() {
             );
             assert_eq!(d.app.editor_file_path.as_deref(), Some("docs/GUIDE.md"));
             assert!(
-                d.has_text_starting_with("# New Guide"),
-                "the guide's source: {:?}",
+                d.has_text_starting_with("# Old Guide"),
+                "the guide's source, as the first commit has it: {:?}",
                 d.visible_labels()
             );
 
@@ -1209,6 +1208,1033 @@ fn e2e_the_preview_lays_its_text_out_again_at_the_new_zoom() {
             assert!(
                 after.iter().all(|z| *z == zoom_after),
                 "after the zoom step to {zoom_after} the preview draws text laid out at {after:?}"
+            );
+        }
+    );
+}
+
+// Review 2026-11-25, phase 9: the way back, Previous / Next File, a deleted file's eye, the View
+// menu's tick, and images that are symbolic links. From the review's exploratory tests
+// (`flows_flowe.rs`, `flows_markdown.rs`).
+
+/// A repository whose README links to a guide changed by the second commit, the README's text
+/// changed by it too. Each link is a paragraph of its own, so the tests find it by its text.
+fn back_repo(area: &Path) -> (PathBuf, String, String) {
+    let repo = area.join("back-repo");
+    fs::create_dir_all(repo.join("docs")).expect("create docs");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(
+        repo.join("README.md"),
+        "# Demo Readme\n\n[the guide](docs/GUIDE.md)\n\nSome text.\n",
+    )
+    .expect("write README.md");
+    fs::write(
+        repo.join("docs/GUIDE.md"),
+        "# Old Guide\n\n[back home](../README.md)\n\nOld steps.\n",
+    )
+    .expect("write GUIDE.md");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "first docs commit"]);
+    let first = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(
+        repo.join("README.md"),
+        "# Demo Readme\n\n[the guide](docs/GUIDE.md)\n\nSome text, changed.\n",
+    )
+    .expect("rewrite README.md");
+    fs::write(
+        repo.join("docs/GUIDE.md"),
+        "# New Guide\n\n[back home](../README.md)\n\nNew steps.\n",
+    )
+    .expect("rewrite GUIDE.md");
+    git(&repo, &["commit", "-qam", "second guide commit"]);
+    let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(repo.join("notes.txt"), "draft\n").expect("write notes.txt");
+    (canonical_path(&repo).expect("canonicalize"), first, head)
+}
+
+/// Waits until the file view's text is read (a file of a commit, on a worker) and drawn.
+fn read_shown(d: &mut Driver, what: &str) {
+    d.run_until(what, |app| {
+        app.editor_revision_read.is_none()
+            && app
+                .editor_file_content
+                .as_ref()
+                .is_some_and(|text| app.markdown.has_doc(text))
+    });
+    d.settle_until_still();
+}
+
+fn diff_shown(app: &CtrlGitApp) -> bool {
+    app.inspector_state.diff_content.is_some() && !app.diff_loading
+}
+
+/// The diff of `path_label` in the commit `hash`, opened by a click on its row.
+fn commit_file_diff(d: &mut Driver, hash: &str, path_label: &str) {
+    d.app.select_commit_in_graph(hash.to_string());
+    let hash = hash.to_string();
+    d.run_until("the commit's files", move |app| {
+        app.commit_detail.as_ref().is_some_and(|c| c.hash == hash)
+    });
+    d.settle();
+    d.click_label(path_label);
+    d.run_until("the file's diff", diff_shown);
+    d.settle_until_still();
+}
+
+/// The diff of `path` is on screen, not the file view.
+fn back_at_diff_of(app: &CtrlGitApp, path: &str) -> bool {
+    app.editor_file_path.is_none()
+        && app
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .is_some_and(|f| f.path == path)
+        && app.inspector_state.diff_content.is_some()
+}
+
+/// CHANGELOG: "`Alt+←` and the mouse's back button go back to that diff too, after the links
+/// followed". From a commit's README diff: the eye, a link followed, Alt+← back to the README,
+/// Alt+← again back to the README's diff (review 2026-11-25, M12).
+#[test]
+fn e2e_alt_left_goes_back_to_the_diff_after_the_links_followed() {
+    run_isolated!(
+        "e2e_alt_left_goes_back_to_the_diff_after_the_links_followed",
+        |area| {
+            let (repo, _first, head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &head, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read");
+            d.click_label("the guide");
+            d.run_until("the guide", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+            });
+            read_shown(&mut d, "the guide read");
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.run_until("back to the README", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read again");
+            assert_eq!(d.app.editor_revision.as_deref(), Some(head.as_str()));
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.run_until("the README's diff", diff_shown);
+            d.settle_until_still();
+            assert!(
+                back_at_diff_of(&d.app, "README.md"),
+                "the second Alt+← goes back to the README's diff: file view {:?}, selected {:?}",
+                d.app.editor_file_path,
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| &f.path)
+            );
+        }
+    );
+}
+
+/// The same from the working tree's diff, the link read from the disk.
+#[test]
+fn e2e_alt_left_after_a_link_goes_back_to_the_working_trees_diff() {
+    run_isolated!(
+        "e2e_alt_left_after_a_link_goes_back_to_the_working_trees_diff",
+        |area| {
+            let (repo, _first, _head) = back_repo(area);
+            fs::write(
+                repo.join("README.md"),
+                "# Demo Readme\n\n[the guide](docs/GUIDE.md)\n\nSome text.\n\nMore words.\n",
+            )
+            .unwrap();
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "README.md", "More words");
+            d.click_label(&preview_label());
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            markdown_shown(&mut d, "README read");
+            d.click_label("the guide");
+            d.run_until("the guide", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+            });
+            markdown_shown(&mut d, "guide read");
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.run_until("back to the README", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            markdown_shown(&mut d, "README read again");
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.run_until("the README's diff", diff_shown);
+            d.settle_until_still();
+            assert!(
+                back_at_diff_of(&d.app, "README.md")
+                    && matches!(d.app.active_diff_source, Some(DiffSource::Unstaged)),
+                "Alt+← after the link goes back to the README's diff: editor {:?}, selected {:?}, diff source {:?}",
+                d.app.editor_file_path,
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| &f.path),
+                d.app.active_diff_source
+            );
+        }
+    );
+}
+
+/// The way back of an earlier visit to the file view (a link followed from **Files**), kept
+/// while a diff hid the file view, took Alt+← from a diff's preview to that old file instead of
+/// the diff (review 2026-11-25, M13).
+#[test]
+fn e2e_alt_left_from_a_diffs_preview_ignores_an_older_way_back() {
+    run_isolated!(
+        "e2e_alt_left_from_a_diffs_preview_ignores_an_older_way_back",
+        |area| {
+            let (repo, first, _head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.open_markdown_preview("README.md".into(), None);
+            read_shown(&mut d, "the README read");
+            d.click_label("the guide");
+            d.run_until("the guide", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+            });
+            read_shown(&mut d, "the guide read");
+            assert_eq!(d.app.preview_back.len(), 1);
+            commit_file_diff(&mut d, &first, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("the first README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+                    && app.editor_revision.as_deref() == Some(first.as_str())
+            });
+            read_shown(&mut d, "the first README read");
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.settle_until_still();
+            assert!(
+                back_at_diff_of(&d.app, "README.md"),
+                "Alt+← goes back to the diff: file view {:?} at {:?}, back {:?}",
+                d.app.editor_file_path,
+                d.app.editor_revision,
+                d.app.preview_back
+            );
+        }
+    );
+}
+
+/// One click of the mouse's back button (pressed, then released) on a diff's preview: back to
+/// that diff, not past it (review 2026-11-25, M11).
+#[test]
+fn e2e_the_mouse_back_button_goes_back_to_the_diff() {
+    run_isolated!("e2e_the_mouse_back_button_goes_back_to_the_diff", |area| {
+        let (repo, _first, head) = back_repo(area);
+        let mut d = Driver::open(&repo);
+        commit_file_diff(&mut d, &head, "README.md");
+        d.click_label(&preview_label());
+        d.run_until("the README's preview", |app| {
+            app.editor_file_path.as_deref() == Some("README.md")
+        });
+        read_shown(&mut d, "the README read");
+        let at = d.text_center("Some text, changed.").expect("the text");
+        d.click_with(at, PointerButton::Extra1);
+        for _ in 0..30 {
+            d.settle();
+        }
+        d.settle_until_still();
+        assert!(
+            back_at_diff_of(&d.app, "README.md"),
+            "one back click lands on the README's diff: file view {:?}, selected {:?}, diff {}",
+            d.app.editor_file_path,
+            d.app
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .map(|f| &f.path),
+            d.app.inspector_state.diff_content.is_some()
+        );
+    });
+}
+
+/// One click of the mouse's back button goes back one link, as Alt+← does (review 2026-11-25,
+/// M11).
+#[test]
+fn e2e_one_mouse_back_click_goes_back_one_link() {
+    run_isolated!("e2e_one_mouse_back_click_goes_back_one_link", |area| {
+        let (repo, _first, _head) = back_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.open_markdown_preview("README.md".into(), None);
+        read_shown(&mut d, "the README read");
+        d.click_label("the guide");
+        d.run_until("the guide", |app| {
+            app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+        });
+        read_shown(&mut d, "the guide read");
+        d.click_label("back home");
+        d.run_until("the README again", |app| {
+            app.editor_file_path.as_deref() == Some("README.md")
+        });
+        read_shown(&mut d, "the README read again");
+        assert_eq!(d.app.preview_back.len(), 2);
+        let at = d.text_center("Some text, changed.").expect("the text");
+        d.click_with(at, PointerButton::Extra1);
+        d.settle_until_still();
+        assert_eq!(
+            d.app.editor_file_path.as_deref(),
+            Some("docs/GUIDE.md"),
+            "one back click: the guide, the page before (way back left {:?})",
+            d.app.preview_back
+        );
+    });
+}
+
+/// Out of Settings, one click of the back button shows the graph tab as it was: the diff open
+/// there stays (review 2026-11-25, M11).
+#[test]
+fn e2e_one_mouse_back_click_out_of_settings_keeps_the_diff() {
+    run_isolated!(
+        "e2e_one_mouse_back_click_out_of_settings_keeps_the_diff",
+        |area| {
+            let (repo, _first, head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &head, "README.md");
+            d.app.active_tab = AppTab::Settings;
+            d.settle_until_still();
+            let at = d.viewport.to_pos2() * 0.5;
+            d.click_with(at, PointerButton::Extra1);
+            d.settle_until_still();
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            assert!(
+                back_at_diff_of(&d.app, "README.md"),
+                "the diff is still open: selected {:?}",
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| &f.path)
+            );
+        }
+    );
+}
+
+/// Previous / Next File from the preview of a commit's README: the next file as that commit
+/// has it, "at" it, its row marked; the working tree's was shown (review 2026-11-25, M14).
+#[test]
+fn e2e_next_file_from_a_commits_preview_shows_the_commits_version() {
+    run_isolated!(
+        "e2e_next_file_from_a_commits_preview_shows_the_commits_version",
+        |area| {
+            let (repo, first, _head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &first, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read");
+            assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
+            // Folders first: the file before README.md is docs/GUIDE.md.
+            d.app.step_inspector_file(false);
+            d.run_until("the guide in the file view", |app| {
+                app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
+                    && app.editor_file_content.is_some()
+            });
+            read_shown(&mut d, "the guide read");
+            assert!(
+                d.app
+                    .commit_detail
+                    .as_ref()
+                    .is_some_and(|c| c.hash == first),
+                "the first commit still selected"
+            );
+            assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
+            assert!(
+                d.has("Old Guide") && !d.has("New Guide"),
+                "the guide as the selected commit has it (revision {:?}): {:?}",
+                d.app.editor_revision,
+                d.visible_labels()
+            );
+            assert!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == "docs/GUIDE.md"),
+                "its row marked: {:?}",
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| &f.path)
+            );
+            // Next File: back to the README, as that commit has it.
+            d.app.step_inspector_file(true);
+            d.run_until("the README again", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read again");
+            assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
+            assert!(d.has("Some text."), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// The eye on the diff of a Markdown file deleted in the working tree shows the version
+/// deleted, as the last commit has it; it said only "deleted" in the status bar (review
+/// 2026-11-25, B12). The eye again goes back to the deletion's diff.
+#[test]
+fn e2e_the_eye_of_a_deleted_markdown_files_diff_shows_the_version_deleted() {
+    run_isolated!(
+        "e2e_the_eye_of_a_deleted_markdown_files_diff_shows_the_version_deleted",
+        |area| {
+            let (repo, _first, head) = back_repo(area);
+            fs::remove_file(repo.join("README.md")).unwrap();
+            let mut d = Driver::open(&repo);
+            let readme = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.unstaged.iter().find(|f| f.path == "README.md"))
+                .cloned()
+                .expect("README.md deleted");
+            assert!(readme.status.contains('D'), "{readme:?}");
+            d.app.inspector_state.is_working_tree = true;
+            d.app.inspector_state.is_staged = false;
+            d.app.inspector_state.selected_file = Some(readme.clone());
+            d.app.request_file_diff(DiffSource::Unstaged, &readme, true);
+            d.run_until("the deletion's diff", diff_shown);
+            d.settle_until_still();
+            assert_eq!(d.toggled(&preview_label()), Some(false));
+            d.click_label(&preview_label());
+            d.run_until("the deleted README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the deleted README read");
+            assert!(
+                d.app.markdown_preview_visible(),
+                "the preview of the version deleted; status {:?}",
+                status(&d.app)
+            );
+            assert_eq!(d.app.editor_revision.as_deref(), Some(head.as_str()));
+            assert!(d.has("Some text, changed."), "{:?}", d.visible_labels());
+            d.click_label(&preview_label());
+            d.run_until("the deletion's diff", diff_shown);
+            d.settle_until_still();
+            assert!(back_at_diff_of(&d.app, "README.md"));
+            assert!(matches!(
+                d.app.active_diff_source,
+                Some(DiffSource::Unstaged)
+            ));
+        }
+    );
+}
+
+/// *View → Markdown Preview* is ticked while the preview is on screen; the row of the change it
+/// was opened from stays marked in the commit's list (review 2026-11-25, B13).
+#[test]
+fn e2e_the_view_menu_ticks_the_markdown_preview_and_its_row_stays_marked() {
+    run_isolated!(
+        "e2e_the_view_menu_ticks_the_markdown_preview_and_its_row_stays_marked",
+        |area| {
+            let (repo, _first, head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &head, "README.md");
+            d.click_label("View");
+            assert_eq!(d.toggled("Markdown Preview"), Some(false));
+            assert!(
+                d.has(&crate::keys::Shortcut::MarkdownPreview.label()),
+                "the entry shows its keys: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Markdown Preview");
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read");
+            assert!(d.app.markdown_preview_visible());
+            assert!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == "README.md"),
+                "the README's row stays marked: {:?}",
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| &f.path)
+            );
+            // A refresh reads no diff over the preview.
+            d.app.refresh_state();
+            for _ in 0..10 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert!(d.app.markdown_preview_visible(), "still the preview");
+            d.click_label("View");
+            assert_eq!(d.toggled("Markdown Preview"), Some(true));
+            d.click_label("Markdown Preview");
+            d.run_until("the README's diff", diff_shown);
+            d.settle_until_still();
+            assert!(back_at_diff_of(&d.app, "README.md"));
+            d.click_label("View");
+            assert_eq!(d.toggled("Markdown Preview"), Some(false));
+            d.key(Key::Escape, Modifiers::NONE);
+        }
+    );
+}
+
+/// Whether the preview of `doc` has read `url`, and how: "ready", "failed", "loading", "none".
+fn image_state(app: &CtrlGitApp, doc: &str, url: &str) -> &'static str {
+    let source = crate::markdown::Source {
+        root: &app.repo_root,
+        rev: None,
+        path: doc,
+    };
+    match app.markdown.images.state(&source, url) {
+        None => "none",
+        Some(crate::markdown::images::ImageState::Loading) => "loading",
+        Some(crate::markdown::images::ImageState::Ready { .. }) => "ready",
+        Some(crate::markdown::images::ImageState::Failed(_)) => "failed",
+    }
+}
+
+/// Images of the working tree that are symbolic links: out of the repository (absolute,
+/// relative, through a linked folder) they are not read; to a file inside they are shown, as
+/// Matteo chose (review 2026-11-25, M10). The preview read and showed a file outside.
+#[cfg(unix)]
+#[test]
+fn e2e_an_image_symlinked_out_of_the_repository_is_not_read() {
+    run_isolated!(
+        "e2e_an_image_symlinked_out_of_the_repository_is_not_read",
+        |area| {
+            let outside = area.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            image::RgbImage::from_pixel(6, 3, image::Rgb([200, 10, 10]))
+                .save(outside.join("private.png"))
+                .unwrap();
+            let repo = area.join("sym");
+            fs::create_dir_all(repo.join("assets")).unwrap();
+            fs::create_dir_all(repo.join("brand")).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            image::RgbImage::from_pixel(4, 2, image::Rgb([40, 120, 220]))
+                .save(repo.join("brand/logo.png"))
+                .unwrap();
+            use std::os::unix::fs::symlink as link;
+            link(outside.join("private.png"), repo.join("assets/x.png")).unwrap();
+            link("../../outside/private.png", repo.join("assets/y.png")).unwrap();
+            link(&outside, repo.join("assets/out")).unwrap();
+            link("../brand/logo.png", repo.join("assets/logo.png")).unwrap();
+            fs::write(
+                repo.join("README.md"),
+                "# Sym\n\n![absolute](assets/x.png)\n\n<img src=\"assets/y.png\" width=40>\n\n\
+                 ![folder](assets/out/private.png)\n\n![inside](assets/logo.png)\n",
+            )
+            .unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "sym"]);
+            fs::write(repo.join("notes.txt"), "draft\n").unwrap();
+            let repo = canonical_path(&repo).unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.open_markdown_preview("README.md".into(), None);
+            read_shown(&mut d, "the README read");
+            let urls = [
+                "assets/x.png",
+                "assets/y.png",
+                "assets/out/private.png",
+                "assets/logo.png",
+            ];
+            d.run_until("the images settled", |app| {
+                urls.iter()
+                    .all(|u| matches!(image_state(app, "README.md", u), "ready" | "failed"))
+            });
+            let shown: Vec<_> = urls
+                .iter()
+                .map(|u| (*u, image_state(&d.app, "README.md", u)))
+                .collect();
+            assert_eq!(
+                shown,
+                vec![
+                    ("assets/x.png", "failed"),
+                    ("assets/y.png", "failed"),
+                    ("assets/out/private.png", "failed"),
+                    ("assets/logo.png", "ready"),
+                ],
+                "only the link inside the repository is read"
+            );
+        }
+    );
+}
+
+/// A link of the preview to a Markdown file that is a symbolic link out of the repository is
+/// not opened (review 2026-11-25, M10).
+#[cfg(unix)]
+#[test]
+fn e2e_a_link_to_a_markdown_file_symlinked_out_of_the_repository_is_not_opened() {
+    run_isolated!(
+        "e2e_a_link_to_a_markdown_file_symlinked_out_of_the_repository_is_not_opened",
+        |area| {
+            let (repo, _first, _head) = back_repo(area);
+            fs::write(area.join("private.md"), "# Private Notes\n").unwrap();
+            std::os::unix::fs::symlink(area.join("private.md"), repo.join("docs/NOTES.md"))
+                .unwrap();
+            fs::write(
+                repo.join("README.md"),
+                "# Demo Readme\n\n[the notes](docs/NOTES.md)\n\nSome text.\n",
+            )
+            .unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.open_markdown_preview("README.md".into(), None);
+            read_shown(&mut d, "the README read");
+            d.click_label("the notes");
+            d.settle_until_still();
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("README.md"));
+            assert!(
+                status(&d.app).contains("out of the repository"),
+                "{:?}",
+                status(&d.app)
+            );
+            assert!(!d.has("Private Notes"));
+        }
+    );
+}
+
+/// An SVG declaring `height="3e38"`: its own size was the image's block height, and two of them
+/// added up to infinity in the view's positions, NaN after End (a panic in a debug build;
+/// review 2026-11-25, M16).
+#[test]
+fn e2e_an_svg_declaring_a_huge_height_keeps_the_view_finite() {
+    run_isolated!(
+        "e2e_an_svg_declaring_a_huge_height_keeps_the_view_finite",
+        |area| {
+            let (repo, _first, _head) = back_repo(area);
+            fs::write(
+                repo.join("tall.svg"),
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="3e38"><rect width="1" height="1" fill="red"/></svg>"#,
+            )
+            .unwrap();
+            fs::write(
+                repo.join("TALL.md"),
+                "# Tall\n\n![a](tall.svg)\n\nmiddle\n\n![b](./tall.svg?x)\n\nThe end words.\n",
+            )
+            .unwrap();
+            let mut d = Driver::open(&repo);
+            // The app asks the GPU for 8192 at least (`apps/ctrlgit/src/main.rs`).
+            d.step_with(Vec::new(), |raw| raw.max_texture_side = Some(8192));
+            d.app.open_markdown_preview("TALL.md".into(), None);
+            markdown_shown(&mut d, "TALL read");
+            d.run_until("the SVG drawn", |app| {
+                image_state(app, "TALL.md", "tall.svg") == "ready"
+            });
+            d.settle_until_still();
+            let at = d.text_center("Tall").expect("heading");
+            d.step(vec![Event::PointerMoved(at)]);
+            d.key(Key::End, Modifiers::NONE);
+            d.settle_until_still();
+            let offset = d.app.markdown.view.scroll_offset();
+            assert!(offset.is_finite(), "the view's offset is {offset}");
+            assert!(
+                d.has("The end words."),
+                "End shows the end of the document: {:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// The alt text of an image of the repository not shown (missing, or still loading) was painted
+/// whole, every frame, outside the 64 KB a block shows: a 2 MB `alt` was laid out in one line
+/// (review 2026-11-25, M17).
+#[test]
+fn e2e_a_huge_alt_text_is_cut_like_a_block() {
+    run_isolated!("e2e_a_huge_alt_text_is_cut_like_a_block", |area| {
+        let (repo, _first, _head) = back_repo(area);
+        let alt = |n: usize| "word ".repeat(n / 5);
+        fs::write(
+            repo.join("SMALL.md"),
+            format!(
+                "# Small\n\n<img src=\"missing.png\" alt=\"{}\">\n",
+                alt(60_000)
+            ),
+        )
+        .unwrap();
+        fs::write(
+            repo.join("HUGE.md"),
+            format!(
+                "# Huge\n\n<img src=\"missing.png\" alt=\"{}\">\n",
+                alt(2_000_000)
+            ),
+        )
+        .unwrap();
+        let mut d = Driver::open(&repo);
+        let frame = |d: &mut Driver, file: &str| {
+            d.app.open_markdown_preview(file.into(), None);
+            markdown_shown(d, "read");
+            d.run_until("the image answered", |app| {
+                image_state(app, file, "missing.png") == "failed"
+            });
+            d.settle_until_still();
+            // A frame that lays the view out again: the text size changes the layout key.
+            let started = std::time::Instant::now();
+            d.key(Key::Plus, Modifiers::COMMAND);
+            d.step(Vec::new());
+            let took = started.elapsed();
+            d.key(Key::Minus, Modifiers::COMMAND);
+            d.settle_until_still();
+            took
+        };
+        let small = frame(&mut d, "SMALL.md");
+        let huge = frame(&mut d, "HUGE.md");
+        eprintln!("60 KB alt: {small:?}, 2 MB alt: {huge:?}");
+        assert!(
+            huge < small * 4 + Duration::from_millis(200),
+            "a 2 MB alt took {huge:?} to draw, 60 KB {small:?}"
+        );
+        let ctx = d.ctx.clone();
+        let text = d.app.editor_file_content.clone().expect("HUGE.md");
+        let block = d.app.markdown.doc(&ctx, &text).expect("read");
+        let alt_len = block
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                crate::markdown::parse::Kind::Image { alt, .. } => Some(alt.len()),
+                _ => None,
+            })
+            .expect("the image's block");
+        assert!(
+            alt_len <= crate::markdown::parse::MAX_ALT_BYTES + 4,
+            "{alt_len}"
+        );
+    });
+}
+
+// The counter-review of phase 9: what the row marked under a diff's preview must not do, and
+// the paths around the way back that held.
+
+fn changed_docs_repo(area: &Path) -> PathBuf {
+    let (repo, _first, _head) = back_repo(area);
+    fs::write(
+        repo.join("README.md"),
+        "# Demo Readme\n\n[the guide](docs/GUIDE.md)\n\nSome text.\n\nMore words.\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("docs/GUIDE.md"),
+        "# New Guide\n\n[back home](../README.md)\n\nNew steps, edited.\n",
+    )
+    .unwrap();
+    repo
+}
+
+fn preview_from_unstaged_diff(d: &mut Driver) {
+    open_unstaged_diff(d, "README.md", "More words");
+    d.settle_until_still();
+    d.click_label(&preview_label());
+    d.run_until("the README's preview", |app| {
+        app.editor_file_path.as_deref() == Some("README.md")
+    });
+    markdown_shown(d, "README read");
+    assert!(d.app.markdown_preview_visible());
+}
+
+fn marked(app: &CtrlGitApp) -> Option<String> {
+    app.inspector_state
+        .selected_file
+        .as_ref()
+        .map(|f| f.path.clone())
+}
+
+/// One Esc closes a diff's preview: the row's mark took the first one (counter-review of review
+/// 2026-11-25, phase 9, B13).
+#[test]
+fn e2e_one_esc_closes_a_diffs_preview_and_its_rows_mark() {
+    run_isolated!(
+        "e2e_one_esc_closes_a_diffs_preview_and_its_rows_mark",
+        |area| {
+            let repo = changed_docs_repo(area);
+            let mut d = Driver::open(&repo);
+            preview_from_unstaged_diff(&mut d);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle_until_still();
+            assert!(
+                d.app.editor_file_path.is_none(),
+                "one Esc leaves the preview (as before the change): file view {:?}, selected {:?}",
+                d.app.editor_file_path,
+                marked(&d.app)
+            );
+        }
+    );
+}
+
+/// Ctrl+W closes a diff's preview and its row's mark: left marked, the next refresh opened the
+/// diff unasked (counter-review of phase 9, B13).
+#[test]
+fn e2e_a_diffs_preview_closed_leaves_no_diff_to_reopen() {
+    run_isolated!(
+        "e2e_a_diffs_preview_closed_leaves_no_diff_to_reopen",
+        |area| {
+            let repo = changed_docs_repo(area);
+            let mut d = Driver::open(&repo);
+            preview_from_unstaged_diff(&mut d);
+            d.key(Key::W, Modifiers::COMMAND);
+            d.settle_until_still();
+            assert!(d.app.editor_file_path.is_none());
+            d.app.refresh_state();
+            for _ in 0..20 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert!(
+                d.app.inspector_state.diff_content.is_none(),
+                "closed with Ctrl+W, the README's diff opened by itself on the next refresh (selected {:?})",
+                marked(&d.app)
+            );
+        }
+    );
+}
+
+/// Space on a diff's preview stages nothing: the row only marked was staged, and the next
+/// file's diff shown (counter-review of phase 9, B13).
+#[test]
+fn e2e_space_on_a_diffs_preview_stages_nothing() {
+    run_isolated!("e2e_space_on_a_diffs_preview_stages_nothing", |area| {
+        let repo = changed_docs_repo(area);
+        let mut d = Driver::open(&repo);
+        preview_from_unstaged_diff(&mut d);
+        d.key(Key::Space, Modifiers::NONE);
+        for _ in 0..20 {
+            d.settle();
+        }
+        d.settle_until_still();
+        let staged = git_stdout(&repo, &["diff", "--cached", "--name-only"]);
+        assert!(
+            staged.trim().is_empty(),
+            "Space on the preview staged {staged:?}"
+        );
+    });
+}
+
+/// The eye on a deletion staged with `git rm` shows the version deleted, `HEAD`'s (B12).
+#[test]
+fn e2e_the_eye_of_a_staged_deletion_shows_the_version_deleted() {
+    run_isolated!(
+        "e2e_the_eye_of_a_staged_deletion_shows_the_version_deleted",
+        |area| {
+            let (repo, _first, head) = back_repo(area);
+            git(&repo, &["rm", "-q", "README.md"]);
+            let mut d = Driver::open(&repo);
+            let readme = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.staged.iter().find(|f| f.path == "README.md"))
+                .cloned()
+                .expect("README.md staged deletion");
+            d.app.inspector_state.is_working_tree = true;
+            d.app.inspector_state.is_staged = true;
+            d.app.inspector_state.selected_file = Some(readme.clone());
+            d.app.request_file_diff(DiffSource::Staged, &readme, true);
+            d.run_until("the deletion's diff", diff_shown);
+            d.settle_until_still();
+            d.click_label(&preview_label());
+            d.settle_until_still();
+            for _ in 0..20 {
+                d.settle();
+            }
+            assert_eq!(d.app.editor_revision.as_deref(), Some(head.as_str()));
+        }
+    );
+}
+
+fn fake_parent(d: &mut Driver, area: &Path) -> String {
+    let parent = area.join("parent-repo");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    let parent = canonical_path(&parent)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    d.app.repo_state.as_mut().unwrap().parent_repo = Some(ctrlgit_core::types::RepoInfo {
+        root: parent.clone(),
+        name: "parent-repo".into(),
+    });
+    parent
+}
+
+/// In a "submodule" (parent_repo set): mouse back on a diff closes the diff only; again goes to
+/// the parent.
+#[test]
+fn e2e_back_in_a_submodule_closes_the_diff_before_going_to_the_parent() {
+    run_isolated!(
+        "e2e_back_in_a_submodule_closes_the_diff_before_going_to_the_parent",
+        |area| {
+            let repo = changed_docs_repo(area);
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+            let parent = fake_parent(&mut d, area);
+            open_unstaged_diff(&mut d, "README.md", "More words");
+            d.settle_until_still();
+            let at = d.viewport.to_pos2() * 0.5;
+            d.click_with(at, PointerButton::Extra1);
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, root, "still in the submodule");
+            assert!(d.app.inspector_state.diff_content.is_none(), "diff closed");
+            // Alt+← from a preview opened from the diff: back to the diff, then closed, then parent.
+            open_unstaged_diff(&mut d, "README.md", "More words");
+            d.settle_until_still();
+            d.click_label(&preview_label());
+            d.run_until("preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            markdown_shown(&mut d, "README read");
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, root);
+            assert!(back_at_diff_of(&d.app, "README.md"));
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, root);
+            assert!(d.app.inspector_state.diff_content.is_none());
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            d.settle_until_still();
+            for _ in 0..10 {
+                d.settle();
+            }
+            assert_eq!(d.app.repo_root, parent, "nothing open: to the parent");
+        }
+    );
+}
+
+/// M14: a commit that deletes a file; stepping to it from the commit's README preview shows the
+/// version deleted (the parent's).
+#[test]
+fn e2e_next_file_to_a_file_the_commit_deletes_shows_the_version_deleted() {
+    run_isolated!(
+        "e2e_next_file_to_a_file_the_commit_deletes_shows_the_version_deleted",
+        |area| {
+            let repo = area.join("del-repo");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "x"]);
+            git(&repo, &["config", "user.email", "x@example.invalid"]);
+            fs::write(repo.join("README.md"), "# Readme\n\nOne.\n").unwrap();
+            fs::write(repo.join("gone.md"), "# Gone Doc\n\nBye.\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "one"]);
+            let first = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            fs::write(repo.join("README.md"), "# Readme\n\nTwo.\n").unwrap();
+            git(&repo, &["rm", "-q", "gone.md"]);
+            git(&repo, &["commit", "-qam", "two"]);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            fs::write(repo.join("notes.txt"), "draft\n").unwrap();
+            let repo = canonical_path(&repo).unwrap();
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &head, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "readme read");
+            // Three quick steps, no wait in between, then wait.
+            d.app.step_inspector_file(true);
+            d.app.step_inspector_file(true);
+            d.app.step_inspector_file(true);
+            for _ in 0..30 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert_eq!(
+                d.app.editor_file_path,
+                marked(&d.app),
+                "the file shown is the row marked"
+            );
+            for _ in 0..2 {
+                if d.app.editor_file_path.as_deref() == Some("gone.md") {
+                    break;
+                }
+                d.app.step_inspector_file(true);
+                d.run_until("stepped", |app| app.editor_revision_read.is_none());
+                d.settle_until_still();
+            }
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("gone.md"));
+            assert_eq!(d.app.editor_revision.as_deref(), Some(first.as_str()));
+            read_shown(&mut d, "gone read");
+            assert!(d.has("Gone Doc"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// A Markdown file that is a symbolic link out of the repository is not read for its preview:
+/// *Open Markdown Preview* and the eye showed it (counter-review of phase 9, M10).
+#[cfg(unix)]
+#[test]
+fn e2e_a_markdown_file_symlinked_out_of_the_repository_is_not_read() {
+    run_isolated!(
+        "e2e_a_markdown_file_symlinked_out_of_the_repository_is_not_read",
+        |area| {
+            let (repo, _first, _head) = back_repo(area);
+            fs::write(area.join("private.md"), "# Private Notes\n").unwrap();
+            std::os::unix::fs::symlink(area.join("private.md"), repo.join("NOTES.md")).unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.open_markdown_preview("NOTES.md".into(), None);
+            for _ in 0..20 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert!(
+                !d.has("Private Notes"),
+                "the preview shows a file outside the repository"
+            );
+        }
+    );
+}
+
+/// A step's read still pending when a row of the list is clicked: the diff clicked stays.
+#[test]
+fn e2e_a_row_clicked_while_a_step_is_read_keeps_its_diff() {
+    run_isolated!(
+        "e2e_a_row_clicked_while_a_step_is_read_keeps_its_diff",
+        |area| {
+            let (repo, first, _head) = back_repo(area);
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &first, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "readme read");
+            d.app.step_inspector_file(false);
+            assert!(d.app.editor_revision_read.is_some(), "a read pending");
+            // What a click on README.md's row does (`InspectorAction::SelectFile`), before the
+            // read's answer is taken.
+            let file = d
+                .app
+                .commit_detail
+                .as_ref()
+                .unwrap()
+                .files
+                .iter()
+                .find(|f| f.path == "README.md")
+                .cloned()
+                .unwrap();
+            d.app.inspector_state.selected_file = Some(file.clone());
+            let source = d.app.commit_detail.as_ref().unwrap().diff_source_for(&file);
+            d.app.request_file_diff(source, &file, true);
+            for _ in 0..30 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert!(
+                back_at_diff_of(&d.app, "README.md")
+                    || (marked(&d.app).as_deref() == Some("README.md")
+                        && !d.app.file_view_on_screen()),
+                "the README's diff clicked is on screen"
             );
         }
     );

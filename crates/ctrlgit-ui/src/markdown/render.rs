@@ -1661,7 +1661,7 @@ pub fn link_tip(target: &LinkTarget, url: &str, source: &Source) -> String {
             let anchor = anchor.as_ref().map_or(String::new(), |a| format!("#{a}"));
             format!("Open {path}{anchor} {at}")
         }
-        LinkTarget::Web(_) => format!("Open {url} in the browser"),
+        LinkTarget::Web(_) => format!("Open {} in the browser", within_block(url, 0)),
         LinkTarget::Refused(reason) => reason.clone(),
     }
 }
@@ -1805,6 +1805,7 @@ fn image_size(
         Dim::Points(points) => Some(points as f32),
         Dim::Percent(_) => None,
     });
+    let own = own.map(super::images::bounded_size);
     let ratio = own
         .filter(|own| own.x >= 1.0 && own.y >= 1.0)
         .map(|own| own.y / own.x);
@@ -1817,7 +1818,9 @@ fn image_size(
         (None, Some(h), None) => vec2(avail.min(320.0), h),
         (None, None, None) => vec2(avail.min(320.0), row_h * 2.0),
     };
-    let size = vec2(size.x.max(1.0), size.y.max(1.0));
+    // Finite and within a bound, whatever an image declares: a height of 3e38 made the view's
+    // positions infinite (review 2026-11-25, M16).
+    let size = super::images::bounded_size(size);
     size * (avail / size.x).min(1.0)
 }
 
@@ -1877,7 +1880,10 @@ fn image_block(
                 FontId::proportional(body_size() * 0.9),
                 text_muted(),
             );
-            let response = response.clone().on_hover_text(format!("{url}: {reason}"));
+            // An address as long as a block is cut as one (review 2026-11-25, M17).
+            let response = response
+                .clone()
+                .on_hover_text(format!("{}: {reason}", within_block(url, 0)));
             let _ = response;
         }
     }
@@ -2205,5 +2211,22 @@ mod tests {
             vec2(100.0, 50.0)
         );
         assert_eq!(image_size(None, None, None, 800.0, 20.0), vec2(320.0, 40.0));
+        // An image of a huge declared height, asked for at a width: finite, within the bound
+        // (review 2026-11-25, M16).
+        for own in [
+            vec2(1.0, 3e38),
+            vec2(1.0, f32::INFINITY),
+            vec2(f32::NAN, 5.0),
+        ] {
+            for width in [None, Some(Dim::Points(400))] {
+                let size = image_size(Some(own), width, None, 800.0, 20.0);
+                assert!(
+                    size.x.is_finite()
+                        && size.y.is_finite()
+                        && size.y <= super::super::images::MAX_OWN_SIDE,
+                    "{own:?} at {width:?}: {size:?}"
+                );
+            }
+        }
     }
 }
