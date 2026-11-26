@@ -1018,3 +1018,211 @@ fn test_tag_lifecycle() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Runs git in `dir` for a test's setup, with an identity and local submodules allowed.
+fn setup_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let mut all = vec![
+        "-c",
+        "user.name=CtrlGit Test",
+        "-c",
+        "user.email=ctrlgit@example.invalid",
+        "-c",
+        "protocol.file.allow=always",
+    ];
+    all.extend_from_slice(args);
+    git_exec(dir.to_str().unwrap(), &all).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+}
+
+/// Code review 2026-11-25, M25: a discard put the submodules back with a pathspec per
+/// submodule in one `git diff` and one `git submodule update`, past Windows' command line in a
+/// repository with hundreds of them. They go in as many commands as fit: here, with a budget of
+/// two paths a command, six submodules take three of each, and all six are put back.
+#[test]
+fn a_discard_puts_many_submodules_back_in_commands_that_fit_on_a_command_line() {
+    let tmp = ScratchDir::new("ctrlgit_submodule_batches");
+    let lib = tmp.join("lib");
+    let parent = tmp.join("parent");
+    for repo in [&lib, &parent] {
+        std::fs::create_dir_all(repo).unwrap();
+        setup_git(repo, &["init", "-q", "-b", "main"]);
+    }
+    for content in ["one", "two"] {
+        std::fs::write(lib.join("f.txt"), content).unwrap();
+        setup_git(&lib, &["add", "f.txt"]);
+        setup_git(&lib, &["commit", "-qm", content]);
+    }
+    setup_git(&parent, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    let names: Vec<String> = (0..6)
+        .map(|i| format!("a submodule [with a long name] {i}"))
+        .collect();
+    for name in &names {
+        setup_git(
+            &parent,
+            &["submodule", "add", "-q", lib.to_str().unwrap(), name],
+        );
+    }
+    setup_git(&parent, &["commit", "-qm", "submodules"]);
+    let recorded = setup_git(&lib, &["rev-parse", "HEAD"]).trim().to_string();
+    for name in &names {
+        // At the commit before, which `main` has: nothing of theirs is lost going back.
+        setup_git(&parent.join(name), &["checkout", "-q", "HEAD~1"]);
+    }
+    let root = parent.to_str().unwrap();
+
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(Some(110)));
+    let (result, commands) =
+        crate::git::exec::record_commands(|| discard_unstaged_files(root, &names));
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(None));
+    result.expect("the submodules are put back");
+
+    for name in &names {
+        assert_eq!(
+            setup_git(&parent.join(name), &["rev-parse", "HEAD"]).trim(),
+            recorded,
+            "{name} is back at the recorded commit"
+        );
+    }
+    let commands: Vec<String> = commands
+        .into_iter()
+        .filter(|(repo, _)| repo == root)
+        .map(|(_, command)| command)
+        .collect();
+    let count = |what: &str| {
+        commands
+            .iter()
+            .filter(|command| command.contains(what) && command.contains(":(literal)a submodule"))
+            .count()
+    };
+    assert_eq!(count("submodule update --checkout"), 3, "{commands:#?}");
+    assert_eq!(count("diff --name-only"), 3, "{commands:#?}");
+}
+
+/// Code review 2026-11-25, A4: the discard of a repository's changes deletes the untracked files
+/// it is given and no other (a `git clean -fd` of the whole tree deleted files never listed),
+/// and the folders those leave empty, also a folder emptied only once its subfolders went.
+#[test]
+fn a_discard_deletes_the_untracked_files_named_and_no_other() {
+    let tmp = ScratchDir::new("ctrlgit_discard_named_untracked");
+    setup_git(&tmp, &["init", "-q", "-b", "main"]);
+    setup_git(&tmp, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    for dir in ["a/b", "kept/empty", "d/x", "d/y"] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+    }
+    for file in [
+        "a/b/listed.txt",
+        "listed [1].txt",
+        "listed 1.txt",
+        "other.txt",
+        "d/x/1",
+        "d/y/2",
+    ] {
+        std::fs::write(tmp.join(file), "x").unwrap();
+    }
+    super::index::discard_changes_in(
+        tmp.to_str().unwrap(),
+        false,
+        &literal_pathspecs(&[
+            "a/b/listed.txt".to_string(),
+            "listed [1].txt".to_string(),
+            "d/x/1".to_string(),
+            "d/y/2".to_string(),
+        ]),
+    )
+    .expect("discarded");
+    assert!(!tmp.join("a").exists(), "the folders left empty go");
+    assert!(!tmp.join("d").exists(), "emptied once both subfolders went");
+    assert!(!tmp.join("listed [1].txt").exists());
+    assert!(
+        tmp.join("listed 1.txt").exists(),
+        "a pattern's match is not named"
+    );
+    assert!(tmp.join("other.txt").exists());
+    assert!(
+        tmp.join("kept/empty").is_dir(),
+        "an empty folder not named stays"
+    );
+}
+
+/// Code review 2026-11-25, A4 (counter-review): the untracked files of a folder git lists as
+/// untracked as a whole go as that folder, one pathspec and one item in the bin, not one per
+/// file; files elsewhere one by one. A file newly added to the index goes with the discard, as
+/// its committed version is none.
+#[test]
+fn untracked_files_of_a_whole_untracked_folder_go_as_the_folder() {
+    let tmp = ScratchDir::new("ctrlgit_untracked_pathspecs");
+    setup_git(&tmp, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(tmp.join("src")).unwrap();
+    std::fs::write(tmp.join("src/main.c"), "x").unwrap();
+    setup_git(&tmp, &["add", "."]);
+    setup_git(&tmp, &["commit", "-qm", "root"]);
+    for dir in ["node_modules/a/lib", "node_modules/b"] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+    }
+    let files: Vec<String> = [
+        "node_modules/a/lib/x.js",
+        "node_modules/b/y.js",
+        "src/new.c",
+        "top.txt",
+    ]
+    .iter()
+    .map(|f| f.to_string())
+    .collect();
+    for file in &files {
+        std::fs::write(tmp.join(file), "x").unwrap();
+    }
+    std::fs::write(tmp.join("src/added.c"), "x").unwrap();
+    setup_git(&tmp, &["add", "src/added.c"]);
+    // Added with `-N`, and an ignored file added with `-f`: the discard deletes them too.
+    std::fs::write(tmp.join("src/later.c"), "x").unwrap();
+    setup_git(&tmp, &["add", "-N", "src/later.c"]);
+    std::fs::write(tmp.join(".git/info/exclude"), "*.log\nhalf/x.tmp\n").unwrap();
+    std::fs::write(tmp.join("forced.log"), "x").unwrap();
+    setup_git(&tmp, &["add", "-f", "forced.log"]);
+    std::fs::write(tmp.join("other.log"), "ignored, kept").unwrap();
+    // Added, then replaced by a folder holding an ignored file: the folder is not the file.
+    std::fs::write(tmp.join("tc"), "x").unwrap();
+    setup_git(&tmp, &["add", "tc"]);
+    std::fs::remove_file(tmp.join("tc")).unwrap();
+    std::fs::create_dir_all(tmp.join("tc")).unwrap();
+    std::fs::write(tmp.join("tc/kept.log"), "ignored, kept").unwrap();
+    // A folder with a `.git` git does not count (a half-copied clone: no HEAD), and one with a
+    // file git sees untracked that is not among those given: both go file by file.
+    std::fs::create_dir_all(tmp.join("half/.git/objects/ab")).unwrap();
+    std::fs::write(tmp.join("half/.git/objects/ab/cdef"), "x").unwrap();
+    std::fs::write(tmp.join("half/work.txt"), "x").unwrap();
+    std::fs::write(tmp.join("half/more.txt"), "x").unwrap();
+    std::fs::create_dir_all(tmp.join("build")).unwrap();
+    std::fs::write(tmp.join("build/listed.o"), "x").unwrap();
+    std::fs::write(tmp.join("build/new.o"), "not listed").unwrap();
+    let mut files = files;
+    files.extend(["half/work.txt", "half/more.txt", "build/listed.o"].map(String::from));
+    let root = tmp.to_str().unwrap();
+    let pathspecs = super::index::untracked_pathspecs(root, &files).unwrap();
+    assert_eq!(
+        pathspecs,
+        [
+            ":(literal)node_modules/",
+            ":(literal)src/new.c",
+            ":(literal)top.txt",
+            ":(literal)half/work.txt",
+            ":(literal)half/more.txt",
+            ":(literal)build/listed.o",
+        ]
+    );
+    super::index::discard_changes_in(root, true, &pathspecs).expect("discarded");
+    assert_eq!(
+        setup_git(&tmp, &["status", "--porcelain", "--untracked-files=all"]),
+        "?? build/new.o\n",
+        "the added files and every untracked one given are gone"
+    );
+    assert!(tmp.join("src/main.c").exists());
+    assert!(!tmp.join("forced.log").exists() && tmp.join("other.log").exists());
+    assert!(
+        tmp.join("half/.git/objects/ab/cdef").exists(),
+        "the .git stays"
+    );
+    assert!(
+        tmp.join("tc/kept.log").exists(),
+        "the folder where an added file was stays"
+    );
+}

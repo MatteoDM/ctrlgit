@@ -192,6 +192,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the same as the eye.
 
 ### Fixed
+- **Submodule actions act on the submodule named, and the discard deletes only what it lists.**
+  A submodule whose path has `[`, `*` or `?` (`lib[1]`) was handed to git as a pattern, which also
+  matched others (`lib1`): *Delete Submodule…* deinitialized and removed both, deleting the other's
+  uncommitted work, and a discard checked the other out at its recorded commit without the check
+  that keeps commits on no branch. Every submodule command now names its path literally
+  (`:(literal)`), as *Sync URL* already did: delete, deinitialize, update, update from remote and
+  the discards. *Delete Submodule…* and *Discard Submodule Changes…* now count the untracked files a
+  submodule's `status.showUntrackedFiles=no` hides (`git submodule deinit -f` deleted them with the
+  folder while the dialog said nothing was lost), and *Also delete its untracked files* deletes
+  the files the dialog listed and no other, instead of a `git clean -fd` of every repository in the
+  submodule. *Discard Submodule Changes* does what its dialog showed or nothing: when the
+  submodule changed after the dialog read it (a commit made in a terminal, a file changed), it is
+  refused with *Open Discard Submodule Changes again*, instead of moving its HEAD off a commit the
+  dialog never mentioned. A nested submodule whose folder was deleted is no longer called "at
+  another commit": the discard brings its folder back, not checked out, as git restores a deleted
+  submodule. A file newly added to the submodule's index is deleted by the discard whether or not
+  the untracked files are, as a discard of files does. The discards that put many
+  submodules back now split their paths over several git commands, so a repository with hundreds
+  of them stays within Windows' command line.
 - **A repository inside the repository runs none of its own commands until you trust it.** A
   folder with its own `.git` that is not a submodule (from an archive or a copied folder) was
   read when its row was selected, status included, which runs the filters, `core.fsmonitor` and

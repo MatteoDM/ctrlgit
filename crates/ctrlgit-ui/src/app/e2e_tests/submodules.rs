@@ -283,6 +283,59 @@ fn e2e_the_submodule_menu_button_discards_its_changes_after_saying_what_goes() {
     );
 }
 
+/// Code review 2026-11-25, M23: the discard read the submodule again when clicked and did what
+/// it found, a commit made meanwhile included (its HEAD moved off it, onto no branch). It does
+/// what its dialog showed or nothing, and says to look again.
+#[test]
+fn e2e_discard_submodule_does_only_what_its_dialog_said() {
+    run_isolated!(
+        "e2e_discard_submodule_does_only_what_its_dialog_said",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.run_until("the submodule's state", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.is_dirty())
+            });
+            d.settle();
+            d.context_click_label("Submodule deps/lib");
+            d.settle();
+            d.click_label("\u{E08A} Discard Submodule Changes\u{2026}");
+            d.run_until("what would be discarded", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some()
+                )
+            });
+            d.settle();
+            assert!(d.has("    lib.txt"), "{:?}", d.visible_labels());
+            assert!(!d.has_text_starting_with("Its HEAD goes"));
+
+            // Meanwhile, in a terminal: a commit on the submodule's detached HEAD.
+            fs::write(sub.join("other.txt"), "work\n").unwrap();
+            git(&sub, &["add", "other.txt"]);
+            git(&sub, &["commit", "-qm", "work committed in the submodule"]);
+            let committed = head_hash(&sub);
+            d.click_label("Discard Submodule Changes");
+            d.run_until("the discard", jobs_and_their_refresh_done);
+            d.settle();
+            assert_eq!(
+                head_hash(&sub),
+                committed,
+                "the HEAD moved off a commit never shown"
+            );
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "edited\n");
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("has changed since")
+                    && said.contains("Open Discard Submodule Changes again"),
+                "{said}"
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_edit_submodule_saves_its_url_branch_and_path() {
     run_isolated!("e2e_edit_submodule_saves_its_url_branch_and_path", |area| {

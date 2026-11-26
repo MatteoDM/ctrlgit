@@ -471,8 +471,13 @@ fn a_submodule_discard_bins_its_changed_files_and_the_untracked_ones_it_deletes(
     parent.write("deps/lib/lib-s1.txt", "edited s1\n");
     parent.write("deps/lib/untracked-s2.txt", "untracked s2\n");
 
-    ctrlgit_core::ops::discard_submodule_changes(parent.root(), "deps/lib", false)
-        .expect("discard");
+    ctrlgit_core::ops::discard_submodule_changes(
+        parent.root(),
+        "deps/lib",
+        &ctrlgit_core::ops::submodule_discard_preview(parent.root(), "deps/lib").unwrap(),
+        false,
+    )
+    .expect("discard");
     assert_eq!(
         parent.read("deps/lib/lib-s1.txt").as_deref(),
         Some("committed\n")
@@ -483,8 +488,13 @@ fn a_submodule_discard_bins_its_changed_files_and_the_untracked_ones_it_deletes(
         "kept, so not binned"
     );
 
-    ctrlgit_core::ops::discard_submodule_changes(parent.root(), "deps/lib", true)
-        .expect("discard untracked");
+    ctrlgit_core::ops::discard_submodule_changes(
+        parent.root(),
+        "deps/lib",
+        &ctrlgit_core::ops::submodule_discard_preview(parent.root(), "deps/lib").unwrap(),
+        true,
+    )
+    .expect("discard untracked");
     assert_eq!(parent.read("deps/lib/untracked-s2.txt"), None);
     assert_eq!(in_the_bin("untracked-s2.txt"), ["untracked s2\n"]);
 }

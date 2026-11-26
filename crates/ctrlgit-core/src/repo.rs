@@ -1771,19 +1771,24 @@ fn sandwich(root: &str, before: String) -> String {
 /// [`working_status`] from `git status`, following `status.showUntrackedFiles=no` as the
 /// in-process read does: `--untracked-files=all` would override the user's setting.
 pub fn working_status_with_git(root: &str) -> AppResult<String> {
-    const KEY: &str = "status.showUntrackedFiles";
-    // The setting read in process when it can be: one git process for the status, not two.
-    let setting =
-        match crate::git::inproc::enabled().then(|| crate::git::inproc::config_string(root, KEY)) {
-            Some(Ok(value)) => value,
-            _ => git_exec(root, &["config", "--get", KEY]).ok(),
-        };
-    let args = if crate::git::parse::hides_untracked_files(setting.as_deref()) {
+    let args = if untracked_files_hidden(root) {
         crate::git::parse::STATUS_ARGS_NO_UNTRACKED
     } else {
         STATUS_ARGS
     };
     git_exec(root, args)
+}
+
+/// Whether `status.showUntrackedFiles` hides the untracked files of the repository at `root`
+/// from its status. Read in process when it can be: one git process for the status, not two.
+pub fn untracked_files_hidden(root: &str) -> bool {
+    const KEY: &str = "status.showUntrackedFiles";
+    let setting =
+        match crate::git::inproc::enabled().then(|| crate::git::inproc::config_string(root, KEY)) {
+            Some(Ok(value)) => value,
+            _ => git_exec(root, &["config", "--get", KEY]).ok(),
+        };
+    crate::git::parse::hides_untracked_files(setting.as_deref())
 }
 
 /// A commit's details and changed files. Commits named by full id are remembered, so going

@@ -7,14 +7,31 @@ use super::*;
 /// characters, so a selection of thousands of files is split over a few commands.
 const COMMAND_LINE_BUDGET: usize = 24_000;
 
+#[cfg(test)]
+thread_local! {
+    /// A smaller [`COMMAND_LINE_BUDGET`] for the tests of this thread, so that a few short paths
+    /// already go in several commands.
+    pub(crate) static TEST_COMMAND_LINE_BUDGET: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn command_line_budget() -> usize {
+    #[cfg(test)]
+    if let Some(budget) = TEST_COMMAND_LINE_BUDGET.with(std::cell::Cell::get) {
+        return budget;
+    }
+    COMMAND_LINE_BUDGET
+}
+
 /// `paths` in runs that each fit on one command line, next to a few other arguments.
 pub(super) fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
+    let budget = command_line_budget();
     let mut batches = Vec::new();
     let (mut start, mut length) = (0, 0);
     for (idx, path) in paths.iter().enumerate() {
         // Quotes, a separator and a `:(literal)` prefix.
         let cost = path.len() + 16;
-        if idx > start && length + cost > COMMAND_LINE_BUDGET {
+        if idx > start && length + cost > budget {
             batches.push(&paths[start..idx]);
             (start, length) = (idx, 0);
         }
@@ -28,16 +45,7 @@ pub(super) fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
 
 /// Runs `git <command> -- <paths>` once per batch of paths that fits on a command line.
 pub(super) fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
-    if let Some(path) = paths
-        .iter()
-        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
-        .find(|path| name_not_utf8(root, path))
-    {
-        return Err(AppError::GitError(format!(
-            "'{path}' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. \
-             Rename the file, or use Stage All."
-        )));
-    }
+    refuse_names_not_utf8(root, paths)?;
     for batch in command_line_batches(paths) {
         let mut args: Vec<&str> = command.to_vec();
         args.push("--");
@@ -45,6 +53,22 @@ pub(super) fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> 
         git_exec(root, &args)?;
     }
     Ok(())
+}
+
+/// Refuses `paths` (pathspecs, or paths as git listed them) when one stands for a file whose name
+/// is not UTF-8 ([`name_not_utf8`]): git would be handed a name that matches nothing.
+pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<()> {
+    match paths
+        .iter()
+        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
+        .find(|path| name_not_utf8(root, path))
+    {
+        Some(path) => Err(AppError::GitError(format!(
+            "'{path}' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. \
+             Rename the file, or use Stage All."
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
@@ -885,33 +909,180 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
 /// `HEAD`, the untracked ones deleted, and the submodules at another commit back at the commit
 /// `HEAD` records (`put_back_discarded_submodules`).
 pub fn discard_all(root: &str) -> AppResult<()> {
-    discard_all_changes(root, true)?;
+    discard_changes_in(root, true, &[".".to_string()])?;
     super::submodule::put_back_discarded_submodules(root, &[".".to_string()], usize::MAX)
 }
 
-/// [`discard_all`], the untracked files kept unless `remove_untracked`.
-pub(crate) fn discard_all_changes(root: &str, remove_untracked: bool) -> AppResult<()> {
+/// The changes of the repository at `root` thrown away: with `restore_tracked` every tracked
+/// file back to `HEAD` (out of the index before the first commit), and the untracked files
+/// under the pathspecs `untracked` deleted (`git clean -fd`, in as few commands as fit), `.`
+/// for all of them. The folders the files named by a `:(literal)` pathspec leave empty go too,
+/// as `git clean -fd` of the whole tree takes them.
+pub(crate) fn discard_changes_in(
+    root: &str,
+    restore_tracked: bool,
+    untracked: &[String],
+) -> AppResult<()> {
     let has_head = git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok();
     if crate::trash::discards_go_to_trash() {
-        let whole_tree = [".".to_string()];
-        let changed = if has_head {
-            changed_files(root, Some("HEAD"), &whole_tree)?
+        let changed = if !restore_tracked {
+            Vec::new()
+        } else if has_head {
+            changed_files(root, Some("HEAD"), &[".".to_string()])?
         } else {
-            index_files(root, &whole_tree)?
+            index_files(root, &[".".to_string()])?
         };
-        let untracked: &[String] = if remove_untracked { &whole_tree } else { &[] };
         trash_before_discarding(root, changed, untracked)?;
     }
-    if has_head {
-        git_exec(root, &["reset", "HEAD"])?;
-        git_exec(root, &["checkout", NO_RECURSE_SUBMODULES, "--", "."])?;
+    // The files the index adds, which `HEAD` lacks: their committed version is none, so they go
+    // as a discard of files deletes them (`reset` alone would leave them untracked). A clean of
+    // the whole tree takes them anyway.
+    let added = if !restore_tracked || untracked.iter().any(|path| path == ".") {
+        Vec::new()
+    } else if has_head {
+        literal_pathspecs(&nul_separated(&git_exec(
+            root,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+                "--diff-filter=A",
+                "--ita-visible-in-index",
+                "HEAD",
+            ],
+        )?))
     } else {
-        git_exec(root, &["read-tree", "--empty"])?;
+        literal_pathspecs(&index_files(root, &[".".to_string()])?)
+    };
+    // Only what is still a file or a link: with a pathspec `git clean` deletes a folder (`-d` or
+    // not), and one now where an added file was holds files the discard never listed, ignored
+    // ones too under `-x`. Its untracked files are listed on their own.
+    let added: Vec<String> = added
+        .into_iter()
+        .filter(|pathspec| {
+            let path = pathspec.strip_prefix(":(literal)").unwrap_or(pathspec);
+            std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| !meta.is_dir())
+        })
+        .collect();
+    refuse_names_not_utf8(root, &added)?;
+    if restore_tracked {
+        if has_head {
+            git_exec(root, &["reset", "HEAD"])?;
+            git_exec(root, &["checkout", NO_RECURSE_SUBMODULES, "--", "."])?;
+        } else {
+            git_exec(root, &["read-tree", "--empty"])?;
+        }
     }
-    if remove_untracked {
-        git_exec(root, &["clean", "-fd"])?;
+    // `-x` for these files alone: one added with `git add -f` may be ignored, which `clean`
+    // keeps otherwise. Each pathspec is one file of the index.
+    if !added.is_empty() {
+        run_or_one_by_one(root, &["clean", "-f", "-x"], &added)?;
     }
+    if !untracked.is_empty() {
+        run_or_one_by_one(root, &["clean", "-fd"], untracked)?;
+    }
+    let gone: Vec<String> = added.into_iter().chain(untracked.iter().cloned()).collect();
+    remove_folders_left_empty(root, &gone);
     Ok(())
+}
+
+/// The pathspecs that make `git clean -fd` delete the untracked `files` (relative to `root`, as
+/// the repository's status lists them) and nothing else: a folder git lists as untracked as a
+/// whole (`ls-files --others --directory`) goes as one pathspec, so a `node_modules` of 20 000
+/// files is one `git clean` and one item in the bin, not thousands; the others one by one.
+/// A folder goes whole only when it holds one of `files`, every untracked file git finds in it
+/// now is one of `files` (`git clean -fd` keeps the ignored ones), and no `.git` is inside it:
+/// git lists nothing of a `.git`, and `clean` deletes one that is not a valid repository (a
+/// half-copied clone). Two `git ls-files` for two files or more.
+pub(crate) fn untracked_pathspecs(root: &str, files: &[String]) -> AppResult<Vec<String>> {
+    if files.len() < 2 {
+        return Ok(literal_pathspecs(files));
+    }
+    let folders: std::collections::HashSet<String> = nul_separated(&git_exec(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--directory",
+        ],
+    )?)
+    .into_iter()
+    .filter(|path| path.ends_with('/'))
+    .collect();
+    // The outermost folder git lists that holds each file, if any.
+    let folder_of = |file: &str| -> Option<String> {
+        file.match_indices('/')
+            .map(|(at, _)| &file[..=at])
+            .find(|folder| folders.contains(*folder) && file.len() > folder.len())
+            .map(str::to_string)
+    };
+    let mut candidates: Vec<String> = files
+        .iter()
+        .filter_map(|file| folder_of(file))
+        .filter(|folder| !holds_a_repository(&Path::new(root).join(folder)))
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    // What git finds untracked in them now: a folder holding anything not among `files` goes file
+    // by file instead.
+    let listed: std::collections::HashSet<&str> = files.iter().map(String::as_str).collect();
+    let mut whole: std::collections::HashSet<String> = candidates.iter().cloned().collect();
+    for batch in command_line_batches(&candidates) {
+        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        let pathspecs = literal_pathspecs(batch);
+        args.extend(pathspecs.iter().map(String::as_str));
+        for found in nul_separated(&git_exec(root, &args)?) {
+            if !listed.contains(found.as_str())
+                && let Some(folder) = folder_of(&found)
+            {
+                whole.remove(&folder);
+            }
+        }
+    }
+    let mut pathspecs = Vec::new();
+    let mut taken = std::collections::HashSet::new();
+    for file in files {
+        match folder_of(file).filter(|folder| whole.contains(folder)) {
+            Some(folder) => {
+                if taken.insert(folder.clone()) {
+                    pathspecs.push(format!(":(literal){folder}"));
+                }
+            }
+            None => pathspecs.push(format!(":(literal){file}")),
+        }
+    }
+    Ok(pathspecs)
+}
+
+/// Removes the folders above the files `pathspecs` named (`:(literal)` ones) that are empty now,
+/// up to `root`: `git clean` of a file leaves its folder. Only empty folders, each the first time.
+fn remove_folders_left_empty(root: &str, pathspecs: &[String]) {
+    let root = Path::new(root);
+    let mut folders = std::collections::BTreeSet::new();
+    for path in pathspecs
+        .iter()
+        .filter_map(|p| p.strip_prefix(":(literal)"))
+    {
+        let mut folder = Path::new(path.trim_end_matches('/')).parent();
+        while let Some(dir) = folder.filter(|dir| !dir.as_os_str().is_empty()) {
+            if !folders.insert(dir.to_path_buf()) {
+                break;
+            }
+            folder = dir.parent();
+        }
+    }
+    // The deepest first, each once: a folder empty only once all those under it went is tried
+    // after them. One that still holds something stays (`remove_dir` refuses it).
+    let mut folders: Vec<_> = folders.into_iter().collect();
+    folders.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    for dir in folders {
+        let _ = std::fs::remove_dir(root.join(dir));
+    }
 }
 
 /// Commits with `message` as typed, with extended options for --signoff and GPG / SSH signing.

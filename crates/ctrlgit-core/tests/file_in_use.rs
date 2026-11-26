@@ -818,8 +818,13 @@ fn a_checkout_with_submodule_recurse_names_the_submodule_it_could_not_update() {
 
     // What the message says to do does it.
     drop(in_use);
-    ops::discard_submodule_changes(root(&repo), "s1", false)
-        .expect("Discard Submodule Changes once the file is closed");
+    ops::discard_submodule_changes(
+        root(&repo),
+        "s1",
+        &ops::submodule_discard_preview(root(&repo), "s1").unwrap(),
+        false,
+    )
+    .expect("Discard Submodule Changes once the file is closed");
     assert_eq!(sub_head(&repo, "s1"), other);
     assert_eq!(status(&repo), "");
 }
@@ -838,9 +843,14 @@ fn a_submodule_discard_or_update_from_its_remote_with_a_file_in_use_is_an_error(
         return;
     };
 
-    let error = ops::discard_submodule_changes(root(&repo), "s1", false)
-        .expect_err("a discard that left a file behind is not a success")
-        .to_string();
+    let error = ops::discard_submodule_changes(
+        root(&repo),
+        "s1",
+        &ops::submodule_discard_preview(root(&repo), "s1").unwrap(),
+        false,
+    )
+    .expect_err("a discard that left a file behind is not a success")
+    .to_string();
     assert!(
         error.starts_with("Checked out submodule 's1', but 'dir/b.txt' in it could not be updated"),
         "{error}"

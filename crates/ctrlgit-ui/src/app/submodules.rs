@@ -1034,15 +1034,20 @@ pub(super) fn render_discard_submodule(
             {
                 let remove_untracked = form.remove_untracked;
                 let path = path.clone();
+                // What the dialog showed goes with the job: the discard does that or nothing.
+                let shown = preview.clone();
                 *run = DialogRun::job(queue(
                     format!("Discarding the changes of submodule '{path}'"),
                     None,
                     move |root| {
-                        ctrlgit_core::ops::discard_submodule_changes(root, &path, remove_untracked)
-                            .map(|_| format!("Submodule '{path}' is back at its recorded commit"))
-                            .map_err(|e| {
-                                failed(&format!("Discard in submodule '{path}' failed"), e)
-                            })
+                        ctrlgit_core::ops::discard_submodule_changes(
+                            root,
+                            &path,
+                            &shown,
+                            remove_untracked,
+                        )
+                        .map(|_| format!("Submodule '{path}' is back at its recorded commit"))
+                        .map_err(|e| failed(&format!("Discard in submodule '{path}' failed"), e))
                     },
                 ));
                 *close = true;

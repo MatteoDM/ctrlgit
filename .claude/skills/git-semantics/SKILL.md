@@ -79,6 +79,19 @@ not go to the bin. Tests: `every_discard_puts_a_submodule_at_another_commit_back
 and its neighbours in `tests/submodule_management.rs`,
 `e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back`,
 `e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`.
+Every submodule command names its path as `:(literal)<path>` (`lib[1]` as a pattern also matches
+`lib1`), and those with a pathspec per submodule go in `command_line_batches`. *Discard Submodule
+Changes* does what its dialog showed or nothing: the job carries the preview shown and
+`discard_submodule_changes` refuses when a read at the click differs ("has changed since"); with
+*Also delete* it cleans the untracked files listed, `:(literal)`, never a `git clean -fd` of the
+tree (a folder git lists as untracked as a whole goes as one when everything git finds in it is
+listed and it holds no `.git`: `ops::untracked_pathspecs`); a file the index adds goes too
+(`clean -f -x`, `-N` and `-f` ones included). *Delete Submodule* and that preview list untracked files whatever the submodule's
+`status.showUntrackedFiles` hides (`deinit -f` and `clean` delete them all the same). Tests:
+`deleting_a_submodule_named_with_brackets_leaves_the_one_its_pattern_matches`,
+`discarding_untracked_files_deletes_only_the_ones_listed`,
+`a_discard_refuses_what_its_confirmation_did_not_show`,
+`e2e_discard_submodule_does_only_what_its_dialog_said`.
 
 **A submodule with work inside.** `git status` lists a submodule whose checked-out commit is the
 recorded one but which has changed or untracked files inside (its own or a nested submodule's,

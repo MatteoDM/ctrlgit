@@ -14,7 +14,7 @@ use ctrlgit_core::git::parse::{
 use ctrlgit_core::ops::{
     delete_submodule, discard_all, discard_files, discard_submodule_changes,
     discard_unstaged_changes, discard_unstaged_files, move_submodule, remove_worktree_and_branch,
-    set_submodule_branch, set_submodule_url, submodule_discard_preview,
+    set_submodule_branch, set_submodule_url, submodule_discard_preview, submodule_uncommitted,
     update_submodule_from_remote, update_submodules, worktree_add,
 };
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, refresh_repo_state};
@@ -264,7 +264,13 @@ fn a_staged_pointer_is_what_the_submodule_goes_back_to() {
     assert!(!s.is_moved(), "checked out where the index says");
 
     std::fs::write(sub.join("lib.txt"), "edited\n").unwrap();
-    discard_submodule_changes(root(&f.parent), "deps/lib", true).expect("discard");
+    discard_submodule_changes(
+        root(&f.parent),
+        "deps/lib",
+        &submodule_discard_preview(root(&f.parent), "deps/lib").unwrap(),
+        true,
+    )
+    .expect("discard");
     assert_eq!(head(&sub), f.second, "kept at the staged pointer");
     let status = git(&f.parent, &["diff", "--cached", "--name-only"]);
     assert_eq!(status.trim(), "deps/lib", "the parent's staging is kept");
@@ -510,7 +516,13 @@ fn discard_puts_the_submodule_back_and_says_first_what_it_throws_away() {
     assert_eq!(preview.branch, None);
     assert_eq!(preview.unreachable_commits, 1, "the commit on no branch");
 
-    discard_submodule_changes(root(&f.parent), "deps/lib", false).expect("discard");
+    discard_submodule_changes(
+        root(&f.parent),
+        "deps/lib",
+        &submodule_discard_preview(root(&f.parent), "deps/lib").unwrap(),
+        false,
+    )
+    .expect("discard");
     assert_eq!(head(&sub), f.first);
     assert_eq!(
         std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
@@ -529,7 +541,13 @@ fn discard_puts_the_submodule_back_and_says_first_what_it_throws_away() {
         "only the untracked file is left: {status}"
     );
 
-    discard_submodule_changes(root(&f.parent), "deps/lib", true).expect("discard untracked");
+    discard_submodule_changes(
+        root(&f.parent),
+        "deps/lib",
+        &submodule_discard_preview(root(&f.parent), "deps/lib").unwrap(),
+        true,
+    )
+    .expect("discard untracked");
     assert!(!sub.join("keep.txt").exists());
     let status = git(&f.parent, &["status", "--porcelain"]);
     assert!(status.trim().is_empty(), "nothing left: {status}");
@@ -547,7 +565,13 @@ fn discard_on_a_branch_leaves_the_branch_where_it_is() {
     let preview = submodule_discard_preview(root(&f.parent), "deps/lib").unwrap();
     assert_eq!(preview.branch.as_deref(), Some("work"));
     assert_eq!(preview.unreachable_commits, 0, "the branch keeps them");
-    discard_submodule_changes(root(&f.parent), "deps/lib", false).unwrap();
+    discard_submodule_changes(
+        root(&f.parent),
+        "deps/lib",
+        &submodule_discard_preview(root(&f.parent), "deps/lib").unwrap(),
+        false,
+    )
+    .unwrap();
     assert_eq!(head(&sub), f.first);
     assert_eq!(git(&sub, &["rev-parse", "work"]).trim(), work);
 }
@@ -574,7 +598,13 @@ fn discard_is_refused_while_an_operation_runs_inside_the_submodule() {
     let preview = submodule_discard_preview(root(&f.parent), "deps/lib").unwrap();
     let refusal = preview.refusal.expect("refused");
     assert!(refusal.contains("cherry-pick"), "{refusal}");
-    let err = discard_submodule_changes(root(&f.parent), "deps/lib", true).unwrap_err();
+    let err = discard_submodule_changes(
+        root(&f.parent),
+        "deps/lib",
+        &submodule_discard_preview(root(&f.parent), "deps/lib").unwrap(),
+        true,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("cherry-pick"), "{err}");
     assert!(sub.join(".git").exists());
     assert!(
@@ -1462,7 +1492,13 @@ fn discard_submodule_changes_shows_and_discards_the_work_of_nested_submodules() 
     assert!(!preview.is_empty());
 
     // Untracked files kept unless asked: the changed ones go, at every level.
-    discard_submodule_changes(root(&n.outer), "mid", false).unwrap();
+    discard_submodule_changes(
+        root(&n.outer),
+        "mid",
+        &submodule_discard_preview(root(&n.outer), "mid").unwrap(),
+        false,
+    )
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(n.inner().join("f.txt")).unwrap(),
         "inner\n"
@@ -1473,7 +1509,13 @@ fn discard_submodule_changes_shows_and_discards_the_work_of_nested_submodules() 
     );
     assert!(n.inner().join("new.txt").exists());
 
-    discard_submodule_changes(root(&n.outer), "mid", true).unwrap();
+    discard_submodule_changes(
+        root(&n.outer),
+        "mid",
+        &submodule_discard_preview(root(&n.outer), "mid").unwrap(),
+        true,
+    )
+    .unwrap();
     assert!(!n.inner().join("new.txt").exists());
     assert!(git_status_paths(&n.outer).is_empty());
     let (state, _) = full_state(&n.outer);
@@ -1616,7 +1658,13 @@ fn nested_submodules_count_as_git_says_and_their_commits_are_left_to_them() {
         "{preview:?}"
     );
     std::fs::write(n.outer.join("mid/m.txt"), "edited\n").unwrap();
-    let error = discard_submodule_changes(root(&n.outer), "mid", false).unwrap_err();
+    let error = discard_submodule_changes(
+        root(&n.outer),
+        "mid",
+        &submodule_discard_preview(root(&n.outer), "mid").unwrap(),
+        false,
+    )
+    .unwrap_err();
     assert!(
         error
             .to_string()
@@ -1670,7 +1718,13 @@ fn a_nested_submodule_path_leaving_the_submodule_is_never_followed() {
             .all(|p| !p.starts_with("..")),
         "{preview:?}"
     );
-    discard_submodule_changes(root(&n.outer), "mid", true).unwrap();
+    discard_submodule_changes(
+        root(&n.outer),
+        "mid",
+        &submodule_discard_preview(root(&n.outer), "mid").unwrap(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(n.outer.join("o.txt")).unwrap(),
         "edited\n",
@@ -2171,9 +2225,253 @@ fn a_submodule_named_with_a_space_is_listed_as_any_other() {
     // Its changes are discarded as any other's.
     let preview = submodule_discard_preview(root(&f.parent), "Third Party/x").expect("preview");
     assert_eq!(preview.changed, vec!["lib.txt".to_string()], "{preview:?}");
-    discard_submodule_changes(root(&f.parent), "Third Party/x", false).expect("discard");
+    discard_submodule_changes(
+        root(&f.parent),
+        "Third Party/x",
+        &submodule_discard_preview(root(&f.parent), "Third Party/x").unwrap(),
+        false,
+    )
+    .expect("discard");
     assert_eq!(
         std::fs::read_to_string(f.parent.join("Third Party/x/lib.txt")).unwrap(),
         "v2\n"
     );
+}
+
+/// A library with one commit and a parent recording it at each of `subs`, checked out.
+fn parent_with(area: &TestArea, subs: &[&str]) -> PathBuf {
+    let lib = area.repo("lib");
+    commit_file(&lib, "f.txt", "v1\n", "lib v1");
+    let parent = area.repo("parent");
+    commit_file(&parent, "root.txt", "root\n", "root");
+    for sub in subs {
+        git(&parent, &["submodule", "add", "-q", root(&lib), sub]);
+        configure(&parent.join(sub));
+    }
+    git(&parent, &["commit", "-qm", "subs"]);
+    parent
+}
+
+/// `mid` with `inner` nested at `inner`, in a parent, all checked out.
+fn parent_with_nested(area: &TestArea) -> PathBuf {
+    let inner = area.repo("inner");
+    commit_file(&inner, "i.txt", "i\n", "inner");
+    let mid = area.repo("mid");
+    commit_file(&mid, "m.txt", "m\n", "mid");
+    git(&mid, &["submodule", "add", "-q", root(&inner), "inner"]);
+    git(&mid, &["commit", "-qm", "inner"]);
+    let parent = area.repo("parent");
+    commit_file(&parent, "root.txt", "root\n", "root");
+    git(&parent, &["submodule", "add", "-q", root(&mid), "mid"]);
+    git(&parent, &["commit", "-qm", "mid"]);
+    git(
+        &parent,
+        &["submodule", "update", "--init", "--recursive", "-q"],
+    );
+    parent
+}
+
+/// Code review 2026-11-25, A2: *Delete Submodule…* of `lib[1]` ran `deinit -f` and `rm -f`
+/// with the path as a pattern, which also matches `lib1`: its uncommitted work was deleted and
+/// it was taken out of the index too.
+#[test]
+fn deleting_a_submodule_named_with_brackets_leaves_the_one_its_pattern_matches() {
+    let area = TestArea::new("glob_delete");
+    let parent = parent_with(&area, &["lib[1]", "lib1"]);
+    std::fs::write(parent.join("lib1/f.txt"), "uncommitted work\n").unwrap();
+
+    delete_submodule(root(&parent), "lib[1]", "lib[1]", false).expect("delete");
+
+    assert_eq!(
+        std::fs::read_to_string(parent.join("lib1/f.txt")).unwrap_or_default(),
+        "uncommitted work\n",
+        "lib1's uncommitted work is gone after deleting lib[1]"
+    );
+    let staged = git(&parent, &["diff", "--cached", "--name-status"]);
+    assert!(!staged.contains("lib1"), "lib1 was removed too: {staged}");
+    assert!(staged.contains("lib[1]"), "lib[1] is removed: {staged}");
+    assert!(!parent.join("lib[1]/f.txt").exists());
+}
+
+/// Code review 2026-11-25, A2: *Discard Submodule Changes…* of `lib[1]` ran `submodule update
+/// --checkout -- lib[1]` as a pattern: `lib1`, at another commit with a commit on no branch, was
+/// moved too, without the check that keeps such a commit; so did a discard of files.
+#[test]
+fn discarding_a_submodule_named_with_brackets_leaves_the_one_its_pattern_matches() {
+    let area = TestArea::new("glob_discard");
+    let parent = parent_with(&area, &["lib[1]", "lib1"]);
+    let recorded = head(&parent.join("lib[1]"));
+    for sub in ["lib[1]", "lib1"] {
+        let dir = parent.join(sub);
+        git(&dir, &["checkout", "-q", "--detach"]);
+        commit_file(&dir, "new.txt", sub, "on no branch");
+    }
+    let lib1_head = head(&parent.join("lib1"));
+
+    let shown = submodule_discard_preview(root(&parent), "lib[1]").unwrap();
+    discard_submodule_changes(root(&parent), "lib[1]", &shown, false).expect("discard");
+    assert_eq!(head(&parent.join("lib[1]")), recorded);
+    assert_eq!(
+        head(&parent.join("lib1")),
+        lib1_head,
+        "lib1 was moved by a discard of lib[1]: its commit is on no branch now"
+    );
+
+    // A discard of files puts back the one named only, as literally.
+    let dir = parent.join("lib[1]");
+    git(&dir, &["checkout", "-q", "--detach", "HEAD@{1}"]);
+    git(&dir, &["branch", "-q", "keep"]);
+    discard_files(root(&parent), &["lib[1]".to_string()]).expect("discard the file");
+    assert_eq!(head(&parent.join("lib[1]")), recorded);
+    assert_eq!(head(&parent.join("lib1")), lib1_head, "lib1 moved");
+}
+
+/// Code review 2026-11-25, A3: with `status.showUntrackedFiles=no` in the submodule, *Delete
+/// Submodule…* said nothing was lost, and `git submodule deinit -f` deleted the untracked file
+/// with the folder (git's own check, without `-f`, reads them with `-u` and refuses).
+#[test]
+fn deleting_a_submodule_counts_the_untracked_files_its_own_setting_hides() {
+    let area = TestArea::new("delete_hidden_untracked");
+    let parent = parent_with(&area, &["sub"]);
+    let sub = parent.join("sub");
+    git(&sub, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(sub.join("notes.txt"), "mine\n").unwrap();
+    assert_eq!(
+        submodule_uncommitted(root(&parent), "sub").unwrap(),
+        (0, 1),
+        "the confirmation does not say notes.txt is lost"
+    );
+    let preview = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert_eq!(preview.untracked, vec!["notes.txt".to_string()]);
+}
+
+/// Code review 2026-11-25, A4: the submodule hides its untracked files
+/// (`status.showUntrackedFiles=no`) and its nested submodule has one: the confirmation listed
+/// the nested one only, and "Also delete" ran `git clean -fd` in both, which also deleted
+/// `notes.txt`, listed nowhere. Every untracked file is listed now, and only those listed go:
+/// the ignored file, which `git clean -fd` keeps too, stays.
+#[test]
+fn discarding_untracked_files_deletes_only_the_ones_listed() {
+    let area = TestArea::new("discard_hidden_untracked");
+    let parent = parent_with_nested(&area);
+    let sub = parent.join("mid");
+    git(&sub, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(sub.join("notes.txt"), "mine\n").unwrap();
+    std::fs::create_dir_all(sub.join("drafts/old")).unwrap();
+    std::fs::write(sub.join("drafts/old/a.txt"), "a\n").unwrap();
+    std::fs::write(sub.join("inner/scratch.txt"), "x").unwrap();
+    // A file the index adds: listed among the changed ones, its committed version is none.
+    std::fs::write(sub.join("added.txt"), "new\n").unwrap();
+    git(&sub, &["add", "added.txt"]);
+    let exclude = git(&sub, &["rev-parse", "--git-path", "info/exclude"]);
+    std::fs::write(sub.join(exclude.trim()), "*.log\n").unwrap();
+    std::fs::write(sub.join("build.log"), "ignored\n").unwrap();
+    let before = [
+        "notes.txt",
+        "drafts/old/a.txt",
+        "inner/scratch.txt",
+        "build.log",
+    ];
+
+    let shown = submodule_discard_preview(root(&parent), "mid").unwrap();
+    let mut listed = shown.untracked.clone();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["drafts/old/a.txt", "inner/scratch.txt", "notes.txt"],
+        "every untracked file is listed, whatever the setting hides"
+    );
+    discard_submodule_changes(root(&parent), "mid", &shown, true).expect("discard");
+    for file in before {
+        assert_eq!(
+            sub.join(file).exists(),
+            !shown.untracked.iter().any(|listed| listed == file),
+            "{file}: deleted exactly when listed"
+        );
+    }
+    assert!(
+        !sub.join("drafts").exists(),
+        "the folder left empty goes as git clean -fd takes it"
+    );
+    assert!(shown.changed.contains(&"added.txt".to_string()));
+    assert!(!sub.join("added.txt").exists(), "the added file goes too");
+    assert_eq!(git(&sub, &["status", "--porcelain"]), "");
+}
+
+/// Code review 2026-11-25, M23: the discard does what the confirmation showed or nothing. A
+/// commit made in the submodule after the preview was read, or a file changed since, refuses it
+/// and touches nothing; the preview read again is done.
+#[test]
+fn a_discard_refuses_what_its_confirmation_did_not_show() {
+    let area = TestArea::new("discard_as_shown");
+    let parent = parent_with(&area, &["sub"]);
+    let sub = parent.join("sub");
+    let recorded = head(&sub);
+    std::fs::write(sub.join("f.txt"), "edited\n").unwrap();
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert!(!shown.moves_head());
+
+    // A commit meanwhile: its HEAD would move, which the dialog never said.
+    commit_file(&sub, "other.txt", "work\n", "work committed meanwhile");
+    let committed = head(&sub);
+    std::fs::write(sub.join("f.txt"), "edited\n").unwrap();
+    let error = discard_submodule_changes(root(&parent), "sub", &shown, false).unwrap_err();
+    assert!(error.to_string().contains("has changed since"), "{error}");
+    assert_eq!(head(&sub), committed, "the commit is kept");
+    assert_eq!(
+        std::fs::read_to_string(sub.join("f.txt")).unwrap(),
+        "edited\n"
+    );
+
+    // Another file changed since: refused as well.
+    git(&sub, &["reset", "-q", "--hard", &recorded]);
+    std::fs::write(sub.join("f.txt"), "edited\n").unwrap();
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    std::fs::write(sub.join("later.txt"), "new\n").unwrap();
+    git(&sub, &["add", "later.txt"]);
+    discard_submodule_changes(root(&parent), "sub", &shown, false).unwrap_err();
+    assert!(sub.join("later.txt").exists());
+
+    // An untracked file added since: refused only when untracked files are deleted.
+    git(&sub, &["rm", "-q", "--cached", "later.txt"]);
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    std::fs::write(sub.join("newer.txt"), "new\n").unwrap();
+    discard_submodule_changes(root(&parent), "sub", &shown, true).unwrap_err();
+    assert!(sub.join("later.txt").exists() && sub.join("newer.txt").exists());
+    discard_submodule_changes(root(&parent), "sub", &shown, false).expect("as shown");
+    assert_eq!(std::fs::read_to_string(sub.join("f.txt")).unwrap(), "v1\n");
+    assert!(sub.join("later.txt").exists() && sub.join("newer.txt").exists());
+}
+
+/// Code review 2026-11-25, B16: a nested submodule whose folder was deleted inside the
+/// submodule (` D inner`) was called "at another commit", and the discard, which puts it back
+/// as any deleted file, ended saying so.
+#[test]
+fn a_deleted_nested_submodule_is_not_called_at_another_commit() {
+    let area = TestArea::new("nested_deleted");
+    let inner = area.repo("inner");
+    commit_file(&inner, "i.txt", "i\n", "inner");
+    let mid = area.repo("mid");
+    commit_file(&mid, "m.txt", "m\n", "mid");
+    git(&mid, &["submodule", "add", "-q", root(&inner), "inner"]);
+    git(&mid, &["commit", "-qm", "inner"]);
+    let parent = area.repo("parent");
+    commit_file(&parent, "root.txt", "root\n", "root");
+    git(&parent, &["submodule", "add", "-q", root(&mid), "mid"]);
+    git(&parent, &["commit", "-qm", "mid"]);
+    let sub = parent.join("mid");
+    // Not checked out: its folder is empty, and deleted it is ` D inner` in `mid`.
+    std::fs::remove_dir(sub.join("inner")).unwrap();
+    std::fs::write(sub.join("m.txt"), "changed\n").unwrap();
+
+    let shown = submodule_discard_preview(root(&parent), "mid").unwrap();
+    assert!(
+        shown.nested_moved.is_empty(),
+        "a deleted nested submodule is called 'at another commit': {shown:?}"
+    );
+    assert!(shown.changed.contains(&"inner".to_string()), "{shown:?}");
+    discard_submodule_changes(root(&parent), "mid", &shown, false)
+        .expect("the discard is done in full");
+    assert!(sub.join("inner").is_dir(), "its folder is back");
+    assert_eq!(git(&sub, &["status", "--porcelain"]), "");
 }

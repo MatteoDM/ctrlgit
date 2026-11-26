@@ -251,6 +251,12 @@ pub fn log_git_command(
         stderr: for_console(stderr, 4_000),
     };
 
+    #[cfg(test)]
+    RECORDED.with(|recorded| {
+        if let Some(commands) = recorded.borrow_mut().as_mut() {
+            commands.push((entry.repo_path.clone(), entry.command.clone()));
+        }
+    });
     let mut lock = COMMAND_LOG
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -259,6 +265,24 @@ pub fn log_git_command(
         queue.pop_front();
     }
     queue.push_back(entry);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The commands this thread runs while [`record_commands`] records them.
+    static RECORDED: std::cell::RefCell<Option<Vec<(String, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `run` and returns, with its result, every git command it ran on this thread (where, and
+/// the command as the console shows it): the console keeps the last 120 of all threads, which
+/// the tests running alongside can push out.
+#[cfg(test)]
+pub(crate) fn record_commands<T>(run: impl FnOnce() -> T) -> (T, Vec<(String, String)>) {
+    RECORDED.with(|recorded| *recorded.borrow_mut() = Some(Vec::new()));
+    let result = run();
+    let commands = RECORDED.with(|recorded| recorded.borrow_mut().take().unwrap_or_default());
+    (result, commands)
 }
 
 pub fn get_git_command_log() -> Vec<GitCommandLogEntry> {
