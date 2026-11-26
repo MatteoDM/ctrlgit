@@ -708,7 +708,20 @@ impl CtrlGitApp {
             return;
         }
         self.editor_file_stamp = file_stamp(&self.repo_root, path);
-        match ctrlgit_core::ops::get_file_bytes(&self.repo_root, path) {
+        // A Markdown file, read for its preview, only as a regular file inside the repository:
+        // a README linked out of it was shown, one linked to `/dev/zero` read on this thread
+        // until memory ran out (review 2026-11-25, M10). Deleted, it is read as `HEAD` has it.
+        let read = if crate::markdown::is_markdown_path(path) {
+            use ctrlgit_core::contained::{Refusal, read_regular_file_within};
+            match read_regular_file_within(&self.repo_root, path, u64::MAX) {
+                Err(Refusal::Missing) => ctrlgit_core::ops::get_file_bytes(&self.repo_root, path)
+                    .map_err(|e| e.to_string()),
+                read => read.map_err(|refusal| refusal.describe(path)),
+            }
+        } else {
+            ctrlgit_core::ops::get_file_bytes(&self.repo_root, path).map_err(|e| e.to_string())
+        };
+        match read {
             Ok(bytes) => {
                 let choice = self
                     .file_encodings

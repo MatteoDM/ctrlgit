@@ -802,11 +802,13 @@ impl CtrlGitApp {
             self.toggle_word_wrap();
         }
         let markdown = self.markdown_preview_possible();
+        // Ticked while the preview is on screen, as the eye is lit (review 2026-11-25, B13).
+        let mut shown = self.markdown_preview_visible();
         let preview = ui
             .add_enabled(
                 markdown,
-                egui::Button::new("Markdown Preview")
-                    .shortcut_text(crate::keys::Shortcut::MarkdownPreview.label()),
+                crate::toggles::CheckBox::new(&mut shown, "Markdown Preview")
+                    .shortcut(crate::keys::Shortcut::MarkdownPreview.label()),
             )
             .on_disabled_hover_text(markdown_view::MARKDOWN_FIRST);
         if preview.clicked() {

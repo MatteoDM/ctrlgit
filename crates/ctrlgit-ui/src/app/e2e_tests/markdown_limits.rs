@@ -444,3 +444,69 @@ fn adversarial_markdown_is_read_in_bounded_time() {
     }
     assert!(slow.is_empty(), "{slow:?}");
 }
+
+/// `<a href>` past the 256 HTML tags kept open were pushed on the links open but never taken
+/// back: each later block walked all of them, and a README of N unclosed `<a>` then N paragraphs
+/// was read in O(N²) on the worker, "Reading the Markdown…" for minutes (review 2026-11-25, M15).
+#[test]
+fn unclosed_html_links_do_not_make_reading_quadratic() {
+    let doc = |n: usize| {
+        let mut text = "<a href=x>".repeat(n);
+        text.push_str("\n\n");
+        text.push_str(&"p\n\n".repeat(n));
+        text
+    };
+    let time = |n: usize| {
+        let text = doc(n);
+        let started = Instant::now();
+        let parsed = crate::markdown::parse::parse(&text);
+        let took = started.elapsed();
+        eprintln!(
+            "n = {n}: {} bytes, {} blocks, {took:?}",
+            text.len(),
+            parsed.blocks.len()
+        );
+        took
+    };
+    let _ = time(2_000);
+    let large = time(20_000);
+    // 20 000 of each is 260 KB, a small README: read in well under a second when linear (two
+    // in a debug build on a busy machine).
+    assert!(
+        large < Duration::from_secs(2),
+        "260 KB of unclosed <a> took {large:?}"
+    );
+}
+
+/// The 257th `<b>` left open made every later paragraph bold: its counter went up but the tag
+/// was not kept, so no block end took it back (review 2026-11-25, B14). Past the cap a tag has
+/// no effect; within it, a tag still works.
+#[test]
+fn html_tags_past_the_cap_do_not_style_the_rest_of_the_document() {
+    use crate::markdown::parse::{Kind, Style, parse};
+    let text = format!(
+        "{}x\n\nplain words\n\n<b>bold</b> words\n",
+        "<b>".repeat(300)
+    );
+    let doc = parse(&text);
+    let paragraph = |index: usize| match &doc.blocks[index].kind {
+        Kind::Paragraph(inline) => inline,
+        other => panic!("{other:?}"),
+    };
+    let first = paragraph(0);
+    assert!(first.styled().all(|(_, style)| style.has(Style::BOLD)));
+    let plain = paragraph(1);
+    assert_eq!(plain.text, "plain words");
+    assert!(
+        plain.styled().all(|(_, style)| !style.has(Style::BOLD)),
+        "the next paragraph is bold: {:?}",
+        plain.runs
+    );
+    let last = paragraph(2);
+    assert!(
+        last.styled()
+            .any(|(range, style)| &last.text[range] == "bold" && style.has(Style::BOLD)),
+        "{:?}",
+        last.runs
+    );
+}

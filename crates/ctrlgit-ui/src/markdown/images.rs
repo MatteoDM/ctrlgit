@@ -145,8 +145,11 @@ impl ImageCache {
             }
             let root = source.root.to_string();
             let (rev, path) = key.clone();
+            // As Mermaid's diagrams: no texture longer than the GPU takes (review 2026-11-25,
+            // B15).
+            let max_texture = ctx.input(|i| i.max_texture_side).min(u32::MAX as usize) as u32;
             let rx = crate::worker::on_thread(ctx, "ctrlgit-md-image", move || {
-                read_image(&root, rev.as_deref(), &path, ppp)
+                read_image(&root, rev.as_deref(), &path, ppp, max_texture)
             });
             let shown = match self.slots.remove(&key) {
                 Some(Kept {
@@ -260,48 +263,61 @@ fn ready(ctx: &egui::Context, path: &str, answer: Decoded) -> ImageState {
 }
 
 /// Reads and decodes an image of the repository, on a worker.
-fn read_image(root: &str, rev: Option<&str>, path: &str, ppp: f32) -> Decoded {
-    if rev.is_none() {
-        let full = std::path::Path::new(root).join(path);
-        let meta =
-            std::fs::metadata(&full).map_err(|_| format!("{path} is not in the working tree"))?;
-        if meta.is_dir() {
-            return Err(format!("{path} is a folder"));
-        }
-        if meta.len() > MAX_IMAGE_BYTES {
-            return Err(format!(
-                "{path} is too large to show ({} MB)",
-                meta.len() >> 20
-            ));
-        }
-    }
+fn read_image(root: &str, rev: Option<&str>, path: &str, ppp: f32, max_texture: u32) -> Decoded {
     let missing = |rev: &str| format!("{path} does not exist at {}", &rev[..rev.len().min(7)]);
     let bytes = match rev {
         Some(rev) => super::read_at_revision(root, rev, path)
             .ok()
             .flatten()
             .ok_or_else(|| missing(rev))?,
-        None => ctrlgit_core::repo::read_file_raw_bytes(root, None, path)
-            .map_err(|_| format!("{path} could not be read"))?,
+        // Only a regular file inside the repository, never more than the limit read: a link
+        // to `/dev/zero` was read until memory ran out, one out of the repository shown
+        // (review 2026-11-25, M10).
+        None => ctrlgit_core::contained::read_regular_file_within(root, path, MAX_IMAGE_BYTES)
+            .map_err(|refusal| refusal.describe(path))?,
     };
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(format!("{path} is too large to show"));
     }
-    decode(path, &bytes, ppp)
+    decode(path, &bytes, ppp, max_texture)
 }
 
 #[cfg(test)]
 pub(crate) fn decode_for_tests(path: &str, bytes: &[u8], ppp: f32) -> Decoded {
-    decode(path, bytes, ppp)
+    decode(path, bytes, ppp, MAX_SVG_SIDE)
+}
+
+/// The longest side of an image's own size, in points: an SVG declaring `height="3e38"` made
+/// the view's positions infinite, then NaN (review 2026-11-25, M16). A longer one keeps its
+/// proportions within it.
+pub const MAX_OWN_SIDE: f32 = 16_384.0;
+
+/// `size` within [`MAX_OWN_SIDE`] on its longer side, its proportions kept (as long as its
+/// shorter side stays one point or more), and finite.
+pub fn bounded_size(size: egui::Vec2) -> egui::Vec2 {
+    let (w, h) = (finite_side(size.x), finite_side(size.y));
+    let scale = (MAX_OWN_SIDE / w.max(h)).min(1.0);
+    egui::vec2((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+fn finite_side(side: f32) -> f32 {
+    if side.is_finite() {
+        side.clamp(1.0, f32::MAX)
+    } else {
+        MAX_OWN_SIDE
+    }
 }
 
 /// The image's pixels, at most [`MAX_SIDE`] on a side or as many pixels on a longer one (an SVG
-/// drawn at `ppp` pixels to each of its own), and its own size in points.
-fn decode(path: &str, bytes: &[u8], ppp: f32) -> Decoded {
+/// drawn at `ppp` pixels to each of its own, and no longer than `max_texture`, the side the
+/// GPU takes), and its own size in points, within [`MAX_OWN_SIDE`].
+fn decode(path: &str, bytes: &[u8], ppp: f32, max_texture: u32) -> Decoded {
     if is_svg_path(path) {
-        let max_side = ((MAX_SIDE as f32 * ppp.max(1.0)).round() as u32).min(MAX_SVG_SIDE);
+        let max_side = ((MAX_SIDE as f32 * ppp.max(1.0)).round() as u32)
+            .min(MAX_SVG_SIDE)
+            .min(max_texture.max(1));
         return crate::inspector::image_diff::rasterize_svg_at(bytes, ppp, max_side)
-            .map(|(image, [w, h])| (image, egui::vec2(w, h)))
+            .map(|(image, [w, h])| (image, bounded_size(egui::vec2(w, h))))
             .map_err(|e| format!("{path} could not be drawn: {e}"));
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -348,7 +364,7 @@ mod tests {
     fn an_image_keeps_its_own_size_in_points_and_an_svg_is_drawn_at_the_screens_density() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/></svg>"#;
         for ppp in [1.0, 1.5, 2.0] {
-            let (image, size) = decode("logo.svg", svg, ppp).expect("drawn");
+            let (image, size) = decode("logo.svg", svg, ppp, MAX_SVG_SIDE).expect("drawn");
             assert_eq!(size, egui::vec2(300.0, 100.0));
             assert_eq!(image.size, [(300.0 * ppp) as usize, (100.0 * ppp) as usize]);
         }
@@ -359,7 +375,8 @@ mod tests {
                 .unwrap();
             png
         };
-        let (image, size) = decode("big.png", &png(3000, 3000), 2.0).expect("decoded");
+        let (image, size) =
+            decode("big.png", &png(3000, 3000), 2.0, MAX_SVG_SIDE).expect("decoded");
         assert_eq!(
             size,
             egui::vec2(3000.0, 3000.0),
@@ -368,16 +385,67 @@ mod tests {
         assert_eq!(image.size, [MAX_SIDE as usize; 2]);
         // A long screenshot keeps the pixels of a square, not 2048 on its long side: drawn as
         // wide as the column, it was magnified ten times.
-        let (image, _) = decode("long.png", &png(800, 16_000), 1.0).expect("decoded");
+        let (image, _) = decode("long.png", &png(800, 16_000), 1.0, MAX_SVG_SIDE).expect("decoded");
         assert_eq!(image.size, [410, MAX_LONG_SIDE as usize]);
-        let (image, _) = decode("strip.png", &png(3000, 10), 1.0).expect("decoded");
+        let (image, _) = decode("strip.png", &png(3000, 10), 1.0, MAX_SVG_SIDE).expect("decoded");
         assert_eq!(image.size, [3000, 10], "small enough as it is");
         // A large SVG is drawn at the screen's density, bounded on the GPU.
         let big = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"/>"#;
-        let (image, size) = decode("big.svg", big, 1.0).expect("drawn");
+        let (image, size) = decode("big.svg", big, 1.0, MAX_SVG_SIDE).expect("drawn");
         assert_eq!(size, egui::vec2(3000.0, 3000.0));
         assert_eq!(image.size, [MAX_SIDE as usize; 2], "as a bitmap at 100 %");
-        let (image, _) = decode("big.svg", big, 2.0).expect("drawn");
+        let (image, _) = decode("big.svg", big, 2.0, MAX_SVG_SIDE).expect("drawn");
         assert_eq!(image.size, [MAX_SVG_SIDE as usize; 2]);
+    }
+
+    /// An SVG declaring a huge size keeps a finite own size within [`MAX_OWN_SIDE`], its
+    /// proportions kept, and is drawn no longer than the GPU takes (review 2026-11-25, M16, B15).
+    #[test]
+    fn an_svgs_own_size_and_its_texture_are_bounded() {
+        let svg = |w: &str, h: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="1" height="1" fill="red"/></svg>"#
+            )
+        };
+        let (_, size) =
+            decode("tall.svg", svg("1", "3e38").as_bytes(), 1.0, MAX_SVG_SIDE).expect("drawn");
+        assert_eq!(size, egui::vec2(1.0, MAX_OWN_SIDE));
+        let (_, size) = decode(
+            "huge.svg",
+            svg("100000", "50000").as_bytes(),
+            1.0,
+            MAX_SVG_SIDE,
+        )
+        .expect("drawn");
+        assert_eq!(size, egui::vec2(MAX_OWN_SIDE, MAX_OWN_SIDE / 2.0));
+        let (_, size) = decode(
+            "wide.svg",
+            svg("4000", "1000").as_bytes(),
+            1.0,
+            MAX_SVG_SIDE,
+        )
+        .expect("drawn");
+        assert_eq!(
+            size,
+            egui::vec2(4000.0, 1000.0),
+            "within the bound: as it is"
+        );
+        let (image, _) =
+            decode("big.svg", svg("3000", "3000").as_bytes(), 2.0, 1024).expect("drawn");
+        assert_eq!(image.size, [1024, 1024], "the GPU's longest side");
+        for size in [
+            egui::vec2(f32::INFINITY, 10.0),
+            egui::vec2(f32::NAN, f32::NAN),
+            egui::vec2(0.0, -5.0),
+        ] {
+            let bounded = bounded_size(size);
+            assert!(
+                bounded.x.is_finite()
+                    && bounded.y.is_finite()
+                    && bounded.min_elem() >= 1.0
+                    && bounded.max_elem() <= MAX_OWN_SIDE,
+                "{size:?} -> {bounded:?}"
+            );
+        }
     }
 }

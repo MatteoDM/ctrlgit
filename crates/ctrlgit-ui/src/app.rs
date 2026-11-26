@@ -711,6 +711,9 @@ pub struct CtrlGitApp {
     editor_revision_read: Option<markdown_view::RevisionRead>,
     /// Where the preview's links came from, to go back to (Alt+←, the mouse's back button).
     pub preview_back: Vec<markdown_view::PreviewPlace>,
+    /// The mouse's back button pressed on this frame went back already (out of Settings): the
+    /// graph tab shown in its place does not take it again.
+    mouse_back_taken: bool,
     /// The change whose diff the preview was opened from: turning the preview off goes back
     /// to it.
     preview_origin: Option<markdown_view::PreviewOrigin>,
@@ -1397,6 +1400,7 @@ impl CtrlGitApp {
             editor_revision: None,
             editor_revision_read: None,
             preview_back: Vec::new(),
+            mouse_back_taken: false,
             preview_origin: None,
             markdown: crate::markdown::Markdown::default(),
             mermaid_setting_seen: None,
@@ -4268,8 +4272,7 @@ impl CtrlGitApp {
             self.inspector_state.diff_selection.clear();
             self.inspector_state.scroll_to_selected = true;
             if self.editor_file_path.is_some() {
-                self.open_editor_file(file.path.clone());
-                self.inspector_state.selected_file = Some(file.clone());
+                self.step_file_view_to_committed(&file);
             } else {
                 let diff_source = DiffSource::Compare {
                     from: md.base.clone(),
@@ -4317,8 +4320,7 @@ impl CtrlGitApp {
             self.inspector_state.diff_selection.clear();
             self.inspector_state.scroll_to_selected = true;
             if self.editor_file_path.is_some() {
-                self.open_editor_file(file.path.clone());
-                self.inspector_state.selected_file = Some(file.clone());
+                self.step_file_view_to_committed(&file);
             } else {
                 let diff_source = d.diff_source_for(&file);
                 self.request_file_diff(diff_source, &file, true);

@@ -1174,19 +1174,10 @@ impl CtrlGitApp {
                 }
 
                 let typing = ui.ctx().egui_wants_keyboard_input();
+                let back_taken = self.mouse_back_taken;
                 let mouse_back = ui.input(|i| {
-                    i.pointer.button_clicked(egui::PointerButton::Extra1)
+                    (!back_taken && super::shortcuts::mouse_back_pressed(i))
                         || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
-                        || i.raw.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::PointerButton {
-                                    button: egui::PointerButton::Extra1,
-                                    pressed: true,
-                                    ..
-                                }
-                            )
-                        })
                 });
 
                 if mouse_back {
@@ -1241,19 +1232,10 @@ impl CtrlGitApp {
                 // selection before it closes the file.
                 // Alt+← moves a word back while the file is being edited.
                 let typing = ui.ctx().egui_wants_keyboard_input();
+                let back_taken = self.mouse_back_taken;
                 let editor_back = ui.input(|i| {
-                    i.pointer.button_clicked(egui::PointerButton::Extra1)
+                    (!back_taken && super::shortcuts::mouse_back_pressed(i))
                         || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
-                        || i.raw.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::PointerButton {
-                                    button: egui::PointerButton::Extra1,
-                                    pressed: true,
-                                    ..
-                                }
-                            )
-                        })
                 });
                 // Back along the preview's links first, then to the diff the preview was opened
                 // from, then out of the file.
@@ -1372,10 +1354,7 @@ impl CtrlGitApp {
                 }
 
                 if close_editor {
-                    self.editor_file_path = None;
-                    self.editor_file_content = None;
-                    self.editor_blame_result = None;
-                    self.editor_blame_active = false;
+                    self.close_file_view();
                     self.editor_history_active = false;
                     self.editor_edit_mode = false;
                 }

@@ -185,6 +185,7 @@ pub struct CheckBox<'a> {
     checked: &'a mut bool,
     label: String,
     color: Option<Color32>,
+    shortcut: Option<String>,
 }
 
 impl<'a> CheckBox<'a> {
@@ -193,7 +194,15 @@ impl<'a> CheckBox<'a> {
             checked,
             label: label.into(),
             color: None,
+            shortcut: None,
         }
+    }
+
+    /// The keys that do the same, at the right of a menu's entry, as a button's
+    /// `shortcut_text`.
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        self.shortcut = Some(keys.into());
+        self
     }
 
     /// The label in `color` instead of the text's (an option that warns).
@@ -213,11 +222,25 @@ impl Widget for CheckBox<'_> {
         } else {
             0.0
         };
-        let galley = label_galley(
-            ui,
-            &self.label,
-            ui.available_width() - side - gap - pad * 2.0,
-        );
+        let keys = self.shortcut.as_ref().map(|keys| {
+            WidgetText::from(egui::RichText::new(keys).font(font_body())).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+        });
+        let keys_w = keys.as_ref().map_or(0.0, |keys| {
+            keys.size().x + ui.spacing().item_spacing.x * 2.0
+        });
+        // A menu's entry with its keys stays on one line, as a button's does: the menu takes
+        // the width it needs.
+        let label_room = if keys.is_some() {
+            f32::INFINITY
+        } else {
+            ui.available_width() - side - gap - pad * 2.0
+        };
+        let galley = label_galley(ui, &self.label, label_room);
         let text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
         let mut size = vec2(
             pad * 2.0
@@ -226,7 +249,8 @@ impl Widget for CheckBox<'_> {
                     gap + text_size.x
                 } else {
                     0.0
-                },
+                }
+                + keys_w,
             text_size.y.max(side).max(ui.spacing().interact_size.y),
         );
         if in_menu {
@@ -300,6 +324,14 @@ impl Widget for CheckBox<'_> {
             };
             ui.painter()
                 .galley(pos2(box_rect.right() + gap, y), galley, label_color);
+        }
+        if let Some(keys) = keys {
+            let at = pos2(
+                rect.right() - pad - keys.size().x,
+                rect.center().y - keys.size().y * 0.5,
+            );
+            ui.painter()
+                .galley(at, keys, ui.visuals().weak_text_color());
         }
         response
     }

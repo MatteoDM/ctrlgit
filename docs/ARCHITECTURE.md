@@ -39,6 +39,7 @@ ctrlgit/
     │   │   ├── ci_status.rs      # CI status of a commit (GitHub, GitLab, Bitbucket, Azure DevOps) and its bounded cache (CiCache)
     │   │   ├── config.rs         # Persistent settings & JSON serialization
     │   │   ├── conflict_text.rs  # Conflict markers, and conflicts with each side whole (in process)
+    │   │   ├── contained.rs      # Working-tree files a repository asks to read (Markdown images, links): regular files inside it only, links followed by hand
     │   │   ├── credential_cache.rs # Credentials the remote accepted, in memory and in the system keychain
     │   │   ├── encoding.rs       # Text encodings offered by the views, and guessing one
     │   │   ├── error.rs          # AppError & AppResult error types

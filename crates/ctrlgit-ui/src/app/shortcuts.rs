@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The mouse's back button pressed on this frame: one step back per click. Its click
+/// (`button_clicked`, on the release) and its press were both read, and a click went back two
+/// steps: from a diff's preview past the diff, two links at once (review 2026-11-25, M11).
+pub(super) fn mouse_back_pressed(input: &egui::InputState) -> bool {
+    input.pointer.button_pressed(egui::PointerButton::Extra1)
+}
+
 impl CtrlGitApp {
     /// Opens `modal`, the answer of a read that ran in the background: at once when nothing is
     /// on top, else once the dialog or window open meanwhile is closed, which it never
@@ -216,6 +223,9 @@ impl CtrlGitApp {
                     && !self.diff_history_active
                     && !self.editor_history_active
                     && (diff_open || self.inspector_hovered)
+                    // The file view over a row only marked (a diff's Markdown preview) is not
+                    // that row's diff: Space there staged a file not on screen.
+                    && !self.file_view_on_screen()
                     && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Space))
                     && self.stage_selection_and_move_on()
                 {
@@ -245,10 +255,7 @@ impl CtrlGitApp {
                     && i.key_pressed(egui::Key::W)
             }) {
                 if self.editor_file_path.is_some() {
-                    self.editor_file_path = None;
-                    self.editor_file_content = None;
-                    self.editor_blame_result = None;
-                    self.editor_blame_active = false;
+                    self.close_file_view();
                 } else if let Some(pos) = self
                     .open_repo_tabs
                     .iter()
@@ -276,7 +283,7 @@ impl CtrlGitApp {
             } else {
                 self.active_tab = AppTab::Reflog;
                 self.bisect_open = false;
-                self.editor_file_path = None;
+                self.close_file_view();
                 self.load_reflog_if_needed();
             }
         }
@@ -421,32 +428,29 @@ impl CtrlGitApp {
                 self.active_tab = AppTab::Settings;
             }
         }
-        let mouse_back = ui.input(|i| {
-            i.pointer.button_clicked(egui::PointerButton::Extra1)
-                || i.raw.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::PointerButton {
-                            button: egui::PointerButton::Extra1,
-                            pressed: true,
-                            ..
-                        }
-                    )
-                })
-        });
-        if mouse_back {
+        // A diff or a file on screen closes first (`graph_tab.rs`): one step back per click, not
+        // that and the parent repository too.
+        let view_to_close = self.active_tab == AppTab::Graph
+            && ((self.inspector_state.selected_file.is_some()
+                && self.inspector_state.diff_content.is_some())
+                || self.editor_file_path.is_some());
+        self.mouse_back_taken = false;
+        if ui.input(mouse_back_pressed) {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
-            } else if let Some(parent) = self
-                .repo_state
-                .as_ref()
-                .and_then(|r| r.parent_repo.as_ref())
+                self.mouse_back_taken = true;
+            } else if !view_to_close
+                && let Some(parent) = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|r| r.parent_repo.as_ref())
             {
                 *next_open_repo = Some(parent.root.clone());
             }
         }
         // In a text field Alt+← moves a word back (Option+← on macOS).
         let return_to_parent_key = !ui.ctx().egui_wants_keyboard_input()
+            && !view_to_close
             && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
         if return_to_parent_key
             && let Some(parent) = self
@@ -539,14 +543,14 @@ impl CtrlGitApp {
                 && ui.ctx().egui_wants_keyboard_input()
             {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
-            } else if self.inspector_state.selected_file.is_some()
+            } else if self.diff_or_conflict_on_screen()
                 && self.inspector_state.conflict_editor.is_none()
                 && self.inspector_state.diff_selection.view.find.open
             {
                 // Esc closes the search first, then drops the selection, then closes the diff.
                 self.inspector_state.diff_selection.view.find.open = false;
                 self.inspector_state.diff_selection.view.find.in_selection = None;
-            } else if self.inspector_state.selected_file.is_some()
+            } else if self.diff_or_conflict_on_screen()
                 && self.inspector_state.conflict_editor.is_none()
                 && (!self
                     .inspector_state
@@ -556,7 +560,7 @@ impl CtrlGitApp {
                     || self.inspector_state.diff_selection.view.selection.is_some())
             {
                 self.inspector_state.diff_selection.clear_selection();
-            } else if self.inspector_state.selected_file.is_some() {
+            } else if self.diff_or_conflict_on_screen() {
                 self.inspector_state.conflict_editor = None;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
@@ -569,10 +573,7 @@ impl CtrlGitApp {
             } else if self.editor_file_path.is_some() && self.editor_view.selection.is_some() {
                 self.editor_view.selection = None;
             } else if self.editor_file_path.is_some() {
-                self.editor_file_path = None;
-                self.editor_file_content = None;
-                self.editor_blame_result = None;
-                self.editor_blame_active = false;
+                self.close_file_view();
             } else if self.selected_hashes.len() > 1 {
                 self.selected_hashes.clear();
                 if let Some(ref d) = self.commit_detail {

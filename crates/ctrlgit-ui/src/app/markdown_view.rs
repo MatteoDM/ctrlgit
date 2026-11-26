@@ -16,15 +16,27 @@ pub(super) struct RevisionRead {
     pub anchor: Option<String>,
     /// Where the file view was, to go back to, when a link opened it.
     pub from: Option<PreviewPlace>,
+    /// The row of the change list marked once it shows (Previous / Next File).
+    pub mark: Option<FileChange>,
     pub answer: crossbeam_channel::Receiver<Result<Vec<u8>, String>>,
 }
 
 /// A place of the file view to go back to.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PreviewPlace {
     pub path: String,
     pub rev: Option<String>,
     pub preview: bool,
+    /// The diff the preview there was opened from, given back with it: back there, `Alt+←`
+    /// goes on to that diff (review 2026-11-25, M12).
+    pub(super) origin: Option<PreviewOrigin>,
+}
+
+/// The same place: where it is, not how it was reached.
+impl PartialEq for PreviewPlace {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.rev == other.rev && self.preview == other.preview
+    }
 }
 
 /// The change a preview was opened from, its diff to go back to when the preview is turned off:
@@ -69,6 +81,7 @@ impl CtrlGitApp {
             path: self.editor_file_path.clone()?,
             rev: self.editor_revision.clone(),
             preview: self.editor_preview,
+            origin: self.preview_origin.clone(),
         })
     }
 
@@ -126,6 +139,7 @@ impl CtrlGitApp {
                     preview,
                     anchor,
                     from,
+                    mark: None,
                     answer,
                 });
             }
@@ -155,6 +169,18 @@ impl CtrlGitApp {
         };
         let read = self.editor_revision_read.take().expect("checked above");
         if read.root != self.repo_root {
+            return;
+        }
+        // Previous / Next File, then a click on another row (its diff) while it was read: the
+        // click wins (review 2026-11-25, M14).
+        if let Some(mark) = read.mark.as_ref()
+            && (self.inspector_state.diff_content.is_some()
+                || self
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_none_or(|selected| selected.path != mark.path))
+        {
             return;
         }
         let bytes = match answer {
@@ -199,9 +225,54 @@ impl CtrlGitApp {
         if read.anchor.is_some() || !same_file {
             self.markdown.view.go_to_anchor(read.anchor);
         }
+        if !same_file {
+            self.mark_origin_row();
+        }
         if let Some(from) = read.from {
             self.push_back(from);
         }
+        if let Some(file) = read.mark {
+            self.inspector_state.selected_file = Some(file);
+        }
+    }
+
+    /// Previous / Next File in the file view, over the files of the commit (or comparison) the
+    /// inspector shows: `file` as that commit has it, "at" it, its row marked. The working
+    /// tree's was shown (review 2026-11-25, M14).
+    pub(super) fn step_file_view_to_committed(&mut self, file: &FileChange) {
+        let Some((rev, path)) = self.committed_version(file) else {
+            self.open_editor_file(file.path.clone());
+            self.inspector_state.selected_file = Some(file.clone());
+            return;
+        };
+        let preview = self.editor_preview;
+        self.open_file_at(path, Some(rev), preview, None, None);
+        if let Some(read) = self.editor_revision_read.as_mut() {
+            read.mark = Some(file.clone());
+        }
+        self.inspector_state.selected_file = Some(file.clone());
+    }
+
+    /// Whether a diff or the conflict editor is on screen, not the file view over a row only
+    /// marked in its list (a diff's Markdown preview, Previous / Next File in the file view).
+    pub(super) fn diff_or_conflict_on_screen(&self) -> bool {
+        self.inspector_state.selected_file.is_some()
+            && (self.inspector_state.diff_content.is_some()
+                || self.inspector_state.conflict_editor.is_some()
+                || self.editor_file_path.is_none())
+    }
+
+    /// Closes the file view (its close button, Esc, Ctrl+W, the back button with nowhere to go
+    /// back to), and the mark of the row it showed: left marked, a refresh read that row's diff
+    /// unasked and Space staged it (review 2026-11-25, B13).
+    pub(super) fn close_file_view(&mut self) {
+        if self.file_view_on_screen() {
+            self.inspector_state.selected_file = None;
+        }
+        self.editor_file_path = None;
+        self.editor_file_content = None;
+        self.editor_blame_result = None;
+        self.editor_blame_active = false;
     }
 
     /// Whether the file view, not a diff (or the conflict editor), is on screen. Stepping files
@@ -274,10 +345,17 @@ impl CtrlGitApp {
         let preview_before = self.editor_preview;
         let (path, rev) = if working_tree {
             if file.status.contains('D') {
-                self.set_status(format!("{} is deleted in the working tree", file.path));
-                return;
+                // The version deleted, as its diff shows it (review 2026-11-25, B12).
+                match self.deleted_version(file) {
+                    Ok(rev) => (file.path.clone(), Some(rev)),
+                    Err(reason) => {
+                        self.set_status(reason);
+                        return;
+                    }
+                }
+            } else {
+                (file.path.clone(), None)
             }
-            (file.path.clone(), None)
         } else if let Some((rev, path)) = self.committed_version(file) {
             (path, Some(rev))
         } else {
@@ -298,6 +376,56 @@ impl CtrlGitApp {
             selection,
             preview_before,
         });
+        if self.preview_origin.is_some() {
+            // A new way back starts here: the links of an earlier visit to the file view took
+            // Alt+← away from this diff (review 2026-11-25, M13).
+            self.preview_back.clear();
+            if self.editor_revision_read.is_none() {
+                self.mark_origin_row();
+            }
+        }
+    }
+
+    /// The commit whose version of `file`, deleted in the working tree, its diff shows: the
+    /// last commit's. A deletion of a file staged since that commit shows the staged version,
+    /// in no commit: said instead.
+    fn deleted_version(&self, file: &FileChange) -> Result<String, String> {
+        let repo = self.repo_state.as_ref();
+        let staged_since = repo.is_some_and(|repo| {
+            repo.working
+                .staged
+                .iter()
+                .any(|f| f.path == file.path && !f.status.contains('D'))
+        });
+        let head = repo.and_then(|repo| repo.head.clone());
+        match head {
+            Some(head) if !staged_since => Ok(head),
+            _ => Err(format!(
+                "{} is deleted in the working tree, and the version deleted is in no commit: nothing to preview",
+                file.path
+            )),
+        }
+    }
+
+    /// The row of the change the preview was opened from stays marked in its list while the
+    /// preview shows it (review 2026-11-25, B13); its diff is not read over the preview.
+    fn mark_origin_row(&mut self) {
+        let Some(origin) = self.preview_origin.as_ref() else {
+            return;
+        };
+        if self.editor_file_path.as_deref() != Some(origin.path.as_str())
+            || self.editor_revision != origin.rev
+        {
+            return;
+        }
+        // A diff of that row still being read is not shown when it arrives.
+        self.diff_request_id += 1;
+        self.diff_loading = false;
+        let state = &mut self.inspector_state;
+        state.selected_file = Some(origin.file.clone());
+        state.diff_content = None;
+        state.is_working_tree = origin.working_tree;
+        state.is_staged = origin.staged;
     }
 
     /// The commit the inspector shows (both ends of a comparison), `None` for the working tree.
@@ -467,6 +595,12 @@ impl CtrlGitApp {
             }
             Some(rev) => self.open_file_at(place.path, Some(rev), place.preview, None, None),
         }
+        // Back at a diff's preview: the next step back is that diff (review 2026-11-25, M12).
+        // A file of a commit keeps it when it is read (`receive_revision_read`).
+        self.preview_origin = place.origin;
+        if self.editor_revision_read.is_none() {
+            self.mark_origin_row();
+        }
         true
     }
 
@@ -529,17 +663,17 @@ impl CtrlGitApp {
                 let preview = is_markdown_path(&path);
                 match rev {
                     None => {
-                        // One probe, on a click.
-                        let full = std::path::Path::new(&self.repo_root).join(&path);
-                        match std::fs::metadata(&full) {
-                            Ok(meta) if meta.is_dir() => {
-                                self.set_status(format!(
-                                    "{path} is a folder: only files open here"
-                                ));
-                            }
+                        // Probed on a click: a regular file inside the repository, its symbolic
+                        // links followed only while they stay inside (review 2026-11-25, M10).
+                        use ctrlgit_core::contained::{Refusal, regular_file_within};
+                        match regular_file_within(&self.repo_root, &path) {
                             Ok(_) => self.open_file_at(path, None, preview, anchor, here),
-                            Err(_) => self
+                            Err(Refusal::Folder) => {
+                                self.set_status(format!("{path} is a folder: only files open here"))
+                            }
+                            Err(Refusal::Missing) => self
                                 .set_status(format!("{path} does not exist in the working tree")),
+                            Err(refusal) => self.set_status(refusal.describe(&path)),
                         }
                     }
                     Some(rev) => self.open_file_at(path, Some(rev), preview, anchor, here),
