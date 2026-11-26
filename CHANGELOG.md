@@ -117,7 +117,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   against its remote-tracking branches, read in process, commit by commit — and when one is missing
   **Submodule Commits Not Pushed** names the submodule, the commit and where its branch pushes:
   **Push Submodules First** (the submodule's branch, then the parent; if the submodule's remote
-  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*;
+  refuses it, the parent is not pushed and the status bar says so), **Push Anyway** or *Cancel*.
+  Each submodule to push is checked the same way against its own submodules, down to the last
+  level: the question names those too (`lib/inner`, recorded by `lib`, so pushed before it), and
+  *Push Submodules First* pushes the deepest first, never a submodule commit that records one no
+  remote has (`git push --recurse-submodules=on-demand` looks below a submodule only when that
+  submodule's own `push.recurseSubmodules` says so; where it is set, CtrlGit too leaves that level
+  to the `git push` it runs there);
   both push only the branch the question was about, never one checked out before the answer. A
   commit made on a detached HEAD in the submodule is named, with what to do: put it
   on a branch there. When you set `push.recurseSubmodules` or `submodule.recurse` in git, git

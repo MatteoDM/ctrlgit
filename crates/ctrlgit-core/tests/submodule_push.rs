@@ -642,3 +642,338 @@ fn a_submodule_named_with_a_space_is_checked_too() {
         }]
     );
 }
+
+/// Three levels, all pushed: `parent` (`parent.git`) records `lib` (`lib.git`), which records
+/// `inner` (`inner.git`); both submodules' clones are on `main`.
+struct Nested {
+    area: TestArea,
+    inner_remote: PathBuf,
+    lib_remote: PathBuf,
+    parent: PathBuf,
+}
+
+impl Nested {
+    fn new(name: &str) -> Self {
+        let area = TestArea::new(name);
+        let a = &area.0;
+        let inner_seed = a.join("inner_seed");
+        std::fs::create_dir_all(&inner_seed).unwrap();
+        git(&inner_seed, &["init", "-q", "-b", "main"]);
+        configure(&inner_seed);
+        commit_file(&inner_seed, "inner.txt", "i1\n", "i1");
+        let inner_remote = a.join("inner.git");
+        git(
+            a,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                root(&inner_seed),
+                root(&inner_remote),
+            ],
+        );
+        let lib_seed = a.join("lib_seed");
+        std::fs::create_dir_all(&lib_seed).unwrap();
+        git(&lib_seed, &["init", "-q", "-b", "main"]);
+        configure(&lib_seed);
+        commit_file(&lib_seed, "lib.txt", "l1\n", "l1");
+        git(
+            &lib_seed,
+            &["submodule", "add", "-q", root(&inner_remote), "inner"],
+        );
+        git(&lib_seed, &["commit", "-qm", "add inner"]);
+        let lib_remote = a.join("lib.git");
+        git(
+            a,
+            &["clone", "-q", "--bare", root(&lib_seed), root(&lib_remote)],
+        );
+        let parent_remote = a.join("parent.git");
+        git(
+            a,
+            &["init", "-q", "--bare", "-b", "main", root(&parent_remote)],
+        );
+        let parent = a.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        git(&parent, &["init", "-q", "-b", "main"]);
+        configure(&parent);
+        git(&parent, &["remote", "add", "origin", root(&parent_remote)]);
+        commit_file(&parent, "root.txt", "r\n", "r");
+        git(
+            &parent,
+            &["submodule", "add", "-q", root(&lib_remote), "lib"],
+        );
+        git(
+            &parent,
+            &["submodule", "update", "-q", "--init", "--recursive"],
+        );
+        git(&parent, &["commit", "-qm", "add lib"]);
+        git(&parent, &["push", "-q", "-u", "origin", "main"]);
+        let lib = parent.join("lib");
+        configure(&lib);
+        configure(&lib.join("inner"));
+        git(&lib.join("inner"), &["checkout", "-q", "main"]);
+        git(&lib, &["checkout", "-q", "main"]);
+        Self {
+            area,
+            inner_remote,
+            lib_remote,
+            parent,
+        }
+    }
+
+    fn lib(&self) -> PathBuf {
+        self.parent.join("lib")
+    }
+
+    fn inner(&self) -> PathBuf {
+        self.lib().join("inner")
+    }
+
+    /// A commit of `inner`, recorded by a commit of `lib`, recorded by the parent: none pushed.
+    /// Returns the commits of `inner` and `lib`.
+    fn record_through_both_levels(&self, content: &str) -> (String, String) {
+        let inner_commit = commit_file(&self.inner(), "inner.txt", content, content);
+        git(&self.lib(), &["add", "inner"]);
+        git(
+            &self.lib(),
+            &["commit", "-qm", &format!("inner at {content}")],
+        );
+        let lib_commit = git(&self.lib(), &["rev-parse", "HEAD"]);
+        git(&self.parent, &["add", "lib"]);
+        git(
+            &self.parent,
+            &["commit", "-qm", &format!("lib at {content}")],
+        );
+        (inner_commit, lib_commit)
+    }
+
+    fn check(&self) -> Vec<UnpushedSubmodule> {
+        unpushed_submodules(root(&self.parent), None, None).expect("check the submodules")
+    }
+
+    fn published(remote: &Path, commit: &str) -> bool {
+        run(remote, &["cat-file", "-e", &format!("{commit}^{{commit}}")])
+            .status
+            .success()
+    }
+}
+
+/// Code review 2026-11-25 (`flows_push_push_submodules_first_checks_the_level_below`): a commit
+/// of `inner` no remote has, recorded by a commit of `lib`, recorded by the parent. *Push
+/// Submodules First* used to push `lib` without looking below it, publishing a commit of `lib`
+/// whose own submodule commit nobody could fetch (so does `git push --recurse-submodules=on-demand`
+/// when `lib` sets nothing). Now the question names both levels, deepest first, and they are
+/// pushed in that order.
+#[test]
+fn push_submodules_first_checks_the_level_below() {
+    let n = Nested::new("level_below");
+    let (inner_commit, lib_commit) = n.record_through_both_levels("i2\n");
+
+    let missing = n.check();
+    assert_eq!(
+        missing,
+        vec![
+            UnpushedSubmodule {
+                path: "lib/inner".into(),
+                commits: vec![inner_commit.clone()],
+                branch: Some("main".into()),
+                remote: Some("origin".into()),
+            },
+            UnpushedSubmodule {
+                path: "lib".into(),
+                commits: vec![lib_commit.clone()],
+                branch: Some("main".into()),
+                remote: Some("origin".into()),
+            },
+        ]
+    );
+    let message = push_submodules(root(&n.parent), &missing).expect("push both levels");
+    assert_eq!(
+        message, "Pushed submodule 'lib/inner' (main), 'lib' (main)",
+        "the deepest first"
+    );
+    assert!(Nested::published(&n.inner_remote, &inner_commit));
+    assert!(Nested::published(&n.lib_remote, &lib_commit));
+    assert!(n.check().is_empty());
+    // What git's own check says now, at both levels.
+    for repo in [n.parent.clone(), n.lib()] {
+        let output = run(&repo, &["push", "--dry-run", "--recurse-submodules=check"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Given only the first level (a list read before the commit below was made), *Push Submodules
+/// First* still looks below each submodule before pushing it and pushes that level first.
+#[test]
+fn push_submodules_first_pushes_the_level_below_even_when_not_listed() {
+    let n = Nested::new("below_unlisted");
+    let (inner_commit, lib_commit) = n.record_through_both_levels("i2\n");
+    let first_level: Vec<UnpushedSubmodule> =
+        n.check().into_iter().filter(|s| s.path == "lib").collect();
+    assert_eq!(first_level.len(), 1);
+    let message = push_submodules(root(&n.parent), &first_level).expect("push both levels");
+    assert_eq!(message, "Pushed submodule 'lib/inner' (main), 'lib' (main)");
+    assert!(Nested::published(&n.inner_remote, &inner_commit));
+    assert!(Nested::published(&n.lib_remote, &lib_commit));
+}
+
+/// A commit below made on a detached HEAD is named at its level, with no branch, and nothing is
+/// pushed at any level: publishing `lib` would record a commit nobody can fetch.
+#[test]
+fn a_commit_on_no_branch_below_a_submodule_stops_every_level() {
+    let n = Nested::new("below_detached");
+    git(&n.inner(), &["checkout", "-q", "--detach"]);
+    let (inner_commit, lib_commit) = n.record_through_both_levels("i2\n");
+    let missing = n.check();
+    let paths: Vec<(&str, Option<&str>)> = missing
+        .iter()
+        .map(|s| (s.path.as_str(), s.branch.as_deref()))
+        .collect();
+    assert_eq!(paths, vec![("lib/inner", None), ("lib", Some("main"))]);
+    let error = push_submodules(root(&n.parent), &missing).expect_err("no branch below");
+    assert!(
+        error
+            .to_string()
+            .contains("submodule 'lib/inner' is on no branch"),
+        "{error}"
+    );
+    assert!(!Nested::published(&n.inner_remote, &inner_commit));
+    assert!(!Nested::published(&n.lib_remote, &lib_commit));
+
+    // Asked with only the first level, the same refusal, found below before `lib` is pushed.
+    let first_level: Vec<UnpushedSubmodule> =
+        missing.into_iter().filter(|s| s.path == "lib").collect();
+    let error = push_submodules(root(&n.parent), &first_level).expect_err("no branch below");
+    assert!(error.to_string().contains("'lib/inner'"), "{error}");
+    assert!(!Nested::published(&n.lib_remote, &lib_commit));
+}
+
+/// The level below is read in process, and only below a submodule that has commits to push: the
+/// three levels checked start no git, and a submodule whose own submodules are all pushed adds
+/// nothing to the list.
+#[test]
+fn the_level_below_is_read_in_process_and_only_when_needed() {
+    let n = Nested::new("below_inproc");
+    let (inner_commit, _) = n.record_through_both_levels("i2\n");
+    let ran_in = |check: &dyn Fn() -> Vec<UnpushedSubmodule>| {
+        clear_git_command_log();
+        let paths: Vec<String> = check().into_iter().map(|s| s.path).collect();
+        let ran: Vec<String> = get_git_command_log()
+            .into_iter()
+            .filter(|entry| Path::new(&entry.repo_path).starts_with(&n.parent))
+            .map(|entry| entry.command)
+            .collect();
+        (paths, ran)
+    };
+    let (paths, ran) = ran_in(&|| n.check());
+    assert_eq!(paths, vec!["lib/inner", "lib"]);
+    assert!(ran.is_empty(), "{ran:?}");
+
+    git(&n.inner(), &["push", "-q", "origin", "main"]);
+    assert!(Nested::published(&n.inner_remote, &inner_commit));
+    let (paths, ran) = ran_in(&|| n.check());
+    assert_eq!(paths, vec!["lib"]);
+    assert!(ran.is_empty(), "{ran:?}");
+}
+
+/// Where the submodule's own configuration sets `push.recurseSubmodules` (or `submodule.recurse`),
+/// CtrlGit does not look below it: the `git push` it runs there decides, as git's `on-demand`
+/// (which pushes each submodule with `--recurse-submodules=only-is-on-demand`) does. `on-demand`
+/// and `only` push `inner` first, `check` refuses and pushes nothing, `no` pushes `lib` alone. Where it is
+/// not set, git would push `lib` without looking and CtrlGit looks (the tests above).
+#[test]
+fn the_submodules_own_push_setting_decides_below_it_as_in_git() {
+    for (key, value) in [
+        ("push.recurseSubmodules", "on-demand"),
+        // A plain `git push` there would push `inner` and not `lib`: git's own recursion reads
+        // `only` as `on-demand`.
+        ("push.recurseSubmodules", "only"),
+        ("submodule.recurse", "true"),
+        ("push.recurseSubmodules", "check"),
+        ("push.recurseSubmodules", "no"),
+    ] {
+        let n = Nested::new("below_configured");
+        git(&n.lib(), &["config", key, value]);
+        let (inner_commit, lib_commit) = n.record_through_both_levels("i2\n");
+        let missing = n.check();
+        let paths: Vec<&str> = missing.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, vec!["lib"], "{key}={value}");
+        let result = push_submodules(root(&n.parent), &missing);
+        let (inner_published, lib_published) = (
+            Nested::published(&n.inner_remote, &inner_commit),
+            Nested::published(&n.lib_remote, &lib_commit),
+        );
+        match value {
+            "check" => {
+                let error = result.expect_err("git refuses in lib").to_string();
+                assert!(
+                    is_submodule_push_failure(&error)
+                        && error.contains("not be found on any remote"),
+                    "{error}"
+                );
+                assert!(!inner_published && !lib_published);
+            }
+            "no" => {
+                result.expect("git pushes lib alone");
+                assert!(!inner_published && lib_published);
+            }
+            _ => {
+                result.expect("git pushes inner, then lib");
+                assert!(inner_published && lib_published, "{key}={value}");
+            }
+        }
+    }
+}
+
+/// A level below that can't be read (the clone of `inner` gone from `.git/modules`) leaves out
+/// that level only: `lib` is still named, so the question is still asked, and *Push Submodules
+/// First* stops before `lib`, saying why.
+#[test]
+fn a_level_below_that_cant_be_read_still_names_the_submodule_above_it() {
+    let n = Nested::new("below_unreadable");
+    let (_, lib_commit) = n.record_through_both_levels("i2\n");
+    std::fs::write(n.inner().join(".git"), "gitdir: ../../gone\n").unwrap();
+    let missing = n.check();
+    let paths: Vec<&str> = missing.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, vec!["lib"]);
+    let error = push_submodules(root(&n.parent), &missing)
+        .expect_err("the level below can't be read")
+        .to_string();
+    assert!(
+        is_submodule_push_failure(&error) && error.contains("could not be checked"),
+        "{error}"
+    );
+    assert!(!Nested::published(&n.lib_remote, &lib_commit));
+}
+
+/// A push refused after the level below went: the error says it was `lib`'s and what was
+/// already pushed.
+#[test]
+fn a_push_refused_after_the_level_below_says_what_was_pushed() {
+    let n = Nested::new("below_then_refused");
+    let (inner_commit, lib_commit) = n.record_through_both_levels("i2\n");
+    // Someone else pushed to the library meanwhile.
+    let other = n.area.0.join("other");
+    git(
+        &n.area.0,
+        &["clone", "-q", root(&n.lib_remote), root(&other)],
+    );
+    configure(&other);
+    commit_file(&other, "theirs.txt", "theirs\n", "theirs");
+    git(&other, &["push", "-q"]);
+    let error = push_submodules(root(&n.parent), &n.check())
+        .expect_err("the library's remote refuses")
+        .to_string();
+    assert!(
+        is_submodule_push_failure(&error)
+            && error.contains("'main' of 'lib'")
+            && error.contains("Already pushed: submodule 'lib/inner' (main)."),
+        "{error}"
+    );
+    assert!(Nested::published(&n.inner_remote, &inner_commit));
+    assert!(!Nested::published(&n.lib_remote, &lib_commit));
+}

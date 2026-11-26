@@ -265,6 +265,16 @@ pub fn push_recursion_configured(root: &str) -> InprocResult<bool> {
         .any(|key| file.raw_value(*key).is_ok()))
 }
 
+/// The value of `push.recurseSubmodules` as `git config --get` gives it (the last one set, in any
+/// file git reads); `None` when it is not set.
+pub fn push_recurse_submodules(root: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    let config = repo.config_snapshot();
+    Ok(config
+        .string("push.recurseSubmodules")
+        .map(|value| super::inproc::lossy(value.as_ref()).to_string()))
+}
+
 /// The remote `git push` sends `branch` to, chosen as `ops::push_remote` chooses it from
 /// `git config --get` and `git remote`: `branch.<name>.pushRemote`, `remote.pushDefault`,
 /// `branch.<name>.remote` (none of them empty or `.`), then the only remote, or `origin`

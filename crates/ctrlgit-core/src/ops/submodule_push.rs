@@ -25,6 +25,17 @@ use crate::git::inproc_push::{PushedGitlinks, SubmoduleCommits};
 /// repository added as a gitlink without one). Empty when the user configured
 /// `push.recurseSubmodules` or `submodule.recurse` (git decides), without a `.gitmodules`, on a
 /// detached HEAD, or when git couldn't choose a remote (the push then says why).
+///
+/// Each submodule found is checked the same way in turn (the commits its branch would push to
+/// its remote, against its own submodules), down to the last level, unless that submodule's own
+/// configuration sets `push.recurseSubmodules` or `submodule.recurse`: then the `git push` that
+/// [`push_submodules`] runs there decides, as at the first level. That is where git's `on-demand`
+/// stops too (it pushes each submodule with `--recurse-submodules=only-is-on-demand`, which
+/// follows the submodule's own setting); where nothing is set, git pushes the submodule without
+/// looking below it and CtrlGit looks, so that no submodule commit is published while a commit it
+/// records is on none of its remotes. Those levels come first in the list, under their path from
+/// `root` (`lib/inner` before `lib`), in the order [`push_submodules`] pushes them. Only read
+/// below a submodule that has commits to push, so nothing more is read otherwise.
 pub fn unpushed_submodules(
     root: &str,
     branch: Option<&str>,
@@ -51,45 +62,109 @@ pub fn unpushed_submodules(
                 None => return Ok(Vec::new()),
             },
         };
-        let Some(declared) = crate::git::parse::declared_submodules(root, false) else {
-            return Ok(Vec::new());
-        };
-        let paths: Vec<&str> = declared.iter().map(|(path, _)| path.as_str()).collect();
-        if paths.is_empty() {
-            return Ok(Vec::new());
-        }
-        let pushed = pushed_gitlinks(root, &format!("refs/heads/{branch}"), &remote, &paths)?;
         let mut out = Vec::new();
-        for (path, commits) in pushed.changed {
-            let folder = Path::new(root).join(&path);
-            if !folder.join(".git").exists() {
-                // Not checked out: nothing to push from here, as git's check.
-                continue;
-            }
-            let sub = folder.to_string_lossy().into_owned();
-            let commits: Vec<String> = commits.into_iter().collect();
-            let found = submodule_commits(&sub, &commits)?;
-            if found.unpushed.is_empty() {
-                continue;
-            }
-            let mut commits: Vec<String> = found.unpushed.iter().cloned().collect();
-            if let Some(at_tip) = pushed.at_tip.get(&path)
-                && let Some(at) = commits.iter().position(|commit| commit == at_tip)
-            {
-                let tip = commits.remove(at);
-                commits.insert(0, tip);
-            }
-            let branch = branch_to_push(&sub, &found);
-            let remote = branch.as_deref().and_then(|branch| remote_of(&sub, branch));
-            out.push(UnpushedSubmodule {
-                path,
-                commits,
-                branch,
-                remote,
-            });
-        }
+        unpushed_here_and_below(root, "", &branch, &remote, 0, &mut out)?;
         Ok(out)
     })
+}
+
+/// How many levels of submodules [`unpushed_here_and_below`] and [`push_submodules`] go down:
+/// far beyond any real tree of submodules, a bound against a folder that leads back up.
+const DEEPEST_LEVEL: usize = 16;
+
+/// [`unpushed_at`] of `repo`, which is `depth` levels down at `prefix` (`""`, or its path from
+/// the repository checked and a `/`), each submodule found preceded by what its own branch would
+/// push without ([`looks_below`]). A submodule with no branch or remote to push is not looked
+/// into: *Push Submodules First* refuses it anyway. A level below that can't be read is left
+/// out, never the submodule found above it ([`push_submodules`] reads it again and stops there).
+fn unpushed_here_and_below(
+    repo: &str,
+    prefix: &str,
+    branch: &str,
+    remote: &str,
+    depth: usize,
+    out: &mut Vec<UnpushedSubmodule>,
+) -> AppResult<()> {
+    for found in unpushed_at(repo, branch, remote)? {
+        let sub = Path::new(repo).join(&found.path);
+        if let (Some(branch), Some(remote)) = (&found.branch, &found.remote)
+            && depth < DEEPEST_LEVEL
+            && looks_below(&sub.to_string_lossy())
+        {
+            let below = format!("{prefix}{}/", found.path);
+            let mut found_below = Vec::new();
+            match unpushed_here_and_below(
+                &sub.to_string_lossy(),
+                &below,
+                branch,
+                remote,
+                depth + 1,
+                &mut found_below,
+            ) {
+                Ok(()) => out.append(&mut found_below),
+                Err(error) => {
+                    log::warn!("checking the submodules of '{below}' before a push failed: {error}")
+                }
+            }
+        }
+        out.push(UnpushedSubmodule {
+            path: format!("{prefix}{}", found.path),
+            ..found
+        });
+    }
+    Ok(())
+}
+
+/// Whether CtrlGit checks the submodules of the submodule at `sub` before pushing it: it has a
+/// `.gitmodules`, and its configuration sets neither `push.recurseSubmodules` nor
+/// `submodule.recurse` (with one set, the `git push` run there decides, as under git's own
+/// `on-demand`: `on-demand` and `only` push them first, `check` refuses, `no` pushes without
+/// looking; `only` is read as `on-demand`, [`crate::git::exec::only_as_on_demand`]).
+fn looks_below(sub: &str) -> bool {
+    Path::new(sub).join(".gitmodules").is_file() && !push_recursion_configured(sub)
+}
+
+/// The submodules of `repo` (one level) whose commits a push of its `branch` to `remote` would
+/// record but no remote of theirs has; paths relative to `repo`.
+fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<UnpushedSubmodule>> {
+    let Some(declared) = crate::git::parse::declared_submodules(root, false) else {
+        return Ok(Vec::new());
+    };
+    let paths: Vec<&str> = declared.iter().map(|(path, _)| path.as_str()).collect();
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pushed = pushed_gitlinks(root, &format!("refs/heads/{branch}"), remote, &paths)?;
+    let mut out = Vec::new();
+    for (path, commits) in pushed.changed {
+        let folder = Path::new(root).join(&path);
+        if !folder.join(".git").exists() {
+            // Not checked out: nothing to push from here, as git's check.
+            continue;
+        }
+        let sub = folder.to_string_lossy().into_owned();
+        let commits: Vec<String> = commits.into_iter().collect();
+        let found = submodule_commits(&sub, &commits)?;
+        if found.unpushed.is_empty() {
+            continue;
+        }
+        let mut commits: Vec<String> = found.unpushed.iter().cloned().collect();
+        if let Some(at_tip) = pushed.at_tip.get(&path)
+            && let Some(at) = commits.iter().position(|commit| commit == at_tip)
+        {
+            let tip = commits.remove(at);
+            commits.insert(0, tip);
+        }
+        let branch = branch_to_push(&sub, &found);
+        let remote = branch.as_deref().and_then(|branch| remote_of(&sub, branch));
+        out.push(UnpushedSubmodule {
+            path,
+            commits,
+            branch,
+            remote,
+        });
+    }
+    Ok(out)
 }
 
 /// Pushes the branch of each of `submodules` that holds its missing commits
@@ -100,7 +175,41 @@ pub fn unpushed_submodules(
 /// message says which commit is on no branch and what to do. A push that fails stops there (the
 /// submodules before it stay pushed), with an error [`is_submodule_push_failure`] recognises,
 /// so it is never taken for the parent's.
+///
+/// Before each push, the submodules of that submodule are checked as [`unpushed_submodules`]
+/// checks them (where its configuration leaves it to CtrlGit, [`looks_below`]), and pushed first
+/// when their commits are missing, down to the last level: no submodule commit is published while
+/// a commit it records is on none of its remotes. [`unpushed_submodules`] lists those levels
+/// already (deepest first), so this finds nothing more unless something changed since; a level
+/// below that can't be read stops the push there. An error after some submodules were pushed
+/// names them.
 pub fn push_submodules(root: &str, submodules: &[UnpushedSubmodule]) -> AppResult<String> {
+    let mut pushed = Vec::new();
+    let said = |pushed: &[(String, String)]| {
+        pushed
+            .iter()
+            .map(|(_, said)| said.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match push_each(root, submodules, 0, &mut pushed) {
+        Ok(()) => Ok(format!("Pushed submodule {}", said(&pushed))),
+        Err(AppError::Refused(message)) if !pushed.is_empty() => Err(AppError::Refused(format!(
+            "{message} Already pushed: submodule {}.",
+            said(&pushed)
+        ))),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`push_submodules`] of `submodules`, `depth` levels below the first, adding to `pushed` each
+/// path pushed and how it is said; one already pushed (the same branch) is not pushed again.
+fn push_each(
+    root: &str,
+    submodules: &[UnpushedSubmodule],
+    depth: usize,
+    pushed: &mut Vec<(String, String)>,
+) -> AppResult<()> {
     if let Some(stuck) = submodules.iter().find(|s| s.branch.is_none()) {
         let commit = stuck.commits.first().map(|c| short(c)).unwrap_or_default();
         return Err(AppError::Refused(format!(
@@ -109,8 +218,20 @@ pub fn push_submodules(root: &str, submodules: &[UnpushedSubmodule]) -> AppResul
             stuck.path
         )));
     }
-    let mut pushed = Vec::new();
     for submodule in submodules {
+        // Pushed already, this branch of it (a push that moved no remote-tracking branch, found
+        // again below the next one).
+        if pushed.iter().any(|(path, said)| {
+            *path == submodule.path
+                && *said
+                    == format!(
+                        "'{}' ({})",
+                        submodule.path,
+                        submodule.branch.as_deref().unwrap_or_default()
+                    )
+        }) {
+            continue;
+        }
         let sub = Path::new(root)
             .join(&submodule.path)
             .to_string_lossy()
@@ -129,8 +250,45 @@ pub fn push_submodules(root: &str, submodules: &[UnpushedSubmodule]) -> AppResul
                 error.trim_start_matches("Git error: ").trim_end()
             ))
         };
+        // Its own submodules first: the commits this branch records that no remote of theirs has.
+        let remote_here = submodule.remote.clone().or_else(|| remote_of(&sub, branch));
+        if let Some(remote) = remote_here
+            && depth < DEEPEST_LEVEL
+            && looks_below(&sub)
+        {
+            let mut below = Vec::new();
+            crate::git::inproc::config_checked_once(|| {
+                let prefix = format!("{}/", submodule.path);
+                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)
+            })
+            .map_err(|error| {
+                AppError::Refused(format!(
+                    "{SUBMODULE_PUSH_FAILED} ('{branch}' of '{}'): its own submodules could not \
+                     be checked, so neither it nor this repository was pushed: {}",
+                    submodule.path,
+                    error
+                        .to_string()
+                        .trim_start_matches("Git error: ")
+                        .trim_end()
+                ))
+            })?;
+            if !below.is_empty() {
+                push_each(root, &below, depth + 1, pushed)?;
+            }
+        }
+        // Pushed as git's `on-demand` pushes a submodule: its own setting decides below it, and
+        // `only` there is read as `on-demand`, so that the submodule itself is pushed too.
+        let only =
+            !looks_below(&sub) && push_recurse_submodules_value(&sub).as_deref() == Some("only");
+        let as_git_does = |push: &dyn Fn() -> AppResult<()>| {
+            if only {
+                crate::git::exec::only_as_on_demand(push)
+            } else {
+                push()
+            }
+        };
         if current_branch_name(&sub).as_deref() == Some(branch) {
-            push(&sub, None).map_err(failed)?;
+            as_git_does(&|| push(&sub, None)).map_err(failed)?;
         } else {
             let remote = match &submodule.remote {
                 Some(remote) => remote.clone(),
@@ -150,11 +308,17 @@ pub fn push_submodules(root: &str, submodules: &[UnpushedSubmodule]) -> AppResul
                 .unwrap_or(branch)
                 .to_string();
             let set_upstream = upstream_remote.is_none() || merge.is_none();
-            push_branch_to(&sub, branch, &remote, &target, set_upstream, None).map_err(failed)?;
+            as_git_does(&|| {
+                push_branch_to(&sub, branch, &remote, &target, set_upstream, None).map(|_| ())
+            })
+            .map_err(failed)?;
         }
-        pushed.push(format!("'{}' ({branch})", submodule.path));
+        pushed.push((
+            submodule.path.clone(),
+            format!("'{}' ({branch})", submodule.path),
+        ));
     }
-    Ok(format!("Pushed submodule {}", pushed.join(", ")))
+    Ok(())
 }
 
 /// The start of the error a failed push of a submodule ends with ([`push_submodules`]).
@@ -222,6 +386,20 @@ fn push_recursion_configured(root: &str) -> bool {
         }
     }
     push_recursion_configured_cli(root)
+}
+
+/// The value `push.recurseSubmodules` has in `root` (its last one), as written; `None` when it
+/// is not set. Read in process when it can.
+fn push_recurse_submodules_value(root: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc_push::push_recurse_submodules(root) {
+            Ok(value) => return value,
+            Err(e) => log::debug!("in-process push.recurseSubmodules fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["config", "--get", "push.recurseSubmodules"])
+        .ok()
+        .map(|value| value.trim().to_string())
 }
 
 /// `git config --get-regexp` of `push.recurseSubmodules` and `submodule.recurse`: whether
