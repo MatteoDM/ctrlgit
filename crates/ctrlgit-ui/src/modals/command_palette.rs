@@ -948,6 +948,8 @@ impl PaletteCommand {
             DropSelectedCommits if in_operation => {
                 Some("Finish or abort the operation in progress first")
             }
+            // A stash applied in conflict: git refuses the drop (code review of 2026-11-25, M7).
+            DropSelectedCommits if c.has_conflicts => Some("Resolve or undo the conflicts first"),
             DropSelectedCommits if c.worktree_selected => {
                 Some("The working tree row is selected: select only commits")
             }

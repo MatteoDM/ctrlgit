@@ -470,6 +470,94 @@ fn a_rebase_refused_by_pre_rebase_can_be_retried_without_hooks() {
     ctrlgit_core::ops::rebase(root(&repo), "main", None).expect_err("the hook runs again");
 }
 
+/// Code review of 2026-11-25, B4: after `pre-rebase` refused a rebase, the retry skips that hook
+/// alone, as `git rebase --no-verify` does: the hooks of the commits replayed still run
+/// (`prepare-commit-msg`, `post-rewrite`). Only the rebase that starts gets the flag, never a
+/// `git rebase --continue`, which refuses it.
+#[test]
+fn a_retry_without_pre_rebase_runs_every_other_hook_as_git_rebase_no_verify() {
+    use ctrlgit_core::git::exec::without_pre_rebase;
+    let area = TestArea::new("no_verify");
+    let repo = area.repo();
+    hook(&repo, "pre-rebase", 1);
+    let marker = repo.join(".git/post-rewrite-ran");
+    let post_rewrite = repo.join(".git/hooks/post-rewrite");
+    fs::write(
+        &post_rewrite,
+        format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    make_executable(&post_rewrite);
+    git(&repo, &["checkout", "-q", "side"]);
+    ctrlgit_core::ops::rebase(root(&repo), "main", None).expect_err("pre-rebase refuses it");
+    without_pre_rebase(|| ctrlgit_core::ops::rebase(root(&repo), "main", None))
+        .expect("rebased with pre-rebase skipped");
+    assert_eq!(
+        git(&repo, &["merge-base", "--is-ancestor", "main", "side"]),
+        ""
+    );
+    assert!(marker.is_file(), "post-rewrite runs, as with --no-verify");
+
+    // `prepare-commit-msg` still stops the replay; its continue gets no `--no-verify`.
+    git(&repo, &["reset", "-q", "--hard", "side@{1}"]);
+    hook(&repo, "prepare-commit-msg", 1);
+    without_pre_rebase(|| ctrlgit_core::ops::rebase(root(&repo), "main", None))
+        .expect_err("prepare-commit-msg stops it");
+    assert_eq!(operation(&repo).as_deref(), Some("rebase"));
+    fs::remove_file(repo.join(".git/hooks/prepare-commit-msg")).unwrap();
+    without_pre_rebase(|| ctrlgit_core::ops::continue_operation(root(&repo), "rebase", None))
+        .expect("continued");
+    assert_eq!(operation(&repo), None);
+}
+
+/// The phase 1 open point of the code review of 2026-11-25: every way on "without hooks" that
+/// turns all hooks off also turns off those set in the settings (`hook.<name>.command`), which
+/// `core.hooksPath` alone leaves running (git 2.56). On an older git the keys are ignored.
+#[test]
+fn every_hook_off_includes_the_hooks_set_in_the_settings() {
+    use ctrlgit_core::git::exec::without_hooks;
+    let area = TestArea::new("config_hooks");
+    let repo = area.repo();
+    git(
+        &repo,
+        &[
+            "config",
+            "hook.guard.command",
+            "echo 'guard says no' >&2; exit 1",
+        ],
+    );
+    git(&repo, &["config", "hook.guard.event", "pre-rebase"]);
+    git(
+        &repo,
+        &["config", "--add", "hook.guard.event", "pre-commit"],
+    );
+    git(&repo, &["checkout", "-q", "side"]);
+    let before = head(&repo);
+    let refused = ctrlgit_core::ops::rebase(root(&repo), "main", None);
+    let runs_config_hooks = refused.is_err();
+    if !runs_config_hooks {
+        // A git without hooks set in the settings: nothing to turn off.
+        eprintln!("this git runs no hook set in the settings; nothing to check");
+        return;
+    }
+    assert_eq!(head(&repo), before);
+    without_hooks(|| ctrlgit_core::ops::rebase(root(&repo), "main", None))
+        .expect("rebased with the hooks of the settings off too");
+    fs::write(repo.join("c.txt"), "c\n").unwrap();
+    git(&repo, &["add", "c.txt"]);
+    git(
+        &repo,
+        &["config", "--add", "hook.guard.event", "prepare-commit-msg"],
+    );
+    assert!(
+        !git_output(&repo, &["commit", "-qm", "c"]).status.success(),
+        "the hook of the settings refuses a commit"
+    );
+    ctrlgit_core::ops::commit_changes_without_hooks(root(&repo), "c", false, false, None, true)
+        .expect("committed with every hook off, prepare-commit-msg's too");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "c");
+}
+
 /// `git bisect reset` checks the branch out, then ends the bisect: when `post-checkout` fails,
 /// git stops in between, and the bisect is still running. Said as a failure that says so, never
 /// as "Ended the bisect" done in part (a warning).

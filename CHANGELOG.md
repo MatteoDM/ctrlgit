@@ -32,10 +32,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   ids, whether a force push will be needed and what happens to uncommitted changes, with *Review
   in Rebase Editor…* to open the editor with them already set to *Drop*. A merge among them or
   after them is refused with the reason (a flat rebase would flatten it and could change its
-  files): revert them instead. **Undo** puts the dropped commits back, and Redo drops them again,
-  also after a drop stopped and then continued or skipped to its end. Nothing is dropped if the
+  files): revert them instead. **Undo** puts the dropped commits back, and the branches stacked
+  on them that the drop moved, and Redo drops them again, also after a drop stopped and then
+  continued or skipped to its end. Nothing is dropped if the
   branch moved or another one was checked out while the question was open. Its hooks are said as
-  for any rebase: `pre-rebase` refusing it gets **Retry without hooks**, `prepare-commit-msg`
+  for any rebase: `pre-rebase` refusing it gets **Retry without pre-rebase**, `prepare-commit-msg`
   stopping it on a replayed commit the operation panel's note at once; uncommitted changes that
   conflict on the way back keep git's words in the status bar.
 - **Several rows at once in the interactive rebase editor.** `Ctrl`/`⌘`+click, `Shift`+click and
@@ -61,9 +62,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   stops its cherry-pick is said in the panel), a branch dropped on a remote one, tags — the same
   push again with **Push / Force
   push / Push tag without hooks**, only from the branch refused (Git LFS files uploaded first, to
-  where it goes), a rebase, pull
-  or drop refused by `pre-rebase` **Retry without hooks**, and so does the last commit's message
-  changed from its dialog when a commit hook refuses it (the message kept). A reword of the
+  where it goes), a rebase or drop refused by `pre-rebase` **Retry without pre-rebase** (`git
+  rebase --no-verify`: the hooks of the commits replayed still run), a pull **Retry without any
+  hooks** (git cannot skip `pre-rebase` alone for a pull), and so does the last commit's message
+  changed from its dialog when a commit hook refuses it (the message kept); a retry runs only on
+  the branch and commit refused. A reword of the
   rebase editor that `prepare-commit-msg` refuses (`--no-verify` still runs it) is said at once,
   its new message in the operation panel to keep or correct, and continuing gives the commit that
   message: git alone would go on with the old one. A hook is named only when it exists, nothing
@@ -421,6 +424,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   stopped by force (it had not ended two seconds after being asked to), CtrlGit removed any
   `index.lock` that appeared while it ran, a terminal's git's too; such a lock is now left to the
   offer to remove it 30 s later, which says another program may be using it.
+- **A retry without hooks never acts on another branch.** *Retry without hooks* after
+  `pre-rebase` refused a rebase or a pull rebased whatever branch was checked out when clicked,
+  with the hook off: after a checkout in a terminal (or an *Undo* of a checkout) it rewrote a
+  branch nobody asked to rebase. The retry now runs only on the branch and commit it was refused
+  on, else nothing runs and the status bar says *Nothing was rebased: 'topic' is no longer
+  checked out. Check it out and rebase again.* (or that the branch moved, also while the hook
+  ran); the note goes as soon as CtrlGit sees HEAD move.
+- **A retry turns off only the hook that refused it, and says so.** A rebase or drop refused by
+  `pre-rebase` turned every hook off on its retry (`prepare-commit-msg`, `post-rewrite`, Git
+  LFS's `post-checkout` too); it is now **Retry without pre-rebase**, `git rebase --no-verify`.
+  A pull, which git cannot run without `pre-rebase` alone, says **Retry without any hooks**. Every
+  way on that turns all hooks off (*Continue without hooks*, *Commit without hooks* after
+  `prepare-commit-msg`, *Skip hooks when replaying commits*, the retries) now also turns off the
+  hooks set in the settings (`hook.<name>.command` of recent Git versions), which ran anyway.
+- **What a hook stopped stays with its repository.** Another repository's tab and back, the
+  operation panel of a drop or rebase a hook stopped said *Drop Conflicts*, *all conflicts
+  resolved* and *Restart conflicts*, and *Dismiss* on its note did the same; it now still says
+  *Stopped by a Hook* (*Dismiss* hides only the note). The note above the graph is kept per
+  repository instead of one for the whole app, and a commit refused while another repository was
+  shown keeps its message, its note and *Commit without hooks* for the return.
+- **A commit cancelled while its hook runs is not said as the hook's refusal**, and offers no
+  *Commit without hooks*.
+- **Dropping commits is refused before the question while files are in conflict** (a stash
+  applied in conflict, with no operation in progress), and the palette no longer offers it then:
+  git refused it only after the confirmation.
 
 ## [0.24.1] - 2026-11-22
 

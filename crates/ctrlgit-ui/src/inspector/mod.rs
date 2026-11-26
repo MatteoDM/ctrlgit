@@ -286,10 +286,17 @@ pub struct InspectorState {
     /// The hook that refused that commit (`hooks::hook_stop`): the note offers *Commit without
     /// hooks*. Set with every `commit_error`.
     pub commit_hook_stop: Option<ctrlgit_core::hooks::HookStop>,
+    /// A commit refused while another repository was shown: its hook is named from the hooks
+    /// the next read of the repository finds (`Some(conflicted)` until then;
+    /// `CtrlGitApp::settle_hook_notes`).
+    pub commit_hook_unread: Option<bool>,
     /// The hook that stopped the operation in progress the last time it went on: the operation
     /// panel's warning, with *Continue without hooks*. Gone when the operation ends, or with
     /// the next Continue.
     pub hook_stop: Option<ctrlgit_core::hooks::HookStop>,
+    /// *Dismiss* hid that warning: only the note goes, the step is still the hook's (never
+    /// resolved conflicts, code review of 2026-11-25, M5).
+    pub hook_note_dismissed: bool,
     /// The height the setup note above the commit button took last frame (no name or email,
     /// SSH signing without a key), reserved under the file lists as the error note's is.
     pub setup_note_height: f32,
@@ -362,7 +369,9 @@ impl Default for InspectorState {
             commit_error: None,
             commit_error_height: 0.0,
             commit_hook_stop: None,
+            commit_hook_unread: None,
             hook_stop: None,
+            hook_note_dismissed: false,
             setup_note_height: 0.0,
             amend_note_height: 0.0,
             commit_box_drawn: 0.0,

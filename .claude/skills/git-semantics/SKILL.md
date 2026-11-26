@@ -265,9 +265,25 @@ or tags again, `start_push` with `push_without_hooks_next`, hooks off on its thr
 push <remote> <refs>` to where it goes when the repository uses Git LFS,
 `ops::upload_lfs_before_push`: never pointers without their files; a force push keeps its flag
 and lease; a push of HEAD runs again only while the branch refused is checked out,
-`HooklessPush::on_branch`, never pushing a branch checked out since), *Retry without hooks*
-(`git::exec::without_hooks`, the same action on the same thread; a drop runs as such a job too,
-`DialogRun::RetryableJob`, re-checked against the branch). The note above the graph is always
+`HooklessPush::on_branch`, never pushing a branch checked out since), *Retry without pre-rebase*
+(`git::exec::without_pre_rebase`: `git rebase --no-verify`, which skips that hook alone, for a
+rebase, drop or interactive rebase `pre-rebase` refused) and *Retry without any hooks*
+(`git::exec::without_hooks`: a pull, whose `--no-verify` still runs `pre-rebase`, and the last
+commit's reword), the same action on the same thread, only while the branch and commit it failed
+on are checked out (`Retryable::ran_on`, HEAD read on its thread as it starts and at the
+failure; HEAD moved while the hook ran leaves nothing to retry;
+`still_where_it_failed`: "Nothing was rebased: '<b>' is no longer checked out. Check it out and
+rebase again.", or that it moved; the note goes at the first refresh that sees HEAD elsewhere,
+`settle_hook_notes`); a drop runs as such a job too, `DialogRun::RetryableJob`, re-checked against
+the branch. Every hook off is `git::exec::no_hooks_config`: the empty `core.hooksPath` and
+`hook.<event>.enabled=false` for each event, or the hooks set in the settings
+(`hook.<name>.command`) still run (checked with git 2.56; an older git ignores the keys). Tests:
+`e2e_a_rebase_retry_never_rebases_a_branch_checked_out_since`,
+`a_retry_without_pre_rebase_runs_every_other_hook_as_git_rebase_no_verify`,
+`every_hook_off_includes_the_hooks_set_in_the_settings`. A job the user cancelled while a hook ran
+is never the hook's refusal (`hooks::hook_stop` on `is_cancelled`). What a hook stopped belongs to
+its repository (`RepoView`): the panel's `hook_stop` (whose *Dismiss* hides the note only), the
+note above the graph, a refused commit's message and note, kept for the return to the tab. The note above the graph is always
 the last hooked action's: any end of one takes an earlier note away. A reword of the rebase
 editor is `exec git commit --amend --no-verify -F <file>` (`interactive_rebase::REWORD_EXEC`):
 `prepare-commit-msg` still runs, git only says *execution failed*, and continue would go on past
@@ -419,7 +435,12 @@ merge and replays its side; `--rebase-merges` merges again and changes a `-s our
 merge): Revert is the way. The question is read on a thread (`drop_plan`: a handful of git
 commands whatever the selection) and names what gets new ids and a force push to come. Its reflog
 entries are `ctrlgit-drop` (`DROP_REFLOG_ACTION`), so Undo puts the branch back (`reset --keep`
-only) and Redo drops again; a drop continued after a conflict is a plain rebase to Undo. The
+only), with the stacked branches the drop moved (`ops::undo::branches_moved_along`: last reflog
+entry exactly `ctrlgit-drop` or git's `rewritten during rebase` — a branch checked out then has
+`…: updating HEAD` —, written within a minute of the branch's own entry, still there, moved from a
+commit the old tip has; `update-ref` with the old value, one it cannot move said, never failing
+the Undo), and Redo drops again, moving them again; files in
+conflict refuse the drop before the question; a drop continued after a conflict is a plain rebase to Undo. The
 confirmed drop runs only on the branch and tip the question named (`drop_planned`); stacked
 branches move on both paths (the reset path with `update-ref` to the base); arguments per
 commit go in pieces (`COMMITS_PER_COMMAND`, Windows' command line). A rebase that exits 0 with

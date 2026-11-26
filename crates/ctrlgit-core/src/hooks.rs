@@ -293,7 +293,9 @@ pub fn hook_stop(
     hooks: &RepoHooks,
     conflicts: bool,
 ) -> Option<HookStop> {
-    if conflicts || hooks.is_empty() {
+    // Stopped by the user's Cancel while a hook ran: the user's doing (code review of
+    // 2026-11-25, M6).
+    if conflicts || hooks.is_empty() || crate::git::exec::is_cancelled(error) {
         return None;
     }
     let named = named_hook(error).and_then(|name| hooks.get(&name));

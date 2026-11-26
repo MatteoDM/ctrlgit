@@ -399,6 +399,15 @@ pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
             "A {operation} is in progress: finish or abort it before dropping commits."
         )));
     }
+    // Files in conflict with nothing in progress (a stash applied in conflict): git would refuse
+    // the drop only after the question, `--autostash` or `reset --keep` failing on them (code
+    // review of 2026-11-25, M7). Read in process when possible.
+    if !crate::ops::get_unresolved_conflict_paths(root)?.is_empty() {
+        return Err(AppError::Refused(
+            "Some files are in conflict: resolve or undo the conflicts first, then drop the commits."
+                .to_string(),
+        ));
+    }
     let branch = current_branch(root)
         .map_err(|_| AppError::Refused("Check out a branch to drop commits from it.".into()))?;
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();

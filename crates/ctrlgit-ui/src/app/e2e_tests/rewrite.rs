@@ -1620,3 +1620,47 @@ fn e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel() {
         }
     );
 }
+
+/// Code review of 2026-11-25, M7: a stash applied in conflict leaves files unmerged and no
+/// operation in progress. The palette does not offer *Git: Drop Selected Commits…*, and
+/// `Delete` is refused before the question (git would refuse the drop after it).
+#[test]
+fn e2e_drop_is_not_offered_while_a_stash_apply_left_conflicts() {
+    run_isolated!(
+        "e2e_drop_is_not_offered_while_a_stash_apply_left_conflicts",
+        |area| {
+            let repo = drop_fixture(area);
+            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+            git(&repo, &["commit", "-qam", "clash"]);
+            let applied = Command::new("git")
+                .args(["stash", "apply"])
+                .current_dir(&repo)
+                .output()
+                .expect("git stash apply");
+            assert!(!applied.status.success(), "the apply conflicts");
+            let head = rev(&repo, "HEAD");
+            let mut d = Driver::open(&repo);
+            d.run_until("the conflict to be read", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.conflict_files.is_empty())
+            });
+            // The conflict editor holds the middle: the commit is selected as a graph click does.
+            d.app.selected_hashes = [rev(&repo, "HEAD~2")].into_iter().collect();
+            d.settle();
+            let said = crate::modals::command_palette::PaletteCommand::DropSelectedCommits
+                .unavailable(&d.app.palette_context());
+            assert_eq!(said, Some("Resolve or undo the conflicts first"));
+
+            d.app.request_drop_commits(vec![rev(&repo, "HEAD~2")]);
+            d.run_until("the refusal", |app| {
+                !app.git_action_running()
+                    && status_text(app).contains("resolve or undo the conflicts first")
+            });
+            d.settle();
+            assert!(!drop_asked(&d.app), "asked although git refuses the drop");
+            assert_eq!(rev(&repo, "HEAD"), head);
+        }
+    );
+}
