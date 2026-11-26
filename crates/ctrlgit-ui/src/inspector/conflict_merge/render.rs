@@ -272,7 +272,12 @@ fn render_header(
                     *action = Some(ConflictMergeAction::Save);
                 }
             }
+            let link = state.versions.symbolic_link;
             let (label, hover) = match (&state.external_tool, state.external_running) {
+                (Some(tool), _) if link => (
+                    format!("Open in {tool}"),
+                    "A symbolic link in conflict cannot be merged in a tool: use the current or the incoming version".to_string(),
+                ),
                 (Some(tool), true) => (
                     format!("Waiting for {tool}…"),
                     format!("Save and close {tool} to come back here"),
@@ -289,8 +294,9 @@ fn render_header(
                 ),
             };
             if ui
-                .add_enabled(!state.external_running, egui::Button::new(label))
-                .on_hover_text(hover)
+                .add_enabled(!state.external_running && !link, egui::Button::new(label))
+                .on_hover_text(hover.as_str())
+                .on_disabled_hover_text(hover)
                 .clicked()
             {
                 *action = Some(ConflictMergeAction::OpenExternal);

@@ -798,6 +798,7 @@ fn the_output_can_be_edited_by_hand_and_saved() {
             working: Some("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n".into()),
             working_error: None,
             whole_conflicts: None,
+            symbolic_link: false,
         },
     );
     fresh.proposal = "typed\n".into();
@@ -856,6 +857,7 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
             working: Some(text),
             working_error: None,
             whole_conflicts: None,
+            symbolic_link: false,
         },
     );
     let ctx = egui::Context::default();

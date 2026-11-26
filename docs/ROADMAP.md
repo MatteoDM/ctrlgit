@@ -187,13 +187,17 @@ corretti in `e0bbb40`):
   lettura del suo pannello (il clic destro la avvia).
 
 Sicurezza e flusso:
-- [ ] **Le azioni sui conflitti leggono i file della working tree seguendo i symlink** (Medio;
-  contro-revisione della correzione della vista File, 26/11): `resolved_file_exists` e
-  `conflict_marker_sizes_to_check` (`ops/conflict.rs`) e la lettura dopo lo strumento esterno
-  (`mergetool.rs`) fanno `read_to_string` del percorso senza limite: un file in conflitto che è un
-  link a `/dev/zero` fa leggere *Mark Resolved* finché la memoria finisce. Correzione proposta:
-  per un link nessun controllo dei marcatori (git aggiunge il link), altrimenti una lettura di
-  `contained` con un limite; un test rosso prima.
+- [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
+  conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il
+  pulsante dell'editor dei conflitti è spento con il motivo, ma il menu del file e *Git: Open
+  Conflict in External Merge Tool* lo dicono solo dopo il clic (nella barra di stato, senza aprire
+  lo strumento). Serve sapere che il conflitto è di link senza leggere il disco: i modi delle righe
+  `u` di `git status --porcelain=v2` in `FileChange` (file della fase 2, per questo non fatto lì).
+- [ ] **Marcatori di conflitto non visti in casi limite** (Basso; stessa contro-revisione):
+  *Mark Resolved* salta i file binari e oltre 1023 MiB guardando il file della working tree, git
+  guarda i blob: con `working-tree-encoding=UTF-16` (marcatori con NUL, già così prima) o un file
+  sotto il limite che con `core.autocrlf` lo supera su disco, un file con marcatori si aggiunge
+  senza avviso.
 - [ ] **`contained` su Windows: un link assoluto dentro il repository scritto con altre maiuscole,
   un nome 8.3 o un'unità `subst` è rifiutato come "fuori"** (Basso; stessa contro-revisione):
   `strip_prefix` confronta maiuscole e minuscole; ora tocca anche l'editor, la vista file e il diff

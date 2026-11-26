@@ -14,6 +14,7 @@ fn versions(working: &str) -> ConflictVersions {
         working: Some(working.into()),
         working_error: None,
         whole_conflicts: None,
+        symbolic_link: false,
     }
 }
 
