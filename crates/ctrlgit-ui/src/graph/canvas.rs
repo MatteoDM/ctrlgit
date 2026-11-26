@@ -505,7 +505,7 @@ fn ref_label_chip(
             }
         }
         RefLabel::Local { branch, .. } => {
-            crate::popup::context_menu(&resp, resp.id, |ui| {
+            crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 let ancestry = |a: &str, d: &str| state.is_ancestor(repo, a, d);
                 if let Some(branch_action) = local_branch_menu(ui, repo, &ancestry, branch) {
                     action = Some(GraphAction::Branch(branch_action));
@@ -531,7 +531,7 @@ fn ref_label_chip(
                     target: rb.name.clone(),
                 }));
             }
-            crate::popup::context_menu(&resp, resp.id, |ui| {
+            crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 action = action
                     .take()
                     .or(remote_branch_menu(ui, repo, rb, row, state))
@@ -780,7 +780,8 @@ fn remote_branch_menu(
         egui::RichText::new(format!("Remote: {}", rb.name))
             .font(font_heading())
             .color(info()),
-    );
+    )
+    .on_hover_text(&rb.name);
     ui.separator();
     let muted = crate::branch_menu::is_muted(repo, &rb.name);
     let ancestry = |a: &str, d: &str| state.is_ancestor(repo, a, d);

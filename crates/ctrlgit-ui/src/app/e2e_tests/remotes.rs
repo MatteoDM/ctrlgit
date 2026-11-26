@@ -132,6 +132,12 @@ fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
                     .any(|l| l.starts_with("You rewrote 'feature' here")),
                 "{labels:?}"
             );
+            // Counted as people write it (review 2026-11-25, B23: "1 commit(s)").
+            assert!(
+                d.has_text_starting_with("Arrives: 1 commit of 'feature'."),
+                "{labels:?}"
+            );
+            assert!(d.has("Leaves 'origin/feature' (2 commits):"), "{labels:?}");
             assert!(
                 labels.iter().any(|l| l.ends_with("wip 2 — me")),
                 "{labels:?}"

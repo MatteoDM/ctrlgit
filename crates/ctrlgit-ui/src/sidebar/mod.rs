@@ -518,7 +518,8 @@ pub struct SidebarState {
     pub picks: Picks,
     /// The arrow keys and Enter, once a row was clicked ([`keys::RowKeys`]).
     pub keys: keys::RowKeys,
-    /// No dialog, menu or palette has the keyboard: set by the app every frame.
+    /// No dialog, menu or palette has the keyboard, and no view in the middle that takes the
+    /// rows' keys (the rebase editor): set by the app every frame.
     pub keys_free: bool,
     /// The commits selected in the graph, to show which stash is open.
     pub selected_hashes: HashSet<String>,
@@ -1224,6 +1225,7 @@ pub fn render_sidebar(
     state.picks.retain_existing(repo);
     // Delete acts on the rows picked together (asking first); Esc drops them (see `CtrlGitApp::ui`).
     if !state.picks.is_empty()
+        && state.keys_free
         && !ui.ctx().egui_wants_keyboard_input()
         && ui.input(crate::keys::delete_pressed)
     {
@@ -2463,7 +2465,7 @@ pub fn render_sidebar(
                     );
                 }
                 // Context Menu on ENTIRE row
-                crate::popup::context_menu(&branch_row, ("local-branch", &b.name), |ui| {
+                crate::popup::window_sized_context_menu(&branch_row, ("local-branch", &b.name), |ui| {
                     if let Some(action) = state.picks.menu(ui, PickKind::Local, &b.name, repo.branch.as_deref()) {
                         if action.is_some() {
                             requested_action = action;
@@ -2841,7 +2843,7 @@ Push:  {push}"));
                                         eye_resp.on_hover_text(eye_tooltip);
                                     }
                                     let resp = resp.on_hover_text(&rb_name);
-                                    crate::popup::context_menu(&resp, ("remote-branch", &rb_name),|ui| {
+                                    crate::popup::window_sized_context_menu(&resp, ("remote-branch", &rb_name),|ui| {
                                         ui.set_min_width(220.0);
                                         if let Some(action) = state.picks.menu(ui, PickKind::Remote, &rb_name, None) {
                                             if action.is_some() {

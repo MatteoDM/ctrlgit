@@ -1721,7 +1721,7 @@ fn tab_bar_problems(d: &Driver, step: &str, arrow: bool) -> Vec<String> {
         .app
         .repo_tab_faces()
         .into_iter()
-        .map(|face| (face.label, face.active))
+        .map(|face| (face.label.into_owned(), face.active))
         .collect();
     let tabs = tabs_on_bar(d);
     for (label, rect) in &tabs {
@@ -1823,7 +1823,7 @@ fn e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut() {
                     .app
                     .repo_tab_faces()
                     .into_iter()
-                    .map(|face| face.label)
+                    .map(|face| face.label.into_owned())
                     .filter(|label| !on_bar.contains(label))
                     .collect();
                 assert!(!left_out.is_empty(), "{step}: every tab fits: {on_bar:?}");
@@ -1899,6 +1899,255 @@ fn e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut() {
             d.settle();
             d.key(Key::Enter, Modifiers::NONE);
             d.run_until("the other repository shown", |app| app.repo_root == other);
+        }
+    );
+}
+
+/// A repository with one commit and an untracked file (the driver waits for a change).
+fn small_repo(area: &Path, name: &str) -> String {
+    let path = area.join(name);
+    fs::create_dir_all(&path).expect("repository folder");
+    git(&path, &["init", "-q", "-b", "main"]);
+    git(&path, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&path, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    fs::write(path.join("new.txt"), "new\n").expect("untracked file");
+    canonical_path(&path)
+        .expect("canonical")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// The rows of the open menu of hidden tabs drawn on the last frame, top to bottom.
+fn menu_items(d: &Driver) -> Vec<Widget> {
+    let mut items: Vec<Widget> = d
+        .widgets
+        .iter()
+        .filter(|w| w.role == Role::MenuItem)
+        .cloned()
+        .collect();
+    items.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    items
+}
+
+/// Scrolls the open menu of hidden tabs with the wheel until its row starting with `label` is drawn whole in
+/// the window (at most 60 steps); returns that row.
+fn scroll_menu_to(d: &mut Driver, label: &str, screen: Rect) -> Option<Widget> {
+    for _ in 0..60 {
+        let items = menu_items(d);
+        if let Some(row) = items
+            .iter()
+            .find(|w| w.label.starts_with(label) && screen.contains_rect(w.rect))
+        {
+            return Some(row.clone());
+        }
+        // Over a row in the middle: the first may be cut by the top of the scrolled area.
+        let over = items.get(items.len() / 2)?.center;
+        d.step(vec![Event::PointerMoved(over)]);
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        d.settle_until_still();
+    }
+    None
+}
+
+/// Many repositories open in a small window: the menu of the tabs left out draws its rows on
+/// screen and scrolls to the last one, choosing one shows it, closing it from the bar shows a
+/// neighbour, and narrowing the window keeps the tab shown on the bar. At the largest font with
+/// 40 tabs too (review 2026-11-25, M19: the last rows were under the bottom of the window).
+#[test]
+fn fd_many_tabs_in_a_small_window_menu_switch_close_narrow() {
+    run_isolated!(
+        "fd_many_tabs_in_a_small_window_menu_switch_close_narrow",
+        |area| {
+            let first = small_repo(area, "repo-00");
+            let mut d = Driver::open(Path::new(&first));
+            d.app.sidebar_state.show_repo_manager = false;
+            let mut tabs = vec![first.clone()];
+            for i in 1..18 {
+                tabs.push(small_repo(area, &format!("repo-{i:02}")));
+            }
+            d.app.open_repo_tabs = tabs.clone();
+            d.viewport = vec2(800.0, 600.0);
+            d.settle_until_still();
+            let mut problems = Vec::new();
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+            let rows_off_screen = |items: &[Widget]| -> Vec<String> {
+                items
+                    .iter()
+                    .filter(|item| !screen.contains_rect(item.rect))
+                    .map(|item| format!("{} {:?}", item.label, item.rect.y_range()))
+                    .collect()
+            };
+
+            d.click_label(HIDDEN_TABS_MENU);
+            let on_bar = tabs_on_bar(&d).len();
+            let items = menu_items(&d);
+            if items.is_empty() {
+                problems.push(format!("no menu: {:?}", d.visible_labels()));
+            }
+            let off = rows_off_screen(&items);
+            if !off.is_empty() {
+                problems.push(format!("menu rows off screen: {off:?}"));
+            }
+            // The last one, repo-17, reached and chosen.
+            let last = scroll_menu_to(&mut d, "repo-17", screen).unwrap_or_else(|| {
+                panic!(
+                    "repo-17 not reachable in the menu ({} of {} tabs on the bar): {:?}",
+                    on_bar,
+                    tabs.len(),
+                    menu_items(&d).iter().map(|w| &w.label).collect::<Vec<_>>()
+                )
+            });
+            d.click(last.center);
+            d.run_until("repo-17 shown", |app| app.repo_root.ends_with("repo-17"));
+            d.run_until("its state", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.root.ends_with("repo-17"))
+            });
+            d.settle_until_still();
+            let on_bar = tabs_on_bar(&d);
+            if !on_bar.iter().any(|(l, _)| l.starts_with("repo-17")) {
+                problems.push(format!("repo-17 chosen, not on the bar: {on_bar:?}"));
+            }
+
+            // Narrowed to almost nothing and back: the tab shown stays on the bar, whole.
+            for width in [640.0, 420.0, 800.0, 1440.0, 800.0] {
+                d.viewport = vec2(width, 600.0);
+                d.settle_until_still();
+                let on_bar = tabs_on_bar(&d);
+                if !on_bar.iter().any(|(l, _)| l.starts_with("repo-17")) {
+                    problems.push(format!("{width} wide: repo-17 not on the bar: {on_bar:?}"));
+                }
+                for (label, rect) in &on_bar {
+                    if rect.right() > width + 0.5 || rect.left() < -0.5 {
+                        problems.push(format!("{width} wide: tab `{label}` cut at {rect:?}"));
+                    }
+                }
+            }
+
+            // Closed from its ×: the neighbour shown, its tab on the bar; repo-17 gone.
+            let close = d
+                .widgets
+                .iter()
+                .find(|w| w.label.starts_with("Close repo-17"))
+                .map(|w| w.center)
+                .unwrap_or_else(|| panic!("no close button: {:?}", d.visible_labels()));
+            d.click(close);
+            d.run_until("another repository shown", |app| {
+                !app.repo_root.ends_with("repo-17")
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.root == app.repo_root)
+            });
+            d.settle_until_still();
+            assert!(!d.app.open_repo_tabs.iter().any(|t| t.ends_with("repo-17")));
+            let shown = d.app.repo_root.clone();
+            let name = Path::new(&shown)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let on_bar = tabs_on_bar(&d);
+            if !on_bar.iter().any(|(l, _)| l.starts_with(&name)) {
+                problems.push(format!(
+                    "after close, {name} shown but not on the bar: {on_bar:?}"
+                ));
+            }
+
+            // At the largest font, with 40 tabs, the rows of the menu stay on screen and the
+            // last one is reached by scrolling.
+            let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            d.app.config.ui_font_size = largest;
+            crate::theme::set_ui_font_size(&d.ctx, largest);
+            let mut many = d.app.open_repo_tabs.clone();
+            for i in 0..24 {
+                many.push(
+                    area.join(format!("not-read-{i:02}"))
+                        .to_string_lossy()
+                        .to_string(),
+                );
+            }
+            d.app.open_repo_tabs = many.clone();
+            d.viewport = vec2(800.0, 600.0);
+            d.settle_until_still();
+            d.click_label(HIDDEN_TABS_MENU);
+            let off = rows_off_screen(&menu_items(&d));
+            if !off.is_empty() {
+                problems.push(format!(
+                    "font {largest}, {} tabs: rows off screen: {} (first {:?})",
+                    many.len(),
+                    off.len(),
+                    off.first()
+                ));
+            }
+            if scroll_menu_to(&mut d, "not-read-23", screen).is_none() {
+                problems.push(format!(
+                    "font {largest}: the last tab is not reachable in the menu: {:?}",
+                    menu_items(&d).iter().map(|w| &w.label).collect::<Vec<_>>()
+                ));
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}
+
+/// The arrow's menu of the tabs left out of the bar, open while the bar lays its tabs out again
+/// (the tab shown gets wider: a refresh adds `*` or the branch changes): it stays open (review
+/// 2026-11-25, B9: it was kept under the arrow's id, a counter that changed with the tabs).
+#[test]
+fn flows_shell_hidden_tabs_menu_stays_open_when_the_bar_is_laid_out_again() {
+    run_isolated!(
+        "flows_shell_hidden_tabs_menu_stays_open_when_the_bar_is_laid_out_again",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.sidebar_state.show_repo_manager = false;
+            let root = d.app.repo_root.clone();
+            let mut tabs = vec![root.clone()];
+            for i in 0..12 {
+                let filler = area.join(format!("firmware-platform-library-{i:02}"));
+                tabs.push(filler.to_string_lossy().to_string());
+            }
+            d.app.open_repo_tabs = tabs;
+            d.viewport = vec2(1100.0, 760.0);
+            d.settle_until_still();
+            d.click_label(HIDDEN_TABS_MENU);
+            let items = |d: &Driver| menu_items(d).len();
+            let before = items(&d);
+            assert!(before > 0, "the menu lists the tabs left out");
+            let on_bar = tabs_on_bar(&d).len();
+            // Control: a label a little wider, the same tabs on the bar: the menu stays.
+            if let Some(state) = d.app.repo_state.as_mut() {
+                state.branch = Some("mainx".into());
+            }
+            d.step(Vec::new());
+            d.step(Vec::new());
+            assert_eq!(items(&d), before, "control: the same tabs on the bar");
+
+            // The tab shown gets wider, as when its branch changes under it: one tab less on
+            // the bar, one more in the menu, which stays open.
+            if let Some(state) = d.app.repo_state.as_mut() {
+                state.branch = Some("feature/a-much-longer-branch-name-than-main".into());
+            }
+            d.step(Vec::new());
+            d.step(Vec::new());
+            assert!(
+                tabs_on_bar(&d).len() < on_bar,
+                "the bar holds fewer tabs now"
+            );
+            let after = items(&d);
+            assert!(
+                after > before,
+                "the menu closed when the bar was laid out again ({before} items before, {after} after)"
+            );
         }
     );
 }

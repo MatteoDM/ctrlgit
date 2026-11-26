@@ -471,7 +471,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
             &mut preferences,
             &mut config
         ));
-        assert!(render_rebase_editor(ui, &mut rebase_editor).is_none());
+        assert!(render_rebase_editor(ui, &mut rebase_editor, true).is_none());
     });
 
     clone_repo.close();

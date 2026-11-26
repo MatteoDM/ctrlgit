@@ -7,11 +7,15 @@
 //! those that don't fit, it takes the place of the last ones that do. The "+" and the arrow keep
 //! their room at the right end of the bar, so neither is ever pushed out of the window.
 //!
-//! Each frame the bar lays out the tabs' names (egui keeps the laid out text, so a name is
-//! measured once) and adds their widths: nothing it does asks git or the disk.
+//! The tabs' names and widths are measured again only when a tab, a name (a branch, a `*`), the
+//! font or the scale changes ([`TabBarMeasures`]); each frame the bar only fits the widths kept
+//! in the room it has, and lays out the names of the tabs it draws. Nothing it does asks git or
+//! the disk.
 
 use super::*;
 use egui::{Color32, Galley};
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Room between two tabs, and before the buttons after the last one.
@@ -25,8 +29,21 @@ pub(super) const HIDDEN_TABS_MENU: &str = "More Repository Tabs";
 /// background); a tab whose repository has not been read yet shows its folder's name.
 pub(super) struct RepoTabFace<'a> {
     pub path: &'a str,
-    pub label: String,
+    pub label: Cow<'a, str>,
     pub active: bool,
+}
+
+/// What the bar measured of its tabs, kept from one frame to the next (review 2026-11-25, M29:
+/// laying out every name, those in the menu too, on every frame cost the bar 16 µs with 3 tabs
+/// and 54 µs with 100). Measured again when [`CtrlGitApp::tab_bar_key`] changes.
+#[derive(Default)]
+pub(super) struct TabBarMeasures {
+    key: u64,
+    /// Each tab's name, as [`CtrlGitApp::repo_tab_faces`] says it, in the bar's order.
+    labels: Vec<String>,
+    /// The width of each name, and of its whole tab.
+    label_widths: Vec<f32>,
+    widths: Vec<f32>,
 }
 
 /// The size of a tab's parts at the interface's text size.
@@ -138,20 +155,47 @@ enum TabClick {
 }
 
 impl CtrlGitApp {
+    /// The state a tab shows: the repository shown's, or the one kept in the background.
+    fn tab_state(&self, path: &str) -> Option<&RepoState> {
+        if path == self.repo_root {
+            self.repo_state.as_ref()
+        } else {
+            self.repo_cache
+                .iter()
+                .find(|cached| cached.root == path)
+                .map(|cached| &cached.state)
+        }
+    }
+
+    /// What the tabs' measures depend on: the tabs, the one shown, what each one's name says
+    /// (its repository's name, whether it has changes, its branch), the fonts and the scale.
+    /// Hashed without building the names.
+    fn tab_bar_key(&self, ui: &egui::Ui) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.repo_root.hash(&mut hasher);
+        for path in &self.open_repo_tabs {
+            path.hash(&mut hasher);
+            match self.tab_state(path) {
+                Some(state) => {
+                    (&state.name, state.changes > 0, &state.branch).hash(&mut hasher);
+                }
+                None => 0u8.hash(&mut hasher),
+            }
+        }
+        font_small().hash(&mut hasher);
+        font_body().hash(&mut hasher);
+        ui_px(12.0).to_bits().hash(&mut hasher);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// The faces of the open tabs, in the bar's order.
     pub(super) fn repo_tab_faces(&self) -> Vec<RepoTabFace<'_>> {
         self.open_repo_tabs
             .iter()
             .map(|path| {
                 let active = *path == self.repo_root;
-                let state = if active {
-                    self.repo_state.as_ref()
-                } else {
-                    self.repo_cache
-                        .iter()
-                        .find(|cached| cached.root == *path)
-                        .map(|cached| &cached.state)
-                };
+                let state = self.tab_state(path);
                 let label = match state {
                     Some(state) => {
                         let mut label = state.name.clone();
@@ -167,7 +211,7 @@ impl CtrlGitApp {
                 };
                 RepoTabFace {
                     path,
-                    label,
+                    label: Cow::Owned(label),
                     active,
                 }
             })
@@ -184,29 +228,44 @@ impl CtrlGitApp {
         let mut switch_to_tab: Option<String> = None;
         let mut trigger_new_tab = false;
 
-        {
-            let faces = self.repo_tab_faces();
-            let metrics = TabMetrics::new(ui);
-            let galleys: Vec<Arc<Galley>> = faces
+        let metrics = TabMetrics::new(ui);
+        let key = self.tab_bar_key(ui);
+        if key != self.tab_bar.key || self.tab_bar.labels.len() != self.open_repo_tabs.len() {
+            let labels: Vec<String> = self
+                .repo_tab_faces()
+                .into_iter()
+                .map(|face| face.label.into_owned())
+                .collect();
+            let label_widths: Vec<f32> = labels
                 .iter()
-                .map(|face| {
-                    ui.painter().layout_no_wrap(
-                        face.label.clone(),
-                        font_small(),
-                        tab_text_color(face.active),
-                    )
+                .map(|label| crate::fit::text_width(ui, label, font_small()))
+                .collect();
+            self.tab_bar = TabBarMeasures {
+                key,
+                widths: label_widths.iter().map(|w| metrics.width(*w)).collect(),
+                label_widths,
+                labels,
+            };
+        }
+        {
+            let measures = &self.tab_bar;
+            let faces: Vec<RepoTabFace<'_>> = self
+                .open_repo_tabs
+                .iter()
+                .zip(&measures.labels)
+                .map(|(path, label)| RepoTabFace {
+                    path,
+                    label: Cow::Borrowed(label),
+                    active: *path == self.repo_root,
                 })
                 .collect();
-            let widths: Vec<f32> = galleys
-                .iter()
-                .map(|galley| metrics.width(galley.size().x))
-                .collect();
+            let widths = &measures.widths;
             // The "+" and the arrow are icon buttons, as wide as they are high.
             let button = ui_px(12.0) + 6.0;
             let room = ui.available_width() - TAB_SPACING - button;
             let room_with_menu = room - TAB_SPACING - button;
             let active = faces.iter().position(|face| face.active);
-            let shown = fit_tabs(&widths, active, TAB_SPACING, room, room_with_menu);
+            let shown = fit_tabs(widths, active, TAB_SPACING, room, room_with_menu);
             let hidden: Vec<usize> = (0..faces.len()).filter(|i| !shown.contains(i)).collect();
 
             ui.horizontal(|ui| {
@@ -228,7 +287,12 @@ impl CtrlGitApp {
                             metrics.label_room(width),
                         )
                     } else {
-                        galleys[index].clone()
+                        // Laid out only for the tabs drawn: egui keeps it from the last frame.
+                        ui.painter().layout_no_wrap(
+                            face.label.to_string(),
+                            font_small(),
+                            tab_text_color(face.active),
+                        )
                     };
                     match repo_tab(ui, &metrics, face, galley, width) {
                         Some(TabClick::Switch) if !face.active => {
@@ -251,7 +315,7 @@ impl CtrlGitApp {
                     }
                     if !hidden.is_empty()
                         && let Some(path) =
-                            hidden_tabs_menu(ui, &metrics, &faces, &galleys, &hidden)
+                            hidden_tabs_menu(ui, &metrics, &faces, &measures.label_widths, &hidden)
                     {
                         switch_to_tab = Some(path);
                     }
@@ -403,11 +467,16 @@ fn repo_tab(
 /// The arrow that lists the tabs left out of the bar, in the bar's order, each drawn as its tab
 /// is (the icon, the name with `*` when it has changes, the branch). Returns the repository of
 /// the one chosen.
+///
+/// The menu is kept open under its own id, not the arrow's: the arrow's id is a counter of the
+/// bar's widgets, which changes when the bar shows one tab more or less (a refresh adds `*` to a
+/// tab), and the menu closed under the pointer. Its rows scroll inside the window: with many
+/// tabs, or a large font, the last ones stay reachable.
 fn hidden_tabs_menu(
     ui: &mut egui::Ui,
     metrics: &TabMetrics,
     faces: &[RepoTabFace<'_>],
-    galleys: &[Arc<Galley>],
+    label_widths: &[f32],
     hidden: &[usize],
 ) -> Option<String> {
     let count = hidden.len();
@@ -419,58 +488,75 @@ fn hidden_tabs_menu(
             format!("{count} more repository tabs")
         });
     let mut chosen = None;
-    egui::Popup::menu(&arrow).show(|ui| {
-        let icon = metrics.icon;
-        let widest = hidden
-            .iter()
-            .map(|&index| galleys[index].size().x)
-            .fold(0.0, f32::max);
-        let width = (8.0 + icon + metrics.gap + widest + 8.0)
-            .min(ui_px(420.0))
-            .min(ui.ctx().content_rect().width() - 32.0);
-        ui.set_width(width);
-        for &index in hidden {
-            let face = &faces[index];
-            let (rect, row) = ui.allocate_exact_size(vec2(width, list_row_h()), Sense::click());
-            if ui.is_rect_visible(rect) {
-                let painter = ui.painter();
-                if row.hovered() || row.has_focus() {
-                    painter.rect_filled(
-                        rect,
-                        CornerRadius::same(crate::theme::RADIUS_ROW),
-                        ui.visuals().widgets.hovered.weak_bg_fill,
-                    );
+    // From the arrow down to the bottom of the window, less the menu's frame.
+    let max_height =
+        (ui.ctx().content_rect().bottom() - arrow.rect.bottom() - 24.0).max(3.0 * list_row_h());
+    egui::Popup::menu(&arrow)
+        .id(egui::Id::unique("ctrlgit-hidden-repo-tabs-menu"))
+        // A row closes it when chosen; a click on its scroll bar does not.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let icon = metrics.icon;
+            let widest = hidden
+                .iter()
+                .map(|&index| label_widths[index])
+                .fold(0.0, f32::max);
+            let width = (8.0 + icon + metrics.gap + widest + 8.0)
+                .min(ui_px(420.0))
+                .min(ui.ctx().content_rect().width() - 32.0);
+            ui.set_width(width);
+            crate::popup::from_the_top_when_opened(
+                ui,
+                egui::ScrollArea::vertical()
+                    .max_height(max_height)
+                    .auto_shrink([true, true]),
+            )
+            .show_rows(ui, list_row_h(), hidden.len(), |ui, rows| {
+                for &index in &hidden[rows] {
+                    let face = &faces[index];
+                    let (rect, row) =
+                        ui.allocate_exact_size(vec2(width, list_row_h()), Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter();
+                        if row.hovered() || row.has_focus() {
+                            painter.rect_filled(
+                                rect,
+                                CornerRadius::same(crate::theme::RADIUS_ROW),
+                                ui.visuals().widgets.hovered.weak_bg_fill,
+                            );
+                        }
+                        let icon_rect = Rect::from_center_size(
+                            pos2(rect.left() + 8.0 + icon / 2.0, rect.center().y),
+                            vec2(icon, icon),
+                        );
+                        paint_codicon(painter, icon_rect, Codicon::Repo, text_dim());
+                        let left = icon_rect.right() + metrics.gap;
+                        let galley = crate::fit::elided(
+                            ui,
+                            &face.label,
+                            font_small(),
+                            text_primary(),
+                            rect.right() - 8.0 - left,
+                        );
+                        painter.galley(
+                            pos2(left, rect.center().y - galley.size().y / 2.0),
+                            galley,
+                            text_primary(),
+                        );
+                    }
+                    if row.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let row =
+                        crate::icons::accessible(row, egui::Role::MenuItem, None, &face.label)
+                            .on_hover_text(face.path);
+                    if row.clicked() {
+                        chosen = Some(face.path.to_owned());
+                        crate::popup::close(ui);
+                    }
                 }
-                let icon_rect = Rect::from_center_size(
-                    pos2(rect.left() + 8.0 + icon / 2.0, rect.center().y),
-                    vec2(icon, icon),
-                );
-                paint_codicon(painter, icon_rect, Codicon::Repo, text_dim());
-                let left = icon_rect.right() + metrics.gap;
-                let galley = crate::fit::elided(
-                    ui,
-                    &face.label,
-                    font_small(),
-                    text_primary(),
-                    rect.right() - 8.0 - left,
-                );
-                painter.galley(
-                    pos2(left, rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    text_primary(),
-                );
-            }
-            if row.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let row = crate::icons::accessible(row, egui::Role::MenuItem, None, &face.label)
-                .on_hover_text(face.path);
-            if row.clicked() {
-                chosen = Some(face.path.to_owned());
-                crate::popup::close(ui);
-            }
-        }
-    });
+            });
+        });
     chosen
 }
 

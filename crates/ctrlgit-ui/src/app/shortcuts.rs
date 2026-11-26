@@ -3,8 +3,6 @@
 use super::*;
 
 impl CtrlGitApp {
-    /// Whether a dialog, a window, the palette or a menu is over the main window: it has the
-    /// keys, and what changes the repository waits until it is closed.
     /// Opens `modal`, the answer of a read that ran in the background: at once when nothing is
     /// on top, else once the dialog or window open meanwhile is closed, which it never
     /// replaces (with what was typed or ticked in it).
@@ -35,15 +33,32 @@ impl CtrlGitApp {
         }
     }
 
-    pub(super) fn something_on_top(&self, ctx: &egui::Context) -> bool {
+    /// A dialog (*File in Use* and the other questions of a git command too), the palette or a
+    /// window is over the main view: the keys of the views under it do nothing.
+    pub(super) fn dialog_on_top(&self) -> bool {
         self.prompt_modal.is_some()
+            || self.askpass_dialog.is_some()
             || self.command_palette.is_open
             || self.clone_repo_modal.is_open
             || self.large_repo.sparse_window.is_some()
             || self.create_pr.is_some()
             || self.code_search.is_some()
             || self.range_diff.is_some()
-            || egui::Popup::is_any_open(ctx)
+    }
+
+    /// An Escape that closed something else (the console, the rows picked in the sidebar) while
+    /// the rebase editor is shown: taken, so the editor drawn after it does not cancel its plan
+    /// with the same key.
+    fn keep_escape_from_the_rebase_editor(&self, ui: &mut egui::Ui) {
+        if self.rebase_editor.is_some() && self.active_tab == AppTab::Graph {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+    }
+
+    /// Whether a dialog, a window, the palette or a menu is over the main window: it has the
+    /// keys, and what changes the repository waits until it is closed.
+    pub(super) fn something_on_top(&self, ctx: &egui::Context) -> bool {
+        self.dialog_on_top() || egui::Popup::is_any_open(ctx)
     }
 
     /// The view on screen Ctrl+F and the palette's *Edit: Find* search: the merge tool, a file
@@ -447,6 +462,20 @@ impl CtrlGitApp {
         // Esc with a menu or a list open closes just that (egui does it).
         let popup_open = egui::Popup::is_any_open(&ctx);
         if !popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // The Escape that closes a dialog (or leaves Settings) closes only that: the views
+            // drawn after these lines (the rebase editor, a diff) never see it.
+            let closes_a_dialog = self.command_palette.is_open
+                || self.large_repo.sparse_window.is_some()
+                || (self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning)
+                || self.prompt_modal.is_some()
+                || self.active_tab == AppTab::Settings;
+            if closes_a_dialog
+                && self.create_pr.is_none()
+                && self.code_search.is_none()
+                && self.range_diff.is_none()
+            {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            }
             if self.command_palette.is_open {
                 self.command_palette.close();
             } else if self.large_repo.sparse_window.is_some() {
@@ -471,8 +500,10 @@ impl CtrlGitApp {
                 editor.find.close();
             } else if self.console_state.is_open {
                 self.console_state.is_open = false;
+                self.keep_escape_from_the_rebase_editor(ui);
             } else if !self.sidebar_state.picks.is_empty() {
                 self.sidebar_state.picks.clear();
+                self.keep_escape_from_the_rebase_editor(ui);
             } else if self.active_tab == AppTab::Compare {
                 // Typing in the file, Esc leaves the text first; then it leaves the edit mode.
                 // The Graph's search, filter and diff are not on screen here: Esc leaves them be.

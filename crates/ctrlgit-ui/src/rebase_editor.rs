@@ -411,12 +411,17 @@ fn command_key() -> &'static str {
     }
 }
 
+/// `keys_free`: no dialog, palette, menu or list (an action box's) is on top, whose keys these
+/// are; the editor's own keys wait for it.
 pub fn render_rebase_editor(
     ui: &mut egui::Ui,
     state: &mut RebaseEditorState,
+    keys_free: bool,
 ) -> Option<RebaseEditorAction> {
     let mut result = None;
-    handle_keys(ui, state, &mut result);
+    if keys_free {
+        handle_keys(ui, state, &mut result);
+    }
     state.editing_message = false;
 
     // Header: what is replayed onto what.
@@ -1005,7 +1010,7 @@ mod tests {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    action = render_rebase_editor(ui, state);
+                    action = render_rebase_editor(ui, state, true);
                 });
             },
         );
@@ -1026,7 +1031,7 @@ mod tests {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    render_rebase_editor(ui, state);
+                    render_rebase_editor(ui, state, true);
                 });
             },
         );
@@ -1206,7 +1211,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        render_rebase_editor(ui, state);
+                        render_rebase_editor(ui, state, true);
                     });
                 },
             );

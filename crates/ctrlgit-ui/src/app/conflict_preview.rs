@@ -67,86 +67,89 @@ pub(super) fn render_conflict_preview(
         answer = Some(PreviewAnswer::Close);
     }
     let (branch, current) = (&form.branch, &form.current);
-    ui.label(
-        egui::RichText::new(format!("Merge '{branch}' into '{current}'"))
-            .font(font_heading())
-            .color(text_bright()),
-    );
-    match &form.merge {
-        Ok(merge) if merge.conflicts.is_empty() => verdict(ui, true, "No conflicts"),
-        Ok(merge) => {
-            verdict(
-                ui,
-                false,
-                &format!("{} in conflict:", count(merge.conflicts.len(), "file")),
-            );
-            conflict_list(ui, "preview_merge_conflicts", &merge.conflicts);
+    // Long branch names wrap on many lines: the body scrolls, the buttons stay in view.
+    super::prompt_modal::dialog_body(ui, "conflict-preview", |ui| {
+        ui.label(
+            egui::RichText::new(format!("Merge '{branch}' into '{current}'"))
+                .font(font_heading())
+                .color(text_bright()),
+        );
+        match &form.merge {
+            Ok(merge) if merge.conflicts.is_empty() => verdict(ui, true, "No conflicts"),
+            Ok(merge) => {
+                verdict(
+                    ui,
+                    false,
+                    &format!("{} in conflict:", count(merge.conflicts.len(), "file")),
+                );
+                conflict_list(ui, "preview_merge_conflicts", &merge.conflicts);
+            }
+            Err(e) => verdict(ui, false, &format!("Could not preview the merge: {e}")),
         }
-        Err(e) => verdict(ui, false, &format!("Could not preview the merge: {e}")),
-    }
-    ui.add_space(8.0);
-    ui.label(
-        egui::RichText::new(format!("Rebase '{current}' onto '{branch}'"))
-            .font(font_heading())
-            .color(text_bright()),
-    );
-    match &form.rebase {
-        Ok(rebase) if rebase.commits == 0 => {
-            verdict(ui, true, &format!("'{current}' has no commit to replay"))
-        }
-        Ok(rebase) if rebase.not_replayed => verdict(
-            ui,
-            true,
-            &format!(
-                "{} commit(s) to replay. This Git is older than 2.44 and can't replay them one by one here: the merge above is a guide",
-                rebase.commits
-            ),
-        ),
-        Ok(RebasePreview {
-            stop: Some(stop),
-            commits,
-            ..
-        }) => {
-            let short = &stop.hash[..7.min(stop.hash.len())];
-            verdict(
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(format!("Rebase '{current}' onto '{branch}'"))
+                .font(font_heading())
+                .color(text_bright()),
+        );
+        match &form.rebase {
+            Ok(rebase) if rebase.commits == 0 => {
+                verdict(ui, true, &format!("'{current}' has no commit to replay"))
+            }
+            Ok(rebase) if rebase.not_replayed => verdict(
                 ui,
-                false,
+                true,
                 &format!(
-                    "Stops at commit {} of {commits}, {short} \"{}\", on {}:",
-                    stop.index,
-                    stop.subject,
-                    count(stop.conflicts.len(), "file")
+                    "{} commit(s) to replay. This Git is older than 2.44 and can't replay them one by one here: the merge above is a guide",
+                    rebase.commits
                 ),
-            );
-            conflict_list(ui, "preview_rebase_conflicts", &stop.conflicts);
-        }
-        Ok(rebase) if rebase.checked < rebase.commits => verdict(
-            ui,
-            true,
-            &format!(
-                "The first {} of {} commits replay without conflicts (later ones are not checked)",
-                REBASE_PREVIEW_COMMITS.min(rebase.checked),
-                rebase.commits
             ),
-        ),
-        Ok(rebase) => verdict(
-            ui,
-            true,
-            &format!("{} without conflicts", replay(rebase.commits)),
-        ),
-        Err(e) => verdict(ui, false, &format!("Could not preview the rebase: {e}")),
-    }
-    ui.add_space(6.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(
-                "Computed from the commits with git merge-tree: uncommitted changes are not counted, and nothing was changed.",
+            Ok(RebasePreview {
+                stop: Some(stop),
+                commits,
+                ..
+            }) => {
+                let short = &stop.hash[..7.min(stop.hash.len())];
+                verdict(
+                    ui,
+                    false,
+                    &format!(
+                        "Stops at commit {} of {commits}, {short} \"{}\", on {}:",
+                        stop.index,
+                        stop.subject,
+                        count(stop.conflicts.len(), "file")
+                    ),
+                );
+                conflict_list(ui, "preview_rebase_conflicts", &stop.conflicts);
+            }
+            Ok(rebase) if rebase.checked < rebase.commits => verdict(
+                ui,
+                true,
+                &format!(
+                    "The first {} of {} commits replay without conflicts (later ones are not checked)",
+                    REBASE_PREVIEW_COMMITS.min(rebase.checked),
+                    rebase.commits
+                ),
+            ),
+            Ok(rebase) => verdict(
+                ui,
+                true,
+                &format!("{} without conflicts", replay(rebase.commits)),
+            ),
+            Err(e) => verdict(ui, false, &format!("Could not preview the rebase: {e}")),
+        }
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Computed from the commits with git merge-tree: uncommitted changes are not counted, and nothing was changed.",
+                )
+                .font(font_small())
+                .color(text_dim()),
             )
-            .font(font_small())
-            .color(text_dim()),
-        )
-        .wrap(),
-    );
+            .wrap(),
+        );
+    });
     ui.add_space(12.0);
     // The buttons name the branch when the row has room for it. A long name (a remote branch of
     // a fork) would push the row past the dialog's edge, its first button cut and the title bar
@@ -269,7 +272,7 @@ impl CtrlGitApp {
 }
 
 /// `n` things, as people write it: "1 file", "3 files".
-fn count(n: usize, what: &str) -> String {
+pub(super) fn count(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
     } else {

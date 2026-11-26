@@ -29,9 +29,17 @@ impl CtrlGitApp {
 
                 // The Settings gear and the panel toggles live on the right; tools are in the action
                 // bar above the graph, the zoom in the status bar.
-                // Three icon buttons and the rule between the toggles and the gear.
+                // Three icon buttons and the rule between the toggles and the gear, with the gaps
+                // between them: as wide as the zone was drawn last frame, or this estimate on the
+                // first one. A fixed guess that left out the gaps cut the gear in half on a narrow
+                // window (review 2026-11-25, M20).
                 let icon_w = crate::theme::ui_px(14.0) + 6.0;
-                let needed_right_w: f32 = icon_w * 3.0 + 6.0 + 4.0 * 3.0;
+                let gap = ui.spacing().item_spacing.x;
+                let needed_right_w = if self.top_bar_right_w > 0.0 {
+                    self.top_bar_right_w
+                } else {
+                    icon_w * 3.0 + 6.0 + gap * 3.0
+                };
                 let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
                 // Primary tabs are centred on the window. Not on the graph area: the sidebar and the
@@ -39,7 +47,6 @@ impl CtrlGitApp {
                 // and Settings have no inspector), and the tabs moved with them.
                 let stable_tabs_w = self.stable_primary_tabs_width(ui);
                 let transient_tabs_w = self.transient_primary_tabs_width(ui);
-                let gap = ui.spacing().item_spacing.x;
                 let max_left_w = (avail_w - stable_tabs_w - gap * 2.0 - right_need_w).max(0.0);
                 // Keep File / Repository and the current branch visible: on a narrow window the tabs
                 // move right of the centre rather than push the branch out of view. This depends on
@@ -48,9 +55,11 @@ impl CtrlGitApp {
                 let left_w = (avail_w * 0.5 - gap - stable_tabs_w * 0.5)
                     .max(min_left_w)
                     .min(max_left_w);
-                // The file tab takes what is left before the right zone, and is clipped past it.
+                // The file tab takes what is left before the right zone, and is clipped past it;
+                // in a window too narrow for all the tabs they give up their room first, never
+                // the gear and the toggles.
                 let tabs_w = (stable_tabs_w + transient_tabs_w)
-                    .min((avail_w - left_w - gap * 2.0 - right_need_w).max(stable_tabs_w));
+                    .min((avail_w - left_w - gap * 2.0 - right_need_w).max(0.0));
 
                 // A third menu on the bar only where the repository and its branch keep
                 // their room beside it.
@@ -524,7 +533,7 @@ impl CtrlGitApp {
                     top_bar_zone(ui, tabs_rect, zone_ltr, |ui| self.render_primary_tabs(ui));
 
                     // Right Zone: the Settings gear, then the panel toggles at the edge.
-                    top_bar_zone(ui, right_rect, zone_rtl, |ui| {
+                    let right_drawn = top_bar_zone(ui, right_rect, zone_rtl, |ui| {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         if self.active_tab == AppTab::Settings {
                             // Settings has no panels to toggle: their room stays, so the gear
@@ -599,7 +608,14 @@ impl CtrlGitApp {
                                 AppTab::Settings
                             };
                         }
+                        ui.min_rect().width()
                     });
+                    // Measured once drawn: the font, the zoom or Settings changed it. The next
+                    // frame lays the bar out again with it.
+                    if (right_drawn - self.top_bar_right_w).abs() > 0.5 {
+                        self.top_bar_right_w = right_drawn;
+                        ctx.request_repaint();
+                    }
                 });
             });
     }

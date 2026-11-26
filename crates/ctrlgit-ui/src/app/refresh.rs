@@ -715,7 +715,10 @@ fn may_be_past_the_rows(
 
 /// What the selected commits `gone` from `old`'s rows leave selected in `new`: each one
 /// rewritten (reword, amend, rebase) in its new version, a commit `old` did not list with its
-/// author, email and author date, the nearest to where it was. When none was rewritten and
+/// author, email and author date, the nearest to where it was. A new commit with the subject of
+/// another commit gone from the rows is that one's new version, not this one's: after a drop of
+/// commits made in the same second, the commits above them, replayed, are not taken for the
+/// dropped ones (review 2026-11-25, B18). When none was rewritten and
 /// nothing else stays selected (`others`), the row now where the first of them was, as a file
 /// manager after a deletion, or for a stash the graph does not show the stash now in its place
 /// in the list; nothing when there is none. Runs only when the selection vanished: the scans
@@ -727,6 +730,12 @@ pub(super) fn replacements(
     others: bool,
 ) -> Vec<String> {
     let position = |hash: &str| old.rows.iter().position(|row| row.hash == hash);
+    let listed: HashSet<&str> = new.rows.iter().map(|row| row.hash.as_str()).collect();
+    let vanished: Vec<&Row> = old
+        .rows
+        .iter()
+        .filter(|row| !listed.contains(row.hash.as_str()))
+        .collect();
     let mut found = Vec::new();
     for hash in gone {
         let Some(at) = position(hash) else {
@@ -746,8 +755,16 @@ pub(super) fn replacements(
                     && row.email == was.email
                     && !found.contains(&row.hash)
                     && position(&row.hash).is_none()
+                    && (row.subject == was.subject
+                        || !vanished.iter().any(|other| {
+                            other.hash != was.hash
+                                && other.subject == row.subject
+                                && other.date == row.date
+                                && other.author == row.author
+                                && other.email == row.email
+                        }))
             })
-            .min_by_key(|(index, _)| index.abs_diff(at));
+            .min_by_key(|(index, row)| (row.subject != was.subject, index.abs_diff(at)));
         if let Some((_, row)) = rewritten {
             found.push(row.hash.clone());
         }
@@ -951,5 +968,54 @@ mod tests {
         assert_eq!(replacements(&old, &listed, &gone(&["t"]), false), ["u"]);
         let last = state(old.rows.clone(), vec!["s"]);
         assert!(replacements(&old, &last, &gone(&["t"]), false).is_empty());
+    }
+
+    /// Commits made in the same second (a script, a rebase): `e` and `c` dropped, `f` and `d`
+    /// above them replayed as `f2` and `d2`. Those are the new versions of `f` and `d`, not of
+    /// the commits dropped: the row now where the first one dropped was is selected, alone.
+    /// A reword in the same second still finds its commit under its new subject.
+    #[test]
+    fn a_drop_of_commits_made_in_the_same_second_selects_the_row_in_their_place() {
+        let at = |hash: &str, subject: &str| Row {
+            subject: subject.into(),
+            date: 7,
+            ..row(hash, &[])
+        };
+        let state = |rows: Vec<Row>| RepoState {
+            rows,
+            ..RepoState::default()
+        };
+        let gone = |hashes: &[&str]| hashes.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+        let old = state(vec![
+            at("f", "sixth"),
+            at("e", "fifth"),
+            at("d", "fourth"),
+            at("c", "third"),
+            at("b", "second"),
+        ]);
+        let dropped = state(vec![
+            at("f2", "sixth"),
+            at("d2", "fourth"),
+            at("b", "second"),
+        ]);
+        assert_eq!(
+            replacements(&old, &dropped, &gone(&["e", "c"]), false),
+            ["d2"]
+        );
+        assert!(replacements(&old, &dropped, &gone(&["e", "c"]), true).is_empty());
+
+        // `d` reworded: `d2` under its new subject, `f2` the new `f`.
+        let reworded = state(vec![
+            at("f2", "sixth"),
+            at("e2", "fifth"),
+            at("d2", "fourth, said better"),
+            at("c", "third"),
+            at("b", "second"),
+        ]);
+        assert_eq!(replacements(&old, &reworded, &gone(&["d"]), false), ["d2"]);
+        assert_eq!(
+            replacements(&old, &reworded, &gone(&["f", "d"]), false),
+            ["f2", "d2"]
+        );
     }
 }

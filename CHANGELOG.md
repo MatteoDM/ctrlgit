@@ -38,11 +38,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   branch moved or another one was checked out while the question was open. Its hooks are said as
   for any rebase: `pre-rebase` refusing it gets **Retry without pre-rebase**, `prepare-commit-msg`
   stopping it on a replayed commit the operation panel's note at once; uncommitted changes that
-  conflict on the way back keep git's words in the status bar.
+  conflict on the way back keep git's words in the status bar. `Delete` waits while a dialog
+  (*File in Use* of a checkout too) or a menu is open, and after the drop the row now where the
+  first dropped commit was is selected, alone.
 - **Several rows at once in the interactive rebase editor.** `Ctrl`/`⌘`+click, `Shift`+click and
   `Shift`+`↑`/`↓` select several rows; the action keys (`P R E S F C D`), the action menu of a
   selected row and `Delete`/`Backspace` (Drop) set all of them, and the header says how many
-  commits will be dropped.
+  commits will be dropped. `Delete` there never reaches the branches, tags or stashes picked in
+  the sidebar before the editor opened.
 - **A hook that stops an operation is said where you look, with the way on.** When a repository
   hook (husky, lefthook, commitlint, a JIRA `commit-msg`...) stops a Continue, a commit, a push
   or a rebase, a warning-coloured note in line (never a dialog) names it — *The 'commit-msg'
@@ -341,7 +344,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   off-centre above the text. *Push To* and *Pull From* (and *Remove Remote*, for a long remote name) now shorten
   the name in their button with "…", and *Conflict Preview*'s buttons read *Merge* and *Rebase* (the headings above name both
   branches), the full label on hover. The heading of *Delete Remote Branch* and *Delete Remote
-  Tag* wraps instead of widening the dialog.
+  Tag* wraps instead of widening the dialog. In a small window at a large font, where the
+  wrapped names made *Conflict Preview* and *Delete Remote Branch* or *Tag* taller than the
+  window (title bar and buttons off screen), their text now scrolls inside the dialog and the
+  buttons stay in view.
 - **Settings → Appearance: the custom theme's colors read whole.** The hex fields cut the last
   digit (`#cca70`), the colors' names ran under the next column's swatch and widened the page,
   cutting the values of the sliders below at the right, and a theme card's name could run under
@@ -449,6 +455,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Dropping commits is refused before the question while files are in conflict** (a stash
   applied in conflict, with no operation in progress), and the palette no longer offers it then:
   git refused it only after the confirmation.
+- **A key pressed in a dialog or a menu reaches nothing behind it.** *Stay (Esc)* of *Leave This
+  Repository?* also closed the interactive rebase editor behind it, and its plan was lost; so
+  did Esc on a row's open action list, and the editor's letters, arrows and `Delete` acted
+  behind any dialog. With *File in Use* (or another question of a running git command) open,
+  the graph's arrows moved the selection behind it. The Esc that closes a dialog, the palette
+  or Settings now closes only that.
+- **The menu of the repository tabs left out of the bar scrolls, and stays open.** With many
+  repositories open in a small window, or at a large font, its last rows were below the bottom
+  of the window; and it closed by itself when a refresh made a tab wider or narrower.
+- **The Settings gear in the title bar is whole in a narrow window.** Up to about 900 px wide
+  it was cut in half; the room of the gear and the panel toggles is now what they take.
+- **The zoom of the status bar reads whole at a large interface font.** The percentage ran over
+  its − and + buttons.
+- **A branch's menu fits the window with a long branch name.** Its entries, which name the
+  branch, are cut with "…" at the window's edge instead of without a mark, and at a large font
+  the menu scrolls, so *Delete Branch* and the entries after it can be reached.
 
 ## [0.24.1] - 2026-11-22
 

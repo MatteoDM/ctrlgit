@@ -615,3 +615,306 @@ fn e2e_a_running_background_fetch_keeps_to_its_own_place_on_the_toolbar() {
         },
     );
 }
+
+/// The dialogs named after a branch, a remote or a tag, with names longer than the fork's of
+/// the CHANGELOG, at the narrowest window (800×600) and the largest font: each opens inside the
+/// screen and its buttons are inside it: a body taller than the window scrolls (review
+/// 2026-11-25, M21: *Conflict Preview* and *Delete Remote Tag* had their title bar and buttons
+/// off screen).
+#[test]
+fn fd_long_name_dialogs_at_the_narrowest_window() {
+    run_isolated!("fd_long_name_dialogs_at_the_narrowest_window", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        d.settle();
+        let long = "feature/PLATFORM-98765-replace-the-legacy-authentication-flow-with-oauth2-device-code-and-refresh-tokens";
+        let pull = (PullMode::Merge, PullOptions::default());
+        let dialogs = [
+            (
+                "Conflict Preview",
+                PromptModal::ConflictPreview(Box::new(
+                    crate::app::conflict_preview::ConflictPreviewForm {
+                        branch: "origin/fix".into(),
+                        current: "main".into(),
+                        merge: Ok(ctrlgit_core::ops::MergePreview {
+                            conflicts: vec!["src/file.rs".into()],
+                        }),
+                        rebase: Ok(ctrlgit_core::ops::RebasePreview {
+                            commits: 3,
+                            checked: 1,
+                            stop: None,
+                            not_replayed: false,
+                        }),
+                        in_progress: None,
+                    },
+                )),
+            ),
+            (
+                "Conflict Preview",
+                PromptModal::ConflictPreview(Box::new(
+                    crate::app::conflict_preview::ConflictPreviewForm {
+                        branch: format!("origin/{long}"),
+                        current: long.into(),
+                        merge: Ok(ctrlgit_core::ops::MergePreview {
+                            conflicts: vec![format!("{long}/very/deep/path/file.rs")],
+                        }),
+                        rebase: Ok(ctrlgit_core::ops::RebasePreview {
+                            commits: 3,
+                            checked: 1,
+                            stop: None,
+                            not_replayed: false,
+                        }),
+                        in_progress: None,
+                    },
+                )),
+            ),
+            (
+                "Push To",
+                PromptModal::PushTo {
+                    branch: long.into(),
+                    remotes: vec!["upstream-of-the-platform-team-fork".into(), "origin".into()],
+                    remote: "upstream-of-the-platform-team-fork".into(),
+                    target: long.into(),
+                    set_upstream: false,
+                    upstream: None,
+                },
+            ),
+            (
+                "Pull From",
+                PromptModal::PullFrom {
+                    remotes: vec!["upstream-of-the-platform-team-fork".into()],
+                    branches: vec![long.into()],
+                    remote: "upstream-of-the-platform-team-fork".into(),
+                    branch: long.into(),
+                    pull,
+                },
+            ),
+            (
+                "Confirm Delete Remote Branch",
+                PromptModal::DeleteRemoteBranchConfirm {
+                    name: format!("origin/{long}"),
+                },
+            ),
+            (
+                "Confirm Delete Remote Tag",
+                PromptModal::DeleteRemoteTagConfirm {
+                    tag: format!("release-candidate-{long}"),
+                    remote: "upstream-of-the-platform-team-fork".into(),
+                },
+            ),
+            (
+                "Remove Remote",
+                PromptModal::RemoveRemoteConfirm {
+                    name: "github-mycompany-platform-team-fork-of-the-authentication-service"
+                        .into(),
+                },
+            ),
+        ];
+        let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+        let mut problems = Vec::new();
+        // A real 800×600 window at 100% zoom, in points.
+        let base = ctrlgit_core::config::UI_ZOOM_BASE;
+        for (size, (title, modal)) in [16.0, largest]
+            .into_iter()
+            .flat_map(|size| dialogs.clone().map(|dialog| (size, dialog)))
+        {
+            d.viewport = vec2(800.0, 600.0) / base;
+            d.app.config.ui_font_size = size;
+            crate::theme::set_ui_font_size(&d.ctx, size);
+            d.app.prompt_modal = None;
+            d.settle();
+            let before = d.texts.clone();
+            d.app.prompt_modal = Some(modal);
+            d.settle_until_still();
+            let step = format!(
+                "{title} at {size} px ({})",
+                if format!("{:?}", d.app.prompt_modal).contains("origin/fix") {
+                    "short names"
+                } else {
+                    "long names"
+                }
+            );
+            let Some((rect, _inside)) = d.window(title) else {
+                problems.push(format!("{step}: no window; {:?}", d.visible_labels()));
+                continue;
+            };
+            let screen = d.ctx.content_rect();
+            if !screen.expand(0.5).contains_rect(rect) {
+                problems.push(format!(
+                    "{step}: window {rect:?} past the screen {screen:?}"
+                ));
+            }
+            // Its buttons, drawn after its body, inside the window and on screen.
+            let buttons: Vec<String> = _inside
+                .iter()
+                .filter(|w| w.role == Role::Button && !screen.expand(0.5).contains_rect(w.rect))
+                .map(|w| format!("{} {:?}", w.label, w.rect))
+                .collect();
+            if !buttons.is_empty() {
+                problems.push(format!("{step}: buttons off screen: {buttons:?}"));
+            }
+            let overlay = d.overlay_problems(&before);
+            if !overlay.is_empty() {
+                problems.push(format!("{step}: {overlay:#?}"));
+            }
+            // (`exercise_window` is not used: at this size it takes the main window's controls
+            // under the dialog for its own, docs/ROADMAP.md.)
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+    });
+}
+
+/// The Settings gear of the title bar is drawn whole at every window width from the minimum
+/// (800 px at 100% zoom), in the graph and in Settings, at the default and the largest font: its
+/// icon is not clipped by its zone (review 2026-11-25, M20: cut in half up to 900 px).
+#[test]
+fn fd_the_settings_gear_is_whole_in_a_narrow_window() {
+    run_isolated!("fd_the_settings_gear_is_whole_in_a_narrow_window", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        // The gear's text shapes in the title bar: their rect and the clip they are drawn in.
+        fn gears(shape: &Shape, clip: Rect, out: &mut Vec<(Rect, Rect)>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| gears(s, clip, out)),
+                Shape::Text(text) if text.galley.text().contains('\u{E272}') => {
+                    let rect = text.visual_bounding_rect();
+                    if rect.top() < 40.0 {
+                        out.push((rect, clip));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut problems = Vec::new();
+        let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+        for (size, in_settings) in [
+            (16.0, false),
+            (16.0, true),
+            (largest, false),
+            (largest, true),
+        ] {
+            d.app.config.ui_font_size = size;
+            crate::theme::set_ui_font_size(&d.ctx, size);
+            d.app.active_tab = if in_settings {
+                AppTab::Settings
+            } else {
+                AppTab::Graph
+            };
+            for px in [800.0, 850.0, 900.0, 1000.0, 1100.0, 1440.0] {
+                d.viewport = vec2(px / ctrlgit_core::config::UI_ZOOM_BASE, 700.0);
+                d.settle();
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, d.viewport)),
+                    focused: true,
+                    time: Some(d.clock),
+                    ..Default::default()
+                };
+                d.clock += 1.0 / 60.0;
+                let app = &mut d.app;
+                let frame = &mut d.frame;
+                let output = d.ctx.run_ui(input, |ui| {
+                    eframe::App::logic(app, ui.ctx(), frame);
+                    eframe::App::ui(app, ui, frame);
+                });
+                let mut found = Vec::new();
+                for clipped in &output.shapes {
+                    gears(&clipped.shape, clipped.clip_rect, &mut found);
+                }
+                let at = format!(
+                    "{} at {px} px, font {size}",
+                    if in_settings { "Settings" } else { "Graph" }
+                );
+                match found.as_slice() {
+                    [] => problems.push(format!("{at}: no gear drawn")),
+                    shapes => {
+                        for (rect, clip) in shapes {
+                            let seen = rect.intersect(*clip);
+                            if seen.width() < rect.width() - 0.5 {
+                                problems.push(format!(
+                                    "{at}: the gear {:?} is clipped to {:?} ({:.0} of {:.0} pt shown)",
+                                    rect.x_range(),
+                                    clip.x_range(),
+                                    seen.width().max(0.0),
+                                    rect.width()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+    });
+}
+
+/// The zoom of the status bar at every interface font size and zoom: its percentage stays in
+/// its slot between − and +, never over them (review 2026-11-25, B17).
+#[test]
+fn fd_status_bar_zoom_percent_fits_its_slot_at_every_font_size() {
+    run_isolated!(
+        "fd_status_bar_zoom_percent_fits_its_slot_at_every_font_size",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            use crate::keys::Shortcut;
+            let low = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.start();
+            let high = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            let mut problems = Vec::new();
+            // A wide window at three zooms, and the narrowest one (800 px at 100%), where the
+            // zoom shares the bar with the console and the terminal.
+            let windows = [(1.0, 1440.0), (1.2, 1440.0), (1.5, 1440.0), (1.0, 800.0)];
+            for (size, (zoom, width)) in [low, 16.0, 19.0, high]
+                .into_iter()
+                .flat_map(|size| windows.map(|window| (size, window)))
+            {
+                d.app.config.ui_font_size = size;
+                crate::theme::set_ui_font_size(&d.ctx, size);
+                let ctx = d.ctx.clone();
+                d.app.set_zoom_factor(&ctx, zoom);
+                let points = if width < 1000.0 {
+                    width / ctrlgit_core::config::UI_ZOOM_BASE
+                } else {
+                    width / zoom
+                };
+                d.viewport = vec2(points, 900.0 / zoom);
+                d.settle_until_still();
+                let at = format!("font {size} zoom {zoom} at {width} px");
+                let pct = format!("{}%", (zoom * 100.0).round() as i32);
+                let Some(text) = d.texts.iter().rev().find(|t| t.text == pct).map(|t| t.rect)
+                else {
+                    problems.push(format!("{at}: no `{pct}`"));
+                    continue;
+                };
+                let screen = d.ctx.content_rect();
+                for (label, glyph) in [
+                    (Shortcut::ZoomIn.hint("Zoom In"), '\u{E3D4}'),
+                    (Shortcut::ZoomOut.hint("Zoom Out"), '\u{E32A}'),
+                ] {
+                    let button = d.widget_matches(&label).first().map(|w| w.rect);
+                    match button {
+                        Some(button)
+                            if screen.contains_rect(button) && d.icon_in(glyph, button) =>
+                        {
+                            if button.intersects(text.shrink(0.5)) {
+                                problems.push(format!(
+                                    "{at}: `{pct}` {:?} runs over `{label}` {:?}",
+                                    text.x_range(),
+                                    button.x_range()
+                                ));
+                            }
+                        }
+                        _ => problems.push(format!("{at}: `{label}` not drawn: {button:?}")),
+                    }
+                }
+                let bar_problems: Vec<String> = d
+                    .layout_problems()
+                    .into_iter()
+                    .filter(|p| p.contains(&pct))
+                    .collect();
+                if !bar_problems.is_empty() {
+                    problems.push(format!("{at}: {bar_problems:?}"));
+                }
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}

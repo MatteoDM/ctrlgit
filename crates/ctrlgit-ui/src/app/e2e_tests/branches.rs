@@ -3018,3 +3018,95 @@ fn e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays
         }
     );
 }
+
+/// The menu of a branch with a long name at the narrowest window (800×600) and the largest font:
+/// its entries that name the branch are cut with "…" inside the window instead of running past
+/// its edge, and the menu, taller than the window, scrolls to *Delete Branch* (review
+/// 2026-11-25, B22).
+#[test]
+fn e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window() {
+    run_isolated!(
+        "e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window",
+        |area| {
+            let repo = fixture_repo(area);
+            let long = "feature/PLATFORM-98765-replace-the-legacy-authentication-flow-with-oauth2-device-code-and-refresh-tokens";
+            git(&repo, &["branch", long]);
+            let mut d = Driver::open(&repo);
+            let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            d.app.config.ui_font_size = largest;
+            crate::theme::set_ui_font_size(&d.ctx, largest);
+            d.viewport = vec2(800.0, 600.0) / ctrlgit_core::config::UI_ZOOM_BASE;
+            d.settle_until_still();
+            let screen = d.ctx.content_rect();
+            let before = d.texts.clone();
+            d.context_click_label(&format!("Local branch {long}"));
+            d.settle_until_still();
+
+            // The entries naming the branch, drawn by the menu.
+            let named: Vec<&TextHit> = d
+                .texts
+                .iter()
+                .filter(|t| t.text.contains("PLATFORM") && t.text != long)
+                .filter(|t| {
+                    !before
+                        .iter()
+                        .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
+                })
+                .collect();
+            assert!(!named.is_empty(), "no menu: {:?}", d.visible_labels());
+            let mut problems: Vec<String> = named
+                .iter()
+                .filter(|t| !screen.expand(0.5).contains_rect(t.rect.intersect(t.clip)))
+                .map(|t| format!("`{}` drawn past the window at {:?}", t.text, t.rect))
+                .collect();
+            problems.extend(
+                named
+                    .iter()
+                    .filter(|t| t.rect.right() > t.clip.right() + 0.5)
+                    .map(|t| format!("`{}` cut without \"…\" at {:?}", t.text, t.clip.x_range())),
+            );
+            // Shortened: fewer characters drawn than the entry has (the rest is the "…").
+            let shortened = |t: &TextHit| t.rows.len() == 1 && t.rows[0] < t.text.chars().count();
+            if !named.iter().any(|t| shortened(t)) {
+                problems.push(format!(
+                    "no entry shortened with \"…\": {:?}",
+                    named.iter().map(|t| &t.text).collect::<Vec<_>>()
+                ));
+            }
+
+            // Delete Branch, the last entries, reached with the wheel.
+            let delete = "\u{E4A6} Delete Branch";
+            let mut reached = false;
+            // Over the menu's first entry: the menu stays where it is while its body scrolls.
+            let over = d
+                .widget_matches("\u{E182} Checkout Branch")
+                .first()
+                .map(|w| w.center)
+                .unwrap_or_else(|| panic!("no Checkout entry: {:?}", d.visible_labels()));
+            for _ in 0..40 {
+                if let Some(w) = d.widget_matches(delete).first()
+                    && screen.contains_rect(w.rect)
+                {
+                    reached = true;
+                    break;
+                }
+                d.step(vec![Event::PointerMoved(over)]);
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -80.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                d.settle_until_still();
+            }
+            if !reached {
+                problems.push(format!(
+                    "`Delete Branch` not reachable: {:?}",
+                    d.widget_matches(delete).first().map(|w| w.rect)
+                ));
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}

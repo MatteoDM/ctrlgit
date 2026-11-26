@@ -3770,3 +3770,48 @@ fn e2e_back_on_a_repository_deep_in_its_history_the_same_commit_is_selected() {
         }
     );
 }
+
+/// While *File in Use* waits for an answer (a checkout is stopped on it), the graph's keys
+/// do not act behind it: Delete does not ask to drop the selected commit, ↓ does not move the
+/// selection (review 2026-11-25, M18).
+#[test]
+fn fd_file_in_use_keeps_the_graph_keys() {
+    run_isolated!("fd_file_in_use_keeps_the_graph_keys", |area| {
+        let repo = super::rewrite::drop_fixture(area);
+        let mut d = Driver::open(&repo);
+        super::rewrite::select_rows(&mut d, &repo, &[("HEAD~1", "third")]);
+        let selected = d.app.selected_hashes.clone();
+        let endpoint = d.app.askpass.as_ref().expect("askpass").endpoint().clone();
+        let asked = std::thread::spawn(move || {
+            ctrlgit_core::askpass::ask_in_command(
+                &endpoint,
+                "Unlink of file 'dir/b.txt' failed. Should I try again?",
+                None,
+                Some("1"),
+            )
+            .expect("asked")
+        });
+        d.run_until("the dialog", |app| app.askpass_dialog.is_some());
+        d.settle();
+        d.key(Key::Delete, Modifiers::NONE);
+        d.settle();
+        let drop_asked = d.app.prompt_modal.is_some();
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.settle();
+        let moved = d.app.selected_hashes != selected;
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(asked.join().unwrap(), None);
+        assert!(
+            !drop_asked && !moved,
+            "behind File in Use: Delete asked to drop = {drop_asked}, ↓ moved the selection = {moved}"
+        );
+        // Answered, the keys are the graph's again.
+        d.settle();
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.settle();
+        assert_ne!(
+            d.app.selected_hashes, selected,
+            "↓ after the dialog moves the selection"
+        );
+    });
+}

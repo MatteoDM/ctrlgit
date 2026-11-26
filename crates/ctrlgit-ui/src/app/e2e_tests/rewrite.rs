@@ -1664,3 +1664,354 @@ fn e2e_drop_is_not_offered_while_a_stash_apply_left_conflicts() {
         }
     );
 }
+
+// The rebase editor's keys while a dialog, a menu or the sidebar's picks are on screen (review
+// 2026-11-25, A10, M26, M28): the editor's keys are its own only when nothing is on top of it,
+// and the keys that close something on top reach nothing behind it.
+
+/// A repository with one commit and an untracked file, beside the one shown.
+fn other_repo(area: &Path, name: &str) -> String {
+    let path = area.join(name);
+    fs::create_dir_all(&path).expect("repository folder");
+    git(&path, &["init", "-q", "-b", "main"]);
+    git(&path, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&path, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    fs::write(path.join("new.txt"), "new\n").expect("untracked file");
+    canonical_path(&path)
+        .expect("canonical")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// `drop_fixture` with two stashes, the working tree left with a change.
+fn repo_with_stashes(area: &Path) -> PathBuf {
+    let repo = drop_fixture(area);
+    for name in ["first", "second"] {
+        fs::write(repo.join("a.txt"), format!("{name}\n")).expect("edit a.txt");
+        git(&repo, &["stash", "push", "-q", "-m", name]);
+    }
+    fs::write(repo.join("a.txt"), "local\n").expect("edit a.txt");
+    repo
+}
+
+/// Opens the rebase editor on the last two commits, as the graph's menu does.
+fn open_rebase_editor(d: &mut Driver, repo: &Path) {
+    let hash = rev(repo, "HEAD~1");
+    d.app.open_branch_rebase_editor_with(&[hash], None, false);
+    d.run_until("the editor", |app| app.rebase_editor.is_some());
+    d.settle_until_still();
+}
+
+/// Clicks the action box of the row set to Reword: its list opens.
+fn open_action_list(d: &mut Driver) {
+    let label = ctrlgit_core::RebaseAction::Reword.label();
+    let at = d
+        .text_center(label)
+        .unwrap_or_else(|| panic!("no `{label}`: {:?}", d.visible_labels()));
+    d.click(at);
+    d.settle();
+}
+
+/// Picks both stashes in the sidebar (click, Shift+click).
+fn pick_both_stashes(d: &mut Driver) {
+    d.run_until("the stashes", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.stashes.len() == 2)
+    });
+    d.settle();
+    let row = |d: &Driver, r: &str| d.target(&format!("Stash {r}")).expect("stash row");
+    let first = row(d, "stash@{0}");
+    d.click(first);
+    let last = row(d, "stash@{1}");
+    d.shift_click(last);
+    assert_eq!(d.app.sidebar_state.picks.names.len(), 2);
+}
+
+/// The rebase editor with a plan changed, another repository's tab chosen: *Leave This
+/// Repository?* asks, and its Escape (*Stay (Esc)*) only closes the question: the editor and
+/// its plan stay, ready to start.
+#[test]
+fn fd_stay_with_escape_keeps_the_rebase_editor() {
+    run_isolated!("fd_stay_with_escape_keeps_the_rebase_editor", |area| {
+        let repo = drop_fixture(area);
+        let other = other_repo(area, "other");
+        let mut d = Driver::open(&repo);
+        let root = d.app.repo_root.clone();
+        d.app.open_repo_tabs = vec![root.clone(), other.clone()];
+        select_rows(&mut d, &repo, &[("HEAD~1", "third")]);
+        d.key(Key::Delete, Modifiers::NONE);
+        d.run_until("the question", drop_asked);
+        d.settle_until_still();
+        d.click_label("Review in Rebase Editor...");
+        d.run_until("the editor", |app| app.rebase_editor.is_some());
+        d.settle_until_still();
+        d.app
+            .rebase_editor
+            .as_mut()
+            .unwrap()
+            .set_action(0, ctrlgit_core::RebaseAction::Reword);
+        d.settle();
+        assert!(d.app.rebase_editor.as_ref().unwrap().is_modified());
+
+        // The other tab clicked on the bar.
+        let tab = d
+            .widgets
+            .iter()
+            .find(|w| w.role == Role::Tab && w.label.starts_with("other"))
+            .map(|w| w.center)
+            .unwrap_or_else(|| panic!("no tab: {:?}", d.visible_labels()));
+        d.click(tab);
+        d.settle_until_still();
+        assert!(d.has("Leave This Repository?"), "{:?}", d.visible_labels());
+        // The editor's keys wait behind the question: D marks nothing.
+        let actions = |d: &Driver| -> Vec<ctrlgit_core::RebaseAction> {
+            let editor = d.app.rebase_editor.as_ref().expect("the editor");
+            editor.rows.iter().map(|r| r.action).collect()
+        };
+        let before = actions(&d);
+        d.key(Key::D, Modifiers::NONE);
+        d.settle();
+        assert_eq!(actions(&d), before, "D behind the question marked a row");
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle_until_still();
+        let editor = d.app.rebase_editor.as_ref().map(|e| e.is_modified());
+        assert!(d.app.prompt_modal.is_none(), "the question stays");
+        assert_eq!(d.app.repo_root, root, "left the repository");
+        assert_eq!(
+            editor,
+            Some(true),
+            "Stay (Esc) closed the rebase editor too (plan lost)"
+        );
+        // Once the question is gone the Escape is the editor's again.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(
+            d.app.rebase_editor.is_none(),
+            "Esc in the editor cancels it"
+        );
+    });
+}
+
+/// Delete in the rebase editor marks the row *drop*. Stashes picked in the sidebar earlier are
+/// not its business: nothing asks to drop them.
+#[test]
+fn adv_delete_in_the_rebase_editor_does_not_ask_to_drop_the_stashes_picked_earlier() {
+    run_isolated!(
+        "adv_delete_in_the_rebase_editor_does_not_ask_to_drop_the_stashes_picked_earlier",
+        |area| {
+            let repo = repo_with_stashes(area);
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            pick_both_stashes(&mut d);
+            open_rebase_editor(&mut d, &repo);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            let editor = d.app.rebase_editor.as_ref().expect("the editor stays");
+            assert_eq!(
+                editor.rows[editor.selected].action,
+                ctrlgit_core::RebaseAction::Drop,
+                "Delete marks the row"
+            );
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "Delete in the rebase editor also opened: {:?}",
+                d.visible_labels()
+                    .into_iter()
+                    .filter(|l| l.contains("tash"))
+                    .collect::<Vec<_>>()
+            );
+        }
+    );
+}
+
+/// The same with *Confirm before dropping a stash* off: nothing is dropped.
+#[test]
+fn adv_delete_in_the_rebase_editor_keeps_the_stashes_picked_earlier() {
+    run_isolated!(
+        "adv_delete_in_the_rebase_editor_keeps_the_stashes_picked_earlier",
+        |area| {
+            let repo = repo_with_stashes(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.sidebar_state.stashes_open = true;
+                app.config.confirm_drop_stash = false;
+            });
+            pick_both_stashes(&mut d);
+            open_rebase_editor(&mut d, &repo);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            d.run_until("the jobs", jobs_and_their_refresh_done);
+            d.settle_until_still();
+            assert_eq!(
+                git_stdout(&repo, &["stash", "list"]).lines().count(),
+                2,
+                "Delete in the rebase editor dropped the stashes picked in the sidebar"
+            );
+        }
+    );
+}
+
+/// Esc with the action list of a row open closes the list (egui does), not the editor with
+/// its plan.
+#[test]
+fn adv_escape_closes_the_action_list_not_the_rebase_editor() {
+    run_isolated!(
+        "adv_escape_closes_the_action_list_not_the_rebase_editor",
+        |area| {
+            let repo = drop_fixture(area);
+            let mut d = Driver::open(&repo);
+            open_rebase_editor(&mut d, &repo);
+            d.app
+                .rebase_editor
+                .as_mut()
+                .unwrap()
+                .set_action(0, ctrlgit_core::RebaseAction::Reword);
+            d.settle();
+            open_action_list(&mut d);
+            assert!(
+                egui::Popup::is_any_open(&d.ctx),
+                "the action list: {:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.app.rebase_editor.is_some(),
+                "Esc on the open action list closed the rebase editor (plan lost)"
+            );
+            assert!(!egui::Popup::is_any_open(&d.ctx), "the list is closed");
+        }
+    );
+}
+
+/// Delete with the action list of a row open is the list's, not the row's.
+#[test]
+fn adv_delete_with_the_action_list_open_does_not_mark_the_row() {
+    run_isolated!(
+        "adv_delete_with_the_action_list_open_does_not_mark_the_row",
+        |area| {
+            let repo = drop_fixture(area);
+            let mut d = Driver::open(&repo);
+            open_rebase_editor(&mut d, &repo);
+            d.app
+                .rebase_editor
+                .as_mut()
+                .unwrap()
+                .set_action(0, ctrlgit_core::RebaseAction::Reword);
+            d.settle();
+            open_action_list(&mut d);
+            assert!(egui::Popup::is_any_open(&d.ctx));
+            let actions = |d: &Driver| -> Vec<ctrlgit_core::RebaseAction> {
+                let editor = d.app.rebase_editor.as_ref().unwrap();
+                editor.rows.iter().map(|r| r.action).collect()
+            };
+            let before = actions(&d);
+            for key in [Key::Delete, Key::D, Key::ArrowDown] {
+                d.key(key, Modifiers::NONE);
+                d.settle();
+            }
+            assert_eq!(
+                before,
+                actions(&d),
+                "a key under the open list changed a row"
+            );
+        }
+    );
+}
+
+/// Commits selected in the graph with a click and a Shift+click, one taken out with Ctrl+click,
+/// dropped with Delete: the drop removes exactly them, and what stays selected is the row now
+/// where the first one dropped was, alone (the commits above them, replayed in the same second,
+/// are not taken for the dropped ones' new versions: review 2026-11-25, B18).
+#[test]
+fn fd_drop_a_shift_click_range_with_delete() {
+    run_isolated!("fd_drop_a_shift_click_range_with_delete", |area| {
+        let repo = drop_fixture(area);
+        for name in ["fifth", "sixth"] {
+            fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
+            git(&repo, &["add", &format!("{name}.txt")]);
+            git(&repo, &["commit", "-qm", name]);
+        }
+        let mut d = Driver::open(&repo);
+        let row = |d: &Driver, r: &str, s: &str| {
+            d.commit_row(&rev(&repo, r)[..7], s)
+                .unwrap_or_else(|| panic!("no row {s}: {:?}", d.visible_labels()))
+        };
+        // sixth fifth fourth third second base: fifth, Shift to third, Ctrl takes fourth out.
+        let p = row(&d, "HEAD~1", "fifth");
+        d.click(p);
+        let p = row(&d, "HEAD~3", "third");
+        d.shift_click(p);
+        assert_eq!(
+            d.app.selected_hashes.len(),
+            3,
+            "{:?}",
+            d.app.selected_hashes
+        );
+        let p = row(&d, "HEAD~2", "fourth");
+        d.ctrl_click(p);
+        assert_eq!(d.app.selected_hashes.len(), 2, "Ctrl takes fourth out");
+        d.key(Key::Delete, Modifiers::NONE);
+        d.run_until("the question", drop_asked);
+        d.settle_until_still();
+        assert_eq!(d.dialog_title().as_deref(), Some("Drop Commits"));
+        d.click_label("Drop 2 Commits");
+        d.run_until("the drop", |app| {
+            app.local_jobs_pending == 0 && app.prompt_modal.is_none() && !app.is_refreshing
+        });
+        d.settle_until_still();
+        assert_eq!(
+            subjects(&repo),
+            "sixth fourth second base",
+            "{}",
+            status_text(&d.app)
+        );
+        let named: Vec<String> = d
+            .app
+            .selected_hashes
+            .iter()
+            .map(|h| {
+                git_stdout(&repo, &["log", "-1", "--format=%s", h])
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        // The row now where `fifth` was: `fourth` replayed, alone. Before, `sixth` and `fourth`
+        // replayed were both taken for new versions of the commits dropped.
+        assert_eq!(
+            named,
+            ["fourth"],
+            "the selection: {:?}",
+            d.app.selected_hashes
+        );
+    });
+}
+
+/// Esc with the Git console open over the rebase editor closes the console, and only that: the
+/// editor and its plan stay (the next Esc is the editor's).
+#[test]
+fn e2e_escape_closes_the_console_not_the_rebase_editor_under_it() {
+    run_isolated!(
+        "e2e_escape_closes_the_console_not_the_rebase_editor_under_it",
+        |area| {
+            let repo = drop_fixture(area);
+            let mut d = Driver::open(&repo);
+            open_rebase_editor(&mut d, &repo);
+            d.app.console_state.is_open = true;
+            d.settle();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.app.console_state.is_open, "Esc closes the console");
+            assert!(
+                d.app.rebase_editor.is_some(),
+                "the same Esc cancelled the rebase editor"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.app.rebase_editor.is_none(),
+                "the next Esc is the editor's"
+            );
+        }
+    );
+}

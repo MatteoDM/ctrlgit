@@ -995,6 +995,12 @@ pub struct CtrlGitApp {
     applied_accounts: Option<ctrlgit_core::config::IntegrationsConfig>,
     /// The UI zoom factor last applied, kept in sync with `config.ui_zoom_factor` and `ctx.zoom_factor()`.
     applied_zoom: f32,
+    /// How wide the title bar's right zone (the panel toggles and the Settings gear) was drawn on
+    /// the last frame: the next frame keeps it that much room (`render_top_bar`). 0 before the
+    /// first frame.
+    top_bar_right_w: f32,
+    /// The repository tabs' names and widths, measured when they change (`repo_tab_bar`).
+    tab_bar: repo_tab_bar::TabBarMeasures,
     pub status_after_refresh: Option<String>,
     /// Stage, Unstage and Discard jobs git reported done, compared with the state the refresh
     /// after them reads (`action_check`).
@@ -1531,6 +1537,8 @@ impl CtrlGitApp {
             applied_theme: None,
             applied_accounts: None,
             applied_zoom: initial_zoom,
+            top_bar_right_w: 0.0,
+            tab_bar: Default::default(),
             status_after_refresh: None,
             expectations: Vec::new(),
             expectations_due: false,
@@ -4799,14 +4807,10 @@ impl eframe::App for CtrlGitApp {
                         }
                         self.sidebar_state.sparse_checkout =
                             self.repo_health().is_some_and(|health| health.sparse);
-                        self.sidebar_state.keys_free = self.prompt_modal.is_none()
-                            && !self.command_palette.is_open
-                            && !self.clone_repo_modal.is_open
-                            && self.large_repo.sparse_window.is_none()
-                            && self.create_pr.is_none()
-                            && self.code_search.is_none()
-                            && self.range_diff.is_none()
-                            && !egui::Popup::is_any_open(ui.ctx());
+                        // The rebase editor in the middle (the Graph tab's) has the keys too:
+                        // its Delete marks a row, it does not drop the rows picked here earlier.
+                        self.sidebar_state.keys_free = !self.something_on_top(ui.ctx())
+                            && !(self.rebase_editor.is_some() && self.active_tab == AppTab::Graph);
                         let graph = &self.graph_state;
                         let ancestry = |a: &str, d: &str| graph.is_ancestor(repo, a, d);
                         if let Some(action) = render_sidebar(

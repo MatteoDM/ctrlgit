@@ -1247,6 +1247,52 @@ fn enter_submits(ui: &egui::Ui) -> bool {
         && (ui.ctx().text_edit_focused() || ui.memory(|memory| memory.focused().is_none()))
 }
 
+/// The part of a dialog above its buttons, which long names (wrapped on many lines) and a large
+/// font can make taller than the window (*Conflict Preview*, *Delete Remote Tag*, at 800×600 and
+/// font 22: the title bar and the buttons were off screen). It scrolls in the room the window
+/// leaves once the dialog's title bar, its frame and its row of buttons are counted, so the
+/// dialog stays whole on screen and its buttons, drawn after it, in view. As tall as its contents
+/// when they fit.
+pub(super) fn dialog_body<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let screen = ui.ctx().content_rect().height();
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let (title, button_text) = ui.fonts_mut(|fonts| {
+        (
+            fonts.row_height(&egui::TextStyle::Heading.resolve(ui.style())),
+            fonts.row_height(&button_font),
+        )
+    });
+    let spacing = ui.spacing();
+    let button = spacing
+        .interact_size
+        .y
+        .max(button_text + 2.0 * spacing.button_padding.y);
+    // The title bar (its text and padding), the frame's margins above and below the contents,
+    // the space and the row of the buttons, and a margin from the window's edges.
+    let chrome = title
+        + 2.0 * spacing.item_spacing.y
+        + 8.0
+        + 2.0 * spacing.window_margin.topf()
+        + 14.0
+        + button
+        + 2.0 * spacing.item_spacing.y
+        + 24.0;
+    // From its top each time the dialog opens: egui keeps a scroll area's offset under its id.
+    crate::popup::from_the_top_when_opened(
+        ui,
+        egui::ScrollArea::vertical()
+            .id_salt(("dialog-body", id))
+            .max_height((screen - chrome).max(4.0 * button))
+            .auto_shrink([false, true]),
+    )
+    .show(ui, add_contents)
+    .inner
+}
+
 /// The button of a confirmation that leaves things as they are. It takes the keyboard when
 /// the dialog opens (`focus`), so Enter and Space give the safe answer and Tab reaches the
 /// other one.
@@ -3008,13 +3054,14 @@ Commits on your local branches will not be affected."
                         let branch = refusal.branch.clone();
                         let remote_branch = refusal.remote_branch.clone();
                         let own_unverified = refusal.kind() == ctrlgit_core::ops::RefusalKind::OwnUnverified;
+                        // "1 commit", "2 commits", "6+ commits".
                         let count = if refusal.more {
-                            format!("{}+", refusal.remote_only.len())
+                            format!("{}+ commits", refusal.remote_only.len())
                         } else {
-                            refusal.remote_only.len().to_string()
+                            super::conflict_preview::count(refusal.remote_only.len(), "commit")
                         };
                         let headline = if own_unverified {
-                            format!("'{remote_branch}' has {count} commit(s) that '{branch}' never had here, all with your email. Pushed from another computer? Pull them. An older version of the branch, deleted here and created again? Replace it.")
+                            format!("'{remote_branch}' has {count} that '{branch}' never had here, all with your email. Pushed from another computer? Pull them. An older version of the branch, deleted here and created again? Replace it.")
                         } else if refusal.remote_only.iter().any(|c| c.reapplied) {
                             format!("You rewrote '{branch}' here (amend, reword, rebase, reset or undo): '{remote_branch}' still has its previous version. The commits others pushed on it are already re-applied in '{branch}'.")
                         } else {
@@ -3061,7 +3108,8 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "Arrives: {ahead} commit(s) of '{branch}'. The force push is leased on {}: if anyone pushed to '{remote_branch}' since it was last fetched, nothing is replaced.",
+                                "Arrives: {} of '{branch}'. The force push is leased on {}: if anyone pushed to '{remote_branch}' since it was last fetched, nothing is replaced.",
+                                super::conflict_preview::count(ahead, "commit"),
                                 &refusal.tip[..refusal.tip.len().min(7)]
                             ))
                             .font(font_small())
@@ -3576,40 +3624,42 @@ Commits on your local branches will not be affected."
                         }
                     }
                     PromptModal::DeleteRemoteBranchConfirm { name } => {
-                        ui.horizontal(|ui| {
-                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                            // Wrapped: on one line, a long name widened the dialog past its
-                            // title bar.
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
-                                        .font(font_heading())
-                                        .strong()
-                                        .color(warning()),
-                                )
-                                .wrap(),
+                        dialog_body(ui, "delete-remote", |ui| {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
+                                // Wrapped: on one line, a long name widened the dialog past its
+                                // title bar.
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
+                                            .font(font_heading())
+                                            .strong()
+                                            .color(warning()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Are you sure you want to delete branch '{}' on the remote origin server?",
+                                    name
+                                ))
+                                .font(font_body())
+                                .color(text_primary()),
                             );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("\u{E4E0} Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+
                         });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Are you sure you want to delete branch '{}' on the remote origin server?",
-                                name
-                            ))
-                            .font(font_body())
-                            .color(text_primary()),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("\u{E4E0} Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel (Esc)", focus_now) {
@@ -3631,38 +3681,40 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::DeleteRemoteTagConfirm { tag, remote } => {
-                        ui.horizontal(|ui| {
-                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                            // Wrapped, as *Delete Remote Branch*'s.
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("Delete Remote Tag '{}'?", tag))
-                                        .font(font_heading())
-                                        .strong()
-                                        .color(warning()),
-                                )
-                                .wrap(),
+                        dialog_body(ui, "delete-remote", |ui| {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
+                                // Wrapped, as *Delete Remote Branch*'s.
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("Delete Remote Tag '{}'?", tag))
+                                            .font(font_heading())
+                                            .strong()
+                                            .color(warning()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Are you sure you want to delete tag '{tag}' from the remote '{remote}'?"
+                                ))
+                                .font(font_body())
+                                .color(text_primary()),
                             );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!("\u{E4E0} Warning: This will delete the tag from the remote repository (git push {remote} --delete)."))
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+
                         });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Are you sure you want to delete tag '{tag}' from the remote '{remote}'?"
-                            ))
-                            .font(font_body())
-                            .color(text_primary()),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(format!("\u{E4E0} Warning: This will delete the tag from the remote repository (git push {remote} --delete)."))
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel (Esc)", focus_now) {
@@ -4506,7 +4558,10 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::LeaveConfirm { target, reasons, running } => {
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        // Taken: *Stay* keeps what is behind it (a rebase plan) as it was. (The
+                        // Escape chain of `handle_shortcuts` usually closes it first, and takes
+                        // the key there.)
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                             close = true;
                         }
                         for reason in reasons.iter() {

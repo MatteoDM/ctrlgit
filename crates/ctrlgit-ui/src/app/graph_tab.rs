@@ -75,14 +75,7 @@ impl CtrlGitApp {
                             .ai
                             .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
                             .is_some();
-                        self.inspector_state.keys_free = self.prompt_modal.is_none()
-                            && !self.command_palette.is_open
-                            && !self.clone_repo_modal.is_open
-                            && self.large_repo.sparse_window.is_none()
-                            && self.create_pr.is_none()
-                            && self.code_search.is_none()
-                            && self.range_diff.is_none()
-                            && !egui::Popup::is_any_open(ui.ctx());
+                        self.inspector_state.keys_free = !self.something_on_top(ui.ctx());
                         let graph = &self.graph_state;
                         let action = render_inspector(
                             ui,
@@ -419,8 +412,9 @@ impl CtrlGitApp {
             if !self.repo_root.is_empty() {
                 render_terminal_drawer(ui, &mut self.terminal_state, &self.repo_root);
             }
+            let keys_free = !self.something_on_top(ui.ctx());
             if let Some(editor) = self.rebase_editor.as_mut() {
-                match render_rebase_editor(ui, editor) {
+                match render_rebase_editor(ui, editor, keys_free) {
                     Some(RebaseEditorAction::Start) => self.start_rebase_editor(),
                     Some(RebaseEditorAction::Cancel) => self.rebase_editor = None,
                     None => {}
@@ -442,14 +436,7 @@ impl CtrlGitApp {
                 let selected = (self.selected_hashes.len() == 1)
                     .then(|| self.selected_hashes.iter().next().cloned())
                     .flatten();
-                let keys_free = self.prompt_modal.is_none()
-                    && !self.command_palette.is_open
-                    && !self.clone_repo_modal.is_open
-                    && self.large_repo.sparse_window.is_none()
-                            && self.create_pr.is_none()
-                            && self.code_search.is_none()
-                            && self.range_diff.is_none()
-                    && !egui::Popup::is_any_open(ui.ctx());
+                let keys_free = !self.something_on_top(ui.ctx());
                 if let Some(action) = crate::bisect_panel::render_bisect_view(
                     ui,
                     self.bisect_view.as_ref(),
@@ -1375,13 +1362,7 @@ impl CtrlGitApp {
             } else if let Some(ref repo) = self.repo_state {
                 let branch_colors = self.config.graph_branch_label_colors;
 
-                let keyboard = self.prompt_modal.is_none()
-                    && !self.clone_repo_modal.is_open
-                    && self.large_repo.sparse_window.is_none()
-                            && self.create_pr.is_none()
-                            && self.code_search.is_none()
-                            && self.range_diff.is_none()
-                    && !self.command_palette.is_open;
+                let keyboard = !self.dialog_on_top();
                 // Delete drops the commits selected (asking first) when the keys are the graph's:
                 // not a dialog's, a menu's, a field's, the sidebar's or the file list's.
                 let drop_key = keyboard

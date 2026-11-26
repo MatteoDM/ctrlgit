@@ -5,8 +5,17 @@ use super::*;
 /// Width of the separator between the repository path and the branch name.
 const STATUS_BRANCH_SEPARATOR_W: f32 = 6.0;
 
-/// Width of the zoom's percentage, between its `-` and `+`.
-const ZOOM_PCT_W: f32 = 38.0;
+/// The percentage of the largest zoom (`UI_ZOOM_MAX`).
+const ZOOM_WIDEST: &str = "180%";
+
+/// Width of the zoom's percentage, between its `-` and `+`: the widest one it shows (the
+/// largest zoom, "180%") in the small font, at the font size chosen, and never less than before.
+/// A fixed 38 pt let "100%" run over both buttons at the largest font.
+fn zoom_pct_w(ui: &egui::Ui) -> f32 {
+    (crate::fit::text_width(ui, ZOOM_WIDEST, font_small()) + 8.0)
+        .ceil()
+        .max(38.0)
+}
 
 impl CtrlGitApp {
     /// The status bar at the bottom: repository on the left, notification in the middle, tools and
@@ -24,8 +33,20 @@ impl CtrlGitApp {
                     let (logs_len, err_count) = ctrlgit_core::get_git_command_log_summary();
                     let is_open = self.console_state.is_open;
 
-                    let is_narrow = avail_w < 700.0;
                     let is_very_narrow = avail_w < 500.0;
+                    // The zoom's percentage grows with the font: at a large font the full labels
+                    // and the zoom don't fit their share of a narrow window, and the zoom's −
+                    // went out of it. The short labels then, as in a narrower window.
+                    let zoom_w = (ui_px(14.0) + 6.0) * 2.0 + zoom_pct_w(ui) + 2.0 * 2.0 + 8.0;
+                    let full_w = crate::fit::text_width(
+                        ui,
+                        &format!("Git Console ({logs_len})"),
+                        font_body(),
+                    ) + crate::fit::text_width(ui, "Terminal", font_body())
+                        + 2.0 * (26.0 + 16.0)
+                        + 8.0
+                        + zoom_w;
+                    let is_narrow = avail_w < 700.0 || full_w > avail_w * 0.55;
 
                     let mut console_label = if is_narrow {
                         format!("Console ({})", logs_len)
@@ -77,7 +98,7 @@ impl CtrlGitApp {
                     let show_zoom = !is_very_narrow;
                     if show_zoom {
                         // Two icon buttons, the percentage between them, and the rule.
-                        tools_w += (ui_px(14.0) + 6.0) * 2.0 + ZOOM_PCT_W + 2.0 * 2.0 + 8.0;
+                        tools_w += zoom_w;
                     }
                     let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
 
@@ -436,7 +457,7 @@ impl CtrlGitApp {
 
             let pct_label = format!("{pct}%");
             let (pct_rect, pct_resp) =
-                ui.allocate_exact_size(vec2(ZOOM_PCT_W, 20.0), Sense::click());
+                ui.allocate_exact_size(vec2(zoom_pct_w(ui), 20.0), Sense::click());
             if ui.is_rect_visible(pct_rect) {
                 let fg = if pct_resp.is_pointer_button_down_on() {
                     ui.visuals().widgets.active.fg_stroke.color
@@ -483,4 +504,13 @@ impl CtrlGitApp {
 #[cfg(test)]
 pub(crate) fn status_bar_rect_id() -> egui::Id {
     egui::Id::unique("ctrlgit.test.status_bar_rect")
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    #[test]
+    fn the_widest_percentage_is_the_largest_zoom() {
+        let largest = (ctrlgit_core::config::UI_ZOOM_MAX * 100.0).round() as i32;
+        assert_eq!(super::ZOOM_WIDEST, format!("{largest}%"));
+    }
 }

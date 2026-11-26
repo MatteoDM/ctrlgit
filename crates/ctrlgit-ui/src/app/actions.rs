@@ -1864,7 +1864,7 @@ impl CtrlGitApp {
                     .into_iter()
                     .filter(|face| !face.active)
                     .map(|face| PickItem {
-                        label: face.label,
+                        label: face.label.into_owned(),
                         detail: face.path.to_owned(),
                         value: face.path.to_owned(),
                     })

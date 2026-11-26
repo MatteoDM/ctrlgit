@@ -59,6 +59,54 @@ pub fn context_menu<R>(
         .show(add_contents)
 }
 
+/// [`context_menu`] for a menu whose entries name what it acts on (a branch's: *Rebase 'x'
+/// onto 'y'*, *Delete Branch 'x'*), which a long name makes wider or taller than the window:
+/// its entries are cut with "…" at the window's width (the name whole on the heading's hover),
+/// and its body scrolls inside the window, so its last entries stay reachable at a large font.
+pub fn window_sized_context_menu<R>(
+    response: &Response,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<InnerResponse<R>> {
+    context_menu(response, key, |ui| within_window(ui, add_contents))
+}
+
+/// The body of a menu kept inside the window: see [`window_sized_context_menu`].
+fn within_window<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let screen = ui.ctx().content_rect();
+    // The menu's frame and a margin from the window's edges.
+    ui.set_max_width((screen.width() - 40.0).max(160.0));
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let max_height = (screen.height() - 40.0).max(120.0);
+    // As tall as its entries up to the window's height, even when opened low in the window:
+    // egui then moves it up whole, as it did before it scrolled, instead of it scrolling in
+    // the room below the pointer.
+    from_the_top_when_opened(
+        ui,
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .min_scrolled_height(max_height)
+            .auto_shrink([true, true]),
+    )
+    .show(ui, add_contents)
+    .inner
+}
+
+/// `area`, the body of a menu or a dialog kept under a fixed id, scrolled back to its top on the
+/// frame it opens: egui keeps a scroll area's offset under its id, and the menu opened again
+/// showed the entries where it was left, its first ones out of view.
+pub fn from_the_top_when_opened(ui: &Ui, area: egui::ScrollArea) -> egui::ScrollArea {
+    let seen = ui.scope_id().with("ctrlgit-menu-drawn-on-pass");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let last = ui.data(|d| d.get_temp::<u64>(seen));
+    ui.data_mut(|d| d.insert_temp(seen, pass));
+    if last.is_none_or(|last| last + 1 < pass) {
+        area.vertical_scroll_offset(0.0)
+    } else {
+        area
+    }
+}
+
 /// Whether the context menu kept under `key` ([`context_menu`]) is open.
 pub fn context_menu_open(ctx: &egui::Context, key: impl std::hash::Hash + std::fmt::Debug) -> bool {
     egui::Popup::is_id_open(ctx, menu_id(key))

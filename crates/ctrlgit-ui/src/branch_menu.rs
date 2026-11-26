@@ -1313,7 +1313,8 @@ pub fn local_branch_menu(
     ui.horizontal(|ui| {
         let (icon, _) = ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
         paint_codicon(ui.painter(), icon, Codicon::GitBranch, accent());
-        ui.label(egui::RichText::new(name).font(font_heading()));
+        ui.label(egui::RichText::new(name).font(font_heading()))
+            .on_hover_text(name);
     });
     ui.separator();
 
