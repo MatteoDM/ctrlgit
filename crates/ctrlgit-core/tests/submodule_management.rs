@@ -2742,6 +2742,33 @@ fn an_untracked_repository_inside_a_submodule_is_said_to_stay() {
     discard_submodule_changes(root(&parent), "sub", &shown, false).expect("done in full");
 }
 
+/// Roadmap (phase 4 of the plan after review 2026-11-25): a repository deeper inside an untracked
+/// folder of the submodule (`tools/vendor/` in a new `tools/`), which `git clean -fd` keeps and
+/// exits 0, is named as left, as Discard of the folder in the parent names it (the preview finds
+/// it since phase 5 of that plan).
+#[test]
+fn discard_submodule_changes_names_a_repository_deeper_in_an_untracked_folder() {
+    let area = TestArea::new("discard_deeper_repository");
+    let parent = parent_with(&area, &["sub"]);
+    let sub = parent.join("sub");
+    std::fs::create_dir_all(sub.join("tools")).unwrap();
+    std::fs::write(sub.join("tools/run.sh"), "echo\n").unwrap();
+    repository_at(&sub.join("tools/vendor"));
+
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert_eq!(shown.kept_repositories, vec!["tools/vendor".to_string()]);
+    let result = discard_submodule_changes(root(&parent), "sub", &shown, true);
+    let Err(ctrlgit_core::AppError::PartlyDone(note)) = &result else {
+        panic!("the discard says nothing of what stays: {result:?}");
+    };
+    assert!(note.contains("'tools/vendor'"), "{note}");
+    assert!(!sub.join("tools/run.sh").exists());
+    assert!(
+        sub.join("tools/vendor/own.txt").exists(),
+        "git clean keeps it"
+    );
+}
+
 /// Roadmap (review 2026-11-25, phase 3): a repository added to the submodule's index (`git
 /// add`, an embedded repository) goes out of the index with the discard, and its folder stays
 /// as an untracked repository: the discard said done. It is named as left now.

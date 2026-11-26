@@ -120,11 +120,6 @@ Pull request e CI (dallo stesso piano):
 
 Rimasti dalla fase 4 del piano dopo la review del 25/11 (Discard con un repository più in
 profondità; contro-revisione del 26/11/2026):
-- [ ] ***Discard Submodule Changes* con un repository annidato nel sottomodulo**
-  (`ops/submodule.rs`, `discard_submodule_changes`): `discard_changes_in` ora restituisce i
-  repository che `git clean -fd` ha lasciato, ma il discard del sottomodulo li ignora e dice
-  fatto (la riga `?? tools/vendor/` dell'anteprima arriva al `clean` senza il rifiuto di
-  `refuse_nested_repositories`). Non fatto lì perché `ops/submodule.rs` è della fase 5.
 - [ ] **Un repository annidato rotto si perde con il discard** (prima della fase 4, provato con
   git): una cartella con un `.git` senza `HEAD` non è un repository per git, e `git clean -fd`
   la cancella con tutti i suoi oggetti; con il Cestino acceso vi finiscono solo i file fuori da
@@ -173,11 +168,13 @@ corretti in `e0bbb40`):
   (git lo nasconde; con le letture in process spente era già così); dopo un checkout annullato con
   autostash `HalfDone::written` lo conta tra i file scritti da git. Più piccoli, dalla
   contro-revisione: un embedded con `repositoryformatversion=1` e un'estensione sconosciuta, che
-  git non apre, è in lista; *Discard all* della lista con solo l'embedded e una riga di un
-  sottomodulo con lavoro dentro, o *Discard all changes* del grafo con solo l'embedded (l'uscita di `git reset` lo elenca), dicono "Discarded the other changes"; `discard_files` (verso HEAD)
-  di un embedded in stage dice "Nothing was discarded" anche se toglie il commit dallo stage
-  (nessun chiamante nell'interfaccia); con decine di embedded ogni tick apre ciascuno (config e
-  HEAD), come fa `git status`.
+  git non apre, è in lista; *Discard all changes* del grafo con solo cose tenute (l'embedded, un
+  sottomodulo con lavoro dentro, un repository annidato) dice "Discarded the other changes":
+  l'uscita di `git reset` elenca i gitlink, e scartare `.` conta sempre come altro (i discard
+  della lista lo dicono giusto dal 26/11/2026, contro-revisione dell'unione); `discard_files`
+  (verso HEAD) di un embedded in stage dice "Nothing was discarded" anche se toglie il commit
+  dallo stage (nessun chiamante nell'interfaccia); con decine di embedded ogni tick apre ciascuno
+  (config e HEAD), come fa `git status`.
 Sicurezza e flusso:
 - [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
   conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il
@@ -457,10 +454,10 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   Linux del 21/11/2026 (omarchy).
 - [ ] **Test instabile `e2e_settings_say_when_the_keychain_cannot_keep_a_token`** (review
   2026-11-25, fasi 1, 3 e 6): fallisce per il timeout di 30 s del portachiavi finto, anche su
-  `a8da834` (1 volta su 5 da solo, di più sotto carico); verde nelle suite a carico basso. Sotto
-  carico falliscono per tempi anche
-  `e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal` e
-  `e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to`, verdi da soli.
+  `a8da834` (1 volta su 5 da solo, di più sotto carico); verde nelle suite a carico basso. Di
+  nuovo il 26/11/2026 nella suite dopo l'unione della prima ondata del piano dopo la review (5 su
+  5 da solo). I due test dell'AI che fallivano sotto carico sono corretti lo stesso giorno (un
+  endpoint finto che tiene la richiesta, `held_ai_endpoint`: 80 su 80 sotto carico, prima 16).
 - [ ] **Test instabile `e2e_no_hook_warning_without_a_hook_or_at_a_conflict`**: una volta nella
   suite completa del 26/11/2026 (dopo la correzione dei symlink, `07a9e34`, a macchina scarica),
   "timed out waiting for the next conflict" dopo il clic su *Continue Rebase*; non riprodotto in

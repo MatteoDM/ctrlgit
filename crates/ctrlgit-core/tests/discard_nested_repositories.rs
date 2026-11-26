@@ -356,7 +356,7 @@ fn a_discard_that_only_met_a_repository_says_nothing_was_discarded() {
     let area = Area::new("nothing");
     let parent = area.parent();
     let vendor = nested_repository(&parent, "only/vendor", "vendor-n8.txt");
-    let nothing = "Nothing discarded: 'only/vendor/' stayed: it is a Git repository, which \
+    let nothing = "Nothing was discarded: 'only/vendor/' stayed: it is a Git repository, which \
                    CtrlGit does not delete. Delete it from the file manager if you mean to.";
     let refused = |result: Result<(), AppError>| match result {
         Err(AppError::Refused(message)) => message,
@@ -402,4 +402,77 @@ fn a_worktree_kept_is_named_as_a_worktree() {
     assert!(!parent.join("wt/note-n9.txt").exists());
     assert!(parent.join("wt/one/root.txt").exists());
     assert!(git(&parent, &["worktree", "list"]).contains("wt/one"));
+}
+
+/// Counter-review of the merge of the plan after review 2026-11-25 (phases 2 and 4): a submodule
+/// moved to another commit with work inside (kept where it is) next to a folder holding nothing
+/// but a repository: nothing is discarded, and the discard said "Discarded the other changes",
+/// counting the kept ones as something else. Each list-based discard now says nothing was.
+#[test]
+fn a_discard_of_only_kept_ones_never_says_the_other_changes_were_discarded() {
+    let area = Area::new("only_kept");
+    let library = area.0.join("library");
+    fs::create_dir_all(&library).expect("create the library");
+    git(&library, &["init", "-q", "-b", "main"]);
+    git(&library, &["config", "user.name", "CtrlGit Tests"]);
+    git(&library, &["config", "user.email", "tests@example.invalid"]);
+    write(&library, "f.txt", "one\n");
+    git(&library, &["add", "f.txt"]);
+    git(&library, &["commit", "-qm", "one"]);
+    let parent = area.parent();
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            s(&library),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    git(&sub, &["config", "user.name", "CtrlGit Tests"]);
+    git(&sub, &["config", "user.email", "tests@example.invalid"]);
+    write(&sub, "f.txt", "two\n");
+    git(&sub, &["commit", "-qam", "two"]);
+    write(&sub, "f.txt", "work\n");
+    let vendor = nested_repository(&parent, "tools/vendor", "only_kept_marker.txt");
+    let said = |result: Result<(), AppError>| match result {
+        Err(AppError::Refused(message)) => message,
+        other => panic!("said as if something was discarded: {other:?}"),
+    };
+    let assert_kept = |message: &str| {
+        assert!(message.contains("'sub'"), "{message}");
+        assert!(message.contains("tools/vendor"), "{message}");
+        assert!(!message.contains("Discarded"), "{message}");
+        assert_eq!(fs::read_to_string(sub.join("f.txt")).unwrap(), "work\n");
+        assert_intact(&vendor, "only_kept_marker.txt");
+    };
+
+    let given = ["tools/".to_string(), "sub".to_string()];
+    assert_kept(&said(discard_unstaged_files(s(&parent), &given)));
+    assert_kept(&said(discard_files(s(&parent), &given)));
+    let list = ctrlgit_core::git::parse::parse_status(
+        &ctrlgit_core::repo::working_status(s(&parent)).expect("status"),
+    );
+    let rows: Vec<&str> = list.unstaged.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(rows, ["sub", "tools/vendor/"], "the list's rows");
+    assert_kept(&said(discard_unstaged_changes(s(&parent), &list.unstaged)));
+
+    // With a file changed besides, it was.
+    write(&parent, "root.txt", "changed\n");
+    let mut given = given.to_vec();
+    given.push("root.txt".to_string());
+    let message = partly_done(discard_unstaged_files(s(&parent), &given));
+    assert!(
+        message.starts_with("Discarded the other changes"),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
 }

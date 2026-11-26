@@ -965,7 +965,8 @@ fn e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do() {
             assert!(d.app.prompt_modal.is_none());
             let status = status_text(&d.app);
             assert!(
-                status.starts_with("Nothing discarded: the changes listed are inside submodules"),
+                status
+                    .starts_with("Nothing was discarded: the changes listed are inside submodules"),
                 "{status}"
             );
 

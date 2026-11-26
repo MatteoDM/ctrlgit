@@ -397,11 +397,12 @@ fn e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to() {
             let repo = fixture_repo(area);
             fs::write(repo.join("settings.py"), "api_key = \"abcdefgh12345\"\n").unwrap();
             git(&repo, &["add", "settings.py"]);
-            // An endpoint away from this computer, where nothing listens.
+            // An endpoint that holds a request until `release`, then fails it.
+            let (address, release) = held_ai_endpoint();
             let mut d = Driver::open_with(&repo, |app| {
                 app.config.ai.provider = ctrlgit_core::ai::AiProvider::OpenAi;
                 app.config.ai.api_key = "key".into();
-                app.config.ai.endpoint = "http://127.0.0.1:9/v1".into();
+                app.config.ai.endpoint = format!("http://{address}/v1");
             });
             d.settle();
             let asked = |app: &CtrlGitApp| {
@@ -449,10 +450,11 @@ fn e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to() {
             d.settle();
             assert!(d.app.ai_generating);
             assert!(
-                status_text(&d.app).contains("127.0.0.1:9"),
+                status_text(&d.app).contains(&address),
                 "{}",
                 status_text(&d.app)
             );
+            release.store(true, std::sync::atomic::Ordering::SeqCst);
             d.run_until("the request to fail", |app| !app.ai_generating);
             d.settle();
             assert!(

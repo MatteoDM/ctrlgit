@@ -2501,7 +2501,7 @@ impl CtrlGitApp {
         match paths.as_slice() {
             [path] => self.open_discard_submodule(&path.clone()),
             _ => self.set_status(
-                "Nothing discarded: these submodules hold work a discard of files would cost \
+                "Nothing was discarded: these submodules hold work a discard of files would cost \
                  (changes inside them, or commits on no branch). Discard Submodule Changes (a \
                  submodule's row, or its menu in the sidebar) shows and discards it one \
                  submodule at a time",
@@ -2531,7 +2531,7 @@ impl CtrlGitApp {
         };
         if only_inside {
             self.set_status(
-                "Nothing discarded: the changes listed are inside submodules. Discard Submodule \
+                "Nothing was discarded: the changes listed are inside submodules. Discard Submodule \
                  Changes (a submodule's row, or its menu in the sidebar) shows and discards them",
             );
             return;

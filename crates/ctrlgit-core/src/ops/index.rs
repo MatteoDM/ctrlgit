@@ -544,7 +544,10 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     let embedded = super::nested::embedded_left(root, paths);
     // What else went: an embedded repository given is restored by git to no effect.
     let anything_else = tracked_given > embedded.exactly || binned || removed;
-    let others = paths.len() - embedded.exactly;
+    // What `put_back` weighs against the submodules it keeps: the tracked paths but the embedded
+    // ones, and one for the untracked files when any went (a folder of nothing but a repository
+    // kept is nothing discarded).
+    let others = tracked_given.saturating_sub(embedded.exactly) + usize::from(binned || removed);
     let put_back = super::submodule::put_back_discarded_submodules(root, paths, others);
     say_repositories_left(
         root,
@@ -720,7 +723,9 @@ fn say_repositories_left(
     }
     let text = sentences.join(" ");
     match done {
-        Ok(()) if !anything_else => Err(AppError::Refused(format!("Nothing discarded: {text}"))),
+        Ok(()) if !anything_else => {
+            Err(AppError::Refused(format!("Nothing was discarded: {text}")))
+        }
         Ok(()) => {
             let bin = if crate::trash::discards_go_to_trash() {
                 format!(" (in the {})", crate::trash::bin_name())
@@ -807,7 +812,8 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     let embedded = super::nested::embedded_left(root, paths);
     // An embedded repository given is restored by git to no effect: not something else.
     let anything_else = tracked.len() > embedded.exactly || binned || removed;
-    let others = paths.len() - embedded.exactly;
+    // As in `discard_files`: a folder of nothing but a repository kept counts as nothing.
+    let others = tracked.len().saturating_sub(embedded.exactly) + usize::from(binned || removed);
     let put_back = super::submodule::put_back_discarded_submodules(root, paths, others);
     say_repositories_left(
         root,
@@ -908,7 +914,10 @@ pub fn discard_unstaged_changes(
     let anything_else = unstaged
         .iter()
         .any(|f| !kept.contains(&f.path) && !embedded.contains(&f.path));
-    let others = unstaged.len() - embedded.exactly;
+    let others = unstaged
+        .iter()
+        .filter(|f| !kept.contains(&f.path) && !embedded.contains(&f.path))
+        .count();
     let put_back = super::submodule::put_back_discarded_submodules(root, &tracked, others);
     say_repositories_left(
         root,

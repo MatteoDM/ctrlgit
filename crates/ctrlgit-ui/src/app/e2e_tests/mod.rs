@@ -1388,6 +1388,45 @@ fn in_merge_with_conflicts(app: &CtrlGitApp) -> bool {
     })
 }
 
+/// An AI endpoint that holds each request it gets until the flag returned is set, then closes the
+/// connection without an answer, so the request fails. A request is still under way when the test
+/// looks at it, however late the frame after the click comes on a loaded machine (an address where
+/// nothing listens refuses at once, and the failure could come back before the test looked).
+/// Returns the endpoint's address (`127.0.0.1:<port>`) and the flag.
+fn held_ai_endpoint() -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::atomic::Ordering;
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = released.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let flag = flag.clone();
+            std::thread::spawn(move || {
+                // The whole request read first: a close with bytes unread would be a reset.
+                let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+                let mut length = 0usize;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                while !flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                drop(stream);
+            });
+        }
+    });
+    (address, released)
+}
+
 /// `main` deleted `conflict.txt` and `incoming` changed it; `git merge incoming` stopped there.
 fn deleted_file_merge_repo(area: &Path) -> PathBuf {
     let repo = area.join("merge");

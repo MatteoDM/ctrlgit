@@ -301,11 +301,12 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
             let repo = merge_conflict_repo(area);
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
             let working = fs::read_to_string(repo.join("conflict.txt")).expect("read file");
-            // Nothing listens at this address: a request that left would come back as an error.
+            // A request that left is held there until `release`, then comes back as an error.
+            let (address, release) = held_ai_endpoint();
             let mut d = Driver::open_with(&repo, |app| {
                 app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
                 app.config.ai.model = "llama3".into();
-                app.config.ai.endpoint = "http://127.0.0.1:9".into();
+                app.config.ai.endpoint = format!("http://{address}");
             });
             d.run_until("the merge to be detected", in_merge_with_conflicts);
             d.settle();
@@ -334,11 +335,10 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
                 ),
                 ("conflict.txt", [1].as_slice(), 2, true)
             );
-            assert_eq!(send.who, "Ollama (llama3) at 127.0.0.1:9");
+            let who = format!("Ollama (llama3) at {address}");
+            assert_eq!(send.who, who);
             assert!(
-                d.visible_labels()
-                    .iter()
-                    .any(|label| label.contains("Ollama (llama3) at 127.0.0.1:9")),
+                d.visible_labels().iter().any(|label| label.contains(&who)),
                 "{:?}",
                 d.visible_labels()
             );
@@ -368,6 +368,7 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
             assert!(editor(&d).ai_running());
             assert!(d.has("Asking the AI…"), "{:?}", d.visible_labels());
             assert!(d.has("Cancel request"), "{:?}", d.visible_labels());
+            release.store(true, std::sync::atomic::Ordering::SeqCst);
             d.run_until("the refused request to come back", |app| {
                 app.inspector_state
                     .conflict_editor
