@@ -4111,3 +4111,89 @@ fn e2e_an_embedded_repositorys_diff_has_no_hunk_buttons_nor_file_view() {
         }
     );
 }
+
+/// Roadmap "Un repository embedded a un altro commit non compare tra le modifiche" (code review
+/// 2026-11-25, phase 8): an embedded repository (a gitlink with no `.gitmodules`) whose HEAD is at
+/// another commit than the one recorded is ` M emb` in `git status`, and so in the unstaged list,
+/// with its diff (`Subproject commit A → B`, no hunk buttons). Discard on its row says it stays,
+/// with the commit to check out in it (git's restore leaves it), and Stage on its row stages its
+/// commit as `git add` does.
+#[test]
+fn e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded() {
+    run_isolated!(
+        "e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded",
+        |area| {
+            let repo = fixture_repo(area);
+            let emb = repo.join("emb");
+            fs::create_dir_all(&emb).unwrap();
+            git(&emb, &["init", "-q", "-b", "main"]);
+            git(&emb, &["config", "user.name", "Emb"]);
+            git(&emb, &["config", "user.email", "emb@example.invalid"]);
+            fs::write(emb.join("e.txt"), "one\n").unwrap();
+            git(&emb, &["add", "e.txt"]);
+            git(&emb, &["commit", "-qm", "one"]);
+            let recorded = head_hash(&emb);
+            git(&repo, &["add", "emb"]);
+            git(&repo, &["commit", "-qm", "embedded"]);
+            fs::write(emb.join("e.txt"), "two\n").unwrap();
+            git(&emb, &["commit", "-qam", "two"]);
+            let moved = head_hash(&emb);
+
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("emb among the unstaged changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "emb"))
+            });
+            d.settle();
+            let unstaged: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|r| r.working.unstaged.iter().map(|f| f.path.clone()).collect())
+                .unwrap_or_default();
+            assert_eq!(unstaged, ["dir/b.txt", "emb"]);
+            d.click_label("emb");
+            d.run_until("its diff", |app| !app.diff_loading);
+            d.settle();
+            assert!(!d.app.inspector_state.is_staged, "the unstaged diff");
+            assert!(
+                d.has_text_starting_with(&format!("-Subproject commit {recorded}"))
+                    || d.has_text_starting_with(&format!("Subproject commit {recorded}")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Stage Hunk"), "{:?}", d.visible_labels());
+            assert!(!d.has("Discard Hunk"), "{:?}", d.visible_labels());
+
+            // Discard on its row: said to stay, nothing moved inside it.
+            d.click_label("Discard changes… emb");
+            d.settle();
+            d.click_label("Discard changes");
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(
+                    "Discard failed: Nothing was discarded: 'emb' is an embedded repository"
+                ) && status.contains(&format!("check out {} in it", &recorded[..7])),
+                "{status}"
+            );
+            assert!(super::super::is_failure_status(&status), "{status}");
+            assert_eq!(head_hash(&emb), moved);
+
+            // Stage on its row: its commit, as `git add emb`.
+            d.click_label("Stage emb");
+            d.run_until("emb staged", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working.staged.iter().any(|f| f.path == "emb")
+                        && !r.working.unstaged.iter().any(|f| f.path == "emb")
+                })
+            });
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "-s", "--", "emb"]).trim_end(),
+                format!("160000 {moved} 0\temb")
+            );
+        }
+    );
+}

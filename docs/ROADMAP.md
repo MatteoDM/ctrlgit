@@ -159,21 +159,22 @@ corretti in `e0bbb40`):
   correzione proposta: un `HashSet<&str>` dei percorsi. Review 2026-11-25 (sezione 4): ancora
   aperta e non misurata; si aggiunge `submodule_digest`, che scorre tutte le modifiche per ogni
   submodulo.
-- [ ] **Un repository embedded a un altro commit non compare tra le modifiche** (review
-  2026-11-25, trovato dalla fase 8; c'era già a `4e23338`; gravità medio-bassa; lasciato per la
-  chiusura da Matteo il 26/11). Un gitlink senza `.gitmodules` (`git add <cartella>`, o *Stage as
-  Embedded Repository*) con l'HEAD del repository dentro a un altro commit: `git status
-  --porcelain` dice ` M emb` (anche `-dirty` con lavoro dentro), la lista *Unstaged* non lo
-  mostra; in stage compare. Visto durante la fase 8 in un e2e (`working.unstaged` con solo
-  `dir/b.txt`) non tenuto nella suite: il test rosso va scritto con la correzione. *Stage all* (`git add -A`, `stage_all_keeping`) probabilmente lo mette in stage
-  senza che sia mai stato mostrato (Dedotto): stessa classe dei sottomoduli con `ignore = all`, che
-  *Stage all* tiene fuori. Causa probabile, non verificata: lo stato in process
-  (`git/inproc_state.rs`, `repo.rs`) vede i gitlink solo dai sottomoduli di `.gitmodules`. La
-  correzione: test core ed e2e (`e2e_tests/changes.rs`) rossi prima e verdi dopo; la lista come
-  `git status` (` M`, diff `Subproject commit A → B`, `-dirty`); nessun costo al refresh senza
-  gitlink (numeri prima e dopo); *Stage*, *Discard* e *Discard all* su quella riga come git. Il
-  diff in stage è già senza hunk né vista file (fase 8, `ops::is_gitlink_diff`,
-  `e2e_an_embedded_repositorys_diff_has_no_hunk_buttons_nor_file_view`).
+- [ ] **Repository embedded: quel che resta dopo la fase 2 del piano del 26/11/2026** (gravità
+  bassa). Un embedded (gitlink senza `.gitmodules`) a un altro commit ora è in lista come in `git
+  status`, e ogni discard dice che resta lì e quale commit estrarvi (fatto il 26/11/2026). Resta,
+  per lo più perché la lista non sa quali righe sono gitlink e saperlo costerebbe al refresh di
+  ogni repository: la conferma di Discard e di *Discard all* non lo nomina prima (lo dice il
+  messaggio dopo, nulla si perde); il lavoro dentro un embedded fermo al commit registrato non è
+  in lista (`git status` senza `--ignore-submodules=dirty` dice ` M emb`; per i sottomoduli
+  dichiarati CtrlGit lo legge per la barra laterale); `diff.ignoreSubmodules=all` non lo nasconde
+  (git lo nasconde; con le letture in process spente era già così); dopo un checkout annullato con
+  autostash `HalfDone::written` lo conta tra i file scritti da git. Più piccoli, dalla
+  contro-revisione: un embedded con `repositoryformatversion=1` e un'estensione sconosciuta, che
+  git non apre, è in lista; *Discard all* della lista con solo l'embedded e una riga di un
+  sottomodulo con lavoro dentro dice "Discarded the other changes"; `discard_files` (verso HEAD)
+  di un embedded in stage dice "Nothing was discarded" anche se toglie il commit dallo stage
+  (nessun chiamante nell'interfaccia); con decine di embedded ogni tick apre ciascuno (config e
+  HEAD), come fa `git status`.
 - [ ] **Punti aperti dei sottomoduli della review 2026-11-25** (fasi 1, 3 e 8): un sottomodulo con
   `]` nel nome (`lib[1]`) cancellato lascia la sua sezione in `.gitmodules` e le chiavi in
   `.git/config` (`git config --remove-section` fallisce con `]`: chiave per chiave con

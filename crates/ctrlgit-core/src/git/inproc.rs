@@ -1675,12 +1675,23 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         gix::worktree::IndexPersistedOrInMemory::Persisted(persisted)
     };
     use gix::index::entry::Flags;
-    if index
-        .entries()
-        .iter()
-        .any(|e| e.flags.contains(Flags::INTENT_TO_ADD))
-    {
-        return Err("intent-to-add entries".into());
+    // One pass over the entries for both: an intent-to-add entry sends the read to git, and the
+    // gitlinks are kept for `undeclared_gitlinks_moved` (none in most repositories: nothing
+    // more is read then).
+    let mut gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)> = Vec::new();
+    for entry in index.entries() {
+        if entry.flags.contains(Flags::INTENT_TO_ADD) {
+            return Err("intent-to-add entries".into());
+        }
+        if entry.mode == gix::index::entry::Mode::COMMIT
+            && entry.stage_raw() == 0
+            // Entries gitoxide does not compare with the disk, as git does not.
+            && !entry.flags.intersects(
+                Flags::UPTODATE | Flags::SKIP_WORKTREE | Flags::ASSUME_VALID | Flags::FSMONITOR_VALID,
+            )
+        {
+            gitlinks.push((entry.path(&index).to_owned(), entry.id));
+        }
     }
     // `skip-worktree` and `assume-unchanged` entries are not compared with the disk, by git and
     // by gix alike, except in one case: git (2.37+) reading the index of a sparse checkout
@@ -1806,6 +1817,11 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     if stale > STALE_STAT_LIMIT {
         return Err(format!("{stale} index entries have stale stat data"));
     }
+    if !gitlinks.is_empty() {
+        for path in undeclared_gitlinks_moved(&repo, gitlinks, &tracked)? {
+            tracked.entry(path).or_insert(*b"  ")[1] = b'M';
+        }
+    }
     // A conflicted path has no stage-0 entry, so the walk also finds its file as untracked.
     untracked.retain(|path| !tracked.contains_key(path));
     untracked.sort();
@@ -1821,6 +1837,91 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         out.push(0);
     }
     String::from_utf8(out).map_err(|_| "non-UTF-8 path".into())
+}
+
+/// The gitlinks of the index (`gitlinks`: stage 0, with the commit each records) that no
+/// `.gitmodules` declares, embedded repositories as `git add <folder>` records them, whose
+/// repository is checked out at another commit: ` M <path>` in `git status`, which compares every
+/// gitlink with the HEAD of its folder's repository (`ce_compare_gitlink`), while gitoxide looks
+/// only at the submodules `.gitmodules` declares and says nothing of the others. As in git, a
+/// folder with no `.git` (no repository there) or on a branch with no commit is unchanged, and
+/// work inside does not count (`--ignore-submodules=dirty`); one gitoxide already listed in the
+/// working-tree column (deleted, a file now) stays as it is. Nothing is read without such a
+/// gitlink; with one, a probe of its `.git`, then its configuration and HEAD (git reads only its
+/// refs). One gitoxide cannot open counts as unchanged, as git counts one it cannot read, unless
+/// it is in a format git reads and gitoxide does not: then the status goes to git.
+fn undeclared_gitlinks_moved(
+    repo: &gix::Repository,
+    gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)>,
+    tracked: &std::collections::BTreeMap<Vec<u8>, [u8; 2]>,
+) -> InprocResult<Vec<Vec<u8>>> {
+    let declared: std::collections::HashSet<gix::bstr::BString> =
+        match repo.submodules().map_err(err)? {
+            Some(submodules) => submodules
+                .filter_map(|submodule| submodule.path().ok())
+                .collect(),
+            None => Default::default(),
+        };
+    let workdir = repo.workdir().ok_or("no working tree")?;
+    let mut moved = Vec::new();
+    for (path, recorded) in gitlinks {
+        let listed = tracked
+            .get(path.as_slice())
+            .is_some_and(|[_, worktree]| *worktree != b' ');
+        if declared.contains(&path) || listed {
+            continue;
+        }
+        let folder = workdir.join(gix::path::from_bstr(path.as_bstr()).map_err(err)?);
+        // git's `is_nonbare_repository_dir`: a `.git` folder or file in it.
+        if std::fs::symlink_metadata(folder.join(".git")).is_err() {
+            continue;
+        }
+        // What gitoxide cannot read is unchanged for git too (`resolve_gitlink_ref` failing:
+        // a `.git` file leading nowhere, an empty `.git`, a HEAD that is not one), except a
+        // repository git reads and gitoxide does not: then git says.
+        let checked_out = gix::open_opts(&folder, gix::open::Options::isolated())
+            .ok()
+            .and_then(|inner| {
+                let head = inner.head().ok()?;
+                Some(if head.is_unborn() {
+                    Ok(None)
+                } else {
+                    head.id().map(|id| Some(id.detach())).ok_or(())
+                })
+            });
+        match checked_out {
+            Some(Ok(Some(id))) if id != recorded => moved.push(path.into()),
+            Some(Ok(Some(_))) => {}
+            // A reftable repository's HEAD is a placeholder, which a reader that does not know
+            // the format may take for a branch with no commit.
+            Some(Ok(None)) | Some(Err(())) | None if git_reads_what_gix_does_not(&folder) => {
+                return Err("an embedded repository gitoxide cannot read".into());
+            }
+            Some(Ok(None)) | Some(Err(())) | None => {}
+        }
+    }
+    Ok(moved)
+}
+
+/// Whether the repository whose working tree is `folder` uses a format git reads and gitoxide
+/// does not (`extensions.refStorage`, as reftable; `extensions.objectFormat`, as SHA-256), from
+/// the text of its configuration: the status then goes to git, which can say whether it moved.
+fn git_reads_what_gix_does_not(folder: &std::path::Path) -> bool {
+    let dot_git = folder.join(".git");
+    let git_dir = match std::fs::read_to_string(&dot_git) {
+        Ok(file) => match file.trim().strip_prefix("gitdir:") {
+            Some(target) => folder.join(target.trim()),
+            None => return false,
+        },
+        Err(_) => dot_git,
+    };
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .map(|common| git_dir.join(common.trim()))
+        .unwrap_or_else(|_| git_dir.clone());
+    std::fs::read_to_string(common_dir.join("config")).is_ok_and(|config| {
+        let config = config.to_ascii_lowercase();
+        config.contains("refstorage") || config.contains("objectformat")
+    })
 }
 
 /// Hunks with [`crate::ops::diff_context_lines`] lines of context (5 by default), in git's format: `@@ -a,b +c,d @@ <function>` headers where a

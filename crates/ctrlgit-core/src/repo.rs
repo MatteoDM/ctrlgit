@@ -291,14 +291,28 @@ fn working_digest(root: &Path, status_out: &str, working: &WorkingState, hidden:
         .and_then(|index| std::fs::metadata(index).ok())
         .map(|meta| (meta.len(), meta.modified().ok()))
         .hash(&mut hasher);
-    let changed = working
+    let changed: Vec<&FileChange> = working
         .unstaged
         .iter()
         .chain(&working.conflicts)
         .filter(|file| {
             !working.is_work_inside_submodule(&file.path) && !hidden.contains(&file.path)
-        });
-    crate::git::gitdir::file_stamps(root, changed.map(|file| file.path.as_str())).hash(&mut hasher);
+        })
+        .collect();
+    let metadata =
+        crate::git::gitdir::file_metadata(root, changed.iter().map(|file| file.path.as_str()));
+    for (file, meta) in changed.iter().zip(&metadata) {
+        meta.as_ref()
+            .map(crate::git::gitdir::stamp_of)
+            .hash(&mut hasher);
+        // A changed row that is a folder is a gitlink (a submodule, an embedded repository) at
+        // another commit: a commit or checkout in it changes neither the line nor the folder,
+        // so its history is hashed too, as `submodule_digest` does for the declared ones.
+        // Only for such rows: the metadata was read anyway.
+        if file.status != "?" && meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            crate::git::gitdir::history_fingerprint(&root.join(&file.path)).hash(&mut hasher);
+        }
+    }
     hasher.finish()
 }
 

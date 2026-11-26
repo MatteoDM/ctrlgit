@@ -533,7 +533,10 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     if !untracked.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
     }
-    super::submodule::put_back_discarded_submodules(root, paths, paths.len())
+    let embedded = super::nested::embedded_left(root, paths);
+    let others = paths.len() - embedded.exactly;
+    let put_back = super::submodule::put_back_discarded_submodules(root, paths, others);
+    super::nested::say_embedded_left(embedded, paths.len(), put_back)
 }
 
 /// `paths` as `:(literal)` pathspecs, split into those git tracks (a directory counts when it
@@ -651,7 +654,10 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     if !untracked.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
     }
-    super::submodule::put_back_discarded_submodules(root, paths, paths.len())
+    let embedded = super::nested::embedded_left(root, paths);
+    let others = paths.len() - embedded.exactly;
+    let put_back = super::submodule::put_back_discarded_submodules(root, paths, others);
+    super::nested::say_embedded_left(embedded, paths.len(), put_back)
 }
 
 /// Throws away every change of `unstaged`, the list of unstaged files — *Discard all* there —
@@ -735,7 +741,10 @@ pub fn discard_unstaged_changes(
         .filter(|f| f.status != "?")
         .map(|f| f.path.clone())
         .collect();
-    super::submodule::put_back_discarded_submodules(root, &tracked, unstaged.len())
+    let embedded = super::nested::embedded_left(root, &tracked);
+    let others = unstaged.len() - embedded.exactly;
+    let put_back = super::submodule::put_back_discarded_submodules(root, &tracked, others);
+    super::nested::say_embedded_left(embedded, unstaged.len(), put_back)
 }
 
 /// The files under `pathspecs` whose content in the working tree differs from `base` (`HEAD`),
@@ -921,10 +930,14 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
 
 /// Every uncommitted change thrown away, the graph's *Discard all changes*: the files back to
 /// `HEAD`, the untracked ones deleted, and the submodules at another commit back at the commit
-/// `HEAD` records (`put_back_discarded_submodules`).
+/// `HEAD` records (`put_back_discarded_submodules`); an embedded repository at another commit
+/// stays, and is said (`nested::say_embedded_left`).
 pub fn discard_all(root: &str) -> AppResult<()> {
-    discard_changes_in(root, true, &[".".to_string()])?;
-    super::submodule::put_back_discarded_submodules(root, &[".".to_string()], usize::MAX)
+    let everything = [".".to_string()];
+    discard_changes_in(root, true, &everything)?;
+    let embedded = super::nested::embedded_left(root, &everything);
+    let put_back = super::submodule::put_back_discarded_submodules(root, &everything, usize::MAX);
+    super::nested::say_embedded_left(embedded, usize::MAX, put_back)
 }
 
 /// The changes of the repository at `root` thrown away: with `restore_tracked` every tracked

@@ -5,10 +5,11 @@
 mod common;
 
 use ctrlgit_core::config::CtrlGitConfig as AppConfig;
+use ctrlgit_core::error::AppError;
 use ctrlgit_core::ops::{
-    NestedStaging, NestedTrust, add_submodule, discard_hunk, is_gitlink_diff,
-    nested_repositories_covered, read_nested_repository, repositories_without_commit,
-    stage_with_nested_repositories,
+    NestedStaging, NestedTrust, add_submodule, discard_files, discard_hunk,
+    discard_unstaged_changes, discard_unstaged_files, is_gitlink_diff, nested_repositories_covered,
+    read_nested_repository, repositories_without_commit, stage_all, stage_with_nested_repositories,
 };
 use ctrlgit_core::repo::{RefreshOutcome, refresh_repo_state};
 use std::fs;
@@ -862,4 +863,237 @@ fn a_nested_repository_with_hooks_a_read_never_runs_is_read_and_staged() {
     );
     assert_eq!(read.changes, None);
     assert!(!marker.exists(), "a hook ran");
+}
+
+/// A parent recording four embedded repositories (gitlinks with no `.gitmodules`, as `git add
+/// <folder>` makes them): `emb` checked out at another commit than the one recorded, `same` at
+/// the recorded one, `orphan` on a branch with no commit yet and `plain` whose `.git` is gone.
+/// Returns the parent, and `emb`'s recorded and checked-out commits.
+fn embedded_fixture(area: &TestArea) -> (PathBuf, String, String) {
+    let parent = area.repo("parent");
+    commit_file(&parent, "a.txt", "one\n");
+    let mut recorded = String::new();
+    for name in ["emb", "same", "orphan", "plain"] {
+        let inner = area.repo(&format!("parent/{name}"));
+        let first = commit_file(&inner, "e.txt", "one\n");
+        if name == "emb" {
+            recorded = first;
+        }
+    }
+    let other = {
+        let emb = parent.join("emb");
+        git(&parent, &["add", "emb", "same", "orphan", "plain"]);
+        git(&parent, &["commit", "-qm", "embedded"]);
+        commit_file(&emb, "e.txt", "two\n")
+    };
+    git(
+        &parent.join("orphan"),
+        &["checkout", "-q", "--orphan", "fresh"],
+    );
+    fs::remove_dir_all(parent.join("plain/.git")).unwrap();
+    (parent, recorded, other)
+}
+
+/// Code review 2026-11-25 (phase 8), roadmap "Un repository embedded a un altro commit non
+/// compare tra le modifiche": an embedded repository at another commit than the one recorded is
+/// ` M <path>` in `git status`, with work inside it too (`--ignore-submodules=dirty` looks at the
+/// commit only). The in-process read lists it as git does (gitoxide only looks at the
+/// submodules `.gitmodules` declares), and the refresh shows it among the unstaged changes. One
+/// at its recorded commit, on a branch with no commit, or without its `.git` is not listed,
+/// as git does not list it.
+#[test]
+fn an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it() {
+    let area = TestArea::new("embedded_listed");
+    let (parent, _, _) = embedded_fixture(&area);
+    let porcelain = |with: &str| -> String {
+        match with {
+            "git" => ctrlgit_core::repo::working_status_with_git(root(&parent)).expect("git"),
+            _ => {
+                ctrlgit_core::git::inproc::status_porcelain(root(&parent)).expect("read in process")
+            }
+        }
+    };
+    assert_eq!(porcelain("git"), " M emb\0");
+    assert_eq!(porcelain("in process"), porcelain("git"));
+
+    let config = AppConfig::default();
+    let (outcome, cursor) =
+        refresh_repo_state(root(&parent), 200, None, None, &config, None).expect("full refresh");
+    let RefreshOutcome::Full(state) = outcome else {
+        panic!("a first refresh is full");
+    };
+    let unstaged: Vec<(&str, &str)> = state
+        .working
+        .unstaged
+        .iter()
+        .map(|f| (f.status.as_str(), f.path.as_str()))
+        .collect();
+    assert_eq!(unstaged, [("M", "emb")]);
+    assert!(state.working.staged.is_empty(), "{:?}", state.working);
+
+    // Work inside it too: the same line, its diff says `-dirty`. A tick sees it.
+    fs::write(parent.join("emb/e.txt"), "work\n").unwrap();
+    fs::write(parent.join("same/e.txt"), "work\n").unwrap();
+    assert_eq!(porcelain("git"), " M emb\0");
+    assert_eq!(porcelain("in process"), porcelain("git"));
+    let diff = git(&parent, &["diff", "--submodule=short", "--", "emb"]);
+    assert!(diff.ends_with("-dirty"), "{diff}");
+    // Moved again, to a commit this repository never recorded: the same line, a tick sees it.
+    let third = commit_file(&parent.join("emb"), "e.txt", "three\n");
+    let (outcome, cursor) =
+        refresh_repo_state(root(&parent), 200, None, None, &config, Some(&cursor)).expect("tick");
+    assert!(
+        !matches!(outcome, RefreshOutcome::Unchanged),
+        "its diff would stay at the commit before {third}"
+    );
+    // A repository git cannot read is unchanged for git, and for the read in process, which
+    // does not fall back to git on every refresh for it: a `.git` file leading nowhere, as a
+    // worktree whose repository was moved leaves it.
+    fs::remove_dir_all(parent.join("plain")).unwrap();
+    fs::create_dir_all(parent.join("plain")).unwrap();
+    fs::write(parent.join("plain/.git"), "gitdir: ../nowhere/.git\n").unwrap();
+    assert_eq!(porcelain("git"), " M emb\0");
+    assert_eq!(porcelain("in process"), porcelain("git"));
+    // Back at its recorded commit: listed no more, in a tick.
+    git(&parent.join("emb"), &["checkout", "-q", "-f", "HEAD~2"]);
+    assert_eq!(porcelain("git"), "");
+    assert_eq!(porcelain("in process"), "");
+    let (outcome, _) =
+        refresh_repo_state(root(&parent), 200, None, None, &config, Some(&cursor)).expect("tick");
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("only the working tree changed: {outcome:?}");
+    };
+    assert!(
+        snapshot.working.unstaged.is_empty(),
+        "{:?}",
+        snapshot.working
+    );
+}
+
+/// `git restore` (and `git checkout --`) of an embedded repository at another commit exits 0
+/// and leaves it where it is: git manages no repository it has no `.gitmodules` entry for, and
+/// `git submodule update` refuses one. Every discard says so instead of saying it discarded it,
+/// with the commit to check out in it, and discards the rest; nothing moves inside it. *Stage
+/// all* stages its commit, as `git add -A` does: the list shows it (decided by Matteo on
+/// 2026-11-26).
+#[test]
+fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
+    let area = TestArea::new("embedded_discard");
+    let (parent, recorded, other) = embedded_fixture(&area);
+    let emb = parent.join("emb");
+    let short = &recorded[..7];
+    fs::write(parent.join("a.txt"), "changed\n").unwrap();
+    let message = |result: Result<(), AppError>| match result {
+        Err(e @ (AppError::Refused(_) | AppError::PartlyDone(_))) => e.to_string(),
+        other => panic!("not said: {other:?}"),
+    };
+
+    // Alone: refused, nothing done.
+    let alone = message(discard_unstaged_files(root(&parent), &["emb".to_string()]));
+    assert!(
+        alone.starts_with(&format!(
+            "Nothing was discarded: 'emb' is an embedded repository (a folder recorded at a \
+             commit, with no .gitmodules entry) at another commit than the {short} this \
+             repository records"
+        )),
+        "{alone}"
+    );
+    assert!(
+        alone.contains(&format!("check out {short} in it")),
+        "{alone}"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+
+    // With a file: the file goes, the repository stays and is named.
+    let with_file = message(discard_unstaged_files(
+        root(&parent),
+        &["a.txt".to_string(), "emb".to_string()],
+    ));
+    assert!(
+        with_file.starts_with("Discarded the other changes")
+            && with_file.contains(", but 'emb' is an embedded repository"),
+        "{with_file}"
+    );
+    assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "one\n");
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
+
+    // Discard all of the unstaged list, and the discard back to HEAD.
+    fs::write(parent.join("a.txt"), "changed\n").unwrap();
+    let list = ctrlgit_core::git::parse::parse_status(
+        &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
+    );
+    let all = message(discard_unstaged_changes(root(&parent), &list.unstaged));
+    assert!(
+        all.starts_with("Discarded the other changes") && all.contains(", but 'emb' is an"),
+        "{all}"
+    );
+    assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "one\n");
+    let to_head = message(discard_files(root(&parent), &["emb".to_string()]));
+    assert!(
+        to_head.starts_with("Nothing was discarded: 'emb'"),
+        "{to_head}"
+    );
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
+    assert_eq!(
+        git(
+            &parent,
+            &["status", "--porcelain", "--ignore-submodules=dirty"]
+        ),
+        "M emb"
+    );
+
+    // The graph's Discard all changes with nothing else to discard.
+    let everything = message(ctrlgit_core::ops::discard_all(root(&parent)));
+    assert!(
+        everything.starts_with("Discarded everything else") && everything.contains(", but 'emb'"),
+        "{everything}"
+    );
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
+
+    // Next to a submodule kept at another commit for its work inside: nothing was discarded.
+    let library = area.repo("library");
+    commit_file(&library, "lib.txt", "one\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            root(&library),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    git(&sub, &["config", "user.name", "Sub"]);
+    git(&sub, &["config", "user.email", "sub@example.invalid"]);
+    commit_file(&sub, "lib.txt", "two\n");
+    fs::write(sub.join("lib.txt"), "work\n").unwrap();
+    let both = message(discard_unstaged_files(
+        root(&parent),
+        &["sub".to_string(), "emb".to_string()],
+    ));
+    assert!(
+        matches!(
+            discard_unstaged_files(root(&parent), &["sub".to_string(), "emb".to_string()]),
+            Err(AppError::Refused(_))
+        ) && both.contains("'sub'")
+            && both.contains("'emb' is an embedded repository"),
+        "{both}"
+    );
+    assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "work\n");
+    fs::write(sub.join("lib.txt"), "two\n").unwrap();
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+
+    // Stage all takes its commit, as `git add -A`.
+    stage_all(root(&parent)).expect("stage all");
+    assert_eq!(
+        git(&parent, &["ls-files", "-s", "--", "emb"]),
+        format!("160000 {other} 0\temb")
+    );
 }

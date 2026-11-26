@@ -124,7 +124,16 @@ first (`PromptModal::StageNestedRepositories`): leave them out or embed them as 
 <folder>`, git's own advice. In the parent's changes VS Code and GitHub Desktop list it as a
 plain untracked folder (VS Code may open it as a repository of its own from a scan of the
 workspace's subfolders); none offers to add it as a submodule. Tests: `staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_with_no_commit`,
-`e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`.
+`e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`. Once
+embedded (a gitlink with no `.gitmodules` entry) and at another commit, git lists it (` M emb`):
+the in-process status compares every undeclared gitlink with its repository's HEAD
+(`inproc::undeclared_gitlinks_moved`; gitoxide alone looks only at declared submodules), Stage
+and *Stage all* record its commit as `git add` does, and every discard says it stays, with the
+commit to check out in it (`nested::embedded_left`): `git restore` leaves it and exits 0, and `git
+submodule update` refuses it. Tests: `an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it`,
+`a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is`,
+`e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded`
+(case 50).
 
 **A submodule's URL.** git copies `.gitmodules`' URL into `submodule.<name>.url` and the
 clone's remote only at `init`, and never again until `git submodule sync` (not `init`, not

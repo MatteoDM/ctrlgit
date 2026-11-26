@@ -810,6 +810,25 @@ pub fn index_gitlinks(root: &str, paths: &[&str]) -> InprocResult<HashSet<String
         .collect())
 }
 
+/// Every gitlink of the index of the repository at `root` at stage 0, with the commit it
+/// records: `git ls-files -s` lines of mode `160000`, in one pass over the index.
+pub fn index_gitlinks_with_ids(root: &str) -> InprocResult<Vec<(String, String)>> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    Ok(index
+        .entries()
+        .iter()
+        .filter(|entry| entry.mode == gix::index::entry::Mode::COMMIT && entry.stage_raw() == 0)
+        .map(|entry| {
+            (
+                entry.path(&index).to_str_lossy().into_owned(),
+                entry.id.to_string(),
+            )
+        })
+        .collect())
+}
+
 pub fn gitlinks(
     root: &str,
     paths: &[&str],

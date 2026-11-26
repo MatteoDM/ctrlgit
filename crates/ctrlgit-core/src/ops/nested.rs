@@ -424,6 +424,195 @@ pub fn stage_with_nested_repositories(
     })
 }
 
+/// The embedded repositories a discard of `under` (the paths given, or `.`) left, read once the
+/// discard's git commands ran: gitlinks no `.gitmodules` declares (`git add <folder>`, *Stage as
+/// Embedded Repository*) still at another commit than the one the index records. git manages
+/// no such repository: `git restore` and `git checkout --` leave it and exit 0, and `git
+/// submodule update` refuses it. Nothing moves inside them, as in git and the other GUIs.
+///
+/// With in-process reads, one pass over the index finds the gitlinks under `under`, and without
+/// one no git starts; otherwise, or with one, a single `git diff --raw` (of `.` when the paths
+/// would take more than one command line), then `.gitmodules` only when it lists a gitlink. A
+/// read that fails is logged and names nothing: the discard itself went.
+pub(crate) fn embedded_left(root: &str, under: &[String]) -> EmbeddedLeft {
+    let left = embedded_left_by_diff(root, under).unwrap_or_else(|e| {
+        log::warn!("could not read the embedded repositories a discard left: {e}");
+        Vec::new()
+    });
+    let exactly = under
+        .iter()
+        .filter(|given| {
+            let given = given.trim_end_matches('/');
+            left.iter().any(|(path, _)| path == given)
+        })
+        .count();
+    EmbeddedLeft { left, exactly }
+}
+
+/// What [`embedded_left`] found.
+pub(crate) struct EmbeddedLeft {
+    /// Path and recorded commit of each.
+    left: Vec<(String, String)>,
+    /// How many of the paths given were one of them, not a folder holding one: the count of
+    /// what else the discard was given is the rest.
+    pub exactly: usize,
+}
+
+/// Adds what [`embedded_left`] found to the discard's result: `previous` is the discard's
+/// outcome so far, from `put_back_discarded_submodules` given the count of the other paths, so
+/// its `Refused` means nothing else was discarded. `given` counts the paths the discard was
+/// given (`usize::MAX` for everything, `.`). `Refused` ("Nothing was discarded") when they were
+/// all such repositories, else `PartlyDone`.
+pub(crate) fn say_embedded_left(
+    found: EmbeddedLeft,
+    given: usize,
+    previous: AppResult<()>,
+) -> AppResult<()> {
+    let EmbeddedLeft { left, exactly } = found;
+    if left.is_empty() {
+        return previous;
+    }
+    let short = |id: &str| id.chars().take(7).collect::<String>();
+    let sentence = match left.as_slice() {
+        [(path, recorded)] => format!(
+            "'{path}' is an embedded repository (a folder recorded at a commit, with no \
+             .gitmodules entry) at another commit than the {} this repository records, which a \
+             discard does not move (git leaves it as it is): to put it back, check out {} in it",
+            short(recorded),
+            short(recorded)
+        ),
+        _ => format!(
+            "{} are embedded repositories (folders recorded at a commit, with no .gitmodules \
+             entry) at other commits than the ones this repository records, which a discard \
+             does not move (git leaves them as they are): to put them back, check out in each \
+             the commit recorded ({})",
+            join_names(
+                &left
+                    .iter()
+                    .map(|(path, _)| format!("'{path}'"))
+                    .collect::<Vec<_>>()
+            ),
+            left.iter()
+                .map(|(path, recorded)| format!("'{path}' {}", short(recorded)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    Err(match previous {
+        Err(AppError::Refused(text)) => AppError::Refused(format!("{text} {sentence}.")),
+        Err(AppError::PartlyDone(text)) => AppError::PartlyDone(format!("{text} {sentence}.")),
+        Err(other) => other,
+        Ok(()) if given == usize::MAX => AppError::PartlyDone(format!(
+            "Discarded everything else{}, but {sentence}.",
+            bin()
+        )),
+        Ok(()) if given > exactly => AppError::PartlyDone(format!(
+            "Discarded the other changes{}, but {sentence}.",
+            bin()
+        )),
+        Ok(()) => AppError::Refused(format!("Nothing was discarded: {sentence}.")),
+    })
+}
+
+/// ` (in the Trash)` when discards go to the bin.
+fn bin() -> String {
+    if crate::trash::discards_go_to_trash() {
+        format!(" (in the {})", crate::trash::bin_name())
+    } else {
+        String::new()
+    }
+}
+
+/// `'a'`, `'a' and 'b'`, `'a', 'b' and 'c'`.
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+fn embedded_left_by_diff(root: &str, under: &[String]) -> AppResult<Vec<(String, String)>> {
+    if under.is_empty() {
+        return Ok(Vec::new());
+    }
+    let covers = |given: &str, path: &str| {
+        let given = given.trim_end_matches('/');
+        given == "."
+            || given.is_empty()
+            || path
+                .strip_prefix(given)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    // The paths `git diff` is asked about: the gitlinks under them read in process, else the
+    // paths given (`.` when they would take more than one command).
+    let asked: Vec<String> =
+        match crate::git::inproc::enabled().then(|| inproc_state::index_gitlinks_with_ids(root)) {
+            Some(Ok(all)) => all
+                .into_iter()
+                .map(|(path, _)| path)
+                .filter(|path| under.iter().any(|given| covers(given, path)))
+                .collect(),
+            _ if command_line_batches(under).len() > 1 => vec![".".to_string()],
+            _ => under.to_vec(),
+        };
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for batch in command_line_batches(&asked) {
+        let mut args = vec![
+            "diff",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+            "--",
+        ];
+        let pathspecs = literal_pathspecs(batch);
+        args.extend(pathspecs.iter().map(String::as_str));
+        let output = git_exec(root, &args)?;
+        // `:<old mode> <new mode> <old id> <new id> <status>\0<path>\0`
+        let mut fields = output.split('\0');
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            let mut parts = meta.trim_start_matches(':').split(' ');
+            let (Some(old_mode), Some(new_mode), Some(recorded)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if old_mode == "160000"
+                && new_mode == "160000"
+                && under.iter().any(|given| covers(given, path))
+            {
+                moved.push((path.to_string(), recorded.to_string()));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Ok(moved);
+    }
+    // The submodules `.gitmodules` declares are the discard's to put back
+    // (`put_back_discarded_submodules`, which reads them the same way); a `.gitmodules` that
+    // cannot be read names no gitlink, rather than a submodule as an embedded repository.
+    let declared: std::collections::HashSet<String> =
+        match crate::git::parse::gitmodules_listing(root, false) {
+            Some(listing) => crate::git::parse::config_z_entries(&listing)
+                .filter(|(key, _)| {
+                    key.strip_prefix("submodule.")
+                        .and_then(|rest| rest.rsplit_once('.'))
+                        .is_some_and(|(_, property)| property == "path")
+                })
+                .map(|(_, path)| path.to_string())
+                .collect(),
+            None if Path::new(root).join(".gitmodules").exists() => return Ok(Vec::new()),
+            None => Default::default(),
+        };
+    moved.retain(|(path, _)| !declared.contains(path));
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

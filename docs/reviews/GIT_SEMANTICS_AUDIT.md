@@ -2081,3 +2081,24 @@ Test: `a_merge_in_the_range_or_selected_is_refused_never_flattened`,
 `hundreds_of_commits_are_dropped_with_commands_that_fit_any_command_line`,
 `undo_puts_the_dropped_commits_back_and_redo_drops_them_again`,
 `e2e_commits_dropped_from_the_commit_menu_ask_first_and_undo_puts_them_back`.
+
+### 50. Un repository embedded a un altro commit: nascosto dalla lista, e detto scartato
+
+Un repository registrato senza voce in `.gitmodules` (`git add <cartella>`, *Stage as Embedded
+Repository*) con il suo HEAD a un altro commit: `git status --ignore-submodules=dirty` dice ` M emb`
+(git confronta ogni gitlink con l'HEAD del repository nella cartella, `ce_compare_gitlink`), la
+lettura in process no: gitoxide guarda solo i sottomoduli che `.gitmodules` dichiara. La lista non
+lo mostrava, e *Stage all* (`git add -A`) metteva in stage il suo commit nuovo senza averlo mai
+mostrato. Discard e *Discard all* lanciavano `git restore`, che lo lascia dov'è ed esce con 0
+(`git submodule update` non conosce un gitlink senza `.gitmodules`), e dicevano *Discarded*.
+
+Ora (piano dopo la review del 25/11, fase 2): la lettura in process confronta anche i gitlink non
+dichiarati con l'HEAD del loro repository (uno che non si legge è invariato, come per git, tranne un
+formato che git legge e gitoxide no, reftable e SHA-256: allora legge git); ogni discard, dopo i
+comandi di git, nomina quelli rimasti a un altro commit e il commit da estrarvi (`Refused` "Nothing
+was discarded" se erano tutto ciò che aveva, altrimenti `PartlyDone`), senza muovere nulla dentro:
+git non lo fa, e nessuna GUI. *Stage all* prende il suo commit, come `git add -A`, ora che la lista
+lo mostra (Matteo, 26/11/2026). Test: `an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it`,
+`a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is`,
+`an_embedded_repository_left_by_a_discard_is_named_in_both_modes`,
+`e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded`.

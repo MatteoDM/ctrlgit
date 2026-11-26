@@ -231,6 +231,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is shown) do the same as the eye.
 
 ### Fixed
+- **An embedded repository at another commit is listed among the changes.** A repository recorded
+  in this one with no `.gitmodules` entry (`git add <folder>`, or *Stage as Embedded
+  Repository*) whose own HEAD moved to another commit was missing from the unstaged list, while
+  `git status` lists it (` M emb`) and *Stage all* staged its new commit without it ever being
+  shown. It is now listed, with the diff of its commit; *Stage* on its row and *Stage all* record
+  the new commit, as `git add` does, and a discard (one row, *Discard all* of the list, or
+  *Discard all changes*) says it stays where it is, with the commit to check out in it, instead
+  of saying it was discarded: git does not move such a repository.
 - **A file view closed while a commit's file is still being read stays closed.** Esc, or the close
   button, right after following a link of the Markdown preview at a commit (or *Previous / Next
   File*) closed the view, which then opened again by itself when the file arrived.

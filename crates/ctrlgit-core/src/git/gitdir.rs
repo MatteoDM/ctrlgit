@@ -125,19 +125,27 @@ pub fn file_stamps<'a>(
     root: &Path,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Option<FileStamp>> {
+    file_metadata(root, paths)
+        .iter()
+        .map(|meta| meta.as_ref().map(stamp_of))
+        .collect()
+}
+
+/// The metadata [`file_stamps`] reads, read the same way: whether each is a folder comes with
+/// it, at no cost.
+pub fn file_metadata<'a>(
+    root: &Path,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Vec<Option<fs::Metadata>> {
     let paths: Vec<&str> = paths.into_iter().collect();
     // A symbolic link's own stamp, as git's `lstat` and the listing below on Windows: never the
     // file it leads to (a link to `\\host\share\x` reached that host at every refresh).
-    let single = |path: &str| {
-        fs::symlink_metadata(root.join(path))
-            .ok()
-            .map(|meta| stamp_of(&meta))
-    };
+    let single = |path: &str| fs::symlink_metadata(root.join(path)).ok();
     if !cfg!(windows) {
         return paths.iter().map(|path| single(path)).collect();
     }
 
-    let mut stamps = vec![None; paths.len()];
+    let mut stamps: Vec<Option<fs::Metadata>> = vec![None; paths.len()];
     let mut by_dir: std::collections::HashMap<&str, Vec<usize>> = Default::default();
     for (idx, path) in paths.iter().enumerate() {
         let dir = path.rfind('/').map_or("", |slash| &path[..slash]);
@@ -161,7 +169,7 @@ pub fn file_stamps<'a>(
                 let Some(idx) = name.to_str().and_then(|name| missing.remove(name)) else {
                     continue;
                 };
-                stamps[idx] = entry.metadata().ok().map(|meta| stamp_of(&meta));
+                stamps[idx] = entry.metadata().ok();
             }
         }
         for (_, idx) in missing {

@@ -214,7 +214,23 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
         .expect("run git merge");
     assert!(!merge.status.success(), "the merge stops on a conflict");
     fs::write(dir.join("untracked.txt"), "new\n").unwrap();
+    // An embedded repository (a gitlink with no `.gitmodules`) staged, then moved to another
+    // commit: `AM emb`, in both modes (gitoxide alone looks only at declared submodules).
+    let emb = dir.join("emb");
+    fs::create_dir_all(&emb).unwrap();
+    git(&emb, &["init", "-q", "-b", "main"]);
+    git(&emb, &["config", "user.name", "Emb"]);
+    git(&emb, &["config", "user.email", "emb@example.invalid"]);
+    git(&emb, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&emb, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(&dir, &["add", "emb"]);
+    git(&emb, &["checkout", "-q", "HEAD~1"]);
     let root = dir.to_str().unwrap();
+    assert!(
+        working_status(root).unwrap().contains("AM emb\0"),
+        "{:?}",
+        working_status(root)
+    );
 
     fallbacks();
     let reads = |in_process: bool| {
@@ -946,4 +962,55 @@ fn a_branch_rewritten_here_is_found_by_the_refresh_only_in_process() {
 
     inproc::set_enabled(true);
     let _ = fs::remove_dir_all(&area);
+}
+
+/// An embedded repository (a gitlink with no `.gitmodules`) at another commit is listed and
+/// said to stay by a discard in both modes: with in-process reads off the discard asks `git
+/// diff --raw` once, not `git ls-files` per batch of paths.
+#[test]
+fn an_embedded_repository_left_by_a_discard_is_named_in_both_modes() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ctrlgit_inproc_embedded_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("emb")).expect("create repository");
+    let emb = dir.join("emb");
+    for repo in [&dir, &emb] {
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "CtrlGit Test"]);
+        git(
+            repo,
+            &["config", "user.email", "ctrlgit-test@example.invalid"],
+        );
+        git(repo, &["config", "commit.gpgsign", "false"]);
+    }
+    git(&emb, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let recorded = git(&emb, &["rev-parse", "--short=7", "HEAD"]);
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(&dir, &["add", "a.txt", "emb"]);
+    git(&dir, &["commit", "-qm", "base"]);
+    git(&emb, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let root = dir.to_str().unwrap();
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        assert_eq!(working_status(root).unwrap(), " M a.txt\0 M emb\0");
+        clear_git_command_log();
+        let said = ctrlgit_core::ops::discard_unstaged_files(
+            root,
+            &["a.txt".to_string(), "emb".to_string()],
+        )
+        .expect_err("said")
+        .to_string();
+        assert!(
+            said.starts_with("Discarded the other changes")
+                && said.contains("'emb' is an embedded repository")
+                && said.contains(&format!("check out {recorded} in it")),
+            "{in_process}: {said}"
+        );
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert!(!ran(&["ls-files", "-s"]), "{:?}", get_git_command_log());
+        assert!(ran(&["diff", "--raw"]), "{:?}", get_git_command_log());
+    }
+    inproc::set_enabled(true);
+    let _ = fs::remove_dir_all(&dir);
 }
