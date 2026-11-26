@@ -599,6 +599,18 @@ refused. Asked only when the file has uncommitted changes. *Save This Version As
 `e2e_restoring_a_file_with_uncommitted_changes_asks_first` and its neighbours in
 `app/e2e_tests/restore.rs`.
 
+**Undo Stash Apply.** A stash applied in conflict has nothing for git to abort; CtrlGit's undo
+(`ops::undo_stash_apply`) takes back only what the apply did. The apply's record keeps, for each
+file git applied without conflict, its index entry and its bytes' blob right after the apply
+(`file_states`: one `git hash-object --no-filters --stdin-paths` for all); a file changed or
+staged since is the user's and stays as it is, named in the question (read on a thread,
+`ops::stash_apply_undo_plan`) and after. The rest goes back with `git restore
+--no-recurse-submodules --source=HEAD --staged --worktree`: a submodule's commit in the index
+only, never its work. With the bin on, what goes back goes there first. A record without the
+states (an earlier CtrlGit) is not offered. Tests: `undo_stash_apply_keeps_work_done_after_the_apply`,
+`undo_stash_apply_keeps_the_work_inside_a_submodule_with_submodule_recurse`,
+`undo_stash_apply_bins_what_it_takes_back`, `e2e_undo_stash_apply_names_and_keeps_the_files_changed_since`.
+
 **Searching and comparing.** A query typed by the user is text (`--fixed-strings`), not a
 pattern, unless the UI says *regex*. Two commits compared go from the older to the newer, as
 `git diff old new`. Tests: `searching_commits_matches_the_text_not_a_pattern`,

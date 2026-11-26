@@ -498,3 +498,38 @@ fn a_submodule_discard_bins_its_changed_files_and_the_untracked_ones_it_deletes(
     assert_eq!(parent.read("deps/lib/untracked-s2.txt"), None);
     assert_eq!(in_the_bin("untracked-s2.txt"), ["untracked s2\n"]);
 }
+
+/// *Undo Stash Apply* throws away the stash's changes and what was resolved of its conflicts:
+/// with the bin on they go there first, as a discard's (review 2026-11-25, B3).
+#[test]
+fn undo_stash_apply_bins_what_it_takes_back() {
+    use ctrlgit_core::ops::{stash_apply, undo_stash_apply};
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("clean-e1.txt", "committed\n");
+    repo.write("clash-e2.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    repo.write("clean-e1.txt", "from the stash e1\n");
+    repo.write("clash-e2.txt", "from the stash e2\n");
+    repo.write("added-e3.txt", "added e3\n");
+    git(repo.path(), &["add", "--", "added-e3.txt"]);
+    git(repo.path(), &["stash", "push", "-q", "-m", "wip"]);
+    repo.write("clash-e2.txt", "committed since\n");
+    git(repo.path(), &["commit", "-qam", "since"]);
+    assert!(stash_apply(repo.root(), "stash@{0}").is_err(), "conflict");
+    repo.write("clash-e2.txt", "my resolution e2\n");
+
+    let undone = undo_stash_apply(repo.root()).expect("undone");
+    assert!(undone.kept.is_empty(), "{:?}", undone.kept);
+    assert_eq!(repo.read("clean-e1.txt").as_deref(), Some("committed\n"));
+    assert_eq!(
+        repo.read("clash-e2.txt").as_deref(),
+        Some("committed since\n")
+    );
+    assert_eq!(repo.read("added-e3.txt"), None);
+    assert_eq!(in_the_bin("clean-e1.txt"), ["from the stash e1\n"]);
+    assert_eq!(in_the_bin("clash-e2.txt"), ["my resolution e2\n"]);
+    assert_eq!(in_the_bin("added-e3.txt"), ["added e3\n"]);
+    assert_eq!(git(repo.path(), &["status", "--porcelain"]), "");
+}

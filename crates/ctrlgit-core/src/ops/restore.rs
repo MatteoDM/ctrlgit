@@ -81,7 +81,7 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
 /// With *Move discarded files to the bin* on, the `paths` with work no commit holds go to the
 /// bin as they are, before a restore replaces them, as a discard does. When the bin refuses
 /// them nothing is restored.
-fn trash_before_restoring(root: &str, paths: &[String]) -> AppResult<()> {
+pub(super) fn trash_before_restoring(root: &str, paths: &[String]) -> AppResult<()> {
     if !crate::trash::discards_go_to_trash() {
         return Ok(());
     }

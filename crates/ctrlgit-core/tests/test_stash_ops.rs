@@ -443,7 +443,8 @@ fn a_stash_applied_in_conflict_is_undone_and_kept() {
             undo_stash_apply(r).expect("undone"),
             ctrlgit_core::ops::StashApplyUndone {
                 subject: record.subject.clone(),
-                kept: Vec::new()
+                kept: Vec::new(),
+                untracked: Vec::new(),
             }
         );
         assert_eq!(status(root), " M other.txt\n", "pop: {pop}");
@@ -683,4 +684,383 @@ fn a_stash_apply_merged_into_a_renamed_file_is_not_remembered() {
     assert!(status(root).contains("UU tracked.txt"), "{}", status(root));
     assert!(status(root).contains("M  renamed.txt"), "{}", status(root));
     assert!(stash_applied_with(r, &["tracked.txt".to_string()]).is_none());
+}
+
+/// A stash that changes `a.txt` (applied cleanly) and `tracked.txt` (in conflict with a commit
+/// made since), applied in conflict.
+fn stash_applied_over_a_clean_file() -> TestRepo {
+    let repo = initialized_repo();
+    let root = repo.path();
+    std::fs::write(root.join("a.txt"), "a\n").expect("write a.txt");
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "-qm", "a"]);
+    std::fs::write(root.join("a.txt"), "a from the stash\n").expect("change a.txt");
+    std::fs::write(root.join("tracked.txt"), "stashed\n").expect("change tracked.txt");
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    std::fs::write(root.join("tracked.txt"), "committed since\n").expect("change tracked.txt");
+    git(root, &["commit", "-qam", "since"]);
+    let r = root.to_str().expect("UTF-8 temp path");
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    assert!(status(root).contains("UU tracked.txt"), "{}", status(root));
+    repo
+}
+
+/// The user goes on working on `a.txt`, which the stash brought cleanly, then takes the apply
+/// back: that work is kept and named, the conflicted file goes back as in HEAD (review
+/// 2026-11-25, A5: it was thrown away).
+#[test]
+fn undo_stash_apply_keeps_work_done_after_the_apply() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = stash_applied_over_a_clean_file();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::write(
+        root.join("a.txt"),
+        "a from the stash\nand an hour of my own work\n",
+    )
+    .unwrap();
+    let undone = undo_stash_apply(r).expect("undone");
+    assert_eq!(undone.kept, ["a.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "a from the stash\nand an hour of my own work\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked.txt")).unwrap(),
+        "committed since\n"
+    );
+    // What the apply staged of it stays staged: the user's state, untouched.
+    assert_eq!(status(root), "MM a.txt\n");
+    assert_eq!(git(root, &["stash", "list"]).lines().count(), 1, "kept");
+}
+
+/// Same, the user's work being staged; and a file of the stash deleted since the apply stays
+/// deleted.
+#[test]
+fn undo_stash_apply_keeps_work_staged_after_the_apply() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = stash_applied_over_a_clean_file();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::write(root.join("a.txt"), "a from the stash\nstaged work\n").unwrap();
+    git(root, &["add", "a.txt"]);
+    let undone = undo_stash_apply(r).expect("undone");
+    assert_eq!(undone.kept, ["a.txt"]);
+    assert_eq!(
+        git(root, &["show", ":a.txt"]),
+        "a from the stash\nstaged work\n"
+    );
+    assert_eq!(status(root), "M  a.txt\n");
+}
+
+/// A file the apply left untouched since goes back, even when only its staging differs from
+/// HEAD (the apply staged it): what the undo takes back is exactly what the apply did.
+#[test]
+fn undo_stash_apply_takes_back_the_files_untouched_since() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = stash_applied_over_a_clean_file();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    let undone = undo_stash_apply(r).expect("undone");
+    assert!(undone.kept.is_empty(), "{:?}", undone.kept);
+    assert_eq!(status(root), "");
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\n");
+}
+
+/// When a file changed since the question would now go back (put back as the apply left it),
+/// the undo the question showed is refused, with nothing changed.
+#[test]
+fn undo_stash_apply_asked_is_refused_when_more_would_go_than_was_said() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply_asked};
+    let repo = stash_applied_over_a_clean_file();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::write(root.join("a.txt"), "mine\n").unwrap();
+    let asked = stash_apply_undo_plan(r).expect("plan");
+    assert_eq!(asked.restored, ["tracked.txt"]);
+    assert!(asked.removed.is_empty(), "{:?}", asked.removed);
+    assert_eq!(asked.kept, ["a.txt"]);
+    std::fs::write(root.join("a.txt"), "a from the stash\n").unwrap();
+    let error = undo_stash_apply_asked(r, &asked)
+        .expect_err("a.txt would go")
+        .to_string();
+    assert!(error.contains("changed since you were asked"), "{error}");
+    assert!(status(root).contains("UU tracked.txt"), "nothing changed");
+    // Asked again, it goes.
+    let asked = stash_apply_undo_plan(r).expect("plan");
+    undo_stash_apply_asked(r, &asked).expect("undone");
+    assert_eq!(status(root), "");
+}
+
+/// A record written by an earlier CtrlGit (no version, no states of the files applied) is not
+/// read: its undo is not offered (decision of 2026-11-26).
+#[test]
+fn a_stash_apply_remembered_by_an_earlier_version_is_not_offered() {
+    use ctrlgit_core::ops::{stash_applied_with, undo_stash_apply};
+    let repo = stash_applied_over_a_clean_file();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    let conflicted = ["tracked.txt".to_string()];
+    let record = stash_applied_with(r, &conflicted).expect("remembered");
+    let old = [
+        record.stash.clone(),
+        record.head.clone(),
+        record.subject.clone(),
+        "1".to_string(),
+        "tracked.txt".to_string(),
+        record.conflicted[0].1.clone(),
+        "tracked.txt".to_string(),
+        "a.txt".to_string(),
+    ]
+    .join("\0");
+    std::fs::write(root.join(".git/ctrlgit-stash-applied"), old).unwrap();
+    assert!(stash_applied_with(r, &conflicted).is_none());
+    assert!(undo_stash_apply(r).is_err());
+    assert!(status(root).contains("UU tracked.txt"), "nothing changed");
+}
+
+/// A stash with a submodule's new commit, applied in conflict on another file with
+/// `submodule.recurse=true`: the undo puts the submodule's commit back in the index only, and
+/// never touches the work inside the submodule, which git's apply had left (review 2026-11-25,
+/// A6: a checkout without `--no-recurse-submodules` threw it away).
+#[test]
+fn undo_stash_apply_keeps_the_work_inside_a_submodule_with_submodule_recurse() {
+    use ctrlgit_core::ops::{stash_apply, undo_stash_apply};
+    let area = TestRepo::new();
+    let sub_src = area.path().join("subsrc");
+    std::fs::create_dir_all(&sub_src).unwrap();
+    git(&sub_src, &["init", "-q", "-b", "main"]);
+    git(&sub_src, &["config", "user.name", "T"]);
+    git(&sub_src, &["config", "user.email", "t@example.invalid"]);
+    std::fs::write(sub_src.join("a"), "a\n").unwrap();
+    git(&sub_src, &["add", "a"]);
+    git(&sub_src, &["commit", "-qm", "s1"]);
+    let s1 = git(&sub_src, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(sub_src.join("a"), "b\n").unwrap();
+    git(&sub_src, &["commit", "-qam", "s2"]);
+
+    let parent = area.path().join("p");
+    std::fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    git(&parent, &["config", "user.name", "T"]);
+    git(&parent, &["config", "user.email", "t@example.invalid"]);
+    std::fs::write(parent.join("f.txt"), "base\n").unwrap();
+    git(&parent, &["add", "f.txt"]);
+    git(&parent, &["commit", "-qm", "base"]);
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../subsrc",
+            "sub",
+        ],
+    );
+    let sub = parent.join("sub");
+    git(&sub, &["checkout", "-q", &s1]);
+    git(&parent, &["add", "sub"]);
+    git(&parent, &["commit", "-qm", "add sub at s1"]);
+    // The submodule moved to s2 and staged, a change to f.txt: stashed together.
+    git(&sub, &["checkout", "-q", "main"]);
+    git(&parent, &["add", "sub"]);
+    std::fs::write(parent.join("f.txt"), "mine\n").unwrap();
+    git(&parent, &["stash", "-q"]);
+    // HEAD changes f.txt, so applying the stash conflicts there.
+    git(&parent, &["checkout", "-q", "--", "f.txt"]);
+    std::fs::write(parent.join("f.txt"), "theirs\n").unwrap();
+    git(&parent, &["commit", "-qm", "theirs", "--", "f.txt"]);
+    let sub_head = git(&sub, &["rev-parse", "HEAD"]);
+    std::fs::write(sub.join("a"), "work in progress\n").unwrap();
+    git(&parent, &["config", "submodule.recurse", "true"]);
+
+    let r = parent.to_str().unwrap();
+    assert!(stash_apply(r, "stash@{0}").is_err(), "the apply conflicts");
+    assert_eq!(
+        std::fs::read_to_string(sub.join("a")).unwrap(),
+        "work in progress\n"
+    );
+    undo_stash_apply(r).expect("undone");
+    assert_eq!(
+        std::fs::read_to_string(sub.join("a")).unwrap(),
+        "work in progress\n",
+        "the work inside the submodule is kept"
+    );
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]), sub_head, "not moved");
+    assert_eq!(
+        git(&parent, &["ls-files", "-s", "sub"])
+            .split_whitespace()
+            .nth(1),
+        Some(s1.as_str()),
+        "its commit back in the index as HEAD records it"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent.join("f.txt")).unwrap(),
+        "theirs\n"
+    );
+}
+
+/// A file the stash added, changed since the apply: kept as it is and named (as before the
+/// fix: a guard).
+#[test]
+fn undo_stash_apply_keeps_an_added_file_changed_since() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = initialized_repo();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::write(root.join("tracked.txt"), "stashed\n").unwrap();
+    std::fs::write(root.join("n.txt"), "new\n").unwrap();
+    git(root, &["add", "n.txt"]);
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    std::fs::write(root.join("tracked.txt"), "committed since\n").unwrap();
+    git(root, &["commit", "-qam", "since"]);
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    std::fs::write(root.join("n.txt"), "new and mine\n").unwrap();
+    let undone = undo_stash_apply(r).expect("undone");
+    assert_eq!(undone.kept, ["n.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("n.txt")).unwrap(),
+        "new and mine\n"
+    );
+    assert!(!status(root).contains("tracked.txt"), "{}", status(root));
+}
+
+/// A file HEAD deleted and the stash changed (git leaves it in conflict, `DU`) that the user
+/// then resolved by editing it: it leaves the index and stays, untracked, with the resolution;
+/// nothing goes back, so the question says nothing is lost (counter-review of phase 4).
+#[test]
+fn undo_stash_apply_leaves_a_conflict_on_a_file_head_deleted_untracked() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply};
+    let repo = initialized_repo();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::write(root.join("d.txt"), "base\n").unwrap();
+    git(root, &["add", "d.txt"]);
+    git(root, &["commit", "-qm", "d"]);
+    std::fs::write(root.join("d.txt"), "stash\n").unwrap();
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    git(root, &["rm", "-q", "d.txt"]);
+    git(root, &["commit", "-qm", "deleted"]);
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    assert!(status(root).contains("DU d.txt"), "{}", status(root));
+    std::fs::write(root.join("d.txt"), "my resolution\n").unwrap();
+    let plan = stash_apply_undo_plan(r).expect("plan");
+    assert!(
+        plan.restored.is_empty() && plan.removed.is_empty(),
+        "{plan:?}"
+    );
+    assert_eq!(plan.untracked, ["d.txt"]);
+    assert!(plan.kept.is_empty(), "{plan:?}");
+    let undone = undo_stash_apply(r).expect("undone");
+    assert_eq!(undone.untracked, ["d.txt"]);
+    assert_eq!(status(root), "?? d.txt\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("d.txt")).unwrap(),
+        "my resolution\n"
+    );
+}
+
+/// A link the stash added, untouched since the apply, goes with the undo: it is what the apply
+/// wrote (it was left untracked and said "changed since" before the counter-review of phase 4).
+#[cfg(unix)]
+#[test]
+fn undo_stash_apply_removes_a_link_it_added_untouched_since() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply};
+    let repo = initialized_repo();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::os::unix::fs::symlink("tracked.txt", root.join("link")).unwrap();
+    git(root, &["add", "link"]);
+    std::fs::write(root.join("tracked.txt"), "stashed\n").unwrap();
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    std::fs::write(root.join("tracked.txt"), "committed since\n").unwrap();
+    git(root, &["commit", "-qam", "since"]);
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    let plan = stash_apply_undo_plan(r).expect("plan");
+    assert_eq!(plan.removed, ["link"]);
+    assert!(
+        plan.kept.is_empty() && plan.untracked.is_empty(),
+        "{plan:?}"
+    );
+    undo_stash_apply(r).expect("undone");
+    assert_eq!(status(root), "");
+    assert!(std::fs::symlink_metadata(root.join("link")).is_err());
+}
+
+/// A file in conflict the user replaced with a folder: putting the file back would delete the
+/// folder and what is in it, so the undo is refused with nothing changed (counter-review of
+/// phase 4; `checkout HEAD` did the same before).
+#[test]
+fn undo_stash_apply_is_refused_over_a_folder_where_its_file_was() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply};
+    let repo = stash_applied_over_a_clean_file();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::remove_file(root.join("tracked.txt")).unwrap();
+    std::fs::create_dir_all(root.join("tracked.txt")).unwrap();
+    std::fs::write(root.join("tracked.txt/inner.txt"), "work\n").unwrap();
+    let error = stash_apply_undo_plan(r).expect_err("a folder").to_string();
+    assert!(error.contains("is a folder now"), "{error}");
+    assert!(undo_stash_apply(r).is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked.txt/inner.txt")).unwrap(),
+        "work\n"
+    );
+}
+
+/// The stash replaced the folder `d/` with a file `d`, which the user then changed: putting
+/// `d/x` back would delete `d`, named as kept, so the undo is refused with nothing changed
+/// (second counter-review of phase 4). Untouched, `d` is the stash's and goes with the undo.
+#[test]
+fn undo_stash_apply_never_deletes_a_kept_file_where_a_folder_of_head_was() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply};
+    for touched in [true, false] {
+        let repo = initialized_repo();
+        let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+        std::fs::create_dir_all(root.join("d")).unwrap();
+        std::fs::write(root.join("d/x"), "x\n").unwrap();
+        git(root, &["add", "d/x"]);
+        git(root, &["commit", "-qm", "d/x"]);
+        git(root, &["rm", "-q", "d/x"]);
+        std::fs::write(root.join("d"), "a file now\n").unwrap();
+        git(root, &["add", "d"]);
+        std::fs::write(root.join("tracked.txt"), "stashed\n").unwrap();
+        git(root, &["stash", "push", "-q", "-m", "wip"]);
+        std::fs::write(root.join("tracked.txt"), "committed since\n").unwrap();
+        git(root, &["commit", "-qam", "since"]);
+        assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+        assert!(status(root).contains("UU tracked.txt"), "{}", status(root));
+        if touched {
+            std::fs::write(root.join("d"), "a file now, and mine\n").unwrap();
+            let error = stash_apply_undo_plan(r).expect_err("d is kept").to_string();
+            assert!(error.contains("'d' is a file now"), "{error}");
+            assert!(undo_stash_apply(r).is_err());
+            assert_eq!(
+                std::fs::read_to_string(root.join("d")).unwrap(),
+                "a file now, and mine\n"
+            );
+        } else {
+            undo_stash_apply(r).expect("undone");
+            assert_eq!(status(root), "");
+            assert_eq!(std::fs::read_to_string(root.join("d/x")).unwrap(), "x\n");
+        }
+    }
+}
+
+/// The stash replaced the file `f` with a folder `f/` holding its file `f/y`, untouched since the
+/// apply: everything in the folder is the stash's and goes, so the undo is not refused.
+#[test]
+fn undo_stash_apply_puts_back_a_file_the_stash_replaced_with_a_folder() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    let repo = initialized_repo();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    std::fs::write(root.join("f"), "f\n").unwrap();
+    git(root, &["add", "f"]);
+    git(root, &["commit", "-qm", "f"]);
+    git(root, &["rm", "-q", "f"]);
+    std::fs::create_dir_all(root.join("f")).unwrap();
+    std::fs::write(root.join("f/y"), "y\n").unwrap();
+    git(root, &["add", "f/y"]);
+    std::fs::write(root.join("tracked.txt"), "stashed\n").unwrap();
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    std::fs::write(root.join("tracked.txt"), "committed since\n").unwrap();
+    git(root, &["commit", "-qam", "since"]);
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    assert_eq!(std::fs::read_to_string(root.join("f/y")).unwrap(), "y\n");
+    undo_stash_apply(r).expect("undone");
+    assert_eq!(status(root), "");
+    assert_eq!(std::fs::read_to_string(root.join("f")).unwrap(), "f\n");
 }

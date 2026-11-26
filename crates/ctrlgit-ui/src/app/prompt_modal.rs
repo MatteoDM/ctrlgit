@@ -332,11 +332,9 @@ pub enum PromptModal {
         paths: Option<Vec<String>>,
     },
     /// Take back a stash CtrlGit applied that git left in conflict (`ops::undo_stash_apply`)?
-    /// `subject` is the stash's, `files` how many files go back as in HEAD.
-    UndoStashApplyConfirm {
-        subject: String,
-        files: usize,
-    },
+    /// What it does, read on a thread before asking (`ops::stash_apply_undo_plan`): the files
+    /// that go back as in HEAD or go, and those changed since that are kept.
+    UndoStashApplyConfirm(Box<ctrlgit_core::ops::StashApplyUndoPlan>),
     SkipCommitConfirm {
         operation: String,
         /// The commit being skipped (short hash), when known.
@@ -1009,6 +1007,79 @@ fn undo_note() -> String {
     }
 }
 
+/// The question of *Undo Stash Apply*, above the lists of files (`ops::StashApplyUndoPlan`).
+fn undo_stash_apply_question(plan: &ctrlgit_core::ops::StashApplyUndoPlan) -> String {
+    let going = plan.restored.len() + plan.removed.len();
+    let what = match going {
+        0 => "No file of it goes back as in HEAD.".to_string(),
+        1 => "Its file below goes back as in HEAD.".to_string(),
+        n => format!("Its {n} files below go back as in HEAD."),
+    };
+    let lost = plan
+        .conflicted
+        .iter()
+        .any(|path| plan.restored.contains(path) || plan.removed.contains(path));
+    let lost = if lost {
+        " What you resolved of its conflicts there is lost."
+    } else {
+        ""
+    };
+    let untracked = match plan.untracked.len() {
+        0 => String::new(),
+        1 => " The file HEAD does not have that is no longer exactly the stash's leaves the index and stays, untracked.".to_string(),
+        n => format!(" The {n} files HEAD does not have that are no longer exactly the stash's leave the index and stay, untracked."),
+    };
+    let kept = match plan.kept.len() {
+        0 => String::new(),
+        1 => " The file changed or staged since the apply is kept as it is.".to_string(),
+        n => format!(" The {n} files changed or staged since the apply are kept as they are."),
+    };
+    let bin = if going > 0 && ctrlgit_core::trash::discards_go_to_trash() {
+        format!(
+            " Those with changes go to the {} first, where you can restore them.",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Undo the apply of stash '{}'? {what}{lost}{untracked}{kept}{bin} The stash stays in the list, to apply again; changes to files it does not touch stay.",
+        plan.subject
+    )
+}
+
+/// What *Undo Stash Apply* says once done (`ops::StashApplyUndone`): the files it kept and
+/// those it left untracked, by name.
+fn undo_stash_apply_done(undone: &ctrlgit_core::ops::StashApplyUndone) -> String {
+    let mut said = format!(
+        "Undid the apply of stash '{}', which is still in the stash list",
+        undone.subject
+    );
+    match undone.kept.as_slice() {
+        [] => {}
+        [file] => said.push_str(&format!(
+            "; '{file}', changed since the apply, is kept as it is"
+        )),
+        kept => said.push_str(&format!(
+            "; {} files changed since the apply are kept as they are: {}",
+            kept.len(),
+            listed_names(kept)
+        )),
+    }
+    match undone.untracked.as_slice() {
+        [] => {}
+        [file] => said.push_str(&format!(
+            "; '{file}', which HEAD does not have, is left untracked"
+        )),
+        untracked => said.push_str(&format!(
+            "; {} files HEAD does not have are left untracked: {}",
+            untracked.len(),
+            listed_names(untracked)
+        )),
+    }
+    said
+}
+
 /// " (in the Recycle Bin)" after a discard of files that went there.
 fn in_the_bin() -> String {
     if ctrlgit_core::trash::discards_go_to_trash() {
@@ -1385,7 +1456,7 @@ pub(super) fn render_prompt_modal(
             },
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
             PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
-            PromptModal::UndoStashApplyConfirm { .. } => "Undo Stash Apply",
+            PromptModal::UndoStashApplyConfirm(_) => "Undo Stash Apply",
             PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
             PromptModal::StageNestedRepositories { repositories, .. } => {
                 if repositories.len() == 1 {
@@ -2158,14 +2229,37 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::UndoStashApplyConfirm { subject, files } => {
-                        let what = if *files == 1 { "Its file goes".to_string() } else { format!("Its {files} files go") };
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Undo the apply of stash '{subject}'? {what} back as in HEAD, and what you resolved of its conflicts is lost. The stash stays in the list, to apply again; your other changes are kept."
-                            ))
-                            .color(text_secondary()),
+                    PromptModal::UndoStashApplyConfirm(plan) => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(undo_stash_apply_question(plan)).color(text_secondary()),
+                            )
+                            .wrap(),
                         );
+                        let lists = [
+                            ("Back as in HEAD", &plan.restored),
+                            ("Removed (added by the stash)", &plan.removed),
+                            ("Left as untracked files (not in HEAD)", &plan.untracked),
+                            ("Kept as they are (changed or staged since the apply)", &plan.kept),
+                        ];
+                        // Up to 2,000 files: only the rows in view are laid out.
+                        let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                        for (heading, files) in lists {
+                            if files.is_empty() {
+                                continue;
+                            }
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new(format!("{heading} ({}):", files.len())).font(font_small()).color(text_muted()));
+                            egui::ScrollArea::vertical()
+                                .id_salt(heading)
+                                .max_height((row + ui.spacing().item_spacing.y) * 4.0)
+                                .auto_shrink([false, true])
+                                .show_rows(ui, row, files.len(), |ui, rows| {
+                                    for file in files.iter().skip(rows.start).take(rows.len()) {
+                                        ui.add(egui::Label::new(egui::RichText::new(file.as_str()).font(font_code()).color(text_secondary())).truncate());
+                                    }
+                                });
+                        }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Keep changes", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2173,16 +2267,10 @@ pub(super) fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Undo Apply", Tone::Danger)).clicked() {
+                                    let asked = plan.clone();
                                     *run = DialogRun::job(queue("Undoing the stash apply".to_string(), None, move |root| {
-                                        ctrlgit_core::ops::undo_stash_apply(root)
-                                            .map(|undone| {
-                                                let subject = undone.subject;
-                                                match undone.kept.as_slice() {
-                                                    [] => format!("Undid the apply of stash '{subject}': it is still in the stash list"),
-                                                    [file] => format!("Undid the apply of stash '{subject}', which is still in the stash list; '{file}', which it added, was changed since and is kept"),
-                                                    kept => format!("Undid the apply of stash '{subject}', which is still in the stash list; {} files it added were changed since and are kept", kept.len()),
-                                                }
-                                            })
+                                        ctrlgit_core::ops::undo_stash_apply_asked(root, &asked)
+                                            .map(|undone| undo_stash_apply_done(&undone))
                                             .map_err(|error| format!("Could not undo the stash apply: {error}"))
                                     }));
                                     close = true;

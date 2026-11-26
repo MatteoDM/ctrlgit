@@ -790,14 +790,26 @@ impl CtrlGitApp {
             .filter(|applied| repo.head.as_deref() == Some(applied.head.as_str()))
     }
 
-    /// Asks before taking back the stash applied in conflict (`undoable_stash_apply`).
+    /// Asks before taking back the stash applied in conflict (`undoable_stash_apply`): what the
+    /// undo does (which files go back, which are kept, changed since the apply) is read on a
+    /// thread first (`ops::stash_apply_undo_plan`), then the question lists it.
     pub(crate) fn request_undo_stash_apply(&mut self) {
-        if let Some(applied) = self.undoable_stash_apply() {
-            self.prompt_modal = Some(PromptModal::UndoStashApplyConfirm {
-                subject: applied.subject.clone(),
-                files: applied.paths.len(),
-            });
+        if self.undoable_stash_apply().is_none() {
+            return;
         }
+        self.read_then(
+            "stash apply",
+            ctrlgit_core::ops::stash_apply_undo_plan,
+            |app, plan| match plan {
+                Ok(plan) if app.prompt_modal.is_none() => {
+                    app.prompt_modal = Some(PromptModal::UndoStashApplyConfirm(Box::new(plan)));
+                }
+                Ok(_) => app.set_status(
+                    "Nothing was undone: answer the dialog open first, then undo the stash apply again",
+                ),
+                Err(error) => app.set_status(format!("Cannot undo the stash apply: {error}")),
+            },
+        );
     }
 
     /// Forgets a stash applied in conflict once nothing is in conflict there any more: its
