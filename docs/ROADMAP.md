@@ -5,9 +5,16 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-24 (le verifiche della review
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-26 (le verifiche della review
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
-2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11).
+2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11;
+la chiusura della review 2026-11-25, fase 12 del suo piano: i punti aperti delle fasi 1–10, la sua
+sezione 11, le voci della sua sezione 4 ancora aperte e la passata Windows mai fatta).
+
+Review chiusa il 26/11/2026: [`reviews/CODE_REVIEW_2026-11-25.md`](reviews/CODE_REVIEW_2026-11-25.md),
+fasi 1–10 del piano fatte, la fase 11 (Windows) è la voce della sezione 2 qui sotto. Le voci che la
+citano danno il punto (C1, M25, D14…) o la fase; i test che falliscono ancora per una voce aperta
+sono in [`reviews/CODE_REVIEW_2026-11-25_tests/`](reviews/CODE_REVIEW_2026-11-25_tests/README.md).
 
 Piano chiuso il 21/11/2026: sedici voci piccole delle sezioni 1 e 4 (più i testi con spazi in mezzo) in
 [`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md). Restano qui
@@ -61,7 +68,8 @@ pushati su questo stesso ramo; il ramo remoto può essere stato cancellato sul s
 - [ ] Provare la seconda fase su Windows (nella finestra vera su Linux è provata il 24/11/2026:
   Force Push ↑1, Integrate and Replace con e senza conflitto, amend con Commit and Push); il
   bottone della toolbar non segue un `pushRemote` diverso dall'upstream (fork) né un refspec di
-  push: lì resta *Push* e il rifiuto si spiega come prima.
+  push: lì resta *Push* e il rifiuto si spiega come prima (review 2026-11-25, sezione 4: ancora
+  così, per scelta e senza rischio; la conferma di *Force Push…* nel fork è corretta a parte, M3).
 
 Finestre strette e font grandi (24/11/2026): i dialoghi con nomi lunghi, i colori del tema e tutte
 le pagine delle Impostazioni stanno nella finestra minima (800 px, zoom 100%) a ogni dimensione del
@@ -119,7 +127,9 @@ Azioni che dicono "fatto" senza averlo fatto (code review 2026-11-21, prima dell
   clean -fd` su tutto) non controlla nulla. Correzione proposta: dopo il `clean`, guardare se i
   percorsi non tracciati esistono ancora (uno `stat` ciascuno, sul thread del job) e dire quali
   repository sono rimasti e perché, come fa già il rifiuto; per *Discard all*, `git clean -nd`
-  prima (dice `Would skip repository …`) per nominarli nella conferma.
+  prima (dice `Would skip repository …`) per nominarli nella conferma. Review 2026-11-25 (sezione
+  4): ancora aperta, riprodotta da `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed`
+  (in `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_submod.rs`, il test di regressione da copiare).
 
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
@@ -129,7 +139,8 @@ corretti in `e0bbb40`):
   `unpushed_submodules` su di lui. Se il submodulo registra un commit di un suo submodulo che
   nessun remote ha, parte senza chiedere: è proprio ciò che la regola di git-semantics vieta (git
   con `on-demand` scende di livello). Correzione proposta: `unpushed_submodules(sub, …)` prima di
-  ogni push di submodulo, e chiedere o scendere.
+  ogni push di submodulo, e chiedere o scendere. Review 2026-11-25 (sezione 4): riprodotta da
+  `flows_push_push_submodules_first_checks_the_level_below` (in `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_push.rs`).
 - [ ] ***Stage all* con molti repository annidati oltre la riga di comando di Windows**
   (`ops/index.rs`, `stage_all_keeping`; anche `stage_files_keeping`, dove le esclusioni non sono
   contate da `command_line_batches`): un `:(exclude,literal)…` per ogni submodulo nascosto e
@@ -137,14 +148,55 @@ corretti in `e0bbb40`):
   i 32 767 caratteri, CreateProcess fallisce e *Stage all* fallisce. Stesso rischio nei ripieghi
   con git del controllo prima del push (`pushed_gitlinks_cli`, oltre i 20 000 commit) e nel
   `ls-files` di `parse::declared_submodules`: lì il push partirebbe senza controllo.
-  Correzione proposta: `--pathspec-from-file -` quando le esclusioni sono tante.
+  Correzione proposta: `--pathspec-from-file -` quando le esclusioni sono tante. Review 2026-11-25
+  (sezione 4, M25): i discard che rimettono molti sottomoduli ora vanno a lotti (fase 3), *Stage
+  all* e le esclusioni no; `pushed_gitlinks_cli` scatta anche in un clone shallow del padre, e un
+  suo errore fa partire il push senza controllo (Dedotto su Windows). Da provare con W3 (sezione 2).
 - [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
   `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
   submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
   300 submoduli e 200 000 modifiche sono circa 60 milioni di confronti per tick. Da misurare;
-  correzione proposta: un `HashSet<&str>` dei percorsi.
+  correzione proposta: un `HashSet<&str>` dei percorsi. Review 2026-11-25 (sezione 4): ancora
+  aperta e non misurata; si aggiunge `submodule_digest`, che scorre tutte le modifiche per ogni
+  submodulo.
+- [ ] **Un repository embedded a un altro commit non compare tra le modifiche** (review
+  2026-11-25, trovato dalla fase 8; c'era già a `4e23338`; gravità medio-bassa; lasciato per la
+  chiusura da Matteo il 26/11). Un gitlink senza `.gitmodules` (`git add <cartella>`, o *Stage as
+  Embedded Repository*) con l'HEAD del repository dentro a un altro commit: `git status
+  --porcelain` dice ` M emb` (anche `-dirty` con lavoro dentro), la lista *Unstaged* non lo
+  mostra; in stage compare. Visto durante la fase 8 in un e2e (`working.unstaged` con solo
+  `dir/b.txt`) non tenuto nella suite: il test rosso va scritto con la correzione. *Stage all* (`git add -A`, `stage_all_keeping`) probabilmente lo mette in stage
+  senza che sia mai stato mostrato (Dedotto): stessa classe dei sottomoduli con `ignore = all`, che
+  *Stage all* tiene fuori. Causa probabile, non verificata: lo stato in process
+  (`git/inproc_state.rs`, `repo.rs`) vede i gitlink solo dai sottomoduli di `.gitmodules`. La
+  correzione: test core ed e2e (`e2e_tests/changes.rs`) rossi prima e verdi dopo; la lista come
+  `git status` (` M`, diff `Subproject commit A → B`, `-dirty`); nessun costo al refresh senza
+  gitlink (numeri prima e dopo); *Stage*, *Discard* e *Discard all* su quella riga come git. Il
+  diff in stage è già senza hunk né vista file (fase 8, `ops::is_gitlink_diff`,
+  `e2e_an_embedded_repositorys_diff_has_no_hunk_buttons_nor_file_view`).
+- [ ] **Punti aperti dei sottomoduli della review 2026-11-25** (fasi 1, 3 e 8): un sottomodulo con
+  `]` nel nome (`lib[1]`) cancellato lascia la sua sezione in `.gitmodules` e le chiavi in
+  `.git/config` (`git config --remove-section` fallisce con `]`: chiave per chiave con
+  `--unset-all`); la sezione `submodule.<nome>` di un sottomodulo mai clonato non si ripulisce più
+  senza clone; `submodule.<nome>.gitdir` (git ≥ 2.52) non è seguito (il clone resta e il dialogo
+  dice "no clone"); un annidato aggiunto all'indice del sottomodulo resta come repository non
+  tracciato dopo il discard; *Discard* sulla riga di un sottomodulo spostato (B20) apre *Discard
+  Submodule Changes…* per le modifiche tracciate e un'operazione in corso, non per i commit su
+  nessun branch né per un sottomodulo `ignore=dirty` (lì la domanda, poi il messaggio che non lo
+  rimette, come prima); il menu di un annidato senza commit o non fidato è grigio solo dopo la
+  lettura del suo pannello (il clic destro la avvia).
 
 Sicurezza e flusso:
+- [ ] **La vista File (Edit) di un diff segue i symlink** (Alto; contro-revisione dell'unione delle
+  fasi 7–9 della review 2026-11-25): un `README.md` tracciato che è un link a `/dev/zero` ha
+  dimensione 0, passa il controllo della dimensione, e `CodeEditor::open`
+  (`inspector/code_editor.rs`, `metadata` e `fs::read`) lo legge senza fine sul thread della UI; un
+  link a un file fuori dal repository lo mostra. È la classe di M10, che la fase 9 ha chiuso solo
+  per l'anteprima Markdown (modulo core `contained`); la fase 9 ha annotato anche la vista file dei
+  file non Markdown della working tree e il diff di un'immagine symlink (`repo.rs`,
+  `read_file_raw_bytes`), che seguono il link. Correzione proposta: le stesse letture di
+  `contained` (`regular_file_within`, `read_regular_file_within`), un test rosso prima per
+  ciascuna.
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
@@ -155,20 +207,40 @@ Sicurezza e flusso:
 - [ ] *Move Submodule* (`ops/submodule.rs`, `move_submodule`) crea le cartelle sopra il nuovo
   percorso prima di `git mv`; se git rifiuta, restano vuote nella cartella di lavoro (code review
   2026-11-21, punto 8). Correzione proposta: ricordare le cartelle create e toglierle (solo se
-  vuote) quando `git mv` fallisce.
+  vuote) quando `git mv` fallisce. Review 2026-11-25 (sezione 4): ancora aperta, il
+  `create_dir_all` prima di `git mv` è invariato.
 - [ ] *Create Pull Request* aperta mentre si spengono le pull request (trovato il 21/11/2026 con
   la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
   dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
-  un'azione chiesta dall'utente.
-- [ ] Punti minori della contro-revisione del 24/11/2026 (sottomoduli; plausibili, non riprodotti):
-  `read_submodules` rilegge a ogni lettura il `.git` e la `config` di ogni submodulo inizializzato
-  e fa un `stat` di `.gitmodules` per ciascuno (con la lettura in-process spenta, un `git config` in
-  più per refresh): una cache per data e dimensione del file; `collect_uncommitted`
-  (`ops/submodule.rs`) mette tra i `nested_moved` anche un submodulo annidato cancellato (` D`) o
-  cambiato di tipo, che il discard invece rimette, e conta come cancellato un repository non
-  tracciato dentro il submodulo, che `git clean -fd` lascia; `with_nested_work` ignora lo
-  `status.showUntrackedFiles=no` del submodulo stesso, quindi può dire "untracked content" dove git
-  non dice nulla.
+  un'azione chiesta dall'utente. Review 2026-11-25 (sezione 4): riprodotta, *Create* invia ancora
+  (`flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off`, in
+  `reviews/CODE_REVIEW_2026-11-25_tests/e2e/flows_shell.rs`).
+- [ ] Punti minori della contro-revisione del 24/11/2026 (sottomoduli), ricontrollati dalla review
+  2026-11-25 (sezione 4): `read_submodules` rilegge il `.git` e la `config` di ogni submodulo
+  inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
+  sottomoduli: una cache per data e dimensione del file; `collect_uncommitted`
+  (`ops/submodule.rs`) conta tra i non tracciati un repository non tracciato dentro il submodulo,
+  che `git clean -fd` lascia (il submodulo annidato cancellato detto "at another commit" è corretto,
+  B16, fase 3); `with_nested_work` ignora lo `status.showUntrackedFiles=no` del submodulo stesso,
+  quindi può dire "untracked content" dove git non dice nulla (riprodotto:
+  `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too`, in
+  `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_submod.rs`).
+- [ ] Punti aperti di stash, autostash e hook della review 2026-11-25 (fasi 1, 4, 5 e 6): *Undo
+  Stash Apply* lascia tenuto e in stage (`AD`, e lo nomina) un file aggiunto dallo stash e
+  cancellato dopo l'apply, e lascia una cartella vuota lasciata dallo stash; il Cestino che rifiuta
+  dice "Restore stopped…"; `autostash_id` prende uno stash più vecchio con lo stesso messaggio se
+  quello giusto è stato tolto a mano, e in *Finish Checking Out* due note possono nominare due
+  stash con lo stesso nome; un rifiuto di `pre-rebase` arrivato mentre è mostrata un'altra scheda
+  resta solo nella barra di stato (nessuna nota al ritorno); un `hook.<nome>.event` locale che
+  attiva un `hook.<nome>.command` della config globale dell'utente non è contato dalla domanda di
+  fiducia (il comando è dell'utente).
+- [ ] Tastiera e menu (review 2026-11-25): **Esc durante la lettura di un file di un commit**
+  aperto da un link dell'anteprima (Basso; contro-revisione dell'unione 7–9): `close_file_view`
+  (`app/markdown_view.rs`) non azzera `editor_revision_read`, e la vista si riapre quando la
+  lettura arriva; in un sottomodulo `Alt+←` con le Impostazioni aperte apre il repository padre,
+  dove il tasto indietro del mouse esce solo dalle Impostazioni (fase 10); il suggerimento in fondo
+  all'editor del rebase dice "D / Delete Drop" e non `Backspace`; le voci dei menu dei rami ora
+  sono troncate con "…" invece che andare a capo (fase 7, B22).
 - [ ] Corsivo nell'anteprima Markdown (passata Windows del 24/11/2026): l'inclinazione sintetica di
   egui fa sembrare la parola in corsivo attaccata alla successiva ("*throwaway* repo"). Servirebbe
   un font corsivo vero.
@@ -197,6 +269,9 @@ Sicurezza e flusso:
   mediana su 60 tabelle da 24 colonne, contro 0,7): impaginare solo le colonne vicine alla vista.
   L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita; l'`interact` delle
   diff incorporate in Compare costa 0,03–0,05 ms a frame (da guardare solo se Compare cresce).
+  Review 2026-11-25 (M29, fase 7): il frame vuoto costa ancora 3–4 µs più di `9cf1b61`, quasi
+  tutti dello zoom nella barra di stato (+7,5 µs, spostato lì da `0911f61`); toglierlo sarebbe un
+  cambiamento visibile, non fatto.
 - [ ] Dopo un `MoveWindow` con un'altezza enorme (1,6 milioni di px, per errore in una prova) la
   finestra non disegna più, anche ridimensionata, e il processo risponde (review 2026-11-18, fase
   12). Nessun panic: il limite della superficie di A10 regge. Non riprodotto con dimensioni
@@ -286,7 +361,8 @@ sistemi che mancavano. I passi dettagliati sono in
   riaprire *Settings* rifà le sonde; refresh completo e status su un repository grande con un file
   aperto nell'editor, tempi contro `a5881d7` (`first_page_kept` della fase 8, un controllo del
   file su disco per refresh della fase 4). Sul PC di sviluppo, senza quell'antivirus, la UI non si
-  ferma.
+  ferma. Anche le righe di comando lunghe e i costi per processo della review 2026-11-25 (M25,
+  sezione 11), ragionati e non misurati lì.
 - [ ] **Windows, scala dello schermo al 125% e al 150%** (review 2026-11-18, W14, W15): icone di
   file e cartelle nitide e allineate, anteprima nitida dopo un passo di zoom, *Create Pull
   Request* alla finestra minima con un rifiuto lungo del server, tutto nello schermo (M28).
@@ -312,6 +388,32 @@ sistemi che mancavano. I passi dettagliati sono in
   branch di HEAD (B16) rifiutati in modo pulito.
 - [ ] **Altri casi non provati** (review 2026-11-18, sezione 11): una bomba di decodifica vera
   nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.
+- [ ] **Windows, passata della review 2026-11-25** (fase 11 del suo piano, mai fatta; i passi in
+  `reviews/CODE_REVIEW_2026-11-25.md`, sezione 13): W1 *Delete Submodule…* con un nome con unità
+  (`C:\Users\Public\…`, `D:/x`) rifiutato senza toccare nulla fuori, e `--git-dir` della fiducia;
+  W2 un'immagine del README symlink verso `\\host\share\x.png` e fuori dal repository, non letta e
+  nessuna connessione SMB; W3 circa 600 sottomoduli dal percorso lungo, *Discard all*, *Stage all*
+  e il push senza "command line too long"; W4 la finestra a scala 125% e 150%, nitida dopo l'avvio;
+  W5 il checkout con l'autostash fermato da *File in Use*, *Put Back* e *Finish*, e `Delete` nel
+  grafo con *File in Use* aperto; W6 la nota dell'hook e il retry con un hook `sh` in CRLF e con
+  husky; W7 un clic del tasto indietro di un mouse vero fa un passo solo; W8 la skill `verify`
+  intera (suite mai lanciata su Windows in quella review). Le fasi 4 e 8 citano anche Windows senza
+  un passo loro nella sezione 13: *Undo Stash Apply* con l'antivirus (le letture dei file), e il
+  pannello e il menu dei sottomoduli e dei repository annidati. W4 riguarda l'avvio
+  (`placement::fitted_size`); la voce sulla scala del 125% e 150% della review 2026-11-18 resta.
+- [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): annullare un `submodule
+  update` mentre gira; un push interrotto dalla rete su HTTP o SSH; `git am` con "No changes"; le
+  quattro varianti dell'animazione d'avvio una per una (due viste); il drop del commit radice su una
+  storia enorme (legge tutta la storia, non misurato); un remote con `pushurl` diverso dall'URL (un
+  possibile ciclo di "stale info", Dedotto); un sottomodulo non estratto con la cartella in
+  `.git/modules` (git lo controlla prima del push, CtrlGit lo salta, Dedotto); drop e *Integrate
+  and Replace* su commit che toccano gitlink; hook insieme a LFS e al controllo dei sottomoduli;
+  *Sync URL* dal vivo; un SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora
+  limitato da `bounded_size`). Le CLI e i servizi veri restano quelli delle voci sopra. Su macOS
+  nulla di quella review è stato provato a run time (solo clippy): vale la voce *macOS* sopra.
+- [ ] **`hook.<evento>.enabled=false` con Git 2.54 e 2.55** (review 2026-11-25, fase 5): provato
+  solo con Git 2.56. Con le versioni prima gli hook da config (`hook.<nome>.command`) potrebbero
+  restare accesi in *Continue without hooks* e nei retry; le chiavi sconosciute sono innocue.
 
 ## 3. Limiti noti
 
@@ -325,9 +427,20 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   4096 × 4096 esaurisce la memoria (c'era anche prima). Un controllo che replicasse la semantica
   di usvg è stato provato e scartato: aggirabile in sei modi e con falsi rifiuti. La soluzione
   vera è disegnare gli SVG del repository in un processo figlio, con limiti di memoria e di tempo
-  (crash isolato, ~1 avvio di processo per SVG).
+  (crash isolato, ~1 avvio di processo per SVG). Ricontrollata dalla review 2026-11-25 (sezione 4):
+  ancora aperta; il limite delle dimensioni di M16 non la tocca, e l'espansione di `<use>` è
+  limitata da usvg 0.50 (1 000 000 di nodi).
 - **Nomi di file non UTF-8**: i path sono stringhe UTF-8 in tutto il core. Il file si vede con
-  `�` e le azioni sul singolo file danno un messaggio; *Stage All* lo prende.
+  `�` e le azioni sul singolo file danno un messaggio; *Stage All* lo prende. Un repository
+  annidato con un nome non UTF-8 non è escluso da *Export Working Changes as Patch* (review
+  2026-11-25, fase 6).
+- **Fiducia e config condivisa** (review 2026-11-25, fase 1): gli `includeIf "onbranch:…"` e
+  `gitdir:` del config comune sono coperti dalla fiducia data al repository anche quando la domanda
+  non li elencava (un altro worktree o branch: la direttiva sta nel file fidato); per un repository
+  annidato un hook da config conta qualunque sia il suo evento (prudente, a differenza dei file di
+  hook).
+- **Undo di un drop e rami senza reflog** (review 2026-11-25, B2): un ramo impilato con
+  `core.logAllRefUpdates=false` non torna con l'Undo; la guida lo dice.
 - **Errori riconosciuti dal testo**: separare `set_error` da `set_status` toccherebbe circa 300
   chiamate.
 - **Editor del rebase rifiutato**: il piano modificato non si tiene, l'editor si riapre sui
@@ -367,11 +480,19 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   changed while it was opened". Pista: una lettura in-process partita con le letture spente, o il
   config del repository riscritto da un test vicino mentre è aperto. Passato nella suite nativa
   Linux del 21/11/2026 (omarchy).
+- [ ] **Test instabile `e2e_settings_say_when_the_keychain_cannot_keep_a_token`** (review
+  2026-11-25, fasi 1, 3 e 6): fallisce per il timeout di 30 s del portachiavi finto, anche su
+  `a8da834` (1 volta su 5 da solo, di più sotto carico); verde nelle suite a carico basso. Sotto
+  carico falliscono per tempi anche
+  `e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal` e
+  `e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to`, verdi da soli.
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
 - [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): su Windows
   `CTRLGIT_CONFIG_DIR` non isola il portachiavi (Gestione credenziali).
 - [ ] **`exercise_window` alla finestra minima** (review 2026-11-18, fase 11): `Driver::window`
   conta come "dentro" un dialogo anche i controlli della finestra principale che copre; per
-  provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit.
+  provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit (review
+  2026-11-25, sezione 4 e fase 7: ancora così, a 727×545 clicca la finestra principale; il
+  `Driver` legge ora "disabilitato" da AccessKit, `Driver::enabled`).
 - [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto.
