@@ -158,6 +158,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   git literally: syncing `lib[1]` never syncs `lib1` too.
 
 ### Changed
+- **Submodules are checked for changes every 5 seconds by default**, as the repository itself
+  (*Settings → Submodules & Worktrees → Check submodules for changes every*,
+  `ctrlgit.submodules.statusIntervalSeconds`), was 30: a change made in a submodule by another
+  program shows as soon as the repository's own. A value already saved in the settings stays; with
+  very large submodules, or an antivirus that makes reading files slow, raise it.
 - **A bigger app icon on Windows and Linux.** The planet and its ring fill the icon's tile, and the
   tile fills its square, as the other icons on the taskbar and in a dock do: on a dark taskbar,
   where the dark tile disappears, the old one read as a small planet. On Windows the title bar and

@@ -103,7 +103,11 @@ fn e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind() {
         |area| {
             let f = fixture(area);
             let sub = f.parent.join("deps/lib");
-            let mut d = Driver::open(&f.parent);
+            // An interval no tick of the test reaches: the read below comes from the window
+            // coming back, not from the time (5 s by default, which a slow machine can reach).
+            let mut config = test_config();
+            config.submodules_status_interval_seconds = 3600;
+            let mut d = Driver::open_with_config(&f.parent, config);
             d.settle();
             assert!(d.has("SUBMODULES"));
             let check = Codicon::Check.glyph();
@@ -115,7 +119,7 @@ fn e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind() {
             );
             assert!(d.icon_in(Codicon::Stack.glyph(), row_icons_area(&d, "deps/lib")));
 
-            // Uncommitted work inside: not read by an idle refresh before its interval (30 s)...
+            // Uncommitted work inside: not read by an idle refresh before its interval...
             fs::write(sub.join("lib.txt"), "edited\n").unwrap();
             fs::write(sub.join("new.txt"), "new\n").unwrap();
             d.app.refresh_incremental();

@@ -1434,8 +1434,13 @@ fn default_load_commits() -> u32 {
 fn default_repository_refresh_interval_seconds() -> u32 {
     5
 }
+/// 5 s, as the repository's own refresh (30 s until 26/11/2026, Matteo's choice): what another
+/// program changes in a submodule while CtrlGit is in front shows as soon as the repository's
+/// changes do. On a machine whose antivirus makes each file read slow, or with very large
+/// submodules, raise it or turn *Show submodule status* off. A file saved by the user keeps its
+/// value.
 fn default_submodules_status_interval_seconds() -> u32 {
-    30
+    5
 }
 fn default_toolbar_fetch_action() -> String {
     "fetchAll".to_string()
@@ -2295,11 +2300,15 @@ mod tests {
     }
 
     #[test]
-    fn older_config_files_read_the_submodules_every_30_seconds_and_a_hand_edit_is_bounded() {
+    fn the_submodules_are_read_every_5_seconds_unless_saved_and_a_hand_edit_is_bounded() {
         let config: AppConfig =
             serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
-        assert_eq!(config.submodules_status_interval_seconds, 30);
-        assert_eq!(AppConfig::default().submodules_status_interval_seconds, 30);
+        assert_eq!(config.submodules_status_interval_seconds, 5);
+        assert_eq!(AppConfig::default().submodules_status_interval_seconds, 5);
+        // A value saved before (the old default, 30) stays.
+        let saved: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.submodules.statusIntervalSeconds":30}"#).unwrap();
+        assert_eq!(saved.submodules_status_interval_seconds, 30);
         let mut fast: AppConfig =
             serde_json::from_str(r#"{"ctrlgit.submodules.statusIntervalSeconds":0}"#).unwrap();
         assert!(fast.sanitize());

@@ -376,7 +376,7 @@ fn a_refresh_notices_an_edit_inside_a_submodule_and_its_undo_without_git_process
     let commands = commands_under(&f.area.0, before);
     assert!(commands.is_empty(), "idle refresh ran {commands:?}");
 
-    // Within the interval (30 s by default) a tick doesn't read it.
+    // Within the interval (5 s by default) a tick doesn't read it.
     std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
     let (outcome, cursor) = refresh(&f.parent, Some(&cursor));
     assert!(
