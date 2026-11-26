@@ -231,6 +231,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is shown) do the same as the eye.
 
 ### Fixed
+- **A discard says which Git repositories it kept deeper inside a folder.** `git clean -fd`
+  keeps a repository of its own at any depth (`tools/vendor/` in a new `tools/` folder) and exits
+  without an error, so Discard of the folder, *Discard All Unstaged* and the graph's *Discard all*
+  said they were done while the repository stayed, unnamed when the list hides untracked files
+  (`status.showUntrackedFiles=no`). They now discard the rest and name each repository kept, with
+  why: CtrlGit does not delete repositories (a linked worktree is named as one, with *Remove
+  Worktree…* to remove it); when nothing else was there to discard they say *Nothing
+  discarded*. Nothing of a repository goes to the bin.
 - **A file view closed while a commit's file is still being read stays closed.** Esc, or the close
   button, right after following a link of the Markdown preview at a commit (or *Previous / Next
   File*) closed the view, which then opened again by itself when the file arrived.
