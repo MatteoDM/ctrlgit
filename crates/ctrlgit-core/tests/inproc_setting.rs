@@ -1008,7 +1008,13 @@ fn an_embedded_repository_left_by_a_discard_is_named_in_both_modes() {
             "{in_process}: {said}"
         );
         assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
-        assert!(!ran(&["ls-files", "-s"]), "{:?}", get_git_command_log());
+        // One `ls-files --stage`, the discard's own split of the paths (which tells the
+        // gitlinks), never one more per batch to find the embedded repositories.
+        let listings = get_git_command_log()
+            .iter()
+            .filter(|entry| entry.command.contains("ls-files"))
+            .count();
+        assert_eq!(listings, 1, "{:?}", get_git_command_log());
         assert!(ran(&["diff", "--raw"]), "{:?}", get_git_command_log());
     }
     inproc::set_enabled(true);

@@ -12,6 +12,7 @@ use ctrlgit_core::ops::{
     read_nested_repository, repositories_without_commit, stage_all, stage_with_nested_repositories,
 };
 use ctrlgit_core::repo::{RefreshOutcome, refresh_repo_state};
+use ctrlgit_core::types::FileChange;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1046,11 +1047,23 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
     );
 
     // The graph's Discard all changes: `git reset` lists the repository among what it unstaged,
-    // which counts as something else (it is, when its commit was staged).
+    // which is nothing discarded (plan after review 2026-11-25, phase 7), unless its commit was
+    // staged: the reset takes that back.
+    let everything = message(ctrlgit_core::ops::discard_all(root(&parent)));
+    assert!(
+        everything.starts_with("Nothing was discarded: 'emb'"),
+        "{everything}"
+    );
+    assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
+    git(&parent, &["add", "emb"]);
     let everything = message(ctrlgit_core::ops::discard_all(root(&parent)));
     assert!(
         everything.starts_with("Discarded the other changes") && everything.contains(", but 'emb'"),
         "{everything}"
+    );
+    assert_eq!(
+        git(&parent, &["ls-files", "-s", "--", "emb"]),
+        format!("160000 {recorded} 0\temb")
     );
     assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
 
@@ -1180,4 +1193,258 @@ fn a_discard_names_both_a_repository_kept_in_a_folder_and_an_embedded_one() {
     assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "one\n");
     assert!(vendor_repo.join("v.txt").exists());
     assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
+}
+
+/// Plan after review 2026-11-25, phase 7 (counter-review of the merge of phases 2 and 4): what a
+/// discard says is what it did. A submodule changed inside only, at the commit recorded, is no
+/// file `git restore` discards, nor is an embedded repository or a submodule kept at another
+/// commit for its work: given with nothing else, nothing was discarded ("Discarded the other
+/// changes" was said, counting each path given as something); a tracked folder holding a
+/// submodule kept and a changed file had that file discarded ("Nothing was discarded" was said
+/// without the bin, as the folder counted once). The graph's *Discard all changes* of only such
+/// ones said "Discarded the other changes" too: `git reset` lists the gitlinks it leaves.
+#[test]
+fn a_discard_says_nothing_was_discarded_only_when_nothing_was() {
+    let area = TestArea::new("discard_counts");
+    let (parent, _recorded, other) = embedded_fixture(&area);
+    let library = area.repo("library");
+    commit_file(&library, "lib.txt", "one\n");
+    for path in ["dirty", "sub", "libs/inner"] {
+        git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                root(&library),
+                path,
+            ],
+        );
+    }
+    commit_file(&parent, "libs/a.txt", "one\n");
+    // `dirty`: work inside, at the commit recorded. `sub` and `libs/inner`: at another commit
+    // with work inside, which a checkout would cost, so kept where they are.
+    fs::write(parent.join("dirty/lib.txt"), "work\n").unwrap();
+    for path in ["sub", "libs/inner"] {
+        let sub = parent.join(path);
+        git(&sub, &["config", "user.name", "Sub"]);
+        git(&sub, &["config", "user.email", "sub@example.invalid"]);
+        commit_file(&sub, "lib.txt", "two\n");
+        fs::write(sub.join("lib.txt"), "work\n").unwrap();
+    }
+    let said = |result: Result<(), AppError>| match result {
+        Err(AppError::Refused(text)) => ("refused", text),
+        Err(AppError::PartlyDone(text)) => ("partly done", text),
+        other => panic!("not said: {other:?}"),
+    };
+    let untouched = || {
+        for path in ["dirty", "sub", "libs/inner"] {
+            assert_eq!(
+                fs::read_to_string(parent.join(path).join("lib.txt")).unwrap(),
+                "work\n",
+                "{path}"
+            );
+        }
+        assert_eq!(git(&parent.join("emb"), &["rev-parse", "HEAD"]), other);
+    };
+    let given = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+
+    let discards: [fn(&str, &[String]) -> Result<(), AppError>; 2] =
+        [discard_unstaged_files, discard_files];
+    for discard in discards {
+        // The submodule changed inside only, with the embedded repository.
+        let (kind, text) = said(discard(root(&parent), &given(&["dirty", "emb"])));
+        assert_eq!(kind, "refused", "{text}");
+        assert!(text.starts_with("Nothing was discarded: 'emb'"), "{text}");
+        // With the submodule kept.
+        let (kind, text) = said(discard(root(&parent), &given(&["dirty", "sub"])));
+        assert_eq!(kind, "refused", "{text}");
+        assert!(
+            text.contains("'sub'") && !text.contains("Discarded"),
+            "{text}"
+        );
+        untouched();
+        // A tracked folder holding the kept submodule and a changed file: the file went.
+        fs::write(parent.join("libs/a.txt"), "changed\n").unwrap();
+        let (kind, text) = said(discard(root(&parent), &given(&["libs"])));
+        assert_eq!(kind, "partly done", "{text}");
+        assert!(
+            text.starts_with("Discarded the other changes, but") && text.contains("'libs/inner'"),
+            "{text}"
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("libs/a.txt")).unwrap(),
+            "one\n"
+        );
+        // Nothing changed in it but the submodule: nothing was discarded.
+        let (kind, text) = said(discard(root(&parent), &given(&["libs"])));
+        assert_eq!(kind, "refused", "{text}");
+        untouched();
+    }
+
+    // Discard all of the unstaged list, the submodule changed inside only among its rows.
+    let rows: Vec<FileChange> = ["dirty", "emb", "libs/inner", "sub"]
+        .iter()
+        .map(|path| FileChange {
+            status: "M".to_string(),
+            path: path.to_string(),
+            old_path: None,
+        })
+        .collect();
+    let (kind, text) = said(discard_unstaged_changes(root(&parent), &rows));
+    assert_eq!(kind, "refused", "{text}");
+    assert!(
+        text.contains("'sub'") && text.contains("'emb'") && !text.contains("Discarded"),
+        "{text}"
+    );
+    untouched();
+
+    // The graph's Discard all changes: the same.
+    let (kind, text) = said(ctrlgit_core::ops::discard_all(root(&parent)));
+    assert_eq!(kind, "refused", "{text}");
+    assert!(
+        text.contains("'sub'") && text.contains("'emb'") && !text.contains("Discarded"),
+        "{text}"
+    );
+    untouched();
+    // With a file changed besides: it went, and so said.
+    fs::write(parent.join("a.txt"), "changed\n").unwrap();
+    let (kind, text) = said(ctrlgit_core::ops::discard_all(root(&parent)));
+    assert_eq!(kind, "partly done", "{text}");
+    assert!(text.starts_with("Discarded the other changes"), "{text}");
+    assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "one\n");
+    untouched();
+}
+
+/// Plan after review 2026-11-25, phase 7, without the bin (where nothing could be had back): a
+/// folder with a `.git` but no `HEAD` (no repository for git) in an untracked folder stays with
+/// its objects, and is named; `git clean -fd` deleted it.
+#[test]
+fn a_broken_repository_stays_with_its_objects_without_the_bin() {
+    let area = TestArea::new("broken_no_bin");
+    let parent = area.repo("parent");
+    commit_file(&parent, "a.txt", "one\n");
+    let broken = area.repo("parent/tools/broken");
+    let commit = commit_file(&broken, "b.txt", "history\n");
+    fs::remove_file(broken.join(".git/HEAD")).unwrap();
+    let object = broken
+        .join(".git/objects")
+        .join(&commit[..2])
+        .join(&commit[2..]);
+    let check = |result: Result<(), AppError>| {
+        let message = match result {
+            Err(AppError::PartlyDone(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            message.starts_with("Discarded the other changes, but 'tools/broken/' stayed"),
+            "{message}"
+        );
+        assert!(object.is_file(), "{message}");
+        assert!(broken.join("b.txt").is_file(), "{message}");
+        assert!(!parent.join("tools/junk.txt").exists(), "{message}");
+    };
+    fs::write(parent.join("tools/junk.txt"), "junk\n").unwrap();
+    check(discard_unstaged_files(
+        root(&parent),
+        &["tools/".to_string()],
+    ));
+    fs::write(parent.join("tools/junk.txt"), "junk\n").unwrap();
+    check(ctrlgit_core::ops::discard_all(root(&parent)));
+    fs::write(parent.join("tools/junk.txt"), "junk\n").unwrap();
+    let list = ctrlgit_core::git::parse::parse_status(
+        &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
+    );
+    check(discard_unstaged_changes(root(&parent), &list.unstaged));
+}
+
+/// Counter-review of phase 7 of the plan after review 2026-11-25: a gitlink is nothing
+/// discarded only when the discard leaves it as it is. A submodule whose folder was deleted is
+/// restored, and an embedded repository staged at another commit is unstaged by a discard back
+/// to `HEAD`: both are something discarded, next to a submodule kept for its work. A broken
+/// repository whose files were staged is unstaged by *Discard all changes*, then kept by the
+/// clean with its objects.
+#[test]
+fn a_gitlink_restored_or_unstaged_is_something_discarded() {
+    let area = TestArea::new("gitlink_restored");
+    let (parent, recorded, other) = embedded_fixture(&area);
+    let library = area.repo("library");
+    commit_file(&library, "lib.txt", "one\n");
+    for path in ["gone", "kept"] {
+        git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                root(&library),
+                path,
+            ],
+        );
+    }
+    git(&parent, &["commit", "-qm", "subs"]);
+    let kept = parent.join("kept");
+    git(&kept, &["config", "user.name", "Sub"]);
+    git(&kept, &["config", "user.email", "sub@example.invalid"]);
+    commit_file(&kept, "lib.txt", "two\n");
+    fs::write(kept.join("lib.txt"), "work\n").unwrap();
+    let partly = |result: Result<(), AppError>| match result {
+        Err(AppError::PartlyDone(text)) => text,
+        other => panic!("not said as partly done: {other:?}"),
+    };
+    let given = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+
+    // The deleted submodule folder comes back; the kept one stays.
+    fs::remove_dir_all(parent.join("gone")).unwrap();
+    let text = partly(discard_unstaged_files(
+        root(&parent),
+        &given(&["gone", "kept"]),
+    ));
+    assert!(
+        text.starts_with("Discarded the other changes, but"),
+        "{text}"
+    );
+    assert!(parent.join("gone").is_dir());
+    fs::remove_dir_all(parent.join("gone")).unwrap();
+    let text = partly(ctrlgit_core::ops::discard_all(root(&parent)));
+    assert!(
+        text.starts_with("Discarded the other changes, but"),
+        "{text}"
+    );
+    assert!(parent.join("gone").is_dir());
+
+    // The embedded repository staged at its other commit: the discard back to HEAD unstages it.
+    git(&parent, &["add", "emb"]);
+    let text = partly(discard_files(root(&parent), &given(&["emb"])));
+    assert!(
+        text.starts_with("Discarded the other changes, but 'emb'"),
+        "{text}"
+    );
+    assert_eq!(
+        git(&parent, &["ls-files", "-s", "--", "emb"]),
+        format!("160000 {recorded} 0\temb")
+    );
+    assert_eq!(git(&parent.join("emb"), &["rev-parse", "HEAD"]), other);
+
+    // A broken repository whose files were staged: unstaged, then kept with its objects.
+    let broken = area.repo("parent/top");
+    let commit = commit_file(&broken, "b.txt", "history\n");
+    fs::remove_file(broken.join(".git/HEAD")).unwrap();
+    let object = broken
+        .join(".git/objects")
+        .join(&commit[..2])
+        .join(&commit[2..]);
+    git(&parent, &["add", "-A", "top"]);
+    // Its files leaving the index are not counted (`git reset` does not list them: roadmap).
+    let text = match ctrlgit_core::ops::discard_all(root(&parent)) {
+        Err(AppError::PartlyDone(text) | AppError::Refused(text)) => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(text.contains("'top/' stayed"), "{text}");
+    assert!(object.is_file(), "{text}");
+    assert!(broken.join("b.txt").is_file(), "{text}");
 }

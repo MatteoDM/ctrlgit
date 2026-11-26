@@ -855,3 +855,110 @@ fn a_rebase_after_a_drop_aborted_in_a_terminal_is_not_a_drop() {
     let finish = repo.git(&["reflog", "-1", "--format=%gs", "main"]);
     assert!(finish.starts_with("rebase (finish)"), "{finish}");
 }
+
+/// Plan after review 2026-11-25, phase 7 (a case never tried): dropping commits that move a
+/// submodule. A drop in the middle replays a later move of the same submodule on a commit that
+/// records another one: git stops on the gitlink (`CONFLICT (submodule)`), a rebase in progress
+/// as any conflict; choosing a side records that commit and checks it out in the submodule, and
+/// the drop continues to its end. Dropping the last commit (`git reset --keep`) leaves the
+/// submodule where it is, at the commit dropped, as git does: listed as moved.
+#[test]
+fn dropping_commits_that_move_a_submodule_stops_on_it_and_goes_on_once_a_side_is_chosen() {
+    let repo = TestRepo::new(&[]);
+    struct Removed(PathBuf);
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let library = repo.path().with_extension("lib");
+    let _removed = Removed(library.clone());
+    fs::create_dir_all(&library).unwrap();
+    let lib = |args: &[&str]| {
+        let output = common::git()
+            .args(args)
+            .current_dir(&library)
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    lib(&["init", "-q", "-b", "main"]);
+    let mut commits = Vec::new();
+    for name in ["A", "B", "C"] {
+        fs::write(library.join("f.txt"), name).unwrap();
+        lib(&["add", "f.txt"]);
+        lib(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.invalid",
+            "commit",
+            "-qm",
+            name,
+        ]);
+        commits.push(lib(&["rev-parse", "HEAD"]));
+    }
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        library.to_str().unwrap(),
+        "sub",
+    ]);
+    let sub = repo.path().join("sub");
+    let at = |commit: &str, message: &str| {
+        let output = common::git()
+            .args(["checkout", "-q", commit])
+            .current_dir(&sub)
+            .output()
+            .expect("run git");
+        assert!(output.status.success());
+        repo.git(&["add", "sub"]);
+        repo.git(&["commit", "-qm", message]);
+    };
+    at(&commits[0], "sub at A");
+    at(&commits[1], "sub at B");
+    repo.commit("x.txt", "x\n", "x");
+    at(&commits[2], "sub at C");
+    let sub_head = || {
+        let output = common::git()
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&sub)
+            .output()
+            .expect("run git");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+
+    let error = drop_commits(repo.root(), &[repo.hash("sub at B")]).expect_err("conflict");
+    assert!(error.to_string().contains("conflict"), "{error}");
+    assert_eq!(repo.operation().as_deref(), Some("rebase"));
+    assert_eq!(
+        ctrlgit_core::ops::get_unresolved_conflict_paths(repo.root()).unwrap(),
+        ["sub"]
+    );
+    let versions = ctrlgit_core::ops::get_conflict_versions(repo.root(), "sub").expect("read");
+    assert!(versions.working_error.is_some(), "{versions:?}");
+    // The commit replayed is theirs: `sub at C`.
+    ctrlgit_core::ops::resolve_conflict_with_side(repo.root(), "sub", false).expect("C chosen");
+    assert_eq!(sub_head(), commits[2]);
+    ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None).expect("continued");
+    assert_eq!(repo.operation(), None);
+    assert_eq!(repo.subjects(), "sub at C x sub at A root");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+    // The last commit: the gitlink goes back to A, the submodule stays at C, as git leaves it.
+    let outcome = drop_commits(repo.root(), &[repo.hash("sub at C")]).expect("dropped");
+    assert!(
+        matches!(outcome, RebaseOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(repo.subjects(), "x sub at A root");
+    assert_eq!(sub_head(), commits[2]);
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--ignore-submodules=dirty"]),
+        "M sub"
+    );
+}

@@ -775,7 +775,17 @@ fn a_discard_keeps_a_submodule_with_uncommitted_changes_where_it_is_and_says_why
             .starts_with("Could not put submodule 'deps/lib' back at the commit"),
         "{err}"
     );
-    // Discard all changes too.
+    // Discard all changes too: nothing else to discard, so nothing is said discarded (plan
+    // after review 2026-11-25, phase 7: `git reset` lists the gitlink, which counted).
+    let err = discard_all(root(&f.parent)).unwrap_err();
+    assert!(matches!(err, ctrlgit_core::AppError::Refused(_)), "{err:?}");
+    assert!(
+        err.to_string()
+            .starts_with("Could not put submodule 'deps/lib' back at the commit"),
+        "{err}"
+    );
+    // With a file changed besides, it says the file went.
+    std::fs::write(f.parent.join("root.txt"), "edited\n").unwrap();
     let err = discard_all(root(&f.parent)).unwrap_err();
     assert!(
         err.to_string().starts_with(
@@ -2861,4 +2871,114 @@ fn deleting_a_submodule_with_gitmodules_changes_not_staged_is_refused_first() {
     assert!(refused.to_string().contains(".gitmodules"), "{refused}");
     assert!(f.sub().join("mine.txt").exists(), "its work is gone");
     assert!(f.sub().join(".git").exists());
+}
+
+/// Plan after review 2026-11-25, phase 7 (*Sync URL* live, never tried with `file://` remotes):
+/// a parent cloned from a `file://` URL whose `.gitmodules` gives a relative URL; a pull moves
+/// the library and records a commit only the new place has. The difference is said with the URL
+/// git will write, the update fails until the sync (git still fetches from the old place), and
+/// after *Sync URL* the parent's setting and the submodule's remote are that URL and the update
+/// brings the commit.
+#[test]
+fn sync_url_with_file_urls_lets_the_update_fetch_from_the_new_place() {
+    let area = TestArea::new("sync_url_live");
+    let a = &area.0;
+    let file_url = |name: &str| format!("file://{}", a.join(name).display());
+    let seed = area.repo("lib-seed");
+    std::fs::write(seed.join("lib.txt"), "one\n").unwrap();
+    git(&seed, &["add", "lib.txt"]);
+    git(&seed, &["commit", "-qm", "one"]);
+    git(a, &["clone", "-q", "--bare", root(&seed), "lib1.git"]);
+    std::fs::write(seed.join("lib.txt"), "two\n").unwrap();
+    git(&seed, &["commit", "-qam", "two, only at the new place"]);
+    let only_new = git(&seed, &["rev-parse", "HEAD"]).trim().to_string();
+    git(a, &["clone", "-q", "--bare", root(&seed), "lib2.git"]);
+
+    // The parent, published at a `file://` URL, its submodule at `../lib1.git`.
+    git(a, &["init", "-q", "--bare", "-b", "main", "parent.git"]);
+    let publisher = area.repo("publisher");
+    git(
+        &publisher,
+        &["remote", "add", "origin", &file_url("parent.git")],
+    );
+    git(
+        &publisher,
+        &["submodule", "add", "-q", "../lib1.git", "deps/lib"],
+    );
+    git(&publisher, &["commit", "-qm", "lib"]);
+    git(&publisher, &["push", "-q", "-u", "origin", "main"]);
+    git(
+        a,
+        &[
+            "clone",
+            "-q",
+            "--recurse-submodules",
+            &file_url("parent.git"),
+            "work",
+        ],
+    );
+    let work = a.join("work");
+    configure(&work);
+    assert_eq!(only(detect_submodules(root(&work))).url_drift, None);
+    assert_eq!(
+        config_get(&work.join("deps/lib"), "remote.origin.url"),
+        file_url("lib1.git")
+    );
+
+    // The library moves; the parent records a commit only the new place has.
+    git(
+        &publisher,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.url",
+            "../lib2.git",
+        ],
+    );
+    git(
+        &publisher.join("deps/lib"),
+        &["fetch", "-q", &file_url("lib2.git"), "main"],
+    );
+    git(&publisher.join("deps/lib"), &["checkout", "-q", &only_new]);
+    git(&publisher, &["add", ".gitmodules", "deps/lib"]);
+    git(&publisher, &["commit", "-qm", "the library moved"]);
+    git(&publisher, &["push", "-q"]);
+    git(
+        &work,
+        &["pull", "-q", "--no-rebase", "--no-recurse-submodules"],
+    );
+
+    let drift = only(detect_submodules(root(&work)))
+        .url_drift
+        .expect("said after the pull");
+    assert_eq!(
+        drift.declared,
+        file_url("lib2.git"),
+        "the URL git will write"
+    );
+    assert_eq!(
+        drift.configured.as_deref(),
+        Some(file_url("lib1.git").as_str())
+    );
+    let refused = ctrlgit_core::ops::update_submodules(root(&work), None, false)
+        .expect_err("the old place lacks the commit");
+    assert!(!refused.to_string().is_empty());
+
+    ctrlgit_core::ops::sync_submodules(root(&work), Some(&["deps/lib".to_string()]), false)
+        .expect("sync");
+    assert_eq!(only(detect_submodules(root(&work))).url_drift, None);
+    assert_eq!(
+        config_get(&work, "submodule.deps/lib.url"),
+        file_url("lib2.git")
+    );
+    assert_eq!(
+        config_get(&work.join("deps/lib"), "remote.origin.url"),
+        file_url("lib2.git")
+    );
+    ctrlgit_core::ops::update_submodules(root(&work), None, false).expect("updated");
+    assert_eq!(
+        git(&work.join("deps/lib"), &["rev-parse", "HEAD"]).trim(),
+        only_new
+    );
 }

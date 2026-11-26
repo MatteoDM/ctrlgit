@@ -440,23 +440,13 @@ pub(crate) fn embedded_left(root: &str, under: &[String]) -> EmbeddedLeft {
         log::warn!("could not read the embedded repositories a discard left: {e}");
         Vec::new()
     });
-    let exactly = under
-        .iter()
-        .filter(|given| {
-            let given = given.trim_end_matches('/');
-            left.iter().any(|(path, _)| path == given)
-        })
-        .count();
-    EmbeddedLeft { left, exactly }
+    EmbeddedLeft { left }
 }
 
 /// What [`embedded_left`] found.
 pub(crate) struct EmbeddedLeft {
     /// Path and recorded commit of each.
     left: Vec<(String, String)>,
-    /// How many of the paths given were one of them, not a folder holding one: the count of
-    /// what else the discard was given is the rest.
-    pub exactly: usize,
 }
 
 impl EmbeddedLeft {

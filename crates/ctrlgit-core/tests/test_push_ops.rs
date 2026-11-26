@@ -1712,3 +1712,285 @@ fn a_cherry_pick_by_hand_resolved_to_nothing_continues_as_gits() {
         .expect_err("an empty pick is refused");
     assert!(error.to_string().contains("empty"), "{error}");
 }
+
+/// Plan after review 2026-11-25, phase 7 (a case never tried): a push whose connection the
+/// remote closes halfway through the pack (a remote that lists its branches, reads the first
+/// bytes of the pack and goes, as a dropped network does), and one whose connection stalls,
+/// stopped with *Cancel*. git fails with its own words ("the remote end hung up
+/// unexpectedly"), which CtrlGit says as they are; no state is left halfway: the remote branch,
+/// the remote-tracking branch and the local one are where they were, no lock is left, and the
+/// same push goes through once the connection holds.
+#[cfg(unix)]
+#[test]
+fn a_push_whose_connection_drops_halfway_leaves_nothing_halfway() {
+    use std::os::unix::fs::PermissionsExt;
+    let team = team("push_connection_drops");
+    // Enough to be cut: 200 KB that do not compress.
+    let noise: Vec<u8> = (0..200_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    std::fs::write(team.me.join("big.bin"), noise).expect("write");
+    git(&team.me, &["add", "big.bin"]);
+    git(&team.me, &["commit", "-qm", "big"]);
+    let mine = git(&team.me, &["rev-parse", "HEAD"]);
+    let tracking = git(&team.me, &["rev-parse", "origin/main"]);
+    let remote = git(&team.origin, &["rev-parse", "main"]);
+
+    let remote_side = |name: &str, after: &str| {
+        let script = team.me.parent().unwrap().join(name);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ngit receive-pack --advertise-refs \"$1\"\n{after}\n"),
+        )
+        .expect("write the script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            &team.me,
+            &[
+                "config",
+                "remote.origin.receivepack",
+                script.to_str().unwrap(),
+            ],
+        );
+    };
+    let nothing_halfway = || {
+        assert_eq!(git(&team.origin, &["rev-parse", "main"]), remote);
+        assert_eq!(git(&team.me, &["rev-parse", "origin/main"]), tracking);
+        assert_eq!(git(&team.me, &["rev-parse", "HEAD"]), mine);
+        let locks: Vec<String> = ["me/.git", "origin.git"]
+            .iter()
+            .flat_map(|dir| {
+                walk(&team.me.parent().unwrap().join(dir))
+                    .into_iter()
+                    .filter(|path| path.ends_with(".lock"))
+            })
+            .collect();
+        assert!(locks.is_empty(), "{locks:?}");
+        assert_eq!(git(&team.me, &["status", "--porcelain"]), "");
+    };
+
+    // The connection drops once 2 000 bytes of the pack went.
+    remote_side("dropping-receive-pack", "head -c 2000 >/dev/null");
+    let error = push(team.me.to_str().unwrap(), None)
+        .expect_err("the push fails")
+        .to_string();
+    assert!(
+        error.contains("fatal: the remote end hung up unexpectedly"),
+        "{error}"
+    );
+    nothing_halfway();
+
+    // The connection stalls: *Cancel* stops the push and what it started.
+    remote_side("stalling-receive-pack", "exec sleep 600");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let running = {
+        let (cancel, root) = (cancel.clone(), team.me.to_str().unwrap().to_string());
+        std::thread::spawn(move || {
+            ctrlgit_core::git::exec::cancellable(cancel, || push(&root, None))
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!running.is_finished(), "the stalled push ended by itself");
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let error = running.join().unwrap().expect_err("cancelled").to_string();
+    assert!(ctrlgit_core::git::exec::is_cancelled(&error), "{error}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    nothing_halfway();
+
+    // Once the connection holds, the same push goes through.
+    git(
+        &team.me,
+        &["config", "--unset", "remote.origin.receivepack"],
+    );
+    push(team.me.to_str().unwrap(), None).expect("pushed");
+    assert_eq!(git(&team.origin, &["rev-parse", "main"]), mine);
+    assert_eq!(git(&team.me, &["rev-parse", "origin/main"]), mine);
+}
+
+/// Every file under `dir`, as a path string.
+#[cfg(unix)]
+fn walk(dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            } else {
+                files.push(entry.path().to_string_lossy().into_owned());
+            }
+        }
+    }
+    files
+}
+
+/// Plan after review 2026-11-25, phase 7 (deduced by the review, never tried): a remote whose
+/// pushes go elsewhere than its fetches (`remote.origin.pushurl`, a mirror read and the real
+/// repository written). A fetch from the mirror, behind, takes `origin/main` back; the push of
+/// a rewritten branch is refused, its replacement leases on what `origin/main` shows and git
+/// refuses it (*stale info*); the fetch after it read the mirror again, so every push offered
+/// the same replacement, refused the same way. The push target is now fetched from where the
+/// push goes, and the replacement goes through.
+#[test]
+fn a_push_url_other_than_the_fetch_url_never_loops_on_stale_info() {
+    let team = team("pushurl_stale_info");
+    let me = team.me.to_str().unwrap();
+    // The mirror fetches read, at `base`.
+    let mirror = team.me.parent().unwrap().join("mirror.git");
+    git(
+        team.me.parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            team.origin.to_str().unwrap(),
+            mirror.to_str().unwrap(),
+        ],
+    );
+    git(
+        &team.me,
+        &["config", "remote.origin.url", mirror.to_str().unwrap()],
+    );
+    git(
+        &team.me,
+        &[
+            "config",
+            "remote.origin.pushurl",
+            team.origin.to_str().unwrap(),
+        ],
+    );
+    for n in 1..=2 {
+        std::fs::write(team.me.join(format!("w{n}.txt")), "wip\n").expect("write");
+        git(&team.me, &["add", "."]);
+        git(&team.me, &["commit", "-qm", &format!("wip {n}")]);
+    }
+    push(me, None).expect("pushed where pushes go");
+    // A fetch from the mirror takes `origin/main` back to `base`.
+    git(&team.me, &["fetch", "-q", "origin"]);
+    git(&team.me, &["reset", "-q", "--soft", "HEAD~2"]);
+    git(&team.me, &["commit", "-qm", "squashed"]);
+    push(me, None).expect_err("a plain push is rejected");
+
+    // What the app does after the refusal: the push target fetched, then explained.
+    ctrlgit_core::ops::fetch_push_target(me, "main").expect("fetch the push target");
+    let refusal = refusal(&team);
+    assert_eq!(
+        summaries(&refusal),
+        vec![
+            ("wip 2".to_string(), true, true),
+            ("wip 1".to_string(), true, true)
+        ],
+        "the commits of where the push goes"
+    );
+    ctrlgit_core::ops::push_replacing(me, "main", &refusal.tip)
+        .expect("replaced, leased on what the push target has");
+    assert_eq!(remote_log(&team), "squashed\nbase");
+}
+
+/// Plan after review 2026-11-25, phase 7 (a case never tried): *Integrate and Replace* whose
+/// colleague's commit moves a submodule. The rewritten branch gets the colleague's move
+/// re-applied (a gitlink picked as any change), the remote branch is replaced, and the
+/// submodule's folder stays where it was, as after any `git cherry-pick`: listed as moved
+/// until updated.
+#[test]
+fn integrate_and_replace_re_applies_a_colleagues_submodule_move() {
+    let team = team("integrate_gitlink");
+    colleague_with_own_email(&team);
+    let area = team.me.parent().unwrap().to_path_buf();
+    let seed = area.join("lib-seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    git(&seed, &["config", "user.name", "lib"]);
+    git(&seed, &["config", "user.email", "lib@example.invalid"]);
+    let mut lib_commits = Vec::new();
+    for name in ["A", "B"] {
+        std::fs::write(seed.join("f.txt"), name).unwrap();
+        git(&seed, &["add", "f.txt"]);
+        git(&seed, &["commit", "-qm", name]);
+        lib_commits.push(git(&seed, &["rev-parse", "HEAD"]));
+    }
+    let library = area.join("lib.git");
+    git(
+        &area,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            library.to_str().unwrap(),
+        ],
+    );
+    // My branch records the submodule at A, pushed; the colleague moves it to B and pushes.
+    git(
+        &team.me,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let in_sub = |repo: &Path, args: &[&str]| git(&repo.join("sub"), args);
+    in_sub(&team.me, &["checkout", "-q", &lib_commits[0]]);
+    git(&team.me, &["add", "sub"]);
+    git(&team.me, &["commit", "-qm", "mine"]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.other, &["pull", "-q"]);
+    git(
+        &team.other,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+    in_sub(&team.other, &["checkout", "-q", &lib_commits[1]]);
+    git(&team.other, &["add", "sub"]);
+    git(&team.other, &["commit", "-qm", "lib to B"]);
+    git(&team.other, &["push", "-q"]);
+    // I rewrite mine.
+    git(
+        &team.me,
+        &["commit", "-q", "--amend", "-m", "mine, reworded"],
+    );
+    let me = team.me.to_str().unwrap();
+    push(me, None).expect_err("refused");
+    ctrlgit_core::ops::fetch_push_target(me, "main").expect("fetch");
+    let refusal = refusal(&team);
+    assert_eq!(
+        summaries(&refusal),
+        vec![
+            ("lib to B".to_string(), false, false),
+            ("mine".to_string(), true, true)
+        ]
+    );
+    let theirs: Vec<String> = refusal
+        .remote_only
+        .iter()
+        .filter(|commit| !commit.had)
+        .map(|commit| commit.id.clone())
+        .collect();
+    ctrlgit_core::ops::integrate_and_replace(me, "main", &theirs, &refusal.tip)
+        .expect("re-applied and replaced");
+    assert_eq!(remote_log(&team), "lib to B\nmine, reworded\nbase");
+    assert_eq!(
+        git(&team.origin, &["ls-tree", "main", "sub"]),
+        format!("160000 commit {}\tsub", lib_commits[1])
+    );
+    // The folder stays at A, as after `git cherry-pick`: the submodule is listed as moved.
+    assert_eq!(in_sub(&team.me, &["rev-parse", "HEAD"]), lib_commits[0]);
+    assert_eq!(
+        git(
+            &team.me,
+            &["status", "--porcelain", "--ignore-submodules=dirty"]
+        ),
+        "M sub"
+    );
+}

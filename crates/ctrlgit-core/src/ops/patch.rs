@@ -1099,7 +1099,9 @@ fn applied_with_conflicts(
 
 /// Applies a mailbox/format-patch patch as a commit (`git am [--3way] <patch>`). A plain diff,
 /// which has no author or message, and staged changes, which git refuses after starting the am,
-/// are refused before git runs.
+/// are refused before git runs. A patch whose changes the branch already has is skipped by the
+/// 3-way merge, git exiting 0 ("No changes -- Patch already applied."): said as nothing
+/// committed, not as git's "Applying: …" (plan after review 2026-11-25, phase 7).
 pub fn am_patch(root: &str, patch_path: &Path, three_way: bool) -> AppResult<String> {
     let patch = in_repository(root, patch_path);
     refuse_plain_diff_as_commit(&patch)?;
@@ -1110,11 +1112,54 @@ pub fn am_patch(root: &str, patch_path: &Path, three_way: bool) -> AppResult<Str
     }
     args.push(patch.to_string_lossy().to_string());
     let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
+    if let Some(said) = already_applied(&stdout, &patch) {
+        return Ok(said);
+    }
     Ok(patch_outcome(
         &stdout,
         &stderr,
         format!("Patch committed from {}", patch.display()),
     ))
+}
+
+/// What a `git am` that skipped patches whose changes were already there says, from its output
+/// (`LC_MESSAGES=C`): an `Applying: <subject>` line for each patch, and `No changes -- Patch
+/// already applied.` after each one skipped. `None` when none was skipped.
+fn already_applied(stdout: &str, patch: &Path) -> Option<String> {
+    let tried = stdout
+        .lines()
+        .filter(|line| line.starts_with("Applying: "))
+        .count();
+    let skipped = stdout
+        .lines()
+        .filter(|line| line.trim() == "No changes -- Patch already applied.")
+        .count();
+    if skipped == 0 {
+        return None;
+    }
+    let from = patch.display();
+    Some(if skipped >= tried {
+        let its = if skipped == 1 {
+            "the patch's changes are"
+        } else {
+            "the changes of its patches are"
+        };
+        format!(
+            "Nothing was committed from {from}: {its} already in this branch (git: No changes \
+             -- Patch already applied)"
+        )
+    } else {
+        let others = if skipped == 1 {
+            "the other one was".to_string()
+        } else {
+            format!("the other {skipped} were")
+        };
+        format!(
+            "Committed {} of the {tried} patches from {from}: {others} already in this branch \
+             (git: No changes -- Patch already applied)",
+            tried - skipped
+        )
+    })
 }
 
 /// Exports a repository commit or tree-ish as a compressed archive (`git archive`).

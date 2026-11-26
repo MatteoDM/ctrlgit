@@ -590,3 +590,129 @@ fn a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_a
     );
     std::fs::remove_file(repo.join(".git/index.lock")).unwrap();
 }
+
+/// Plan after review 2026-11-25, phase 7 (a case never tried): a `submodule update` stopped
+/// with *Cancel* while it checks a submodule out. git moves the submodule's HEAD last, so it
+/// stays at the commit it was on; the files it had written stay (changes of the submodule's,
+/// which the parent's list does not show: `--ignore-submodules=dirty`, roadmap "File scritti
+/// dentro un sottomodulo da un `submodule update` annullato"); the lock it held in the
+/// submodule's Git directory is removed, so the next update runs at once and finishes.
+#[test]
+fn a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock() {
+    let area = Area::new("submodule_update");
+    let library = area.0.join("library");
+    std::fs::create_dir_all(library.join("dir")).unwrap();
+    git(&library, &["init", "-q", "-b", "main"]);
+    git(&library, &["config", "user.name", "CtrlGit Test"]);
+    git(&library, &["config", "user.email", "test@example.invalid"]);
+    for i in 0..FILES {
+        std::fs::write(
+            library.join(format!("dir/f{i:02}.txt")),
+            format!("main {i}\n"),
+        )
+        .unwrap();
+    }
+    git(&library, &["add", "."]);
+    git(&library, &["commit", "-q", "-m", "main"]);
+    let first = git(&library, &["rev-parse", "HEAD"]).trim().to_string();
+    for i in 0..FILES {
+        std::fs::write(
+            library.join(format!("dir/f{i:02}.txt")),
+            format!("other {i}\n"),
+        )
+        .unwrap();
+    }
+    git(&library, &["commit", "-q", "-am", "other"]);
+    let second = git(&library, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let parent = area.0.join("parent");
+    std::fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    git(&parent, &["config", "user.name", "CtrlGit Test"]);
+    git(&parent, &["config", "user.email", "test@example.invalid"]);
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            root(&library),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-q", "-m", "sub at other"]);
+    let sub = parent.join("sub");
+    git(&sub, &["checkout", "-q", &first]);
+    // Every file git writes in the submodule from here on takes a fifth of a second.
+    let modules = parent.join(".git/modules/sub");
+    std::fs::create_dir_all(modules.join("info")).unwrap();
+    std::fs::write(modules.join("info/attributes"), "*.txt filter=slow\n").unwrap();
+    git(&sub, &["config", "filter.slow.smudge", "sleep 0.2; cat"]);
+    git(&sub, &["config", "filter.slow.clean", "cat"]);
+    let written = || written_by_other(&sub);
+    assert_eq!(written(), 0);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let running = {
+        let (cancel, root) = (cancel.clone(), root(&parent).to_string());
+        std::thread::spawn(move || {
+            cancellable(cancel, || {
+                ops::update_submodules(&root, Some(&["sub".to_string()]), false)
+            })
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while written() < 3 {
+        assert!(Instant::now() < deadline, "the update never started");
+        assert!(!running.is_finished(), "the update ended before the cancel");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cancel.store(true, Ordering::Relaxed);
+    let error = running
+        .join()
+        .unwrap()
+        .expect_err("a cancelled update is no success")
+        .to_string();
+    eprintln!("said: {error}");
+    assert!(is_cancelled(&error), "{error}");
+    assert!(stopped_while_writing(&error), "{error}");
+
+    // The submodule's HEAD did not move; no lock is left in its Git directory; some files of
+    // the other commit were written there.
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]).trim(), first);
+    assert!(!modules.join("index.lock").exists(), "the lock is removed");
+    assert!(!modules.join("HEAD.lock").exists());
+    let left = written();
+    assert!((3..FILES).contains(&left), "{left} of {FILES}");
+    // The parent's list, as CtrlGit reads it, shows the submodule as it was (at its commit, not
+    // the one recorded); the files written are changes inside it.
+    assert_eq!(
+        git(
+            &parent,
+            &["status", "--porcelain", "--ignore-submodules=dirty"]
+        )
+        .trim(),
+        "M sub"
+    );
+    assert!(git(&sub, &["status", "--porcelain"]).lines().count() >= left);
+
+    // No lock stops the next update, but git refuses it: the files it wrote look like local
+    // changes of the submodule's it would overwrite.
+    let refused = ops::update_submodules(root(&parent), Some(&["sub".to_string()]), false)
+        .expect_err("git refuses to overwrite them")
+        .to_string();
+    assert!(
+        refused.contains("would be overwritten by checkout"),
+        "{refused}"
+    );
+    // *Discard Submodule Changes*, which the app names for it, puts them back and checks the
+    // recorded commit out: the update is done.
+    let preview = ops::submodule_discard_preview(root(&parent), "sub").expect("preview");
+    assert!(preview.changed.len() >= left, "{preview:?}");
+    ops::discard_submodule_changes(root(&parent), "sub", &preview, false).expect("discarded");
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]).trim(), second);
+    assert_eq!(written(), FILES);
+    assert_eq!(git(&parent, &["status", "--porcelain"]), "");
+}

@@ -1030,12 +1030,21 @@ pub fn rewritten_here(root: &str, branches: &[Branch]) -> Option<PushRefusal> {
 /// Brings the remote branch `git push` of `branch` updates into its remote-tracking branch
 /// (`git fetch <remote> +<branch>:<tracking>`), after a refused push: the remote may have
 /// commits no fetch brought yet (*fetch first*, or a *non-fast-forward* whose new commits came
-/// through another branch), which [`explain_push_refusal`] has to see.
+/// through another branch), which [`explain_push_refusal`] has to see. From where the push goes:
+/// a remote whose pushes go to another URL than its fetches read (`pushurl`, a mirror read and
+/// the real repository written) is fetched from that URL, as `git push` itself updates the
+/// remote-tracking branch from there. Read from the fetch URL, a mirror behind showed the same
+/// commits again and again, and the replacement's lease on them was refused each time (*stale
+/// info*: plan after review 2026-11-25, phase 7).
 pub fn fetch_push_target(root: &str, branch: &str) -> AppResult<()> {
     not_an_option(branch, "branch")?;
     let config = config_entries(root)?;
     let target = push_target(root, branch, &config)?;
     let refspec = format!("+{}:{}", target.remote_ref, target.tracking);
+    let source = match other_push_url(root, &target.remote, &config)? {
+        Some(url) => url,
+        None => target.remote.clone(),
+    };
     git_exec(
         root,
         &[
@@ -1043,11 +1052,36 @@ pub fn fetch_push_target(root: &str, branch: &str) -> AppResult<()> {
             "--no-write-fetch-head",
             "--quiet",
             "--no-recurse-submodules",
-            &target.remote,
+            &source,
             &refspec,
         ],
     )?;
     Ok(())
+}
+
+/// The URL `git push` to `remote` goes to when the settings may send it elsewhere than fetches
+/// read: a `remote.<remote>.pushurl`, or a `url.<base>.pushInsteadOf` (`git remote get-url
+/// --push`, the first one: one process, only then). `None` otherwise, and when they are the
+/// same.
+fn other_push_url(
+    root: &str,
+    remote: &str,
+    config: &[(String, String)],
+) -> AppResult<Option<String>> {
+    let has_push_url = config_value(config, &format!("remote.{remote}.pushurl")).is_some();
+    let rewritten = config
+        .iter()
+        .any(|(key, _)| key.starts_with("url.") && key.ends_with(".pushinsteadof"));
+    if !has_push_url && !rewritten {
+        return Ok(None);
+    }
+    let first = |output: String| output.lines().next().unwrap_or_default().trim().to_string();
+    let push = first(git_exec(
+        root,
+        &["remote", "get-url", "--push", "--", remote],
+    )?);
+    let fetch = first(git_exec(root, &["remote", "get-url", "--", remote])?);
+    Ok((!push.is_empty() && push != fetch).then_some(push))
 }
 
 /// Explains a push of `branch` refused because the remote has commits it hasn't: each commit

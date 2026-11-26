@@ -390,6 +390,58 @@ fn a_commit_round_trips_through_format_patch_and_am_the_root_commit_too() {
     assert!(root_patch.contains("new file mode"), "{root_patch}");
 }
 
+/// Plan after review 2026-11-25, phase 7 (a case never tried): a patch applied as a commit
+/// whose changes the branch already has. With the 3-way fallback git skips it and exits 0 ("No
+/// changes -- Patch already applied."): nothing is committed, and the status said git's first
+/// line, "Applying: change seven", as if it had been. It says nothing was committed. Without
+/// the fallback git stops with the am in progress (the operation panel's Skip and Abort).
+#[test]
+fn a_patch_already_applied_is_said_to_commit_nothing() {
+    let repo = Repo::new("already_applied");
+    repo.write("f.txt", &lines(&[(7, "seven")]));
+    repo.commit_all("change seven");
+    let file = Outside(outside(&repo, "seven.patch"));
+    export_commit_patch(repo.root(), "HEAD", &file.0).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+
+    let said = am_patch(repo.root(), &file.0, true).expect("git exits 0");
+    assert!(
+        said.starts_with("Nothing was committed from ")
+            && said.contains("the patch's changes are already in this branch"),
+        "{said}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert!(!repo.0.join(".git/rebase-apply").exists());
+
+    // Two patches, the first already there: one commit, and the other said.
+    repo.write("g.txt", "new\n");
+    repo.commit_all("add g");
+    let both = Outside(outside(&repo, "both"));
+    fs::create_dir_all(&both.0).unwrap();
+    repo.git(&["format-patch", "-q", "-2", "-o", both.0.to_str().unwrap()]);
+    let mut mbox = String::new();
+    let mut names: Vec<PathBuf> = fs::read_dir(&both.0)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    names.sort();
+    for name in names {
+        mbox.push_str(&fs::read_to_string(name).unwrap());
+    }
+    let mbox_file = Outside(outside(&repo, "both.mbox"));
+    fs::write(&mbox_file.0, mbox).unwrap();
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let said = am_patch(repo.root(), &mbox_file.0, true).expect("git exits 0");
+    assert!(
+        said.starts_with("Committed 1 of the 2 patches from ")
+            && said.contains("the other one was already in this branch"),
+        "{said}"
+    );
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "add g");
+    let _ = fs::remove_dir_all(&both.0);
+}
+
 #[test]
 fn a_commit_exported_into_a_folder_is_named_as_format_patch_names_it() {
     let repo = Repo::new("folder");

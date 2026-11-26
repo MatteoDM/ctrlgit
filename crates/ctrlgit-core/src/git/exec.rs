@@ -994,7 +994,7 @@ fn git_command(
     if command.is_some_and(|command| {
         (hooks_skipped_on_this_thread() && command != "config")
             || (skip_hooks_when_replaying() && replays_commits(command))
-    }) && let Some(off) = no_hooks_config()
+    }) && let Some(off) = no_hooks_config_in(repo_path)
     {
         for setting in off {
             cmd.arg("-c").arg(setting);
@@ -1510,8 +1510,8 @@ fn starts_a_rebase(args: &[&str]) -> bool {
 /// The settings (`-c` values) a git runs with to skip every hook of the repository: the hooks
 /// folder somewhere no hook is ([`no_hooks_dir`]), and each event off (`hook.<event>.enabled`),
 /// which also turns off the hooks set in the settings (`hook.<name>.command`), which a hooks
-/// folder alone leaves running (checked with git 2.56; whether 2.54 and 2.55, which have those
-/// hooks, have the switch too is not checked). A git without the keys ignores them. `None` when
+/// folder alone leaves running (checked with Git 2.55 and 2.56; 2.54 lacks this switch per
+/// event: [`config_hooks_off_by_name`]). A git without the keys ignores them. `None` when
 /// no such folder can be made.
 pub fn no_hooks_config() -> Option<Vec<String>> {
     let dir = no_hooks_dir()?;
@@ -1524,9 +1524,69 @@ pub fn no_hooks_config() -> Option<Vec<String>> {
     Some(settings)
 }
 
-/// [`no_hooks_config`] as `git` arguments (`-c <setting>` each), for a command built by hand.
-pub fn no_hooks_args() -> crate::error::AppResult<Vec<String>> {
-    let settings = no_hooks_config().ok_or_else(|| {
+/// [`no_hooks_config`] for a git run in `repo_path`: with Git 2.54 also each hook set in the
+/// settings there switched off by its name ([`config_hooks_off_by_name`]).
+pub fn no_hooks_config_in(repo_path: &Path) -> Option<Vec<String>> {
+    let mut settings = no_hooks_config()?;
+    settings.extend(config_hooks_off_by_name(repo_path));
+    Some(settings)
+}
+
+/// Git 2.54 has the hooks set in the settings (`hook.<name>.command` run on each
+/// `hook.<name>.event`) but reads `hook.<x>.enabled=false` as the switch of the hook *named*
+/// `x` only; 2.55 made it the switch of the event `x` too (`hook.c`). So with 2.54 such a hook
+/// kept running in *Continue without hooks* and the retries without hooks (checked with Git
+/// 2.54.0, 2.55.0 and 2.56.0: plan after review 2026-11-25, phase 7). With 2.54 each one the
+/// settings read in `repo_path` name gets `hook.<name>.enabled=false`: one `git config
+/// --get-regexp`, only for a command run without hooks, kept for the commands of the same
+/// repository that follow on this thread within 10 s (a retry runs several); none with any
+/// other version (the version is read once per executable).
+fn config_hooks_off_by_name(repo_path: &Path) -> Vec<String> {
+    thread_local! {
+        static READ: std::cell::RefCell<Option<(PathBuf, Instant, Vec<String>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let root = repo_path.to_string_lossy();
+    if !crate::ops::git_version(&root).is_some_and(|(major, minor, _)| (major, minor) == (2, 54)) {
+        return Vec::new();
+    }
+    let kept = READ.with(|read| {
+        read.borrow()
+            .as_ref()
+            .filter(|(path, at, _)| path == repo_path && at.elapsed() < Duration::from_secs(10))
+            .map(|(_, _, settings)| settings.clone())
+    });
+    if let Some(settings) = kept {
+        return settings;
+    }
+    // Exit 1 when none is set.
+    let listing = git_exec(
+        repo_path,
+        &["config", "-z", "--get-regexp", r"^hook\..*\.event$"],
+    )
+    .unwrap_or_default();
+    // `hook.<name>.event\n<value>\0`: the section and the key in lower case, the name as set.
+    let mut names: Vec<&str> = listing
+        .split('\0')
+        .filter_map(|entry| entry.split('\n').next())
+        .filter_map(|key| key.strip_prefix("hook.")?.strip_suffix(".event"))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let settings: Vec<String> = names
+        .into_iter()
+        .map(|name| format!("hook.{name}.enabled=false"))
+        .collect();
+    READ.with(|read| {
+        *read.borrow_mut() = Some((repo_path.to_path_buf(), Instant::now(), settings.clone()))
+    });
+    settings
+}
+
+/// [`no_hooks_config_in`] as `git` arguments (`-c <setting>` each), for a command built by hand
+/// to run in `repo_path`.
+pub fn no_hooks_args(repo_path: &str) -> crate::error::AppResult<Vec<String>> {
+    let settings = no_hooks_config_in(Path::new(repo_path)).ok_or_else(|| {
         crate::error::AppError::GitError("Could not create an empty hooks folder.".to_string())
     })?;
     Ok(settings

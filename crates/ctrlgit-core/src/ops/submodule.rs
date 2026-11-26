@@ -715,8 +715,10 @@ pub fn nested_moved_note(path: &str, moved: &[String]) -> String {
 /// work the checkout could cost stays where it is and is named with why: uncommitted changes
 /// (git would carry them onto the other commit or refuse), commits that no branch, tag or
 /// remote branch has (only its reflog would keep them), an operation in progress in it. Its
-/// untracked files are git's to guard: `checkout` refuses to overwrite one. `discarded` is how
-/// many paths the discard was given: whether anything else went decides the message.
+/// untracked files are git's to guard: `checkout` refuses to overwrite one. `discarded_else`
+/// says whether the discard changed anything besides the gitlinks it was given (a submodule
+/// changed inside only, or kept, is nothing discarded): with the submodules put back, it decides
+/// the message, and is returned with them counted (the second value), for what is said next.
 ///
 /// Costs nothing without a `.gitmodules`; otherwise its paths are read in process and one `git
 /// diff` looks at the submodules under `under` only (following `submodule.<name>.ignore`, so one
@@ -724,11 +726,14 @@ pub fn nested_moved_note(path: &str, moved: &[String]) -> String {
 pub(crate) fn put_back_discarded_submodules(
     root: &str,
     under: &[String],
-    discarded: usize,
-) -> AppResult<()> {
-    let changed = changed_submodules(root, under)?;
+    discarded_else: bool,
+) -> (AppResult<()>, bool) {
+    let changed = match changed_submodules(root, under) {
+        Ok(changed) => changed,
+        Err(error) => return (Err(error), discarded_else),
+    };
     if changed.is_empty() {
-        return Ok(());
+        return (Ok(()), discarded_else);
     }
     let mut kept: Vec<(String, String)> = Vec::new();
     let mut to_update: Vec<String> = Vec::new();
@@ -761,15 +766,16 @@ pub(crate) fn put_back_discarded_submodules(
             update_errors.push((batch.to_vec(), error));
         }
     }
-    if kept.is_empty() && update_errors.is_empty() {
-        return Ok(());
-    }
     let not_updated: usize = update_errors
         .iter()
         .filter(|(_, error)| !matches!(error, AppError::PartlyDone(_)))
         .map(|(paths, _)| paths.len())
         .sum();
-    let anything_else = under.iter().any(|p| p == ".") || discarded > kept.len() + not_updated;
+    // A submodule checked out at the recorded commit is something discarded.
+    let anything_else = discarded_else || to_update.len() > not_updated;
+    if kept.is_empty() && update_errors.is_empty() {
+        return (Ok(()), anything_else);
+    }
 
     let mut sentences: Vec<String> = Vec::new();
     if !kept.is_empty() {
@@ -783,14 +789,20 @@ pub(crate) fn put_back_discarded_submodules(
                 .collect::<Vec<_>>()
                 .join("; ")
         };
-        let (submodule, commit, its, it) = if one {
-            ("submodule", "commit", "its sidebar menu", "it")
+        let (submodule, commit, its, holds, it) = if one {
+            ("submodule", "commit", "its sidebar menu", "it holds", "it")
         } else {
-            ("submodules", "commits", "their sidebar menus", "them")
+            (
+                "submodules",
+                "commits",
+                "their sidebar menus",
+                "they hold",
+                "them",
+            )
         };
         sentences.push(format!(
             "could not put {submodule} {} back at the {commit} this repository records: \
-             {reasons}. Discard Submodule Changes in {its} shows what {it} holds and puts {it} \
+             {reasons}. Discard Submodule Changes in {its} shows what {holds} and puts {it} \
              back.",
             and_list(&names)
         ));
@@ -820,7 +832,7 @@ pub(crate) fn put_back_discarded_submodules(
         .collect::<Vec<_>>()
         .join(" ");
     if !anything_else {
-        return Err(AppError::Refused(text));
+        return (Err(AppError::Refused(text)), false);
     }
     let bin = if crate::trash::discards_go_to_trash() {
         format!(" (in the {})", crate::trash::bin_name())
@@ -838,7 +850,7 @@ pub(crate) fn put_back_discarded_submodules(
         message.push(' ');
         message.push_str(&sentence);
     }
-    Err(AppError::PartlyDone(message))
+    (Err(AppError::PartlyDone(message)), true)
 }
 
 /// Why a discard of files would leave the submodule at `path` where it is
