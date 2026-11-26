@@ -491,7 +491,9 @@ pub struct PutBack {
 /// before the first commit), untracked ones are deleted. A staged rename is undone by passing
 /// both of its paths. A submodule at another commit goes back to the one `HEAD` records, as in
 /// [`discard_unstaged_files`]. A handful of git commands for any number of paths, not two per
-/// path: on Windows each one can take a second.
+/// path: on Windows each one can take a second. A path that is a repository of its own is
+/// refused; one nested deeper in an untracked folder stays, as `git clean -fd` keeps it, and
+/// the error says which ([`AppError::PartlyDone`]).
 pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Ok(());
@@ -505,13 +507,14 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     // counts as tracked: it is restored.
     let (tracked, untracked) = split_tracked(root, paths, has_head)?;
     refuse_nested_repositories(root, paths.len(), &untracked)?;
+    let mut binned = false;
     if crate::trash::discards_go_to_trash() {
         let changed = if has_head {
             changed_files(root, Some("HEAD"), &tracked)?
         } else {
             index_files(root, &tracked)?
         };
-        trash_before_discarding(root, changed, &untracked)?;
+        binned = trash_before_discarding(root, changed, &untracked)?;
     }
 
     if !tracked.is_empty() {
@@ -527,13 +530,23 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
         } else {
             let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
             run_or_one_by_one(root, &unstage, &tracked)?;
-            run_or_one_by_one(root, &["clean", "-fd"], &tracked)?;
+            clean_reporting(root, &["clean", "-fd"], &tracked)?;
         }
     }
-    if !untracked.is_empty() {
-        run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
+    let removed = clean_reporting(root, &["clean", "-fd"], &untracked)?;
+    let anything_else = !tracked.is_empty() || binned || removed;
+    // Without a commit the tracked folders were cleaned too, once out of the index.
+    let mut cleaned = untracked;
+    if !has_head {
+        cleaned.extend(tracked);
     }
-    super::submodule::put_back_discarded_submodules(root, paths, paths.len())
+    let kept = repositories_left(root, &cleaned)?;
+    say_repositories_left(
+        root,
+        super::submodule::put_back_discarded_submodules(root, paths, paths.len()),
+        &kept,
+        anything_else,
+    )
 }
 
 /// `paths` as `:(literal)` pathspecs, split into those git tracks (a directory counts when it
@@ -620,6 +633,127 @@ fn is_a_repository(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(".git")).is_ok()
 }
 
+/// The repositories nested deeper in the untracked folders `cleaned` (`:(literal)` pathspecs,
+/// `.` for the whole tree) that `git clean -fd` just kept, as git lists them (`tools/vendor/`):
+/// it skips a repository at any depth and exits 0, so a discard would say it was done while the
+/// folder stays (code review 2026-11-21). One `stat` per pathspec, on the job's thread; only for
+/// a folder still there, one `git ls-files --others` of those folders, whose answer after the
+/// clean holds little else than the repositories (git never lists what is inside one, nor the
+/// ignored files the clean kept), and a probe of each one's `.git`.
+fn repositories_left(root: &str, cleaned: &[String]) -> AppResult<Vec<String>> {
+    let left: Vec<String> = cleaned
+        .iter()
+        .filter(|pathspec| {
+            let path = pathspec.strip_prefix(":(literal)").unwrap_or(pathspec);
+            std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_dir())
+        })
+        .cloned()
+        .collect();
+    let mut repositories = Vec::new();
+    for batch in command_line_batches(&left) {
+        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        repositories.extend(
+            nul_separated(&git_exec(root, &args)?)
+                .into_iter()
+                .filter(|path| path.ends_with('/') && is_a_repository(&Path::new(root).join(path))),
+        );
+    }
+    repositories.sort_unstable();
+    repositories.dedup();
+    Ok(repositories)
+}
+
+/// The end of a discard that `git clean -fd` left the nested `repositories` of
+/// ([`repositories_left`]): `done`, what the rest of the discard said, with what stayed and
+/// why, as an [`AppError::PartlyDone`] when `anything_else` was discarded, else as a refusal.
+/// Nothing changes without one. A linked worktree (its `.git` a file naming a `worktrees/`
+/// folder) is said as such: deleting its folder would leave git's record of it behind.
+fn say_repositories_left(
+    root: &str,
+    done: AppResult<()>,
+    repositories: &[String],
+    anything_else: bool,
+) -> AppResult<()> {
+    if repositories.is_empty() {
+        return done;
+    }
+    let (worktrees, others): (Vec<&String>, Vec<&String>) = repositories
+        .iter()
+        .partition(|path| is_a_linked_worktree(&Path::new(root).join(path)));
+    let names = |list: &[&String]| {
+        let quoted: Vec<String> = list.iter().map(|r| format!("'{r}'")).collect();
+        match quoted.len() {
+            n if n <= 4 => quoted.join(", "),
+            n => format!("{} and {} more", quoted[..4].join(", "), n - 4),
+        }
+    };
+    let mut sentences = Vec::new();
+    if !others.is_empty() {
+        let (is, it) = if others.len() == 1 {
+            ("it is a Git repository", "it")
+        } else {
+            ("they are Git repositories", "them")
+        };
+        sentences.push(format!(
+            "{} stayed: {is}, which CtrlGit does not delete. Delete {it} from the file manager \
+             if you mean to.",
+            names(&others)
+        ));
+    }
+    if !worktrees.is_empty() {
+        let (is, it) = if worktrees.len() == 1 {
+            ("it is a worktree", "it")
+        } else {
+            ("they are worktrees", "them")
+        };
+        sentences.push(format!(
+            "{} stayed: {is}, which CtrlGit does not delete. Remove Worktree… in the sidebar \
+             of the repository {it} belongs to removes {it} (`git worktree remove`).",
+            names(&worktrees)
+        ));
+    }
+    let text = sentences.join(" ");
+    match done {
+        Ok(()) if !anything_else => Err(AppError::Refused(format!("Nothing discarded: {text}"))),
+        Ok(()) => {
+            let bin = if crate::trash::discards_go_to_trash() {
+                format!(" (in the {})", crate::trash::bin_name())
+            } else {
+                String::new()
+            };
+            Err(AppError::PartlyDone(format!(
+                "Discarded the other changes{bin}, but {text}"
+            )))
+        }
+        Err(AppError::PartlyDone(message)) => {
+            let stop = if message.trim_end().ends_with('.') {
+                ""
+            } else {
+                "."
+            };
+            Err(AppError::PartlyDone(format!(
+                "{}{stop} Also, {text}",
+                message.trim_end()
+            )))
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// Whether `dir` is a linked worktree: its `.git` is a file whose `gitdir:` names a folder in a
+/// repository's `worktrees/`. One read of a file of a few bytes.
+fn is_a_linked_worktree(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".git")).is_ok_and(|text| {
+        text.strip_prefix("gitdir:").is_some_and(|gitdir| {
+            let gitdir = gitdir.trim().replace('\\', "/");
+            gitdir
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| parent.ends_with("/worktrees"))
+        })
+    })
+}
+
 /// Given to every `restore` and `checkout` that discards or restores: with `submodule.recurse=true`
 /// git would force each submodule back to the commit recorded (`read-tree --reset` inside it),
 /// throwing away the uncommitted work there with nothing in the bin. A submodule at another
@@ -634,28 +768,34 @@ const RESTORE_WORKTREE: [&str; 3] = ["restore", NO_RECURSE_SUBMODULES, "--worktr
 /// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
 /// staged; [`discard_files`] would take that back to `HEAD` too. A submodule at another commit
 /// goes back to the commit the index records, unless that would cost its own work
-/// (`put_back_discarded_submodules`, which says why it stayed).
+/// (`put_back_discarded_submodules`, which says why it stayed). Repositories nested in the
+/// folders given are kept and named, as in [`discard_files`].
 pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Ok(());
     }
     let (tracked, untracked) = split_tracked(root, paths, false)?;
     refuse_nested_repositories(root, paths.len(), &untracked)?;
+    let mut binned = false;
     if crate::trash::discards_go_to_trash() {
         let changed = changed_files(root, None, &tracked)?;
-        trash_before_discarding(root, changed, &untracked)?;
+        binned = trash_before_discarding(root, changed, &untracked)?;
     }
     if !tracked.is_empty() {
         run_or_one_by_one(root, &RESTORE_WORKTREE, &tracked)?;
     }
-    if !untracked.is_empty() {
-        run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
-    }
-    super::submodule::put_back_discarded_submodules(root, paths, paths.len())
+    let removed = clean_reporting(root, &["clean", "-fd"], &untracked)?;
+    let kept = repositories_left(root, &untracked)?;
+    say_repositories_left(
+        root,
+        super::submodule::put_back_discarded_submodules(root, paths, paths.len()),
+        &kept,
+        !tracked.is_empty() || binned || removed,
+    )
 }
 
 /// Throws away every change of `unstaged`, the list of unstaged files — *Discard all* there —
-/// and keeps what is staged, in two or three git commands however long the list:
+/// and keeps what is staged, in a few git commands however long the list:
 ///
 /// - the files added with `git add -N` (shown as added, or as the new name of a rename), all of
 ///   whose content is unstaged, leave the index (`git rm --cached` without `--force`, which
@@ -664,7 +804,8 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
 /// - the tracked files go back to their staged version, `git restore --worktree` of the whole
 ///   tree from the index (`--ignore-unmerged`: a conflict stays as it is);
 /// - the untracked files and folders are deleted (`git clean -fd`), only when the list shows
-///   some: with `status.showUntrackedFiles=no` it shows none, and none is deleted.
+///   some: with `status.showUntrackedFiles=no` it shows none, and none is deleted. The
+///   repositories nested in them stay, and the error says which ([`AppError::PartlyDone`]).
 pub fn discard_unstaged_changes(
     root: &str,
     unstaged: &[crate::types::FileChange],
@@ -719,8 +860,11 @@ pub fn discard_unstaged_changes(
             ],
         )?;
     }
+    let whole_tree = [".".to_string()];
+    let mut kept = Vec::new();
     if unstaged.iter().any(|f| f.status == "?") {
         git_exec(root, &["clean", "-fd", "--", "."])?;
+        kept = repositories_left(root, &whole_tree)?;
     } else if !intent_to_add.is_empty() {
         // No untracked file shown: only the ones that just left the index go.
         run_or_one_by_one(
@@ -735,7 +879,14 @@ pub fn discard_unstaged_changes(
         .filter(|f| f.status != "?")
         .map(|f| f.path.clone())
         .collect();
-    super::submodule::put_back_discarded_submodules(root, &tracked, unstaged.len())
+    // A list of nothing but the repositories kept: nothing was discarded.
+    let anything_else = unstaged.iter().any(|f| !kept.contains(&f.path));
+    say_repositories_left(
+        root,
+        super::submodule::put_back_discarded_submodules(root, &tracked, unstaged.len()),
+        &kept,
+        anything_else,
+    )
 }
 
 /// The files under `pathspecs` whose content in the working tree differs from `base` (`HEAD`),
@@ -880,12 +1031,13 @@ fn nul_separated(output: &str) -> Vec<String> {
 /// `changed` files as they are in the working tree, and the untracked files under `untracked`
 /// (as GitHub Desktop does). Git then restores the tracked ones and the folders left empty go
 /// with `git clean`. When the bin refuses them git does not run: the files still in the working
-/// tree stay as they were (any the bin took are there).
+/// tree stay as they were (any the bin took are there). Returns whether there was anything to
+/// move.
 fn trash_before_discarding(
     root: &str,
     changed: Vec<String>,
     untracked: &[String],
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let mut files = changed;
     if !untracked.is_empty() {
         files.extend(untracked_files(root, untracked)?);
@@ -896,13 +1048,17 @@ fn trash_before_discarding(
         .iter()
         .map(|file| std::path::Path::new(root).join(file))
         .collect();
+    if paths.is_empty() {
+        return Ok(false);
+    }
     crate::trash::move_to_trash(&paths).map_err(|error| {
         crate::error::AppError::General(format!(
             "Discard stopped before git ran: the files could not be moved to the {}: {error}. To go on without it, turn off Settings → Confirmations → Move discarded files to the {} (the palette's Preferences: Confirmations).",
             crate::trash::bin_name(),
             crate::trash::bin_name()
         ))
-    })
+    })?;
+    Ok(true)
 }
 
 /// Runs `git <command> -- <paths>` in as few commands as fit; when one fails (a path vanished
@@ -919,25 +1075,64 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
     Ok(())
 }
 
+/// A `git clean` (`command`) of `paths` run as [`run_or_one_by_one`] runs it; returns whether it
+/// removed anything, from its `Removing …` lines (git's messages are in English here: the
+/// environment sets `LC_MESSAGES=C`). A clean of no paths runs nothing.
+fn clean_reporting(root: &str, command: &[&str], paths: &[String]) -> AppResult<bool> {
+    let clean = |batch: &[String]| -> AppResult<bool> {
+        refuse_names_not_utf8(root, batch)?;
+        let mut args: Vec<&str> = command.to_vec();
+        args.push("--");
+        args.extend(batch.iter().map(String::as_str));
+        Ok(git_exec(root, &args)?
+            .lines()
+            .any(|line| line.starts_with("Removing ")))
+    };
+    let mut removed = false;
+    for batch in command_line_batches(paths) {
+        match clean(batch) {
+            Ok(any) => removed |= any,
+            Err(_) => {
+                for path in batch {
+                    removed |= clean(std::slice::from_ref(path))?;
+                }
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// Every uncommitted change thrown away, the graph's *Discard all changes*: the files back to
 /// `HEAD`, the untracked ones deleted, and the submodules at another commit back at the commit
-/// `HEAD` records (`put_back_discarded_submodules`).
+/// `HEAD` records (`put_back_discarded_submodules`). The repositories nested in untracked
+/// folders stay, as `git clean -fd` keeps them, and the error says which
+/// ([`AppError::PartlyDone`]).
 pub fn discard_all(root: &str) -> AppResult<()> {
-    discard_changes_in(root, true, &[".".to_string()])?;
-    super::submodule::put_back_discarded_submodules(root, &[".".to_string()], usize::MAX)
+    let (kept, anything_else) = discard_changes_in(root, true, &[".".to_string()])?;
+    say_repositories_left(
+        root,
+        super::submodule::put_back_discarded_submodules(root, &[".".to_string()], usize::MAX),
+        &kept,
+        anything_else,
+    )
 }
 
 /// The changes of the repository at `root` thrown away: with `restore_tracked` every tracked
 /// file back to `HEAD` (out of the index before the first commit), and the untracked files
 /// under the pathspecs `untracked` deleted (`git clean -fd`, in as few commands as fit), `.`
 /// for all of them. The folders the files named by a `:(literal)` pathspec leave empty go too,
-/// as `git clean -fd` of the whole tree takes them.
+/// as `git clean -fd` of the whole tree takes them. Returns the nested repositories the clean
+/// kept under `untracked` ([`repositories_left`]), and whether anything else was discarded: a
+/// file moved to the bin, one `reset` left changed, which `checkout` then restores (its list of
+/// *Unstaged changes after reset*), or one a clean removed.
 pub(crate) fn discard_changes_in(
     root: &str,
     restore_tracked: bool,
     untracked: &[String],
-) -> AppResult<()> {
+) -> AppResult<(Vec<String>, bool)> {
     let has_head = git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    // Whether anything goes: to the bin first, then restored or removed by git.
+    let mut anything_else = false;
     if crate::trash::discards_go_to_trash() {
         let changed = if !restore_tracked {
             Vec::new()
@@ -946,7 +1141,7 @@ pub(crate) fn discard_changes_in(
         } else {
             index_files(root, &[".".to_string()])?
         };
-        trash_before_discarding(root, changed, untracked)?;
+        anything_else = trash_before_discarding(root, changed, untracked)?;
     }
     // The files the index adds, which `HEAD` lacks: their committed version is none, so they go
     // as a discard of files deletes them (`reset` alone would leave them untracked). A clean of
@@ -984,7 +1179,10 @@ pub(crate) fn discard_changes_in(
     refuse_names_not_utf8(root, &added)?;
     if restore_tracked {
         if has_head {
-            git_exec(root, &["reset", "HEAD"])?;
+            // `--no-quiet` over a `reset.quiet=true`: its list is what this reads.
+            anything_else |= !git_exec(root, &["reset", "--no-quiet", "HEAD"])?
+                .trim()
+                .is_empty();
             git_exec(root, &["checkout", NO_RECURSE_SUBMODULES, "--", "."])?;
         } else {
             git_exec(root, &["read-tree", "--empty"])?;
@@ -992,15 +1190,11 @@ pub(crate) fn discard_changes_in(
     }
     // `-x` for these files alone: one added with `git add -f` may be ignored, which `clean`
     // keeps otherwise. Each pathspec is one file of the index.
-    if !added.is_empty() {
-        run_or_one_by_one(root, &["clean", "-f", "-x"], &added)?;
-    }
-    if !untracked.is_empty() {
-        run_or_one_by_one(root, &["clean", "-fd"], untracked)?;
-    }
+    anything_else |= clean_reporting(root, &["clean", "-f", "-x"], &added)?;
+    anything_else |= clean_reporting(root, &["clean", "-fd"], untracked)?;
     let gone: Vec<String> = added.into_iter().chain(untracked.iter().cloned()).collect();
     remove_folders_left_empty(root, &gone);
-    Ok(())
+    Ok((repositories_left(root, untracked)?, anything_else))
 }
 
 /// The pathspecs that make `git clean -fd` delete the untracked `files` (relative to `root`, as

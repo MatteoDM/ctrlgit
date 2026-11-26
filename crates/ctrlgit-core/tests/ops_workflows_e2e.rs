@@ -2627,7 +2627,8 @@ unstaged
     let before = last_command_id();
     discard_unstaged_changes(root(&repo), &list).expect("discard all unstaged");
     let commands = commands_since(&repo, before);
-    assert!(commands.len() <= 3, "{commands:?}");
+    // At most `rm --cached`, `restore`, `clean` and the look for the repositories it kept.
+    assert!(commands.len() <= 4, "{commands:?}");
 
     assert_eq!(
         status(&repo),

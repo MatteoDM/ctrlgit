@@ -370,7 +370,13 @@ fn an_untracked_folder_goes_to_the_bin_whole_and_a_nested_repository_stays() {
     repo.write("vendor-d2/loose.txt", "loose\n");
     git(&repo.path().join("vendor-d2"), &["init", "-q", "inner"]);
 
-    discard_all(repo.root()).expect("discard all");
+    // The nested repository stays, and the discard says so.
+    match discard_all(repo.root()) {
+        Err(ctrlgit_core::AppError::PartlyDone(message)) => {
+            assert!(message.contains("'vendor-d2/inner/' stayed"), "{message}")
+        }
+        other => panic!("the repository kept is not named: {other:?}"),
+    }
 
     assert!(!repo.path().join("build-d1").exists());
     let operations: Vec<PathBuf> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())

@@ -3070,13 +3070,12 @@ fn e2e_a_nested_repository_is_never_said_discarded() {
         assert!(d.has_text_starting_with(kept), "{:?}", d.visible_labels());
         d.click_label("Discard unstaged changes");
         d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+        // Said by the discard itself (the clean kept it), not found in the list read after.
+        let stayed = "but 'nested/' stayed: it is a Git repository, which CtrlGit does not \
+                      delete. Delete it from the file manager if you mean to.";
         let status = status_text(&d.app);
         assert!(
-            status.starts_with("Discarded the unstaged changes of 2 file(s)")
-                && status.ends_with(
-                    ", but 'nested/' is a Git repository, which CtrlGit does not delete: delete \
-                     it from the file manager if you mean to"
-                ),
+            status.starts_with("Discarded the other changes") && status.ends_with(stayed),
             "{status}"
         );
         assert_eq!(
@@ -3101,8 +3100,7 @@ fn e2e_a_nested_repository_is_never_said_discarded() {
         d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
         let status = status_text(&d.app);
         assert!(
-            status.starts_with("Discarded all working tree changes")
-                && status.contains(", but 'nested/' is a Git repository"),
+            status.starts_with("Discarded the other changes") && status.ends_with(stayed),
             "{status}"
         );
         assert_eq!(
@@ -3110,6 +3108,63 @@ fn e2e_a_nested_repository_is_never_said_discarded() {
             "?? nested/\n"
         );
     });
+}
+
+/// The graph's *Discard all* with a repository deeper in an untracked folder (`tools/vendor/`)
+/// and `status.showUntrackedFiles=no`: the list shows no untracked file, so neither the
+/// question nor the check of the list read after could name it, and the discard said
+/// "Discarded all working tree changes" while `git clean -fd` kept it (code review 2026-11-21).
+/// The discard says it stayed and why.
+#[test]
+fn e2e_discard_all_names_a_repository_the_list_did_not_show() {
+    run_isolated!(
+        "e2e_discard_all_names_a_repository_the_list_did_not_show",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+            let vendor = repo.join("tools/vendor");
+            fs::create_dir_all(&vendor).expect("create tools/vendor");
+            git(&vendor, &["init", "-q", "-b", "main"]);
+            fs::write(vendor.join("inner.txt"), "inner\n").expect("write inner");
+            fs::write(repo.join("tools/loose.txt"), "loose\n").expect("write loose");
+            let mut d = Driver::open(&repo);
+            d.run_until("dir/b.txt listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "dir/b.txt"))
+            });
+            assert!(
+                d.app.repo_state.as_ref().is_some_and(|r| r
+                    .working
+                    .unstaged
+                    .iter()
+                    .all(|f| f.status != "?")),
+                "the list hides the untracked files"
+            );
+
+            let discard_all = d.app.discard_all_action();
+            d.app.request_destructive(discard_all);
+            d.settle();
+            d.click_label("Discard all changes");
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Discarded the other changes")
+                    && status.ends_with(
+                        "but 'tools/vendor/' stayed: it is a Git repository, which CtrlGit does \
+                         not delete. Delete it from the file manager if you mean to."
+                    ),
+                "{status}"
+            );
+            assert!(vendor.join("inner.txt").exists() && vendor.join(".git").exists());
+            assert!(!repo.join("tools/loose.txt").exists());
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+                "bee\n"
+            );
+        }
+    );
 }
 
 /// Stage of a file a clean filter makes equal to the index (C1): git adds nothing and the file

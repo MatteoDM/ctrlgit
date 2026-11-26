@@ -118,18 +118,22 @@ Pull request e CI (dallo stesso piano):
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
 
-Azioni che dicono "fatto" senza averlo fatto (code review 2026-11-21, prima della v0.24; i punti
-1–4 e 7 sono corretti nel `CHANGELOG.md`):
-- [ ] **Discard di una cartella non tracciata con un repository più in profondità**
-  (`ops/index.rs`, `refuse_nested_repositories`): il controllo guarda solo `.git` direttamente
-  nel percorso scelto. Con `?? tools/` e un clone in `tools/vendor/`, `git clean -fd tools/`
-  lascia `tools/vendor/` ed esce 0, e Discard dice fatto; *Discard all* (`discard_all`, `git
-  clean -fd` su tutto) non controlla nulla. Correzione proposta: dopo il `clean`, guardare se i
-  percorsi non tracciati esistono ancora (uno `stat` ciascuno, sul thread del job) e dire quali
-  repository sono rimasti e perché, come fa già il rifiuto; per *Discard all*, `git clean -nd`
-  prima (dice `Would skip repository …`) per nominarli nella conferma. Review 2026-11-25 (sezione
-  4): ancora aperta, riprodotta da `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed`
-  (in `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_submod.rs`, il test di regressione da copiare).
+Rimasti dalla fase 4 del piano dopo la review del 25/11 (Discard con un repository più in
+profondità; contro-revisione del 26/11/2026):
+- [ ] ***Discard Submodule Changes* con un repository annidato nel sottomodulo**
+  (`ops/submodule.rs`, `discard_submodule_changes`): `discard_changes_in` ora restituisce i
+  repository che `git clean -fd` ha lasciato, ma il discard del sottomodulo li ignora e dice
+  fatto (la riga `?? tools/vendor/` dell'anteprima arriva al `clean` senza il rifiuto di
+  `refuse_nested_repositories`). Non fatto lì perché `ops/submodule.rs` è della fase 5.
+- [ ] **Un repository annidato rotto si perde con il discard** (prima della fase 4, provato con
+  git): una cartella con un `.git` senza `HEAD` non è un repository per git, e `git clean -fd`
+  la cancella con tutti i suoi oggetti; con il Cestino acceso vi finiscono solo i file fuori da
+  `.git`. `holds_a_repository` vede già il `.git`: rifiutare, o mettere nel Cestino la cartella
+  intera.
+- [ ] **Un messaggio di discard preso per uno stop sui conflitti** (`app/conflicts.rs`,
+  `conflict_stop_message`): un errore il cui testo contiene "conflict" (il nome di un repository
+  o di un file, `conflict-dir/`) mentre ci sono file in conflitto diventa "Stopped on N
+  conflicted files"; vale per ogni errore di discard, non solo per questa fase.
 
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
