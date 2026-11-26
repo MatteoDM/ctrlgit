@@ -105,7 +105,8 @@ fn the_file_history_keeps_the_credential_helper_in_the_environment() {
 }
 
 /// No other git call of CtrlGit passes its settings in `GIT_CONFIG_*`: only the code that adds
-/// the credential helper after the entries already there (`askpass.rs`) and the code that takes
+/// an entry after the entries already there (`askpass.rs`: the credential helper, and
+/// `core.fsmonitor=false` for the services' CLIs, which run git) and the code that takes
 /// them away on purpose (the in-process reads' own git, the diff tool, Git Credential Manager).
 #[test]
 fn only_the_credential_code_writes_git_config_entries_in_the_environment() {

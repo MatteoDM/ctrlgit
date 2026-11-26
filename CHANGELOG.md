@@ -365,6 +365,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   folder holding it leave its new commit unstaged (`git add -A` would stage it unseen), and
   *Discard all changes* leaves it where it is. Its sidebar tooltip names the setting it comes
   from.
+- **Put Back and Finish Checking Out after a cancelled checkout with the autostash bring your
+  changes back.** When a checkout had stashed your changes and was cancelled, *Put Back* left the
+  files git had rewritten over yours with the other branch's version, kept your changes in the
+  stash and said the branch was as it was; *Finish Checking Out* stashed that wrong copy again and
+  said your changes were applied. Both now put back every file git wrote, yours included, and
+  apply the autostash again (*Put Back* once the files are back, *Finish* once the checkout is
+  done), saying so, or saying why it stays in the stash.
+- **Apply Patch with the 3-way fallback no longer says "applied with conflicts" when git applied
+  nothing.** git prints "Applied patch to '…' with conflicts" while it checks each file, then
+  gives up when another file has unstaged changes: CtrlGit now says it was not applied (and what
+  to do) unless conflicts were really left. The conflicts message no longer starts with "Git
+  error:", and a 3-way merge with *Stage changes* off says that it staged the patch (the merge
+  works in the index), in the check too.
+- **Export Working Changes as Patch works next to a repository inside the repository.** With the
+  untracked files included (the default), a nested repository with no commit stopped the export,
+  and one with a commit went into the patch as a gitlink no `git apply` uses. Such folders are now
+  left out, as `git stash -u` leaves them out, and the dialog names them.
+- **Put Back works with a file whose name starts with a double quote** (possible on Linux and
+  macOS), which git read as a quoted name and made the whole Put Back fail.
+- **Checking out a pull request with `gh`, `glab` or `az` no longer trusts the file system
+  monitor**, like every other git CtrlGit runs: a change the monitor missed could be overwritten.
+- **Cancel on Linux and macOS never removes a lock another git may hold.** When git had to be
+  stopped by force (it had not ended two seconds after being asked to), CtrlGit removed any
+  `index.lock` that appeared while it ran, a terminal's git's too; such a lock is now left to the
+  offer to remove it 30 s later, which says another program may be using it.
 
 ## [0.24.1] - 2026-11-22
 

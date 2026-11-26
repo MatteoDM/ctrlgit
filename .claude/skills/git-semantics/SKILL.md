@@ -440,8 +440,14 @@ remote is kept; a refusal there is the submodule's, `is_submodule_push_failure`,
 neighbours.
 
 **Patches.** Paths in `---`/`+++` lines are written as git writes them (`ops::patch_path`: C
-quotes for tabs, newlines, control characters, `"` and `\`). Test:
-`lines_of_a_file_with_a_tab_in_its_name_are_staged`.
+quotes for tabs, newlines, control characters, `"` and `\`), and so is a path starting with `"`
+fed to `--stdin-paths`. Test:
+`lines_of_a_file_with_a_tab_in_its_name_are_staged`. `git apply --3way` stages what it applies
+(the merge works in the index): with *Stage changes* off the message says so; it prints "with
+conflicts" while checking and may still apply nothing (a file "does not match index"), so it is
+"applied with conflicts" only when the index has unmerged entries on the patch's paths
+(`applied_with_conflicts`). *Export Working Changes* leaves nested repositories out
+(`:(exclude,literal)`), as `git stash -u` does. Tests in `tests/patch_files.rs`.
 
 **User configuration wins.** Don't pass flags that override what the user configured in git
 (`pull.rebase`, `pull.ff`, `push.default`, `submodule.recurse`, `status.showUntrackedFiles=no`,
@@ -468,7 +474,8 @@ the user's value. Never a list of the commands that look at the files: a list mi
 one (the review of 2026-11-20 found five, D1–D5, that lost data). The user's setting is not
 touched and git in a terminal keeps using the monitor; the refresh never times `git status`
 for the monitor (`status_choice` is for the sparse index only). A git started outside
-`git_command` that touches a working tree gets `ignore_fsmonitor` too; one that only talks to a
+`git_command` that touches a working tree gets `ignore_fsmonitor` too, and a program that runs
+git (`gh pr checkout`) gets it in `GIT_CONFIG_*` (`ignore_fsmonitor_in_environment`); one that only talks to a
 credential helper or prints a version needs nothing. Tests: `tests/fsmonitor_missed_change.rs`
 (the lying hook: stage, discard with and without the bin, stash, checkout, worktree remove,
 submodule update and deinit, bisect, the refresh's status),
@@ -558,8 +565,9 @@ index or HEAD (`left_locks::writes_index`: checkout, reset, stash, pull, merge, 
 its `index.lock` and `HEAD.lock` removed at once, and, for a command that updates submodules,
 those of the submodules' Git directories written since it started. Not being there before is not
 enough (code review 2026-11-21, 2): a pull fetches for minutes without the lock, and a git in a
-terminal may take it then. So: on Unix git removes its locks on `SIGTERM`, and after a git that
-ended by itself nothing is removed (`stop_process_tree` says whether it took `SIGKILL`); on
+terminal may take it then. So: on Unix git removes its locks on `SIGTERM`, and nothing is removed there, neither after
+a git that ended by itself nor after one that took `SIGKILL` (code review 2026-11-25, B25: a
+terminal's git may hold the lock; it is left to the offer 30 s later); on
 Windows a lock some process holds open is never removed (an open with no sharing is refused).
 A lock that was there before the command, or one found after stopping a command that never
 takes it (a fetch), is someone else's: never touched. Its error says it was stopped while
@@ -571,7 +579,11 @@ files (`ops::put_back_half_done`: `restore --worktree` from the index git did no
 for the ones it created) or does that and checks out again. "Before" is the list on screen, which
 may not have seen a file saved a moment earlier (code review 2026-11-21, 1): only a file whose
 content is the target's blob (`hash-object --stdin-paths` against `cat-file --batch-check`), or a
-tracked file git removed, is put back; any other is kept and named. Never `checkout -f`: it would throw
+tracked file git removed, is put back; any other is kept and named. After a checkout with
+autostash every listed file counts as written, the user's too (their changes are in the stash):
+*Put Back* then pops that autostash, *Finish* pops it after the checkout, found by its commit
+id (`ops::autostash_id`, `ops::pop_autostash_id`), never another stash with the same message;
+a refusal or a conflict keeps it and says so (code review 2026-11-25, A8). Never `checkout -f`: it would throw
 away the user's own changes too. Tests: `tests/cancelled_checkout.rs` (a `smudge` filter that sleeps, so the cancel
 arrives halfway), `e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`.
 

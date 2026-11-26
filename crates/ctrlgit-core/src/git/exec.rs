@@ -1462,6 +1462,15 @@ pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
     cmd.arg("-c").arg("core.fsmonitor=false");
 }
 
+/// [`ignore_fsmonitor`] for a program that is not git but runs it: `gh pr checkout`, `glab mr
+/// checkout`, `az repos pr checkout` (code review 2026-11-25, B8). It has no `-c` to pass on, so
+/// the setting goes in the environment every git it starts reads (`GIT_CONFIG_COUNT`,
+/// `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`), after the entries already there (`cmd`'s own,
+/// else this process's): the user's and CtrlGit's credential helper stay.
+pub(crate) fn ignore_fsmonitor_in_environment(cmd: &mut Command) {
+    crate::askpass::add_config_entry(cmd, "core.fsmonitor", "false");
+}
+
 /// A `core.hooksPath` where no hook can be found, and where nobody else can put one: every hook
 /// found there runs with the user's rights. A fixed folder in the temporary directory (once
 /// `/tmp/ctrlgit-no-hooks`) can be created first by another user of the machine, with hooks in

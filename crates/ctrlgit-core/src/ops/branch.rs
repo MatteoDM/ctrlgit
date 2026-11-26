@@ -324,7 +324,7 @@ pub fn checkout_with_autostash<T>(
     }
     match checkout() {
         Ok(done) => {
-            let note = match pop_autostash(root) {
+            let note = match pop_autostash(root, "stash@{0}") {
                 Ok(()) => "your uncommitted changes were stashed and applied again".to_string(),
                 Err(_)
                     if git_exec(root, &["ls-files", "--unmerged"])
@@ -342,7 +342,7 @@ pub fn checkout_with_autostash<T>(
         }
         // Switched, with files left behind: the changes come back as after a checkout.
         Err(AppError::PartlyDone(left)) => {
-            let note = match pop_autostash(root) {
+            let note = match pop_autostash(root, "stash@{0}") {
                 Ok(()) => super::AUTOSTASH_APPLIED.to_string(),
                 Err(e) => format!(
                     "Your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
@@ -353,7 +353,7 @@ pub fn checkout_with_autostash<T>(
                 &left, &note,
             )))
         }
-        Err(error) => Err(match pop_autostash(root) {
+        Err(error) => Err(match pop_autostash(root, "stash@{0}") {
             Ok(()) => error,
             Err(e) => AppError::General(format!(
                 "{error}\nYour uncommitted changes are kept in the stash '{message}': {e}"
@@ -362,20 +362,105 @@ pub fn checkout_with_autostash<T>(
     }
 }
 
-/// `git stash pop --index`, or without `--index` when the staged changes cannot be staged again
-/// (git then applies nothing and says so).
+/// `git stash pop --index <stash>`, or without `--index` when the staged changes cannot be
+/// staged again (git then applies nothing and says so).
 /// A conflict is remembered for *Undo Stash Apply* ([`super::applying_stash`]).
-fn pop_autostash(root: &str) -> Result<(), String> {
-    match super::applying_stash(root, "stash@{0}", || {
-        git_exec(root, &["stash", "pop", "--index"])
+fn pop_autostash(root: &str, stash: &str) -> Result<(), String> {
+    match super::applying_stash(root, stash, || {
+        git_exec(root, &["stash", "pop", "--index", stash])
     }) {
         Ok(()) => Ok(()),
         Err(e) if e.to_string().contains("Try without --index") => {
-            super::applying_stash(root, "stash@{0}", || git_exec(root, &["stash", "pop"]))
+            super::applying_stash(root, stash, || git_exec(root, &["stash", "pop", stash]))
                 .map_err(|e| e.to_string())
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// The stash a checkout with autostash saved as `message` ("CtrlGit autostash before checking
+/// out '…'", what a cancelled one names), by its commit id: the most recent with that message.
+/// `None` when there is none any more. One `git stash list`.
+pub fn autostash_id(root: &str, message: &str) -> AppResult<Option<String>> {
+    // `On <branch>: <message>`, or `On (no branch): <message>`.
+    let suffix = format!(": {message}");
+    Ok(git_exec(root, &["stash", "list", "--format=%H%x00%gs"])?
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .find(|(_, subject)| subject.ends_with(&suffix))
+        .map(|(id, _)| id.to_string()))
+}
+
+/// Whether the working tree holds what the stash `id` changed in tracked files: each file it
+/// changed is as in the stash. `false` for a stash of untracked files only. Two git commands,
+/// only after a pop that failed.
+fn tracked_changes_applied(root: &str, id: &str) -> bool {
+    let Ok(changed) = git_exec(root, &["diff", "--name-only", "-z", &format!("{id}^1"), id]) else {
+        return false;
+    };
+    let changed: std::collections::HashSet<&str> = changed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .collect();
+    if changed.is_empty() {
+        return false;
+    }
+    // The files that differ from the stash now (against its tree, the working tree as saved).
+    git_exec(root, &["diff", "--name-only", "-z", id, "--"])
+        .is_ok_and(|differ| !differ.split('\0').any(|path| changed.contains(path)))
+}
+
+/// What became of an autostash [`pop_autostash_id`] applied again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutostashPopped {
+    /// Applied and dropped.
+    Applied,
+    /// Applied with conflicts to resolve: kept in the stash too, as `git stash pop` keeps it.
+    Conflicts,
+    /// The changes to tracked files applied, the untracked files not (one with the same name
+    /// is there now): kept in the stash, with git's reason.
+    UntrackedKept(String),
+    /// Not applied (git refused: a file in the way, files still in conflict), or no longer in
+    /// the list: kept, or gone, with the reason.
+    NotApplied(String),
+}
+
+/// Pops the stash whose commit is `id` ([`autostash_id`]) as a checkout with autostash pops its
+/// own (`--index` when it can), wherever it is in the list now: another stash made since does
+/// not move it out of reach, and one with the same message is never taken for it. A conflict
+/// is remembered for *Undo Stash Apply*.
+pub fn pop_autostash_id(root: &str, id: &str) -> AppResult<AutostashPopped> {
+    let at = git_exec(root, &["stash", "list", "--format=%H"])?
+        .lines()
+        .position(|line| line.trim() == id);
+    let Some(at) = at else {
+        return Ok(AutostashPopped::NotApplied(
+            "it is no longer in the list of stashes".to_string(),
+        ));
+    };
+    let unmerged =
+        || git_exec(root, &["ls-files", "--unmerged"]).is_ok_and(|out| !out.trim().is_empty());
+    // Files already in conflict (another autostash's pop, in Finish): git would refuse ("needs
+    // merge") and the conflicts there are not this stash's (code review 2026-11-25, counter-review).
+    if unmerged() {
+        return Ok(AutostashPopped::NotApplied(
+            "files are in conflict: resolve them, then apply the stash".to_string(),
+        ));
+    }
+    Ok(match pop_autostash(root, &format!("stash@{{{at}}}")) {
+        Ok(()) => AutostashPopped::Applied,
+        Err(_) if unmerged() => AutostashPopped::Conflicts,
+        // git applied the tracked changes, then stopped on an untracked file that is there now.
+        // The same words come after a merge git refused too (and before it, in older git):
+        // what the files hold says which.
+        Err(e)
+            if e.contains("could not restore untracked files")
+                && tracked_changes_applied(root, id) =>
+        {
+            AutostashPopped::UntrackedKept(e)
+        }
+        Err(e) => AutostashPopped::NotApplied(e),
+    })
 }
 
 pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {

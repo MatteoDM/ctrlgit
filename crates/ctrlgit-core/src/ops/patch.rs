@@ -618,11 +618,31 @@ pub enum WorkingPatch {
     WithUntracked,
 }
 
+/// The untracked folders that are Git repositories of their own (`nested/`, as git lists
+/// them): `git ls-files --others` lists such a folder, never what is inside, and a probe of its
+/// `.git` says so for certain, as the refresh does. One git command and a probe per such folder.
+fn untracked_nested_repositories(root: &str) -> AppResult<Vec<String>> {
+    let listed = git_exec_bytes(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(listed
+        .split(|byte| *byte == 0)
+        .filter(|path| path.ends_with(b"/"))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .filter(|path| std::fs::symlink_metadata(Path::new(root).join(path).join(".git")).is_ok())
+        .collect())
+}
+
 /// The working tree's changes against HEAD as a patch, with `untracked` the untracked files
 /// (not the ignored ones) as new files: they are marked intent-to-add (`git add -N`) in a copy
 /// of the index, so that `git diff HEAD` shows them and nothing the user staged changes.
-/// `output`, the patch being written, is left out when it is in the working tree.
-fn working_tree_patch(root: &str, untracked: bool, output: &Path) -> AppResult<Vec<u8>> {
+/// `output`, the patch being written, is left out when it is in the working tree. So are the
+/// nested repositories (code review 2026-11-25, M8): `git add` would record one as a gitlink no
+/// `git apply` uses, and refuses one with no commit, failing the whole export; `git stash -u`
+/// leaves them out too ("Ignoring path …"). Returns the patch and the repositories left out.
+fn working_tree_patch(
+    root: &str,
+    untracked: bool,
+    output: &Path,
+) -> AppResult<(Vec<u8>, Vec<String>)> {
     let diff_against = |base: &str, env: &[(&str, &str)]| {
         let mut args = vec!["diff"];
         args.extend(PATCH_OPTIONS);
@@ -641,7 +661,7 @@ fn working_tree_patch(root: &str, untracked: bool, output: &Path) -> AppResult<V
         Err(error) => Err(error),
     };
     if !untracked {
-        return diff(&[]);
+        return Ok((diff(&[])?, Vec::new()));
     }
 
     let index = git_exec(root, &["rev-parse", "--git-path", "index"])?;
@@ -659,10 +679,16 @@ fn working_tree_patch(root: &str, untracked: bool, output: &Path) -> AppResult<V
             )
         })
         .filter(|pathspec| !pathspec.ends_with(')'));
+    let nested = untracked_nested_repositories(root)?;
+    let left_out: Vec<String> = nested
+        .iter()
+        .map(|path| format!(":(exclude,literal){}", path.trim_end_matches('/')))
+        .collect();
     let mut add = vec!["add", "--intent-to-add", "--", "."];
     add.extend(exclude.as_deref());
+    add.extend(left_out.iter().map(String::as_str));
     git_exec_env(root, &add, &env)?;
-    diff(&env)
+    Ok((diff(&env)?, nested))
 }
 
 /// Exports the uncommitted changes `which` names as a plain patch (`git apply` applies it), and
@@ -681,16 +707,28 @@ pub fn export_working_patch(
             WorkingPatch::Tracked | WorkingPatch::WithUntracked => "working.patch",
         });
     }
-    let patch = match which {
+    let (patch, nested) = match which {
         WorkingPatch::Staged => {
             let mut args = vec!["diff", "--cached"];
             args.extend(PATCH_OPTIONS);
             args.push("--");
-            git_exec_bytes(root, &args)?
+            (git_exec_bytes(root, &args)?, Vec::new())
         }
         WorkingPatch::Tracked => working_tree_patch(root, false, &output_path)?,
         WorkingPatch::WithUntracked => working_tree_patch(root, true, &output_path)?,
     };
+    if patch.is_empty() && !nested.is_empty() {
+        return Err(AppError::General(format!(
+            "There is no change to export: the only untracked {} {}, left out as a \
+             Git repository of its own",
+            if nested.len() == 1 {
+                "folder is"
+            } else {
+                "folders are"
+            },
+            nested.join(", ")
+        )));
+    }
     if patch.is_empty() {
         return Err(AppError::General(
             match which {
@@ -837,7 +875,13 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
                 stderr.trim()
             )))
         }
-        Ok(_) => Ok("The patch applies with a 3-way merge.".to_string()),
+        Ok(_) if how.index || how.as_commit => {
+            Ok("The patch applies with a 3-way merge.".to_string())
+        }
+        Ok(_) => Ok(
+            "The patch applies with a 3-way merge, which stages it: the merge works in the index."
+                .to_string(),
+        ),
         Err(error) => Err(three_way_refusal(direct, error)),
     }
 }
@@ -883,14 +927,81 @@ pub fn apply_patch(
         return Err(direct);
     }
     // `--3way` reports "Applied patch to 'x' cleanly." on stderr: only the exit status fails.
+    // The 3-way merge works in the index: what it applies is staged, `index` or not.
+    let staged = if index {
+        ""
+    } else {
+        "\nIt is staged: the 3-way merge works in the index."
+    };
+    // The files in conflict before: a conflict git reports is one of this patch only when it is
+    // new (git refuses a patch on a path already in conflict, "does not exist in index").
+    let unmerged_before = unmerged_paths(root).unwrap_or_default();
     match crate::git::exec::git_exec_with_stderr(root, &["apply", "--3way", &patch_str]) {
-        Ok((stdout, stderr)) => Ok(patch_outcome(&stdout, &stderr, done)),
-        Err(error) if left_conflicts(&error.to_string()) => Ok(format!(
-            "{}\nResolve the conflicts, then stage the files.",
-            error.to_string().trim()
-        )),
+        Ok((stdout, stderr)) => Ok(format!("{}{staged}", patch_outcome(&stdout, &stderr, done))),
+        Err(error)
+            if applied_with_conflicts(root, &patch_str, &git_message(&error), &unmerged_before) =>
+        {
+            let staged = if index {
+                ""
+            } else {
+                " What merged cleanly is staged: the 3-way merge works in the index."
+            };
+            Ok(format!(
+                "{}\nResolve the conflicts, then stage the files.{staged}",
+                git_message(&error).trim()
+            ))
+        }
         Err(error) => Err(three_way_refusal(direct, error)),
     }
+}
+
+/// The paths with unmerged entries in the index (`git ls-files -u`), as git writes them.
+fn unmerged_paths(root: &str) -> AppResult<std::collections::HashSet<Vec<u8>>> {
+    let unmerged = git_exec_bytes(root, &["ls-files", "-u", "-z"])?;
+    // `<mode> <object> <stage>\t<path>\0`
+    Ok(unmerged
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some(entry[tab + 1..].to_vec())
+        })
+        .collect())
+}
+
+/// Whether a `git apply --3way` that failed (`said`, its message) applied the patch, leaving
+/// conflicts. git writes "Applied patch to 'x' with conflicts." while it checks each file, and
+/// still applies nothing when another file stops it ("does not match index", "patch does not
+/// apply", "does not exist in index"): only unmerged entries the apply left on the patch's
+/// paths, not there before (`unmerged_before`), say it applied (code review 2026-11-25, A9).
+/// Two git commands, only after such a failure.
+fn applied_with_conflicts(
+    root: &str,
+    patch: &str,
+    said: &str,
+    unmerged_before: &std::collections::HashSet<Vec<u8>>,
+) -> bool {
+    if !left_conflicts(said)
+        || said.contains("does not match index")
+        || said.contains("patch does not apply")
+    {
+        return false;
+    }
+    let Ok(touched) = git_exec_bytes(root, &["apply", "--numstat", "-z", patch]) else {
+        return false;
+    };
+    // `<added>\t<deleted>\t<path>\0`, the path as it is (a tab in it too), one name for a
+    // rename or a copy as well.
+    let touched: std::collections::HashSet<&[u8]> = touched
+        .split(|byte| *byte == 0)
+        .filter_map(|record| record.splitn(3, |byte| *byte == b'\t').nth(2))
+        .filter(|path| !path.is_empty())
+        .collect();
+    let Ok(unmerged) = unmerged_paths(root) else {
+        return false;
+    };
+    unmerged
+        .iter()
+        .any(|path| touched.contains(path.as_slice()) && !unmerged_before.contains(path))
 }
 
 /// Applies a mailbox/format-patch patch as a commit (`git am [--3way] <patch>`). A plain diff,

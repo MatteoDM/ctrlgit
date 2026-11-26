@@ -3966,12 +3966,31 @@ Commits on your local branches will not be affected."
                             ui.label(egui::RichText::new(*note).color(text_muted()));
                         }
                         if let PatchSource::Working { untracked } = source {
-                            let count = repo.map_or(0, |repo| {
-                                repo.working.unstaged.iter().filter(|file| file.status == "?").count()
+                            // A nested repository is left out of the patch (`export_working_patch`).
+                            let (count, nested) = repo.map_or((0, &[][..]), |repo| {
+                                let working = &repo.working;
+                                let count = working
+                                    .unstaged
+                                    .iter()
+                                    .filter(|file| file.status == "?" && !working.is_nested_repository(&file.path))
+                                    .count();
+                                (count, working.nested_repositories.as_slice())
                             });
                             ui.add_space(4.0);
                             ui.add(crate::toggles::CheckBox::new(untracked, format!("Include untracked files ({count})")))
                                 .on_hover_text("New files not yet added, as new files in the patch (ignored files never are). A file of the working tree saved before, an older patch or an archive, is one too");
+                            if *untracked && let Some(first) = nested.first() {
+                                let which = match nested.len() {
+                                    1 => format!("'{first}' is left out: it is a Git repository of its own, which a patch cannot carry (git stash -u leaves it out too)."),
+                                    n => format!("{n} folders ('{first}'…) are left out: each is a Git repository of its own, which a patch cannot carry (git stash -u leaves them out too)."),
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(which).color(text_muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         }
                         ui.add_space(6.0);
 

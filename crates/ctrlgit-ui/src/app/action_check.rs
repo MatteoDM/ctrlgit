@@ -249,14 +249,23 @@ impl HalfDone {
                     "your changes listed before are not among them",
                 )
             };
-            parts.push(format!(
-                "git had already changed {files} {on}. Discard {it} to go back to where you \
-                 were ({mine})."
-            ));
+            parts.push(match &self.stash {
+                // The user's own changes went to the stash and git rewrote some of those files
+                // too: what the list shows now is git's, wherever it was listed before.
+                Some(stash) => format!(
+                    "git had already changed {files} {on}. Your own changes are kept in the \
+                     stash '{stash}': Discard {it} and apply the stash to go back to where you \
+                     were."
+                ),
+                None => format!(
+                    "git had already changed {files} {on}. Discard {it} to go back to where you \
+                     were ({mine})."
+                ),
+            });
         }
-        if let Some(stash) = &self.stash {
+        if let Some(stash) = self.stash.as_ref().filter(|_| written == 0) {
             parts.push(format!("Your own changes are kept in the stash '{stash}'."));
-        } else if repo.stashes.len() > self.before.stashes {
+        } else if self.stash.is_none() && repo.stashes.len() > self.before.stashes {
             parts.push(
                 "git had already saved your changes in a stash (stash@{0}) and had not finished \
                  putting the files back: your changes are both in the stash and in the files."
@@ -269,17 +278,32 @@ impl HalfDone {
 
 impl HalfDone {
     /// The paths listed as changed in `repo` that were not before, each once: what git had
-    /// already written. None when HEAD moved.
+    /// already written. None when HEAD moved. After a checkout with autostash every listed path
+    /// counts, those listed before too: the stash took the user's changes, the files went back
+    /// to HEAD, and a file listed now is one git rewrote (code review 2026-11-25, A8); Put Back
+    /// still puts back only the files that are the target's version. Not what `git stash -u`
+    /// never takes, which is still the user's: a nested repository, a submodule.
     pub fn written<'a>(&self, repo: &'a RepoState) -> Vec<&'a str> {
         if repo.head != self.before.head {
             return Vec::new();
         }
         let mut seen = HashSet::new();
+        let submodules: HashSet<&str> = match self.stash {
+            Some(_) => repo.submodules.iter().map(|s| s.path.as_str()).collect(),
+            None => HashSet::new(),
+        };
+        let stashed = |path: &str| {
+            self.stash.is_some()
+                && !repo.working.is_nested_repository(path)
+                && !submodules.contains(path.trim_end_matches('/'))
+        };
         // A submodule listed for the work inside it is the user's work, not a file git wrote
         // (read again by the refresh after the cancel, it can show for the first time).
         changed_paths(&repo.working)
             .filter(|path| !repo.working.is_work_inside_submodule(path))
-            .filter(|path| !self.before.changed.contains(*path) && seen.insert(*path))
+            .filter(|path| {
+                (!self.before.changed.contains(*path) || stashed(path)) && seen.insert(*path)
+            })
             .collect()
     }
 }
@@ -552,9 +576,56 @@ mod tests {
             half_done(&before, stash.as_deref()).left(&after).as_deref(),
             Some(
                 "Checkout cancelled: git had already changed 1 file, which now shows as a change \
-                 on 'main'. Discard it to go back to where you were (it was not among your \
-                 changes listed before). Your own changes are kept in the stash 'CtrlGit autostash before \
-                 checking out 'other''."
+                 on 'main'. Your own changes are kept in the stash 'CtrlGit autostash before \
+                 checking out 'other'': Discard it and apply the stash to go back to where you \
+                 were."
+            )
+        );
+        // Code review 2026-11-25, A8: with the autostash a file listed before is git's now
+        // (the stash took the user's change), so it counts as written.
+        let before = repo("c1", "main", &[change("M", "a.txt")], 0);
+        let after = repo(
+            "c1",
+            "main",
+            &[change("M", "a.txt"), change("?", "many/")],
+            1,
+        );
+        assert_eq!(
+            half_done(&before, stash.as_deref()).written(&after),
+            ["a.txt", "many/"]
+        );
+        assert_eq!(half_done(&before, None).written(&after), ["many/"]);
+        // What `git stash -u` leaves: a nested repository, a submodule at another commit.
+        let leaves = |files: &[FileChange], stashes: usize| {
+            let mut state = repo("c1", "main", files, stashes);
+            state.working.nested_repositories = vec!["nested/".to_string()];
+            state.submodules = vec![ctrlgit_core::types::Submodule {
+                path: "sub".to_string(),
+                ..Default::default()
+            }];
+            state
+        };
+        let before = leaves(&[change("?", "nested/"), change("M", "sub")], 0);
+        let after = leaves(
+            &[
+                change("?", "nested/"),
+                change("M", "sub"),
+                change("M", "a.txt"),
+            ],
+            1,
+        );
+        assert_eq!(
+            half_done(&before, stash.as_deref()).written(&after),
+            ["a.txt"]
+        );
+        // Nothing written yet: only where the changes are.
+        assert_eq!(
+            half_done(&before, stash.as_deref())
+                .left(&repo("c1", "main", &[], 1))
+                .as_deref(),
+            Some(
+                "Checkout cancelled: Your own changes are kept in the stash 'CtrlGit autostash \
+                 before checking out 'other''."
             )
         );
         // A stash push stopped while it put the files back: saved, and still in the files.

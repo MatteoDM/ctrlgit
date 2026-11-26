@@ -4,8 +4,10 @@
 //! overwritten"), and `git checkout -f` would throw away the user's own changes too, so the
 //! dialog offers two ways out that touch only the files git wrote: **Put Back** puts them back
 //! as they were, **Finish Checking Out** puts them back and checks out again, carrying the
-//! user's changes as any checkout does. The dialog only gathers the answer: git runs on the
-//! repository's worker.
+//! user's changes as any checkout does. After a checkout with autostash the user's changes are
+//! in that stash: Put Back applies it again once the files are back, Finish once the checkout
+//! is done, as the checkout itself would have (code review 2026-11-25, A8). The dialog only
+//! gathers the answer: git runs on the repository's worker.
 
 use super::*;
 
@@ -40,21 +42,81 @@ impl CancelledCheckout {
     }
 }
 
-/// Puts back the files git wrote, as they were before the checkout.
+/// The commit id of the autostash `stash` names, read before anything changes: a second
+/// autostash with the same message (Finish, with a file of the user's in the way) is never
+/// taken for it. `Ok(None)` without an autostash, or when it is no longer in the list (applied
+/// or dropped by hand since: [`stash_gone`] says so).
+fn autostash_before(root: &str, stash: Option<&str>) -> Result<Option<String>, String> {
+    let Some(stash) = stash else {
+        return Ok(None);
+    };
+    ctrlgit_core::ops::autostash_id(root, stash)
+        .map_err(|e| format!("Nothing was done: the stashes could not be read: {e}"))
+}
+
+/// What to add when the autostash of the cancelled checkout was no longer there to apply.
+fn stash_gone(stash: Option<&str>, id: Option<&str>) -> String {
+    match (stash, id) {
+        (Some(stash), None) => format!(
+            ". The stash '{stash}' is no longer in the list of stashes: nothing was applied from it"
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Puts back the files git wrote, as they were before the checkout, then the user's changes
+/// from the autostash, if any.
 fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
     let (paths, from, target) = (form.paths.clone(), form.where_from(), form.target.clone());
+    let stash = form.stash.clone();
     queue(format!("Putting back {from}"), None, move |root| {
+        let autostash = autostash_before(root, stash.as_deref())?;
         let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
-        let mut message = format!(
-            "Put back {} file(s): {from} is as it was before the checkout",
-            done.put_back
-        );
-        if let Some(kept) = kept_sentence(&done.kept, &target) {
-            message.push_str(". ");
-            message.push_str(&kept);
+        let kept = kept_sentence(&done.kept, &target);
+        let with_kept = |message: String| match &kept {
+            Some(kept) => format!("{message}. {kept}"),
+            None => message,
+        };
+        let (Some(id), Some(stash)) = (autostash.as_deref(), stash.as_deref()) else {
+            let gone = stash_gone(stash.as_deref(), autostash.as_deref());
+            return Ok(with_kept(if gone.is_empty() {
+                format!(
+                    "Put back {} file(s): {from} is as it was before the checkout",
+                    done.put_back
+                )
+            } else {
+                format!("Put back {} file(s){gone}", done.put_back)
+            }));
+        };
+        use ctrlgit_core::ops::AutostashPopped;
+        match ctrlgit_core::ops::pop_autostash_id(root, id) {
+            Ok(AutostashPopped::Applied) => Ok(with_kept(format!(
+                "Put back {} file(s) and applied your changes again from the stash: {from} is as \
+                 it was before the checkout",
+                done.put_back
+            ))),
+            Ok(AutostashPopped::Conflicts) => Err(with_kept(format!(
+                "Put back {} file(s); your changes from the stash '{stash}' conflict with the \
+                 files: resolve the conflicts (the stash is kept)",
+                done.put_back
+            ))),
+            Ok(AutostashPopped::UntrackedKept(why)) => Err(with_kept(format!(
+                "Put back {} file(s) and applied your changes to tracked files again, but not \
+                 your untracked files, which are kept in the stash '{stash}': {why}",
+                done.put_back
+            ))),
+            Ok(AutostashPopped::NotApplied(why)) => Err(with_kept(format!(
+                "Put back {} file(s), but your changes could not be applied again and are kept \
+                 in the stash '{stash}': {why}",
+                done.put_back
+            ))),
+            Err(e) => Err(with_kept(format!(
+                "Put back {} file(s), but your changes could not be applied again and are kept \
+                 in the stash '{stash}': {e}",
+                done.put_back
+            ))),
         }
-        Ok(message)
     })
 }
 
@@ -76,13 +138,16 @@ fn kept_sentence(kept: &[String], target: &str) -> Option<String> {
 }
 
 /// Puts back the files git wrote, then checks out the target again, as the toolbar's checkout
-/// does (with the configured autostash).
+/// does (with the configured autostash), then applies the user's changes from the autostash of
+/// the cancelled checkout, if any, as that checkout would have.
 fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
     let (paths, target, autostash) = (form.paths.clone(), form.target.clone(), form.autostash);
+    let stash = form.stash.clone();
     let follow_up = Some(JobFollowUp::Checkout {
         target: target.clone(),
     });
     queue(format!("Checking out '{target}'"), follow_up, move |root| {
+        let first_stash = autostash_before(root, stash.as_deref())?;
         let put_back = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
         // A file of the user's left as it is goes with the checkout, as any change does, or
@@ -97,11 +162,45 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         } else {
             run()
         };
-        let done = done.map_err(|e| failed("Checkout failed", e))?;
-        Ok(match kept {
-            Some(kept) => format!("{done}. {kept}"),
-            None => done,
-        })
+        let still_kept =
+            |stash: &str| format!("Your own changes are still kept in the stash '{stash}'.");
+        let done = done.map_err(|e| {
+            let failed = failed("Checkout failed", e);
+            match &stash {
+                Some(stash) if first_stash.is_some() => format!("{failed}\n{}", still_kept(stash)),
+                _ => failed,
+            }
+        })?;
+        let with_kept = |message: String| match &kept {
+            Some(kept) => format!("{message}. {kept}"),
+            None => message,
+        };
+        let (Some(id), Some(stash)) = (first_stash.as_deref(), stash.as_deref()) else {
+            let gone = stash_gone(stash.as_deref(), first_stash.as_deref());
+            return Ok(with_kept(format!("{done}{gone}")));
+        };
+        use ctrlgit_core::ops::AutostashPopped;
+        match ctrlgit_core::ops::pop_autostash_id(root, id) {
+            Ok(AutostashPopped::Applied) => Ok(with_kept(format!(
+                "{done}; your uncommitted changes were applied again from the stash"
+            ))),
+            Ok(AutostashPopped::Conflicts) => Err(with_kept(format!(
+                "{done}; your uncommitted changes from the stash '{stash}' conflict with it: \
+                 resolve the conflicts (the stash is kept)"
+            ))),
+            Ok(AutostashPopped::UntrackedKept(why)) => Err(with_kept(format!(
+                "{done}; your changes to tracked files were applied again, but not your \
+                 untracked files, which are kept in the stash '{stash}': {why}"
+            ))),
+            Ok(AutostashPopped::NotApplied(why)) => Err(with_kept(format!(
+                "{done}, but your uncommitted changes could not be applied again: {why}. {}",
+                still_kept(stash)
+            ))),
+            Err(e) => Err(with_kept(format!(
+                "{done}, but your uncommitted changes could not be applied again: {e}. {}",
+                still_kept(stash)
+            ))),
+        }
     })
 }
 
@@ -120,10 +219,11 @@ pub(super) fn render_cancelled_checkout(
     let sentence = |ui: &mut egui::Ui, text: String, color: egui::Color32| {
         ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
     };
-    let mine = if form.paths.len() == 1 {
-        "It was not among your changes listed before the checkout."
-    } else {
-        "Your changes listed before the checkout are not among them."
+    // With the autostash the user's changes are in the stash, not in these files.
+    let mine = match (&form.stash, form.paths.len()) {
+        (Some(_), _) => "",
+        (None, 1) => "It was not among your changes listed before the checkout.",
+        (None, _) => "Your changes listed before the checkout are not among them.",
     };
     sentence(
         ui,
@@ -131,7 +231,9 @@ pub(super) fn render_cancelled_checkout(
             "git had already changed {} on {}. {mine}",
             form.files(),
             form.where_from()
-        ),
+        )
+        .trim_end()
+        .to_string(),
         text_bright(),
     );
     if let Some(stash) = &form.stash {
@@ -143,11 +245,22 @@ pub(super) fn render_cancelled_checkout(
         );
     }
     ui.add_space(4.0);
+    let and_stash = if form.stash.is_some() {
+        ", your changes from the stash included"
+    } else {
+        ""
+    };
+    let then_stash = if form.stash.is_some() {
+        ", then applies your changes from the stash"
+    } else {
+        ""
+    };
     sentence(
         ui,
         format!(
             "Do not stage or commit them: they are part of '{}'. Put Back makes {} as it was \
-             before the checkout; Finish Checking Out puts them back and checks out '{}' again.",
+             before the checkout{and_stash}; Finish Checking Out puts them back and checks out \
+             '{}' again{then_stash}.",
             form.target,
             form.where_from(),
             form.target
@@ -161,7 +274,11 @@ pub(super) fn render_cancelled_checkout(
                 format!("Put Back {}", form.where_from()),
                 Tone::Accent,
             ))
-            .on_hover_text("git restore --worktree and git clean -f, on those files only")
+            .on_hover_text(if form.stash.is_some() {
+                "git restore --worktree and git clean -f, on those files only, then git stash pop"
+            } else {
+                "git restore --worktree and git clean -f, on those files only"
+            })
             .clicked()
         {
             *run = DialogRun::job(put_back_job(form));
@@ -169,7 +286,11 @@ pub(super) fn render_cancelled_checkout(
         }
         if ui
             .button(format!("Finish Checking Out '{}'", form.target))
-            .on_hover_text("The same files put back, then git checkout again")
+            .on_hover_text(if form.stash.is_some() {
+                "The same files put back, then git checkout again, then git stash pop"
+            } else {
+                "The same files put back, then git checkout again"
+            })
             .clicked()
         {
             *run = DialogRun::job(finish_job(form));
