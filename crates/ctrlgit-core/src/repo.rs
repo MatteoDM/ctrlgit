@@ -2348,10 +2348,31 @@ fn search_commits_universal(
     all_commits
 }
 
+/// How the error of [`read_file_raw_bytes`] ends when the path is a submodule at that revision:
+/// a submodule's commit is no file, and `git show <rev>:<path>` would print that commit when
+/// the parent has it.
+pub const NOT_A_FILE: &str = "is a submodule: it has no file to show";
+
+/// Whether `bytes`, what `git show <target>` printed, is a commit's log rather than a file's
+/// contents: `commit <id>` and a line end, as git prints a commit object. Only then is git asked
+/// what `target` is, so a file's read costs nothing more.
+fn shows_a_commit(root: &str, target: &str, bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"commit ") else {
+        return false;
+    };
+    let id_len = rest.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    if !(id_len == 40 || id_len == 64) || rest.get(id_len) != Some(&b'\n') {
+        return false;
+    }
+    crate::git::exec::git_exec_bytes(root, &["cat-file", "-t", target])
+        .is_ok_and(|kind| kind.trim_ascii() == b"commit")
+}
+
 /// Reads raw file bytes from disk or a git revision/index.
 /// - `revision = None`: reads working copy file from disk.
 /// - `revision = Some(":")`: reads staged file from git index.
-/// - `revision = Some(rev)`: reads file at revision `rev` via `git show <rev>:<path>`.
+/// - `revision = Some(rev)`: reads file at revision `rev` via `git show <rev>:<path>`; a submodule
+///   there is refused ([`NOT_A_FILE`]).
 pub fn read_file_raw_bytes(
     root: &str,
     revision: Option<&str>,
@@ -2368,6 +2389,9 @@ pub fn read_file_raw_bytes(
             if crate::git::inproc::enabled() {
                 match crate::git::inproc::blob_at(root, rev, clean_path) {
                     Ok(bytes) => return Ok(bytes),
+                    Err(e) if e.starts_with(crate::git::inproc::SUBMODULE_AT) => {
+                        return Err(AppError::Refused(format!("{clean_path} {NOT_A_FILE}")));
+                    }
                     Err(e) => log::debug!("in-process blob read fell back to git: {e}"),
                 }
             }
@@ -2376,7 +2400,13 @@ pub fn read_file_raw_bytes(
             } else {
                 format!("{rev}:{clean_path}")
             };
-            crate::git::exec::git_exec_bytes(root, &["show", &target])
+            let bytes = crate::git::exec::git_exec_bytes(root, &["show", &target])?;
+            // With in-process reads off, a submodule whose commit the parent has too: the same
+            // refusal as in process, not that commit's log shown as the file.
+            if shows_a_commit(root, &target, &bytes) {
+                return Err(AppError::Refused(format!("{clean_path} {NOT_A_FILE}")));
+            }
+            Ok(bytes)
         }
     }
 }

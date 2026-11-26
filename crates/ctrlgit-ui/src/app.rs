@@ -711,9 +711,11 @@ pub struct CtrlGitApp {
     editor_revision_read: Option<markdown_view::RevisionRead>,
     /// Where the preview's links came from, to go back to (Alt+←, the mouse's back button).
     pub preview_back: Vec<markdown_view::PreviewPlace>,
-    /// The mouse's back button pressed on this frame went back already (out of Settings): the
-    /// graph tab shown in its place does not take it again.
-    mouse_back_taken: bool,
+    /// The back keys of this frame (the mouse's back button, Alt+←) are not the views': a dialog,
+    /// the palette or a menu is on top (they reach nothing behind it), or the mouse's back button
+    /// went back already, out of Settings, and the graph tab shown in its place does not take it
+    /// again.
+    back_keys_taken: bool,
     /// The change whose diff the preview was opened from: turning the preview off goes back
     /// to it.
     preview_origin: Option<markdown_view::PreviewOrigin>,
@@ -1400,7 +1402,7 @@ impl CtrlGitApp {
             editor_revision: None,
             editor_revision_read: None,
             preview_back: Vec::new(),
-            mouse_back_taken: false,
+            back_keys_taken: false,
             preview_origin: None,
             markdown: crate::markdown::Markdown::default(),
             mermaid_setting_seen: None,

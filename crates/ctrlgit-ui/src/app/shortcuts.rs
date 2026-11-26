@@ -434,11 +434,14 @@ impl CtrlGitApp {
             && ((self.inspector_state.selected_file.is_some()
                 && self.inspector_state.diff_content.is_some())
                 || self.editor_file_path.is_some());
-        self.mouse_back_taken = false;
-        if ui.input(mouse_back_pressed) {
+        // Behind a dialog, the palette or a menu the back keys do nothing: they would close the
+        // diff under a confirmation, or open the parent repository with a dialog of the
+        // submodule still open, whose action would then run on the parent.
+        self.back_keys_taken = self.something_on_top(&ctx);
+        if !self.back_keys_taken && ui.input(mouse_back_pressed) {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
-                self.mouse_back_taken = true;
+                self.back_keys_taken = true;
             } else if !view_to_close
                 && let Some(parent) = self
                     .repo_state
@@ -449,7 +452,8 @@ impl CtrlGitApp {
             }
         }
         // In a text field Alt+← moves a word back (Option+← on macOS).
-        let return_to_parent_key = !ui.ctx().egui_wants_keyboard_input()
+        let return_to_parent_key = !self.back_keys_taken
+            && !ui.ctx().egui_wants_keyboard_input()
             && !view_to_close
             && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
         if return_to_parent_key

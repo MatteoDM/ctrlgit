@@ -126,6 +126,10 @@ impl CtrlGitApp {
                     crate::worker::on_thread(&self.repaint, "ctrlgit-file-at", move || {
                         match crate::markdown::read_at_revision(&root, &read_rev, &read_path) {
                             Ok(Some(bytes)) => Ok(bytes),
+                            // A link to a submodule: said so, not "does not exist".
+                            Err(error) if error.ends_with(ctrlgit_core::repo::NOT_A_FILE) => {
+                                Err(error)
+                            }
                             Ok(None) | Err(_) => Err(format!(
                                 "{read_path} does not exist at {}",
                                 short(&read_rev)
@@ -186,6 +190,18 @@ impl CtrlGitApp {
         let bytes = match answer {
             Ok(bytes) => bytes,
             Err(reason) => {
+                // Previous / Next File onto a row the file view cannot show at that commit (a
+                // submodule's commit has no file there): its diff instead, as a click on the row
+                // reads it. The view said "does not exist" and kept the file before, under the
+                // submodule's row marked.
+                if let Some(file) = read.mark
+                    && let Some(source) = self.listed_file_diff_source(&file)
+                {
+                    self.close_file_view();
+                    self.inspector_state.selected_file = Some(file.clone());
+                    self.request_file_diff(source, &file, true);
+                    return;
+                }
                 self.set_status(reason);
                 return;
             }

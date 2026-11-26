@@ -510,73 +510,77 @@ pub(super) fn render_question(
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         *close = true;
     }
-    ui.label(
-        egui::RichText::new(
-            "The commits you are pushing record submodule commits that are on none of the submodule's remotes: whoever clones or pulls them can't check those submodules out.",
-        )
-        .font(font_body())
-        .color(text_bright()),
-    );
-    ui.add_space(8.0);
-    for submodule in submodules {
-        let commit = submodule
-            .commits
-            .first()
-            .map(|c| short(c))
-            .unwrap_or_default();
-        let more = match submodule.commits.len() {
-            0 | 1 => String::new(),
-            n => format!(" and {} more", n - 1),
-        };
-        ui.label(
-            egui::RichText::new(format!("{}: commit {commit}{more}", submodule.path))
-                .font(font_body())
-                .strong()
-                .color(text_primary()),
-        );
-        let where_to = match (&submodule.branch, &submodule.remote) {
-            (Some(branch), Some(remote)) => {
-                format!("On its branch '{branch}', which pushes to '{remote}'.")
-            }
-            (Some(branch), None) => {
-                format!("On its branch '{branch}', which has no remote to push to.")
-            }
-            (None, _) => "On no branch of the submodule, or on several: open the submodule and push the branch that should have it.".to_string(),
-        };
-        ui.label(
-            egui::RichText::new(where_to)
-                .font(font_small())
-                .color(text_muted()),
-        );
-        ui.add_space(4.0);
-    }
     let pushable = submodules
         .iter()
         .all(|s| s.branch.is_some() && s.remote.is_some());
-    // Where to have git decide instead, without this question (code review 2026-11-25, B5).
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
+    // Many submodules (or a large font) make the list taller than the window: it scrolls, and
+    // the choices below it stay on screen.
+    super::prompt_modal::dialog_body(ui, "submodule-push", |ui| {
         ui.label(
-            egui::RichText::new("To have git decide on every push instead:")
-                .font(font_small())
-                .color(text_muted()),
+            egui::RichText::new(
+                "The commits you are pushing record submodule commits that are on none of the submodule's remotes: whoever clones or pulls them can't check those submodules out.",
+            )
+            .font(font_body())
+            .color(text_bright()),
         );
-        let link = egui::Button::new(
-            egui::RichText::new("Settings \u{2192} Submodules & Worktrees \u{2192} Submodules on Push")
-                .font(font_small())
-                .color(accent()),
-        )
-        .frame(false);
-        if ui
-            .add(link)
-            .on_hover_text("Set push.recurseSubmodules for this repository or for all of them (nothing is pushed now)")
-            .clicked()
-        {
-            *run = Some(DialogRun::OpenSettings(
-                crate::settings::SettingsCategory::SubmodulesWorktrees,
-            ));
-            *close = true;
+        ui.add_space(8.0);
+        for submodule in submodules {
+            let commit = submodule
+                .commits
+                .first()
+                .map(|c| short(c))
+                .unwrap_or_default();
+            let more = match submodule.commits.len() {
+                0 | 1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            ui.label(
+                egui::RichText::new(format!("{}: commit {commit}{more}", submodule.path))
+                    .font(font_body())
+                    .strong()
+                    .color(text_primary()),
+            );
+            let where_to = match (&submodule.branch, &submodule.remote) {
+                (Some(branch), Some(remote)) => {
+                    format!("On its branch '{branch}', which pushes to '{remote}'.")
+                }
+                (Some(branch), None) => {
+                    format!("On its branch '{branch}', which has no remote to push to.")
+                }
+                (None, _) => "On no branch of the submodule, or on several: open the submodule and push the branch that should have it.".to_string(),
+            };
+            ui.label(
+                egui::RichText::new(where_to)
+                    .font(font_small())
+                    .color(text_muted()),
+            );
+            ui.add_space(4.0);
         }
+        // Where to have git decide instead, without this question (code review 2026-11-25, B5).
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("To have git decide on every push instead:")
+                    .font(font_small())
+                    .color(text_muted()),
+            );
+            let link = egui::Button::new(
+                egui::RichText::new("Settings \u{2192} Submodules & Worktrees \u{2192} Submodules on Push")
+                    .font(font_small())
+                    .color(accent()),
+            )
+            .frame(false);
+            if ui
+                .add(link)
+                .on_hover_text("Set push.recurseSubmodules for this repository or for all of them (nothing is pushed now)")
+                .clicked()
+            {
+                *run = Some(DialogRun::OpenSettings(
+                    crate::settings::SettingsCategory::SubmodulesWorktrees,
+                ));
+                *close = true;
+            }
+        });
     });
     ui.add_space(10.0);
     ui.horizontal(|ui| {

@@ -45,6 +45,9 @@ pub fn read_at_revision(root: &str, rev: &str, path: &str) -> Result<Option<Vec<
         match inproc::blob_at(root, rev, path) {
             Ok(bytes) => return Ok(Some(bytes)),
             Err(error) if error.starts_with("no '") => return Ok(None),
+            Err(error) if error.starts_with(inproc::SUBMODULE_AT) => {
+                return Err(format!("{path} {}", ctrlgit_core::repo::NOT_A_FILE));
+            }
             Err(_) => {}
         }
     }

@@ -105,6 +105,18 @@ impl CtrlGitApp {
         }
     }
 
+    /// The diff of `file`, a row of the commit (or comparison) the inspector shows, as a click on
+    /// that row reads it.
+    pub(super) fn listed_file_diff_source(&self, file: &FileChange) -> Option<DiffSource> {
+        if let Some(md) = self.multi_commit_detail.as_ref() {
+            return Some(DiffSource::Compare {
+                from: md.base.clone(),
+                to: md.target.clone(),
+            });
+        }
+        Some(self.commit_detail.as_ref()?.diff_source_for(file))
+    }
+
     /// The revision and path of `file` as the selected commits have it: the version before them
     /// for a file they deleted. `None` with no commit selected.
     pub(super) fn committed_version(&self, file: &FileChange) -> Option<(String, String)> {

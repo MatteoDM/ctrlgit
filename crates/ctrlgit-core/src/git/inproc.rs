@@ -769,8 +769,14 @@ pub fn blob_texts(root: &str, ids: &[&str]) -> InprocResult<Vec<String>> {
         .collect()
 }
 
+/// How [`blob_at`]'s error starts when `path` is a submodule (a gitlink) in that commit: there
+/// is no file to read, and asking git instead would print the submodule's commit when the
+/// parent has it.
+pub const SUBMODULE_AT: &str = "a submodule, not a file: ";
+
 /// `git show <commit>:<path>` for a full commit id: the file's bytes as stored, no filters or
-/// text conversion. Anything else (a reference, a tag, a path that isn't a blob) is left to git.
+/// text conversion. Anything else (a reference, a tag, a path that isn't a blob) is left to git,
+/// except a submodule ([`SUBMODULE_AT`]).
 pub fn blob_at(root: &str, commit: &str, path: &str) -> InprocResult<Vec<u8>> {
     let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
     let repo = open(root)?;
@@ -778,6 +784,11 @@ pub fn blob_at(root: &str, commit: &str, path: &str) -> InprocResult<Vec<u8>> {
     let Some(entry) = tree.lookup_entry_by_path(path).map_err(err)? else {
         return Err(format!("no '{path}' in {commit}"));
     };
+    // A submodule's commit has no file there: `git show <commit>:<path>` would print the
+    // commit itself when the parent has that object too.
+    if entry.mode().is_commit() {
+        return Err(format!("{SUBMODULE_AT}'{path}' in {commit}"));
+    }
     let mut blob = entry.object().map_err(err)?.try_into_blob().map_err(err)?;
     Ok(blob.take_data())
 }

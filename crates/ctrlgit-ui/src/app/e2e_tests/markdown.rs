@@ -2239,3 +2239,157 @@ fn e2e_a_row_clicked_while_a_step_is_read_keeps_its_diff() {
         }
     );
 }
+
+/// No widget of the dialog has the keyboard focus (a click on its text takes it from the safe
+/// button), so Alt+← is not stopped by a focused widget, only by the dialog being there.
+fn no_focus(d: &mut Driver) {
+    if let Some(id) = d.ctx.memory(|m| m.focused()) {
+        d.ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+}
+
+/// Behind a dialog the back keys reach nothing: the mouse's back button and Alt+← closed the
+/// diff under a dialog left open (code review 2026-11-25, merge of phases 7–9: the back keys
+/// rewritten by phase 9 did not stop behind a dialog as phase 7 made every other key do).
+#[test]
+fn e2e_the_back_keys_reach_nothing_behind_a_dialog() {
+    run_isolated!("e2e_the_back_keys_reach_nothing_behind_a_dialog", |area| {
+        let (repo, _first, head) = back_repo(area);
+        let mut d = Driver::open(&repo);
+        commit_file_diff(&mut d, &head, "README.md");
+        d.app.prompt_modal = Some(PromptModal::LfsLocks { locks: Vec::new() });
+        d.settle_until_still();
+        let at = d.viewport.to_pos2() * 0.5;
+        d.click_with(at, PointerButton::Extra1);
+        for _ in 0..10 {
+            d.settle();
+        }
+        assert!(d.app.prompt_modal.is_some(), "the dialog stays");
+        assert!(
+            back_at_diff_of(&d.app, "README.md"),
+            "the mouse's back button leaves the diff behind the dialog open"
+        );
+        no_focus(&mut d);
+        d.key(Key::ArrowLeft, Modifiers::ALT);
+        for _ in 0..10 {
+            d.settle();
+        }
+        assert!(d.app.prompt_modal.is_some(), "the dialog stays");
+        assert!(
+            back_at_diff_of(&d.app, "README.md"),
+            "Alt+← leaves the diff behind the dialog open"
+        );
+    });
+}
+
+/// In a submodule opened in CtrlGit, with a dialog open and nothing else: the back keys do not
+/// open the parent repository, where the dialog's action would have run (code review
+/// 2026-11-25, merge of phases 7–9).
+#[test]
+fn e2e_the_back_keys_stay_in_a_submodule_while_a_dialog_is_open() {
+    run_isolated!(
+        "e2e_the_back_keys_stay_in_a_submodule_while_a_dialog_is_open",
+        |area| {
+            let repo = changed_docs_repo(area);
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+            let parent = fake_parent(&mut d, area);
+            d.app.prompt_modal = Some(PromptModal::LfsLocks { locks: Vec::new() });
+            d.settle_until_still();
+            let at = d.viewport.to_pos2() * 0.5;
+            d.click_with(at, PointerButton::Extra1);
+            for _ in 0..10 {
+                d.settle();
+            }
+            assert_eq!(d.app.repo_root, root, "the mouse's back button: still here");
+            no_focus(&mut d);
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            for _ in 0..10 {
+                d.settle();
+            }
+            assert_eq!(d.app.repo_root, root, "Alt+←: still here");
+            assert!(d.app.prompt_modal.is_some(), "the dialog stays");
+            // Nothing was asked for behind the dialog: once it is closed, no opening of the
+            // parent started then (its trust check, its read) goes on by itself.
+            d.app.prompt_modal = None;
+            d.settle_until_still();
+            for _ in 0..50 {
+                d.settle();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, root, "closing the dialog leaves us here");
+            assert!(d.app.prompt_modal.is_none(), "and asks nothing");
+            // With the dialog closed, the same key goes to the parent, as before.
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            for _ in 0..10 {
+                d.settle();
+            }
+            assert_eq!(d.app.repo_root, parent, "nothing on top: to the parent");
+        }
+    );
+}
+
+/// Previous / Next File in the file view of a commit, onto a submodule's row: its diff, as a
+/// click on the row shows it, not "does not exist at <commit>" with the file before still shown
+/// under the submodule's row marked (code review 2026-11-25, merge of phases 7–9).
+#[test]
+fn e2e_next_file_from_a_commits_preview_onto_a_submodule_shows_its_diff() {
+    run_isolated!(
+        "e2e_next_file_from_a_commits_preview_onto_a_submodule_shows_its_diff",
+        |area| {
+            let (repo, first, _head) = back_repo(area);
+            // A commit with the README and a submodule's commit (a gitlink).
+            fs::write(
+                repo.join("README.md"),
+                "# Demo Readme\n\n[the guide](docs/GUIDE.md)\n\nWith a submodule.\n",
+            )
+            .expect("rewrite README.md");
+            git(&repo, &["add", "README.md"]);
+            git(
+                &repo,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{first},vendor"),
+                ],
+            );
+            git(&repo, &["commit", "-qm", "add a submodule"]);
+            let with_sub = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let mut d = Driver::open(&repo);
+            commit_file_diff(&mut d, &with_sub, "README.md");
+            d.click_label(&preview_label());
+            d.run_until("the README's preview", |app| {
+                app.editor_file_path.as_deref() == Some("README.md")
+            });
+            read_shown(&mut d, "the README read");
+            // README.md, then vendor.
+            d.app.step_inspector_file(true);
+            d.run_until("the submodule's diff", |app| {
+                app.editor_revision_read.is_none()
+                    && app.editor_file_path.is_none()
+                    && diff_shown(app)
+            });
+            d.settle_until_still();
+            assert!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == "vendor"),
+                "the submodule's row: {:?}",
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| &f.path)
+            );
+            let status = status_text(&d.app);
+            assert!(
+                !status.contains("does not exist"),
+                "no false \"does not exist\": {status}"
+            );
+        }
+    );
+}

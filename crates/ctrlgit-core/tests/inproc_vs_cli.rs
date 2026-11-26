@@ -2118,6 +2118,32 @@ fn a_file_at_a_commit_matches_git_show() {
     );
 }
 
+/// A submodule at a commit is not a file: reading it as one (the file view's Previous / Next
+/// File onto a submodule's row) is refused, in process and through the public read, instead of
+/// `git show <commit>:<path>` printing the submodule's commit when the parent has that object
+/// (code review 2026-11-25, merge of phases 7–9).
+#[test]
+fn a_submodule_at_a_commit_is_not_read_as_a_file() {
+    let fx = Fixture::new("blob_at_gitlink");
+    fx.write("README.md", "readme\n");
+    fx.commit("first");
+    let root = fx.path().to_string_lossy().into_owned();
+    let first = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    // The gitlink names a commit the parent has, as a submodule's history merged in would.
+    fx.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{first},vendor"),
+    ]);
+    fx.git(&["commit", "-qm", "a submodule"]);
+    let commit = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let error = inproc::blob_at(&root, &commit, "vendor").expect_err("a submodule is no file");
+    assert!(error.starts_with(inproc::SUBMODULE_AT), "{error}");
+    let read = ctrlgit_core::repo::read_file_raw_bytes(&root, Some(&commit), "vendor");
+    assert!(read.is_err(), "the commit was read as the file: {read:?}");
+}
+
 /// What the proposal of a new pull request reads: the commits of `base..head` (`%s` and `%b`
 /// of odd messages, merges, an empty message) and the entries of a few folders of a tree
 /// (files, executables, links, submodules, folders; folders that are missing or files).

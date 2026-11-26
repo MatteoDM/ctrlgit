@@ -619,6 +619,61 @@ fn reading_a_file_at_a_commit_follows_the_setting() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A submodule at a commit is refused as a file whichever way it is read: with in-process reads
+/// off, `git show <commit>:<path>` printed the submodule's commit when the parent has it, and the
+/// file view showed that log as the file (code review 2026-11-25, merge of phases 7–9). A file
+/// whose text starts like a commit's log is still read.
+#[test]
+fn a_submodule_at_a_commit_is_refused_as_a_file_with_the_setting_on_or_off() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ctrlgit_inproc_gitlink_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["config", "user.name", "CtrlGit Test"]);
+    git(
+        &dir,
+        &["config", "user.email", "ctrlgit-test@example.invalid"],
+    );
+    fs::write(dir.join("README.md"), "readme\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "first"]);
+    let first = git(&dir, &["rev-parse", "HEAD"]);
+    // A file that reads like a commit's log, and a submodule whose commit the parent has.
+    fs::write(
+        dir.join("log.txt"),
+        format!("commit {first}\nAuthor: someone\n"),
+    )
+    .unwrap();
+    git(&dir, &["add", "log.txt"]);
+    git(
+        &dir,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{first},vendor"),
+        ],
+    );
+    git(&dir, &["commit", "-qm", "a submodule"]);
+    let root = dir.to_str().unwrap();
+    let commit = git(&dir, &["rev-parse", "HEAD"]);
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let read = ctrlgit_core::read_file_raw_bytes(root, Some(&commit), "vendor");
+        let error = read.expect_err("a submodule is no file").to_string();
+        assert!(
+            error.ends_with(ctrlgit_core::repo::NOT_A_FILE),
+            "in process {in_process}: {error}"
+        );
+        let text = ctrlgit_core::read_file_raw_bytes(root, Some(&commit), "log.txt")
+            .expect("a file that reads like a log");
+        assert!(text.starts_with(b"commit "), "in process {in_process}");
+    }
+    inproc::set_enabled(true);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_pull_requests_proposal_follows_the_setting() {
     use ctrlgit_core::forge::{ForgeProvider, propose_pull_request};

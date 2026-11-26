@@ -1174,11 +1174,12 @@ impl CtrlGitApp {
                 }
 
                 let typing = ui.ctx().egui_wants_keyboard_input();
-                let back_taken = self.mouse_back_taken;
-                let mouse_back = ui.input(|i| {
-                    (!back_taken && super::shortcuts::mouse_back_pressed(i))
-                        || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
-                });
+                let back_taken = self.back_keys_taken;
+                let mouse_back = !back_taken
+                    && ui.input(|i| {
+                        super::shortcuts::mouse_back_pressed(i)
+                            || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                    });
 
                 if mouse_back {
                     close_diff = true;
@@ -1232,11 +1233,12 @@ impl CtrlGitApp {
                 // selection before it closes the file.
                 // Alt+← moves a word back while the file is being edited.
                 let typing = ui.ctx().egui_wants_keyboard_input();
-                let back_taken = self.mouse_back_taken;
-                let editor_back = ui.input(|i| {
-                    (!back_taken && super::shortcuts::mouse_back_pressed(i))
-                        || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
-                });
+                let back_taken = self.back_keys_taken;
+                let editor_back = !back_taken
+                    && ui.input(|i| {
+                        super::shortcuts::mouse_back_pressed(i)
+                            || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                    });
                 // Back along the preview's links first, then to the diff the preview was opened
                 // from, then out of the file.
                 if editor_back && !self.preview_go_back() {

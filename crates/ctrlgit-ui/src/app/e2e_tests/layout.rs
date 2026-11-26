@@ -918,3 +918,64 @@ fn fd_status_bar_zoom_percent_fits_its_slot_at_every_font_size() {
         }
     );
 }
+
+/// *Submodule Commits Not Pushed* with many submodules, at the narrowest window and the largest
+/// font: the list scrolls and the choices stay on screen (code review 2026-11-25, merge of
+/// phases 7–9: the list had no limit, and phase 8 added the line with the link to Settings).
+#[test]
+fn e2e_the_submodule_push_question_with_many_submodules_fits_the_narrowest_window() {
+    run_isolated!(
+        "e2e_the_submodule_push_question_with_many_submodules_fits_the_narrowest_window",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            d.settle();
+            let submodules: Vec<_> = (0..40)
+                .map(|i| ctrlgit_core::types::UnpushedSubmodule {
+                    path: format!("deps/library-number-{i}"),
+                    commits: vec!["0123456789abcdef0123456789abcdef01234567".into()],
+                    branch: Some("main".into()),
+                    remote: Some("origin".into()),
+                })
+                .collect();
+            let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            let base = ctrlgit_core::config::UI_ZOOM_BASE;
+            let mut problems = Vec::new();
+            for size in [16.0, largest] {
+                d.viewport = vec2(800.0, 600.0) / base;
+                d.app.config.ui_font_size = size;
+                crate::theme::set_ui_font_size(&d.ctx, size);
+                d.app.prompt_modal = Some(PromptModal::SubmodulesNotPushed {
+                    root: d.app.repo_root.clone(),
+                    request: PushRequest::To {
+                        remote: "origin".into(),
+                        target: "main".into(),
+                        set_upstream: false,
+                    },
+                    submodules: submodules.clone(),
+                    on_branch: Some("main".into()),
+                });
+                d.settle_until_still();
+                let Some((rect, inside)) = d.window("Submodule Commits Not Pushed") else {
+                    problems.push(format!("{size} px: no window"));
+                    continue;
+                };
+                let screen = d.ctx.content_rect();
+                if !screen.expand(0.5).contains_rect(rect) {
+                    problems.push(format!(
+                        "{size} px: window {rect:?} past the screen {screen:?}"
+                    ));
+                }
+                for choice in ["Cancel (Esc)", "Push Submodules First"] {
+                    match inside.iter().find(|w| w.label == choice) {
+                        Some(w) if screen.expand(0.5).contains_rect(w.rect) => {}
+                        Some(w) => {
+                            problems.push(format!("{size} px: {choice} off screen at {:?}", w.rect))
+                        }
+                        None => problems.push(format!("{size} px: no {choice}")),
+                    }
+                }
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}

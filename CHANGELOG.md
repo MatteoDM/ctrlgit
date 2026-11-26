@@ -215,7 +215,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   With a diff or a file open in a submodule, the back button and `Alt+←` close that before going
   back to the parent repository.
 - **Previous / Next File from a commit's file in the file view shows that commit's version**
-  ("at" the commit), not the working tree's, with its row marked in the commit's list.
+  ("at" the commit), not the working tree's, with its row marked in the commit's list; onto a
+  submodule's row it shows the submodule's diff, as a click on the row does.
 - **A README with many HTML tags left open reads quickly**, and the tags past the 256 kept open
   do nothing: 650 KB of unclosed `<a href>` took minutes ("Reading the Markdown…"), and a
   257th `<b>` made the rest of the document bold.
@@ -496,7 +497,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   did Esc on a row's open action list, and the editor's letters, arrows and `Delete` acted
   behind any dialog. With *File in Use* (or another question of a running git command) open,
   the graph's arrows moved the selection behind it. The Esc that closes a dialog, the palette
-  or Settings now closes only that.
+  or Settings now closes only that, and the mouse's back button and `Alt+←` do nothing behind a
+  dialog, the palette or a menu: they closed the diff under it, and in a submodule went to the
+  parent repository with the submodule's dialog still open.
 - **The menu of the repository tabs left out of the bar scrolls, and stays open.** With many
   repositories open in a small window, or at a large font, its last rows were below the bottom
   of the window; and it closed by itself when a refresh made a tab wider or narrower.
