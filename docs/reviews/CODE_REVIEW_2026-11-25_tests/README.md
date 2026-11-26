@@ -33,6 +33,7 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 | `core/flows_push.rs` `flows_push_an_empty_pick_skipped_is_not_offered_again` | `integrate_and_replace_keeps_a_colleagues_empty_commit` |
 | `core/flows_push.rs` `flows_push_a_change_already_made_skipped_is_not_offered_again` | `integrate_and_replace_keeps_a_change_the_amend_already_made` |
 | `core/flows_push.rs` `flows_push_a_colleagues_commit_rewritten_by_a_reword_below_it_is_not_dropped` | `a_colleagues_commit_rewritten_by_a_reword_below_it_is_a_rewrite` |
+| `core/flows_push.rs` `flows_push_push_submodules_first_checks_the_level_below` (phase 3 of `PIANO_DOPO_REVIEW_2026-11-25.md`) | `push_submodules_first_checks_the_level_below` (`submodule_push.rs`) |
 | `core/flows_sec.rs` `flows_sec_nested_repository_filter_runs_without_trust` | `a_nested_repository_runs_none_of_its_commands_until_trusted` |
 | `core/flows_sec.rs` `flows_sec_delete_submodule_clone_stays_inside_git_modules` | `deleting_a_submodules_clone_never_deletes_outside_its_modules_folder` |
 | `core/flows_sec.rs` `flows_sec_markdown_image_symlink_to_device_is_refused` (and its child `flows_sec_inner_read_image_symlink`) | `a_markdown_image_symlinked_to_a_device_is_refused` (`contained_reads.rs`) |
@@ -59,8 +60,6 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 
 ### Still failing, for points left open (in `docs/ROADMAP.md`)
 
-- `core/flows_push.rs` `flows_push_push_submodules_first_checks_the_level_below` — *Push Submodules First*
-  does not check the level below.
 - `core/flows_submod.rs` `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed` —
   Discard of an untracked folder with a repository deeper inside.
 - `core/flows_submod.rs` `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too` —

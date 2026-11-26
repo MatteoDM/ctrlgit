@@ -134,13 +134,12 @@ Azioni che dicono "fatto" senza averlo fatto (code review 2026-11-21, prima dell
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
 corretti in `e0bbb40`):
-- [ ] ***Push Submodules First* non controlla il livello sotto** (`ops/submodule_push.rs`,
-  `push_submodules`): pusha il branch del submodulo con `push`/`push_branch_to` senza
-  `unpushed_submodules` su di lui. Se il submodulo registra un commit di un suo submodulo che
-  nessun remote ha, parte senza chiedere: è proprio ciò che la regola di git-semantics vieta (git
-  con `on-demand` scende di livello). Correzione proposta: `unpushed_submodules(sub, …)` prima di
-  ogni push di submodulo, e chiedere o scendere. Review 2026-11-25 (sezione 4): riprodotta da
-  `flows_push_push_submodules_first_checks_the_level_below` (in `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_push.rs`).
+- [ ] **Il controllo dei sottomoduli prima del push legge `.gitmodules` dalla working tree**
+  (`ops/submodule_push.rs`, `unpushed_at`, a ogni livello): git lo legge dal commit spinto
+  (`submodule_from_path`). Un branch spinto che non è quello estratto (*Push To…* di un altro
+  branch, un branch trascinato) e che aggiunge o sposta un sottomodulo lo fa sfuggire al
+  controllo. Già così prima della fase 3 del piano dopo la review 2026-11-25 (trovato dalla sua
+  contro-revisione); ora vale anche ai livelli sotto.
 - [ ] ***Stage all* con molti repository annidati oltre la riga di comando di Windows**
   (`ops/index.rs`, `stage_all_keeping`; anche `stage_files_keeping`, dove le esclusioni non sono
   contate da `command_line_batches`): un `:(exclude,literal)…` per ogni submodulo nascosto e

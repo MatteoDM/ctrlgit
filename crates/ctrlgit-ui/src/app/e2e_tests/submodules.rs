@@ -1336,6 +1336,86 @@ fn e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys() {
     );
 }
 
+/// Three levels: a commit of `deps/lib/inner` no remote has, recorded by a commit of `deps/lib`,
+/// recorded by the parent. The question names both, the deepest first and said to be recorded
+/// by the one above it; *Push Submodules First* pushes `inner`, then `lib`, then the parent, where
+/// git's `on-demand` would have pushed `lib` without `inner` (roadmap entry closed by phase 3 of
+/// the plan after the review of 2026-11-25).
+#[test]
+fn e2e_push_submodules_first_names_and_pushes_the_level_below() {
+    run_isolated!(
+        "e2e_push_submodules_first_names_and_pushes_the_level_below",
+        |area| {
+            let f = push_fixture(area, false);
+            // `inner.git`, added to the library and pushed there; the parent records it.
+            let inner_seed = area.join("inner_seed");
+            fs::create_dir_all(&inner_seed).unwrap();
+            git(&inner_seed, &["init", "-q", "-b", "main"]);
+            fs::write(inner_seed.join("inner.txt"), "i1\n").unwrap();
+            git(&inner_seed, &["add", "inner.txt"]);
+            git(&inner_seed, &["commit", "-qm", "inner i1"]);
+            git(area, &["clone", "-q", "--bare", "inner_seed", "inner.git"]);
+            let inner_remote = area.join("inner.git");
+            let lib = f.parent.join("deps/lib");
+            git(
+                &lib,
+                &[
+                    "submodule",
+                    "add",
+                    "-q",
+                    inner_remote.to_str().unwrap(),
+                    "inner",
+                ],
+            );
+            git(&lib, &["commit", "-qm", "add inner"]);
+            git(&lib, &["push", "-q", "origin", "main"]);
+            git(&f.parent, &["commit", "-qm", "lib with inner", "deps/lib"]);
+            git(&f.parent, &["push", "-q", "origin", "main"]);
+            // Now a commit of `inner`, recorded by `lib`, recorded by the parent: none pushed.
+            let inner = lib.join("inner");
+            git(&inner, &["checkout", "-q", "main"]);
+            fs::write(inner.join("inner.txt"), "i2\n").unwrap();
+            git(&inner, &["commit", "-qam", "inner i2"]);
+            let inner_commit = head_hash(&inner);
+            git(&lib, &["commit", "-qm", "inner at i2", "inner"]);
+            let lib_commit = head_hash(&lib);
+            git(&f.parent, &["commit", "-qm", "lib at i2", "deps/lib"]);
+            let published = |remote: &Path, commit: &str| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(remote)
+                    .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+
+            let mut d = Driver::open(&f.parent);
+            d.click_label("Push ↑1");
+            d.run_until("the question", asking);
+            d.settle();
+            let inner_named = format!("deps/lib/inner: commit {}", &inner_commit[..7]);
+            let lib_named = format!("deps/lib: commit {}", &lib_commit[..7]);
+            assert!(
+                d.has(&inner_named)
+                    && d.has(&lib_named)
+                    && d.has(
+                        "On its branch 'main', which pushes to 'origin'. Recorded by submodule \
+                         'deps/lib', so pushed before it."
+                    ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!published(&inner_remote, &inner_commit));
+            assert!(!published(&f.lib_remote, &lib_commit));
+
+            d.click_label("Push Submodules First");
+            d.run_until("all three pushed", |_| f.parent_pushed());
+            assert!(published(&inner_remote, &inner_commit), "inner went first");
+            assert!(published(&f.lib_remote, &lib_commit));
+        }
+    );
+}
+
 /// A pull that changes a submodule's URL in `.gitmodules` leaves git on the old one until
 /// `git submodule sync`: the status bar says so after the pull, the row shows it, *Edit
 /// Submodule* says which URL is which with *Sync URL* beside them, and the palette's second step

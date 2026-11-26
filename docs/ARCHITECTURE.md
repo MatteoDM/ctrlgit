@@ -322,7 +322,10 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   `git remote`), the gitlinks the pushed commits change (`git log -c --raw --root --full-history
   <tip> --not --remotes=<remote> -- <submodules>` and `git ls-tree <tip>`), and in each submodule
   the commits no remote-tracking branch reaches (`git rev-list --all --not --remotes`) with the
-  branches that hold them (`git for-each-ref --contains`). Shallow clones, grafts, replace refs, a
+  branches that hold them (`git for-each-ref --contains`); then, for each submodule with commits
+  to push and no `push.recurseSubmodules` / `submodule.recurse` of its own, the same reads in it
+  against its own submodules, down to the last level (git's `on-demand` goes below a submodule
+  only when that submodule's own setting says so). Shallow clones, grafts, replace refs, a
   remote named like a pattern, a submodule with linked worktrees, and more than 20 000 commits to
   push (a first push to an empty remote, or one never fetched: git's path-limited `log` is faster
   there, 15 s against 54 s for the 1.5 million commits of Linux) are left to git

@@ -3,7 +3,9 @@
 //! push is asked) that the submodule commits the pushed commits record are on a remote of the
 //! submodule. When some are not, nothing is pushed and **Submodule Commits Not Pushed** asks:
 //! push the submodules first, push anyway, or cancel — naming each submodule, its commit and
-//! where its branch pushes. The user's `push.recurseSubmodules` / `submodule.recurse` leave it to
+//! where its branch pushes, and the submodules of those submodules that would be published
+//! without a commit of theirs (deepest first, the order they are pushed in; not below a submodule
+//! whose own configuration leaves it to git, `ops::unpushed_submodules`). The user's `push.recurseSubmodules` / `submodule.recurse` leave it to
 //! git, which then pushes, refuses or ignores them as configured.
 
 use super::*;
@@ -486,6 +488,19 @@ impl CtrlGitApp {
     }
 }
 
+/// The submodule listed in `submodules` whose commit records the one at `path`, a submodule of
+/// it (`lib` for `lib/inner`): the nearest one above it.
+fn recorded_by<'a>(submodules: &'a [UnpushedSubmodule], path: &str) -> Option<&'a str> {
+    submodules
+        .iter()
+        .map(|s| s.path.as_str())
+        .filter(|above| {
+            path.strip_prefix(*above)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|above| above.len())
+}
+
 /// `message`, after what was pushed first when something was.
 fn with_first(first: Option<String>, message: String) -> String {
     match first {
@@ -540,7 +555,7 @@ pub(super) fn render_question(
                     .strong()
                     .color(text_primary()),
             );
-            let where_to = match (&submodule.branch, &submodule.remote) {
+            let mut where_to = match (&submodule.branch, &submodule.remote) {
                 (Some(branch), Some(remote)) => {
                     format!("On its branch '{branch}', which pushes to '{remote}'.")
                 }
@@ -549,6 +564,11 @@ pub(super) fn render_question(
                 }
                 (None, _) => "On no branch of the submodule, or on several: open the submodule and push the branch that should have it.".to_string(),
             };
+            if let Some(above) = recorded_by(submodules, &submodule.path) {
+                where_to.push_str(&format!(
+                    " Recorded by submodule '{above}', so pushed before it."
+                ));
+            }
             ui.label(
                 egui::RichText::new(where_to)
                     .font(font_small())
@@ -594,7 +614,7 @@ pub(super) fn render_question(
                     solid_button("Push Submodules First", Tone::Accent),
                 )
                 .on_hover_text(
-                    "Push each submodule's branch to its remote, then push here, like git push --recurse-submodules=on-demand",
+                    "Push each submodule's branch to its remote, the deepest first, then push here, like git push --recurse-submodules=on-demand (which looks below a submodule only when its own configuration says so)",
                 )
                 .on_disabled_hover_text(
                     "A submodule has no single branch holding its commit, or no remote to push it to: push it from the submodule",
@@ -662,5 +682,29 @@ mod tests {
         );
         assert_eq!(readable("Push failed"), "Push failed");
         assert_eq!(question_of("Push failed"), None);
+    }
+
+    #[test]
+    fn a_submodule_below_another_says_which_one_records_it() {
+        let at = |path: &str| UnpushedSubmodule {
+            path: path.into(),
+            commits: vec!["0123456789abcdef".into()],
+            branch: Some("main".into()),
+            remote: Some("origin".into()),
+        };
+        let listed = [
+            at("lib/inner/deep"),
+            at("lib/inner"),
+            at("lib"),
+            at("library"),
+        ];
+        assert_eq!(recorded_by(&listed, "lib/inner/deep"), Some("lib/inner"));
+        assert_eq!(recorded_by(&listed, "lib/inner"), Some("lib"));
+        assert_eq!(recorded_by(&listed, "lib"), None);
+        assert_eq!(
+            recorded_by(&listed, "library"),
+            None,
+            "not a folder of 'lib'"
+        );
     }
 }
