@@ -45,7 +45,7 @@ fn rebase_stopped_by_a_hook(area: &Path) -> PathBuf {
 /// Nothing runs in the repository: no Git action, read, local job or background fetch. The
 /// note's *… without hooks* buttons are disabled while any of them runs, and a click on a
 /// disabled button is lost.
-fn idle(app: &CtrlGitApp) -> bool {
+pub(super) fn idle(app: &CtrlGitApp) -> bool {
     !app.git_action_running()
         && !app.is_refreshing
         && app.local_jobs_pending == 0
@@ -56,7 +56,7 @@ fn idle(app: &CtrlGitApp) -> bool {
 /// three seconds after the open, which on a slow machine (Windows, an antivirus, the whole
 /// suite running) is when a test clicks a note's button: the fetch disables it and the click is
 /// lost. A fetch already running is waited for by [`idle`].
-fn open(repo: &Path) -> Driver {
+pub(super) fn open(repo: &Path) -> Driver {
     let mut d = Driver::open_trusted(repo);
     d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
     d

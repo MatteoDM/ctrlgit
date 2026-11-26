@@ -982,6 +982,9 @@ fn an_embedded_repository_left_by_a_discard_is_named_in_both_modes() {
             &["config", "user.email", "ctrlgit-test@example.invalid"],
         );
         git(repo, &["config", "commit.gpgsign", "false"]);
+        // Git for Windows' system settings turn it on, which the discard reads: `a.txt` would
+        // come back as `one\r\n`.
+        git(repo, &["config", "core.autocrlf", "false"]);
     }
     git(&emb, &["commit", "-q", "--allow-empty", "-m", "one"]);
     let recorded = git(&emb, &["rev-parse", "--short=7", "HEAD"]);

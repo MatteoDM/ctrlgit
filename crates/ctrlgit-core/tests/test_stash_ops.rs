@@ -920,6 +920,9 @@ fn undo_stash_apply_keeps_the_work_inside_a_submodule_with_submodule_recurse() {
     git(&parent, &["init", "-q", "-b", "main"]);
     git(&parent, &["config", "user.name", "T"]);
     git(&parent, &["config", "user.email", "t@example.invalid"]);
+    // Git for Windows' system settings turn it on, which the undo reads: `f.txt` would come back
+    // as `theirs\r\n`.
+    git(&parent, &["config", "core.autocrlf", "false"]);
     std::fs::write(parent.join("f.txt"), "base\n").unwrap();
     git(&parent, &["add", "f.txt"]);
     git(&parent, &["commit", "-qm", "base"]);
@@ -1107,6 +1110,86 @@ fn undo_stash_apply_never_removes_a_folder_through_a_link() {
         std::fs::symlink_metadata(root.join("new")).is_ok_and(|m| m.file_type().is_symlink()),
         "the user's link stays"
     );
+}
+
+/// [`undo_stash_apply_never_removes_a_folder_through_a_link`] on Windows: the folder above
+/// replaced with a junction (`mklink /J`, what needs no Developer Mode) or a folder link.
+#[cfg(windows)]
+#[test]
+fn undo_stash_apply_never_removes_a_folder_through_a_junction_or_a_folder_link() {
+    use ctrlgit_core::ops::undo_stash_apply;
+    for kind in ["/J", "/D"] {
+        let repo = stash_adding_a_file_in_new_folders();
+        let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+        assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+        let outside = root.join(".git/outside-the-tree");
+        std::fs::create_dir_all(outside.join("deep")).unwrap();
+        std::fs::remove_dir_all(root.join("new")).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", kind])
+            .arg(root.join("new"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !made.status.success() {
+            // A folder link without Developer Mode.
+            eprintln!("skipped {kind}: {}", String::from_utf8_lossy(&made.stderr));
+            continue;
+        }
+        undo_stash_apply(r).expect("undone");
+        assert!(
+            outside.join("deep").is_dir(),
+            "{kind}: removed through the link"
+        );
+        assert!(
+            std::fs::symlink_metadata(root.join("new")).is_ok_and(|m| m.file_type().is_symlink()),
+            "{kind}: the user's link stays"
+        );
+    }
+}
+
+/// [`undo_stash_apply_removes_a_link_it_added_untouched_since`] on Windows, with links as Git
+/// for Windows makes them (`core.symlinks=true`, Developer Mode).
+#[cfg(windows)]
+#[test]
+fn undo_stash_apply_removes_a_link_it_added_untouched_since_on_windows() {
+    use ctrlgit_core::ops::{stash_apply_undo_plan, undo_stash_apply};
+    let repo = initialized_repo();
+    let (root, r) = (repo.path(), repo.path().to_str().unwrap());
+    match std::os::windows::fs::symlink_file("tracked.txt", root.join("link")) {
+        Ok(()) => {}
+        // Without Developer Mode.
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: {error}");
+            return;
+        }
+        Err(error) => panic!("link: {error}"),
+    }
+    git(root, &["config", "core.symlinks", "true"]);
+    git(root, &["add", "link"]);
+    assert!(
+        git(root, &["ls-files", "-s", "link"]).starts_with("120000"),
+        "a link to git"
+    );
+    std::fs::write(root.join("tracked.txt"), "stashed\n").unwrap();
+    git(root, &["stash", "push", "-q", "-m", "wip"]);
+    assert!(std::fs::symlink_metadata(root.join("link")).is_err());
+    std::fs::write(root.join("tracked.txt"), "committed since\n").unwrap();
+    git(root, &["commit", "-qam", "since"]);
+    assert!(ctrlgit_core::ops::stash_apply(r, "stash@{0}").is_err());
+    assert!(
+        std::fs::symlink_metadata(root.join("link")).is_ok_and(|m| m.file_type().is_symlink()),
+        "the apply made the link"
+    );
+    let plan = stash_apply_undo_plan(r).expect("plan");
+    assert_eq!(plan.removed, ["link"]);
+    assert!(
+        plan.kept.is_empty() && plan.untracked.is_empty(),
+        "{plan:?}"
+    );
+    undo_stash_apply(r).expect("undone");
+    assert_eq!(status(root), "");
+    assert!(std::fs::symlink_metadata(root.join("link")).is_err());
 }
 
 /// Counter-review of phase 6: a record of the version before (`ctrlgit-stash-applied 2`, no

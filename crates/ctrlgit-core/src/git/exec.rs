@@ -789,6 +789,32 @@ pub fn find_git() -> AppResult<PathBuf> {
     find_system_git()
 }
 
+/// Characters of arguments one git command line may carry next to a few others. Windows cuts a
+/// command line at 32 767 characters (`CreateProcess` fails, "The filename or extension is too
+/// long"), so a pathspec per submodule of a repository with hundreds of them is split over a
+/// few commands. The same budget as `ops::index`'s for the paths of a selection.
+pub(crate) const COMMAND_LINE_BUDGET: usize = 24_000;
+
+/// `args` in runs that each fit on one command line ([`COMMAND_LINE_BUDGET`]), in their order;
+/// one longer than the budget goes alone.
+pub(crate) fn command_line_runs<S: AsRef<str>>(args: &[S]) -> Vec<&[S]> {
+    let mut runs = Vec::new();
+    let (mut start, mut length) = (0, 0);
+    for (idx, arg) in args.iter().enumerate() {
+        // Quotes and a separator.
+        let cost = arg.as_ref().len() + 3;
+        if idx > start && length + cost > COMMAND_LINE_BUDGET {
+            runs.push(&args[start..idx]);
+            (start, length) = (idx, 0);
+        }
+        length += cost;
+    }
+    if start < args.len() {
+        runs.push(&args[start..]);
+    }
+    runs
+}
+
 /// Executes a git command in the given repository path.
 pub fn git_exec<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppResult<String> {
     git_exec_internal(repo_path.as_ref(), args, None, &[])

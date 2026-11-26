@@ -1081,18 +1081,27 @@ pub(crate) fn declared_submodules(
         Some(gitlinks) => gitlinks,
         None if in_process_only => return None,
         None => {
-            let mut args = vec!["ls-files".to_string(), "-s".to_string(), "-z".to_string()];
-            args.push("--".to_string());
-            args.extend(paths.iter().map(|path| format!(":(literal){path}")));
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            crate::git::exec::git_exec(root, &args)
-                .ok()?
-                .split('\0')
-                .filter_map(|entry| {
-                    let (meta, path) = entry.split_once('\t')?;
-                    meta.starts_with("160000 ").then(|| path.to_string())
-                })
-                .collect()
+            let pathspecs: Vec<String> = paths
+                .iter()
+                .map(|path| format!(":(literal){path}"))
+                .collect();
+            // In as few commands as fit on a command line: past Windows' limit, with hundreds
+            // of submodules, none was found and the push went on unchecked.
+            let mut gitlinks = HashSet::new();
+            for batch in crate::git::exec::command_line_runs(&pathspecs) {
+                let mut args = vec!["ls-files", "-s", "-z", "--"];
+                args.extend(batch.iter().map(String::as_str));
+                gitlinks.extend(
+                    crate::git::exec::git_exec(root, &args)
+                        .ok()?
+                        .split('\0')
+                        .filter_map(|entry| {
+                            let (meta, path) = entry.split_once('\t')?;
+                            meta.starts_with("160000 ").then(|| path.to_string())
+                        }),
+                );
+            }
+            gitlinks
         }
     };
     declared.retain(|_, d| gitlinks.contains(&d.path));
@@ -1426,8 +1435,8 @@ pub fn read_submodules(
     };
     let (parent_remotes, root_dirs) = (&parent_remotes, &root_dirs);
 
-    // Every gitlink recorded in the parent's HEAD, in one `ls-tree` when it can't be read in
-    // process.
+    // Every gitlink recorded in the parent's HEAD, in as few `ls-tree` as fit on a command line
+    // when it can't be read in process.
     let paths: Vec<&str> = declared.values().map(|d| d.path.as_str()).collect();
     let recorded_by_path = in_process
         .then(|| {
@@ -1437,16 +1446,19 @@ pub fn read_submodules(
         })
         .flatten()
         .unwrap_or_else(|| {
-            let mut ls_tree_args = vec![
-                "ls-tree".to_string(),
-                "-z".to_string(),
-                "HEAD".to_string(),
-                "--".to_string(),
-            ];
-            ls_tree_args.extend(paths.iter().map(|path| format!(":(literal){path}")));
-            crate::git::exec::git_exec(root, &ls_tree_args)
-                .map(|output| parse_gitlink_hashes(&output))
-                .unwrap_or_default()
+            let pathspecs: Vec<String> = paths
+                .iter()
+                .map(|path| format!(":(literal){path}"))
+                .collect();
+            let mut recorded = HashMap::new();
+            for batch in crate::git::exec::command_line_runs(&pathspecs) {
+                let mut args = vec!["ls-tree", "-z", "HEAD", "--"];
+                args.extend(batch.iter().map(String::as_str));
+                if let Ok(output) = crate::git::exec::git_exec(root, &args) {
+                    recorded.extend(parse_gitlink_hashes(&output));
+                }
+            }
+            recorded
         });
 
     let staged_paths: HashSet<&str> = working

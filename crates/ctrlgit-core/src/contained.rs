@@ -55,9 +55,8 @@ pub fn regular_file_within(root: &str, path: &str) -> Result<PathBuf, Refusal> {
 /// path has (a path with no link costs what one `metadata` did, plus one per folder above it).
 pub fn metadata_within(root: &str, path: &str) -> Result<(PathBuf, std::fs::Metadata), Refusal> {
     let root = Path::new(root);
-    // The folder as the system names it (with its own links followed), asked only when an
-    // absolute link is met: its target may be written either way.
-    let mut canonical: Option<Option<PathBuf>> = None;
+    // The names of the folder an absolute link may write it with, asked only when one is met.
+    let mut names = RootNames::new(root);
     let mut pending: Vec<std::ffi::OsString> = Vec::new();
     push_front(&mut pending, Path::new(path.trim_start_matches('/')))?;
     let mut current = root.to_path_buf();
@@ -91,20 +90,8 @@ pub fn metadata_within(root: &str, path: &str) -> Result<(PathBuf, std::fs::Meta
         }
         let target = std::fs::read_link(&next).map_err(missing_or)?;
         if is_rooted(&target) {
-            // Absolute: inside `root` as written, or as the system names it; never looked at
-            // otherwise.
-            let inside = match target.strip_prefix(root) {
-                Ok(inside) => inside,
-                Err(_) => {
-                    // Without Windows' `\\?\` prefix, which a link's target never has.
-                    let canonical = canonical
-                        .get_or_insert_with(|| crate::git::discover::canonical_path(root).ok());
-                    target
-                        .strip_prefix(canonical.as_ref().ok_or(Refusal::Outside)?)
-                        .map_err(|_| Refusal::Outside)?
-                }
-            }
-            .to_path_buf();
+            // Absolute: inside `root` by one of its names; never looked at otherwise.
+            let inside = names.inside(&target).ok_or(Refusal::Outside)?;
             current = root.to_path_buf();
             depth = 0;
             push_front(&mut pending, &inside)?;
@@ -165,6 +152,421 @@ pub fn open_regular_file_within(
     Ok((file, meta))
 }
 
+/// The names the repository's folder goes by, for the absolute targets of its links: as written,
+/// as the system names it (its own links followed), and on Windows in any letter case, by the
+/// 8.3 names of its folders and through a `subst` drive ([`windows_names`]). Each one is asked
+/// of the system only when a target is not inside by the names before it, and only when the
+/// target may need it.
+struct RootNames<'a> {
+    root: &'a Path,
+    canonical: Option<Option<PathBuf>>,
+    /// The 8.3 form of the canonical folder, asked for a target with a `~`.
+    #[cfg(windows)]
+    short: Option<Option<PathBuf>>,
+    /// The `subst` drives, asked for a target on a drive the folder is not on.
+    #[cfg(windows)]
+    drives: Option<Vec<(String, PathBuf)>>,
+}
+
+impl<'a> RootNames<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            canonical: None,
+            #[cfg(windows)]
+            short: None,
+            #[cfg(windows)]
+            drives: None,
+        }
+    }
+
+    /// What follows the folder in the absolute `target`, when `target` is inside it.
+    fn inside(&mut self, target: &Path) -> Option<PathBuf> {
+        if let Ok(inside) = target.strip_prefix(self.root) {
+            return Some(inside.to_path_buf());
+        }
+        // Without Windows' `\\?\` prefix, which a link's target never has.
+        let root = self.root;
+        let canonical = self
+            .canonical
+            .get_or_insert_with(|| crate::git::discover::canonical_path(root).ok());
+        if let Some(inside) = canonical
+            .as_deref()
+            .and_then(|canonical| target.strip_prefix(canonical).ok())
+        {
+            return Some(inside.to_path_buf());
+        }
+        self.inside_by_other_names(target)
+    }
+
+    /// Windows compares names without regard to letter case, and a folder has other names: the
+    /// 8.3 ones, and a drive `subst` made. A target that names the folder so is inside it too.
+    /// What follows is then looked for from the folder as the walk goes, so a target taken for
+    /// the folder that is not leads inside it all the same, never out.
+    #[cfg(windows)]
+    fn inside_by_other_names(&mut self, target: &Path) -> Option<PathBuf> {
+        let canonical = self.canonical.as_ref().and_then(Option::as_deref);
+        let short = if windows_names::may_have_short_names(target) {
+            self.short
+                .get_or_insert_with(|| canonical.and_then(windows_names::short_name))
+                .as_deref()
+        } else {
+            None
+        };
+        let drives: &[(String, PathBuf)] = if windows_names::on_another_drive(target, canonical) {
+            self.drives
+                .get_or_insert_with(windows_names::substituted_drives)
+        } else {
+            &[]
+        };
+        let spellings = windows_names::spellings(self.root, canonical, short, drives);
+        windows_names::inside(target, &spellings)
+    }
+
+    #[cfg(not(windows))]
+    fn inside_by_other_names(&mut self, _target: &Path) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// The names of a folder on Windows, compared as Windows compares them (`contained` on Windows,
+/// a roadmap entry of the counter-review of the merge of the phases 7–9 of review 2026-11-25).
+#[cfg(windows)]
+mod windows_names {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Path, PathBuf, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetLogicalDrives, GetShortPathNameW, QueryDosDeviceW,
+    };
+
+    /// One way of writing the folder: its drive or share, then each folder down to it, each
+    /// part with the names it goes by (its long name and its 8.3 one), in capitals.
+    pub(super) type Spelling = Vec<Vec<String>>;
+
+    /// The ways of writing the folder `root`: as written; as the system names it (`canonical`),
+    /// each folder also by its 8.3 name (from `short`, the 8.3 form of `canonical`); and from
+    /// each of the `subst` `drives` that leads to the folder or one above it. Asks the system
+    /// nothing.
+    pub(super) fn spellings(
+        root: &Path,
+        canonical: Option<&Path>,
+        short: Option<&Path>,
+        drives: &[(String, PathBuf)],
+    ) -> Vec<Spelling> {
+        let mut out: Vec<Spelling> = Vec::new();
+        if let Some(written) = parts(root) {
+            out.push(written.into_iter().map(|part| vec![part]).collect());
+        }
+        let Some(long) = canonical.and_then(parts) else {
+            return out;
+        };
+        let short = short
+            .and_then(parts)
+            .filter(|short| short.len() == long.len());
+        let full: Spelling = match short {
+            Some(short) => long
+                .into_iter()
+                .zip(short)
+                .map(|(long, short)| {
+                    if long == short {
+                        vec![long]
+                    } else {
+                        vec![long, short]
+                    }
+                })
+                .collect(),
+            None => long.into_iter().map(|part| vec![part]).collect(),
+        };
+        for (drive, target) in drives {
+            let Some(target) = parts(target) else {
+                continue;
+            };
+            if target.len() <= full.len()
+                && target
+                    .iter()
+                    .zip(&full)
+                    .all(|(part, names)| names.contains(part))
+            {
+                let mut through = vec![vec![capitals(OsStr::new(drive))]];
+                through.extend(full[target.len()..].iter().cloned());
+                out.push(through);
+            }
+        }
+        out.push(full);
+        out
+    }
+
+    /// What follows the folder in `target`, when one of `spellings` begins it. A target
+    /// relative to a drive's current folder (`C:x`) is never inside.
+    pub(super) fn inside(target: &Path, spellings: &[Spelling]) -> Option<PathBuf> {
+        if !target.has_root() {
+            return None;
+        }
+        spellings.iter().find_map(|spelling| {
+            let mut components = target
+                .components()
+                .filter(|c| !matches!(c, Component::RootDir | Component::CurDir));
+            for names in spelling {
+                if !names.contains(&name(components.next()?)?) {
+                    return None;
+                }
+            }
+            Some(components.map(Component::as_os_str).collect())
+        })
+    }
+
+    /// Whether a part of `target` may be an 8.3 name (`PROGRA~1`): only then are the folder's
+    /// own asked for.
+    pub(super) fn may_have_short_names(target: &Path) -> bool {
+        target.components().any(|component| {
+            matches!(component, Component::Normal(name) if name.as_encoded_bytes().contains(&b'~'))
+        })
+    }
+
+    /// Whether `target` is on another drive or share than the folder as the system names it
+    /// (`canonical`): only then may a `subst` drive name the folder, also the one it was opened
+    /// through.
+    pub(super) fn on_another_drive(target: &Path, canonical: Option<&Path>) -> bool {
+        let drive = |path: &Path| path.components().next().and_then(name);
+        match (drive(target), canonical.and_then(drive)) {
+            (Some(target), Some(folder)) => target != folder,
+            _ => false,
+        }
+    }
+
+    /// The parts of an absolute `path` as they are compared: its drive (`C:`) or share
+    /// (`\\HOST\SHARE`), then each name, in capitals. `None` without a drive or a share, or
+    /// with a `..`.
+    fn parts(path: &Path) -> Option<Vec<String>> {
+        let mut components = path.components();
+        let first = components.next()?;
+        if !matches!(first, Component::Prefix(_)) {
+            return None;
+        }
+        let mut out = vec![name(first)?];
+        for component in components {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                other => out.push(name(other)?),
+            }
+        }
+        Some(out)
+    }
+
+    /// A part of a path as it is compared: a drive (`C:`, also `\\?\C:`), a share
+    /// (`\\HOST\SHARE`, also `\\?\UNC\…`) or a name, in capitals. `None` for a device (`\\.\`),
+    /// a volume (`\\?\Volume{…}`) and a `..`.
+    fn name(component: Component) -> Option<String> {
+        match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                    Some(format!("{}:", char::from(letter.to_ascii_uppercase())))
+                }
+                Prefix::UNC(host, share) | Prefix::VerbatimUNC(host, share) => {
+                    Some(format!(r"\\{}\{}", capitals(host), capitals(share)))
+                }
+                _ => None,
+            },
+            Component::Normal(name) => Some(capitals(name)),
+            _ => None,
+        }
+    }
+
+    /// As Windows compares names, without regard to letter case: each character in capitals
+    /// when that is one character, as the file system's table maps them (`ß` stays `ß`, never
+    /// `SS`). Two names that compare equal here and not on the disk only make a link taken for
+    /// one inside the folder: what follows it is looked for inside the folder.
+    fn capitals(name: &OsStr) -> String {
+        name.to_string_lossy()
+            .chars()
+            .map(|c| {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(one), None) => one,
+                    _ => c,
+                }
+            })
+            .collect()
+    }
+
+    /// The 8.3 form of `path` (`GetShortPathNameW`), which asks the file system about the
+    /// folders of `path` only.
+    pub(super) fn short_name(path: &Path) -> Option<PathBuf> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buffer = vec![0u16; 512];
+        loop {
+            // SAFETY: `wide` ends with a NUL, and `buffer` holds `buffer.len()` characters.
+            let len = unsafe {
+                GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
+            } as usize;
+            if len == 0 {
+                return None;
+            }
+            if len < buffer.len() {
+                buffer.truncate(len);
+                return Some(PathBuf::from(OsString::from_wide(&buffer)));
+            }
+            // Too small: `len` is the size needed, with its NUL.
+            buffer.resize(len, 0);
+        }
+    }
+
+    /// The drives `subst` made (`X:`) and the folder each leads to. A network drive or a
+    /// volume's own leads to a device (`\Device\…`) and is not listed. Asks the system's names
+    /// only (`QueryDosDeviceW`), never a disk or the network.
+    pub(super) fn substituted_drives() -> Vec<(String, PathBuf)> {
+        // SAFETY: no arguments.
+        let present = unsafe { GetLogicalDrives() };
+        (0..26u8)
+            .filter(|bit| present & (1 << bit) != 0)
+            .filter_map(|bit| {
+                let drive = format!("{}:", char::from(b'A' + bit));
+                let device: Vec<u16> = drive.encode_utf16().chain(Some(0)).collect();
+                let mut target = vec![0u16; 1024];
+                // SAFETY: `device` ends with a NUL, and `target` holds `target.len()` characters.
+                let len = unsafe {
+                    QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32)
+                } as usize;
+                let first = target.get(..len)?.split(|&c| c == 0).next()?;
+                let target = String::from_utf16(first).ok()?;
+                // `subst X: D:\folder` leads to `\??\D:\folder`.
+                let folder = target.strip_prefix(r"\??\")?;
+                let folder = match folder.strip_prefix(r"UNC\") {
+                    Some(share) => format!(r"\\{share}"),
+                    None => folder.to_string(),
+                };
+                Some((drive, PathBuf::from(folder)))
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn inside_of(
+            target: &str,
+            canonical: &str,
+            short: Option<&str>,
+            drives: &[(&str, &str)],
+        ) -> Option<PathBuf> {
+            let drives: Vec<(String, PathBuf)> = drives
+                .iter()
+                .map(|(drive, folder)| (drive.to_string(), PathBuf::from(folder)))
+                .collect();
+            let spellings = spellings(
+                Path::new(canonical),
+                Some(Path::new(canonical)),
+                short.map(Path::new),
+                &drives,
+            );
+            inside(Path::new(target), &spellings)
+        }
+
+        #[test]
+        fn a_folder_is_named_in_any_letter_case_and_by_its_8_3_names() {
+            let canonical = r"C:\Program Files\Straße\repo";
+            let short = Some(r"C:\PROGRA~1\STRAE~1\repo");
+            for target in [
+                r"c:\program files\STRASSE\repo\x.png",
+                r"C:\Program Files\strasse\repo\x.png",
+            ] {
+                assert_eq!(inside_of(target, canonical, short, &[]), None, "{target}");
+            }
+            for target in [
+                r"c:\PROGRAM FILES\straße\REPO\x.png",
+                r"C:\progra~1\STRAE~1\repo\x.png",
+                r"C:\PROGRA~1\Straße\repo\x.png",
+                r"\\?\C:\Program Files\Straße\repo\x.png",
+            ] {
+                assert_eq!(
+                    inside_of(target, canonical, short, &[]),
+                    Some(PathBuf::from("x.png")),
+                    "{target}"
+                );
+            }
+            // An 8.3 form that does not have the same parts is not used.
+            assert_eq!(
+                inside_of(
+                    r"C:\PROGRA~1\repo\x.png",
+                    canonical,
+                    Some(r"C:\PROGRA~1\repo"),
+                    &[]
+                ),
+                None
+            );
+            // `..` after the folder stays for the walk, which refuses it at the folder.
+            assert_eq!(
+                inside_of(
+                    r"\\?\C:\Program Files\Straße\repo\..\x",
+                    canonical,
+                    short,
+                    &[]
+                ),
+                Some(PathBuf::from(r"..\x"))
+            );
+        }
+
+        #[test]
+        fn what_is_not_a_drive_path_with_its_root_is_never_the_folder() {
+            let canonical = r"C:\work\repo";
+            for target in [
+                r"C:work\repo\x.png",
+                r"\work\repo\x.png",
+                r"\\.\C:\work\repo\x.png",
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\work\repo\x.png",
+                r"\\?\GLOBALROOT\Device\HarddiskVolume1\work\repo\x.png",
+                r"C:\work\..\work\repo\x.png",
+                r"C:\work\repos\x.png",
+                r"C:\work",
+            ] {
+                assert_eq!(inside_of(target, canonical, None, &[]), None, "{target}");
+            }
+        }
+
+        #[test]
+        fn a_subst_drive_names_the_folder_or_one_above_it() {
+            let canonical = r"\\nas\share\work\repo";
+            let drives = [
+                ("X:", r"\\nas\share\work"),
+                ("Y:", r"\\NAS\SHARE\work\repo"),
+                ("Z:", r"\\nas\share\work\repo\sub"),
+                ("W:", r"D:\work"),
+            ];
+            assert_eq!(
+                inside_of(r"x:\REPO\x.png", canonical, None, &drives),
+                Some(PathBuf::from("x.png"))
+            );
+            assert_eq!(
+                inside_of(r"Y:\x.png", canonical, None, &drives),
+                Some(PathBuf::from("x.png"))
+            );
+            for target in [r"Z:\x.png", r"W:\repo\x.png", r"X:\x.png"] {
+                assert_eq!(
+                    inside_of(target, canonical, None, &drives),
+                    None,
+                    "{target}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_system_is_asked_only_for_a_target_that_may_need_it() {
+            let canonical = Some(Path::new(r"C:\work\repo"));
+            assert!(!on_another_drive(Path::new(r"c:\other\x"), canonical));
+            assert!(on_another_drive(Path::new(r"X:\repo\x"), canonical));
+            // Opened through `X:`, a drive `subst` made: its targets on `X:` are looked up.
+            assert!(on_another_drive(
+                Path::new(r"X:\REPOSI~1\x"),
+                Some(Path::new(r"D:\area\repository folder"))
+            ));
+            assert!(!may_have_short_names(Path::new(r"D:\other\x")));
+            assert!(may_have_short_names(Path::new(r"C:\WORK~1\repo\x")));
+        }
+    }
+}
+
 fn missing_or(error: std::io::Error) -> Refusal {
     if error.kind() == std::io::ErrorKind::NotFound {
         Refusal::Missing
@@ -183,11 +585,18 @@ fn is_rooted(target: &Path) -> bool {
 }
 
 /// Puts `path`'s parts at the front of `pending` (a stack: its last item comes next). A relative
-/// part with a drive (`C:x` on Windows) is refused: joined to a folder it replaces it.
+/// part with a drive (`C:x` on Windows) is refused: joined to a folder it replaces it. On
+/// Windows that holds for a drive after the first part too (`docs/C:x`, which `components`
+/// gives as a name): it would read relative to that drive's current folder, or a network
+/// drive's. So is any name with `:` there, a file's stream included: git never checks one out.
 fn push_front(pending: &mut Vec<std::ffi::OsString>, path: &Path) -> Result<(), Refusal> {
     let mut parts = Vec::new();
     for component in path.components() {
         match component {
+            #[cfg(windows)]
+            Component::Normal(name) if name.as_encoded_bytes().contains(&b':') => {
+                return Err(Refusal::Outside);
+            }
             Component::Normal(name) => parts.push(name.to_os_string()),
             Component::ParentDir => parts.push("..".into()),
             Component::CurDir => {}
