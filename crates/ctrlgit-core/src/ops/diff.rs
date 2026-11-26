@@ -109,11 +109,10 @@ pub fn change_diff_size(root: &str, source: &DiffSource, file: &FileChange) -> O
         DiffSource::Commit { hash, parent } => in_commits(parent.as_deref(), hash),
         DiffSource::Compare { from, to } => in_commits(Some(from), to),
         DiffSource::Worktree | DiffSource::Unstaged | DiffSource::Staged | DiffSource::Conflict => {
-            let path = Path::new(root).join(&file.path);
-            let size = std::fs::metadata(&path)
-                .ok()
-                .filter(|metadata| metadata.is_file())?
-                .len();
+            // A regular file inside the repository: a symbolic link out of it is not looked at
+            // (its diff is the link's target, a line).
+            let (path, metadata) = crate::contained::metadata_within(root, &file.path).ok()?;
+            let size = metadata.len();
             // Its first bytes tell a binary file, as git tells it.
             use std::io::Read;
             let mut head = Vec::with_capacity(8192);

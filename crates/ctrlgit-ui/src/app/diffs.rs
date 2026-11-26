@@ -3,15 +3,10 @@
 //! views drawn in place of the graph (file, image, hex, history).
 
 use super::*;
+use crate::inspector::code_editor::file_stamp;
 
 /// What the file view of a commit says while `git show` reads the file.
 const READING: &str = "Reading the file…";
-
-/// When the file `path` of the working tree at `root` was last written, and its size.
-fn file_stamp(root: &str, path: &str) -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(std::path::Path::new(root).join(path)).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
 
 impl CtrlGitApp {
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
@@ -720,19 +715,12 @@ impl CtrlGitApp {
             return;
         }
         self.editor_file_stamp = file_stamp(&self.repo_root, path);
-        // A Markdown file, read for its preview, only as a regular file inside the repository:
-        // a README linked out of it was shown, one linked to `/dev/zero` read on this thread
-        // until memory ran out (review 2026-11-25, M10). Deleted, it is read as `HEAD` has it.
-        let read = if crate::markdown::is_markdown_path(path) {
-            use ctrlgit_core::contained::{Refusal, read_regular_file_within};
-            match read_regular_file_within(&self.repo_root, path, u64::MAX) {
-                Err(Refusal::Missing) => ctrlgit_core::ops::get_file_bytes(&self.repo_root, path)
-                    .map_err(|e| e.to_string()),
-                read => read.map_err(|refusal| refusal.describe(path)),
-            }
-        } else {
-            ctrlgit_core::ops::get_file_bytes(&self.repo_root, path).map_err(|e| e.to_string())
-        };
+        // Only as a regular file inside the repository (`get_file_bytes`): a file linked out of
+        // it was shown, one linked to `/dev/zero` read on this thread until memory ran out
+        // (review 2026-11-25, M10, and the counter-review of its phases 7–9). Deleted, it is
+        // read as `HEAD` has it.
+        let read =
+            ctrlgit_core::ops::get_file_bytes(&self.repo_root, path).map_err(|e| e.to_string());
         match read {
             Ok(bytes) => {
                 let choice = self

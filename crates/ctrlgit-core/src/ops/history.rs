@@ -83,8 +83,25 @@ fn read_file_blame(
     let raw = git_exec(root, &args)?;
     let lines = parse_blame(&raw);
     let full_path = std::path::Path::new(root).join(file_path);
-    let content = if full_path.exists() {
-        std::fs::read_to_string(&full_path)
+    let on_disk = std::fs::symlink_metadata(&full_path);
+    let content = if on_disk.as_ref().is_ok_and(|meta| meta.is_symlink()) {
+        // A symbolic link: git blames its target, the one line of the link's content. Never the
+        // file it leads to, which may be `/dev/zero` or out of the repository.
+        std::fs::read_link(&full_path)
+            .map(|target| {
+                let target = target.to_string_lossy().into_owned();
+                // git writes a link's target with `/` on every system.
+                if cfg!(windows) {
+                    vec![target.replace('\\', "/")]
+                } else {
+                    vec![target]
+                }
+            })
+            .unwrap_or_default()
+    } else if on_disk.is_ok() {
+        crate::contained::read_regular_file_within(root, file_path, u64::MAX)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .unwrap_or_default()
             .lines()
             .map(|s| s.to_string())
@@ -176,12 +193,17 @@ pub fn get_file_content(root: &str, file_path: &str) -> AppResult<String> {
     get_file_bytes(root, file_path).map(lossy_utf8)
 }
 
-/// A file's bytes: the working tree copy, or the committed one when it isn't on disk.
+/// A file's bytes: the working tree copy, or the committed one when it isn't on disk. The working
+/// tree's copy only as a regular file inside the repository: a symbolic link is followed while
+/// it stays inside, and one to a file outside or to a device (`/dev/zero`, read until memory ran
+/// out) is refused with the reason (`contained`).
 pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
-    if let Ok(bytes) = std::fs::read(Path::new(root).join(file_path)) {
-        return Ok(bytes);
+    use crate::contained::{Refusal, read_regular_file_within};
+    match read_regular_file_within(root, file_path, u64::MAX) {
+        Ok(bytes) => Ok(bytes),
+        Err(Refusal::Missing) => git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)]),
+        Err(refusal) => Err(AppError::Refused(refusal.describe(file_path))),
     }
-    git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)])
 }
 
 /// Whether `commit` is in the history of `descendant` (`git merge-base --is-ancestor`), as

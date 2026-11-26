@@ -3463,3 +3463,182 @@ fn e2e_the_edit_mode_keeps_the_line_at_the_top_and_the_sideways_scroll() {
         }
     );
 }
+
+/// A repository whose `README.md`, `notes.txt` and `logo.png` are committed as symbolic links to
+/// files inside it (`a.md`, `a.txt`, `brand/logo.png`), as git stores them (mode `120000`).
+#[cfg(unix)]
+fn linked_files_repo(area: &Path) -> PathBuf {
+    let repo = image_repo(area);
+    fs::create_dir_all(repo.join("brand")).unwrap();
+    fs::write(repo.join("a.md"), "# Alpha Notes\n").unwrap();
+    fs::write(repo.join("a.txt"), "alpha text\n").unwrap();
+    fs::write(repo.join("b.md"), "# Bee Notes\n").unwrap();
+    fs::write(repo.join("brand/logo.png"), png((4, 2), [40, 120, 220])).unwrap();
+    fs::write(repo.join("brand/other.png"), png((8, 4), [10, 200, 10])).unwrap();
+    std::os::unix::fs::symlink("a.md", repo.join("README.md")).unwrap();
+    std::os::unix::fs::symlink("a.txt", repo.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink("brand/logo.png", repo.join("logo.png")).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "links"]);
+    canonical_path(&repo).unwrap()
+}
+
+/// `name` of the working tree made a symbolic link to `target`.
+#[cfg(unix)]
+fn relink(repo: &Path, name: &str, target: &Path) {
+    fs::remove_file(repo.join(name)).unwrap();
+    std::os::unix::fs::symlink(target, repo.join(name)).unwrap();
+}
+
+/// The image diff of the working tree's `path`, once read: what its new side shows.
+#[cfg(unix)]
+fn working_image_diff(d: &mut Driver, path: &str, marker: &str) -> Option<usize> {
+    d.app.diff_file_mode = false;
+    open_unstaged_diff(d, path, marker);
+    d.run_until("the image diff read", |app| {
+        app.image_diff_state.current_key.is_some() && !app.image_diff_state.is_loading()
+    });
+    image_widths(&d.app).1
+}
+
+/// A tracked `README.md` made a symbolic link to `/dev/zero` (counter-review of the merge of
+/// phases 7–9 of the review 2026-11-25, High): its size is 0, so the size check passed, and the
+/// File (Edit) view of its diff read it on the UI thread until memory ran out; the image diff of
+/// a `logo.png` linked the same way read it on its thread. Both now answer at once, the file view
+/// with a sentence. The child's address space is limited, so a read that never ends aborts it
+/// instead of filling the machine's memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn e2e_a_diffs_file_view_refuses_a_file_linked_to_a_device() {
+    run_isolated!(
+        "e2e_a_diffs_file_view_refuses_a_file_linked_to_a_device",
+        |area| {
+            // 3 GiB: the read stops at 2 GiB of zeros, not the machine's memory.
+            let limit = libc::rlimit {
+                rlim_cur: 3 << 30,
+                rlim_max: 3 << 30,
+            };
+            // SAFETY: a valid `rlimit` for this process.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) }, 0);
+            let repo = linked_files_repo(area);
+            let zero = Path::new("/dev/zero");
+            relink(&repo, "README.md", zero);
+            relink(&repo, "logo.png", zero);
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "README.md", "/dev/zero");
+            let started = std::time::Instant::now();
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle();
+            assert!(d.app.diff_file_mode);
+            assert!(!d.app.editors.contains_key("README.md"));
+            let error = d
+                .app
+                .editor_open_error
+                .clone()
+                .map(|(_, error)| error)
+                .expect("the file view says why it shows nothing");
+            assert!(error.contains("out of the repository"), "{error}");
+            assert!(d.has(&error), "{:?}", d.visible_labels());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "{:?}",
+                started.elapsed()
+            );
+            assert_eq!(working_image_diff(&mut d, "logo.png", "/dev/zero"), None);
+        }
+    );
+}
+
+/// Files of the working tree that are symbolic links out of the repository are not shown by the
+/// File (Edit) view of their diff, by the file view, nor by the image diff, and an editor is
+/// never saved through a link that leads out since it was opened; links to files inside are
+/// read, as the Markdown preview reads them (Matteo's choice in phase 9 of the review
+/// 2026-11-25).
+#[cfg(unix)]
+#[test]
+fn e2e_files_linked_out_of_the_repository_are_not_shown_by_a_diff_or_the_file_view() {
+    run_isolated!(
+        "e2e_files_linked_out_of_the_repository_are_not_shown_by_a_diff_or_the_file_view",
+        |area| {
+            let outside = area.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret.md"), "# Private Notes\n").unwrap();
+            fs::write(outside.join("secret.txt"), "private text\n").unwrap();
+            fs::write(outside.join("private.png"), png((6, 3), [200, 10, 10])).unwrap();
+            let repo = linked_files_repo(area);
+            relink(&repo, "README.md", &outside.join("secret.md"));
+            relink(&repo, "notes.txt", Path::new("../outside/secret.txt"));
+            relink(&repo, "logo.png", &outside.join("private.png"));
+            let mut d = Driver::open(&repo);
+
+            // The File (Edit) view of the diff.
+            open_unstaged_diff(&mut d, "README.md", "secret.md");
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle();
+            assert!(d.app.diff_file_mode);
+            assert!(!d.app.editors.contains_key("README.md"));
+            assert!(
+                d.app
+                    .editor_open_error
+                    .as_ref()
+                    .is_some_and(|(_, error)| error.contains("out of the repository")),
+                "{:?}",
+                d.app.editor_open_error
+            );
+            assert!(!d.has("Private Notes"));
+
+            // The image diff.
+            assert_eq!(working_image_diff(&mut d, "logo.png", "private.png"), None);
+
+            // The file view of a file that is not Markdown.
+            d.app.open_editor_file("notes.txt".into());
+            d.settle();
+            let shown = d.app.editor_file_content.clone().unwrap_or_default();
+            assert!(!shown.contains("private text"), "{shown}");
+            assert!(shown.contains("out of the repository"), "{shown}");
+
+            // Links to files inside are read.
+            relink(&repo, "README.md", Path::new("b.md"));
+            relink(&repo, "logo.png", Path::new("brand/other.png"));
+            relink(&repo, "notes.txt", Path::new("a.txt"));
+            d.app.editor_open_error = None;
+            open_unstaged_diff(&mut d, "README.md", "b.md");
+            d.app.diff_file_mode = true;
+            d.settle();
+            assert_eq!(
+                d.app.editors.get("README.md").map(|e| e.text.as_str()),
+                Some("# Bee Notes\n"),
+                "{:?}",
+                d.app.editor_open_error
+            );
+            assert_eq!(working_image_diff(&mut d, "logo.png", "other.png"), Some(8));
+            d.app.open_editor_file("notes.txt".into());
+            d.settle();
+            assert_eq!(d.app.editor_file_content.as_deref(), Some("alpha text\n"));
+
+            // The editor open on the link inside is not saved through the link once it leads
+            // out: the file outside keeps its text.
+            relink(&repo, "README.md", &outside.join("secret.md"));
+            d.app.editors.get_mut("README.md").unwrap().text = "# Overwritten\n".into();
+            d.app.write_editor_file("README.md");
+            assert_eq!(
+                fs::read_to_string(outside.join("secret.md")).unwrap(),
+                "# Private Notes\n"
+            );
+            assert!(
+                status_text(&d.app).contains("out of the repository"),
+                "{:?}",
+                status_text(&d.app)
+            );
+            // Nor through a link to a file that is not there: Windows reads its `..` by text.
+            relink(&repo, "README.md", Path::new("gone/../../outside/new.md"));
+            d.app.write_editor_file("README.md");
+            assert!(!outside.join("new.md").exists());
+            assert!(
+                status_text(&d.app).contains("not saved"),
+                "{:?}",
+                status_text(&d.app)
+            );
+        }
+    );
+}

@@ -1,9 +1,11 @@
 //! Files of the working tree read only when they are regular files inside the repository's
 //! folder, for what a repository's own content asks to read (the images and links of a Markdown
-//! preview). A symbolic link is resolved by hand, one link at a time, and each target checked
-//! against the folder before it is looked at: a link to `/dev/zero` was read until memory ran
-//! out, a link to a file outside the repository was shown, and on Windows a link to
-//! `\\host\share\x.png` would have opened a connection to that host (review 2026-11-25, M10).
+//! preview, the file a diff or the file view shows, the editor's file and its save). A symbolic
+//! link is resolved by hand, one link at a time, and each target checked against the folder
+//! before it is looked at: a link to `/dev/zero` was read until memory ran out, a link to a file
+//! outside the repository was shown, and on Windows a link to `\\host\share\x.png` would have
+//! opened a connection to that host (review 2026-11-25, M10, and the counter-review of the
+//! merge of its phases 7–9 for the diff's file view).
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -45,16 +47,25 @@ const MAX_LINKS: usize = 40;
 /// Where `path` (relative to `root`, `/`-separated) leads once its symbolic links are followed,
 /// when that is a regular file inside `root`. No link target outside `root` is ever looked at.
 pub fn regular_file_within(root: &str, path: &str) -> Result<PathBuf, Refusal> {
+    metadata_within(root, path).map(|(full, _)| full)
+}
+
+/// [`regular_file_within`], with the file's metadata: its size and time, for a check of whether
+/// it changed, without a probe of its own. One `lstat` per part of the path, as many as the
+/// path has (a path with no link costs what one `metadata` did, plus one per folder above it).
+pub fn metadata_within(root: &str, path: &str) -> Result<(PathBuf, std::fs::Metadata), Refusal> {
     let root = Path::new(root);
-    // The folder as written and as the system names it (with its own links followed): a link's
-    // absolute target may be written either way.
-    let canonical = std::fs::canonicalize(root).ok();
+    // The folder as the system names it (with its own links followed), asked only when an
+    // absolute link is met: its target may be written either way.
+    let mut canonical: Option<Option<PathBuf>> = None;
     let mut pending: Vec<std::ffi::OsString> = Vec::new();
     push_front(&mut pending, Path::new(path.trim_start_matches('/')))?;
     let mut current = root.to_path_buf();
     // How deep inside `root` `current` is: a `..` at depth 0 leaves it.
     let mut depth = 0usize;
     let mut links = 0usize;
+    // The metadata of `current`, when it was the last part looked at: not asked twice.
+    let mut last: Option<std::fs::Metadata> = None;
     while let Some(part) = pending.pop() {
         if part == ".." {
             if depth == 0 {
@@ -62,6 +73,7 @@ pub fn regular_file_within(root: &str, path: &str) -> Result<PathBuf, Refusal> {
             }
             current.pop();
             depth -= 1;
+            last = None;
             continue;
         }
         let next = current.join(&part);
@@ -70,6 +82,7 @@ pub fn regular_file_within(root: &str, path: &str) -> Result<PathBuf, Refusal> {
         if !meta.file_type().is_symlink() {
             current = next;
             depth += 1;
+            last = Some(meta);
             continue;
         }
         links += 1;
@@ -80,27 +93,37 @@ pub fn regular_file_within(root: &str, path: &str) -> Result<PathBuf, Refusal> {
         if is_rooted(&target) {
             // Absolute: inside `root` as written, or as the system names it; never looked at
             // otherwise.
-            let inside = target
-                .strip_prefix(root)
-                .ok()
-                .or_else(|| target.strip_prefix(canonical.as_ref()?).ok())
-                .ok_or(Refusal::Outside)?
-                .to_path_buf();
+            let inside = match target.strip_prefix(root) {
+                Ok(inside) => inside,
+                Err(_) => {
+                    // Without Windows' `\\?\` prefix, which a link's target never has.
+                    let canonical = canonical
+                        .get_or_insert_with(|| crate::git::discover::canonical_path(root).ok());
+                    target
+                        .strip_prefix(canonical.as_ref().ok_or(Refusal::Outside)?)
+                        .map_err(|_| Refusal::Outside)?
+                }
+            }
+            .to_path_buf();
             current = root.to_path_buf();
             depth = 0;
             push_front(&mut pending, &inside)?;
         } else {
             push_front(&mut pending, &target)?;
         }
+        last = None;
     }
-    let meta = std::fs::symlink_metadata(&current).map_err(missing_or)?;
+    let meta = match last {
+        Some(meta) => meta,
+        None => std::fs::symlink_metadata(&current).map_err(missing_or)?,
+    };
     if meta.is_dir() {
         return Err(Refusal::Folder);
     }
     if !meta.is_file() {
         return Err(Refusal::NotRegular);
     }
-    Ok(current)
+    Ok((current, meta))
 }
 
 /// The bytes of the regular file `path` leads to inside `root` ([`regular_file_within`]), at

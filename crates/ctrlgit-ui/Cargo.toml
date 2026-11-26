@@ -39,3 +39,8 @@ two-face = { workspace = true }
 image = { workspace = true }
 portable-pty = "0.9"
 vt100 = "0.18"
+
+[target.'cfg(unix)'.dev-dependencies]
+# The e2e test of a file linked to `/dev/zero` limits its child's address space
+# (`app/e2e_tests/diffs.rs`), so a read that never ends aborts instead of filling memory.
+libc = { workspace = true }

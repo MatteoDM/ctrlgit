@@ -126,8 +126,10 @@ pub fn file_stamps<'a>(
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Option<FileStamp>> {
     let paths: Vec<&str> = paths.into_iter().collect();
+    // A symbolic link's own stamp, as git's `lstat` and the listing below on Windows: never the
+    // file it leads to (a link to `\\host\share\x` reached that host at every refresh).
     let single = |path: &str| {
-        fs::metadata(root.join(path))
+        fs::symlink_metadata(root.join(path))
             .ok()
             .map(|meta| stamp_of(&meta))
     };

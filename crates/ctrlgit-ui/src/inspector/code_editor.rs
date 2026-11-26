@@ -253,26 +253,22 @@ pub fn char_offset_of_line(text: &str, line_1based: usize) -> usize {
 }
 
 impl CodeEditor {
-    /// Reads `path` (relative to `root`) for editing.
+    /// Reads `path` (relative to `root`) for editing: only a regular file inside the repository,
+    /// its symbolic links followed while they stay inside. A link to `/dev/zero` (size 0) was
+    /// read on the UI thread until memory ran out, and a link to a file outside the repository
+    /// was shown (counter-review of the merge of phases 7–9 of the review 2026-11-25). Never
+    /// more than [`MAX_EDITABLE_BYTES`] is read, whatever the size says.
     pub fn open(root: &str, path: &str) -> Result<Self, String> {
-        let full = Path::new(root).join(path);
-        // Its size first: a file too large to edit is not read at all.
-        let size = std::fs::metadata(&full)
-            .map_err(|e| format!("Could not read '{path}': {e}"))?
-            .len();
-        if size > MAX_EDITABLE_BYTES as u64 {
-            return Err(format!(
-                "'{path}' is too large to edit here ({} KB).",
-                size / 1024
-            ));
-        }
-        let bytes = std::fs::read(&full).map_err(|e| format!("Could not read '{path}': {e}"))?;
-        if bytes.len() > MAX_EDITABLE_BYTES {
-            return Err(format!(
-                "'{path}' is too large to edit here ({} KB).",
-                bytes.len() / 1024
-            ));
-        }
+        use ctrlgit_core::contained::{Refusal, read_regular_file_within};
+        let bytes =
+            read_regular_file_within(root, path, MAX_EDITABLE_BYTES as u64).map_err(|refusal| {
+                match refusal {
+                    Refusal::TooLarge(size) => {
+                        format!("'{path}' is too large to edit here ({} KB).", size / 1024)
+                    }
+                    refusal => format!("{}.", refusal.describe(&format!("'{path}'"))),
+                }
+            })?;
         let on_disk = disk_hash(&bytes);
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("'{path}' is not UTF-8 text: edit it in another editor."))?;
@@ -284,7 +280,7 @@ impl CodeEditor {
         // at the same path (its undo history) is never this one's (review 2026-11-18, A6).
         editor.id = Id::unique(("code_editor", root.to_string(), path.to_string()));
         editor.on_disk = on_disk;
-        editor.stamp = file_stamp(&full);
+        editor.stamp = file_stamp(root, path);
         Ok(editor)
     }
 
@@ -402,15 +398,51 @@ impl CodeEditor {
     }
 
     /// Whether the file on disk is no longer what was last read or saved here: another
-    /// program wrote it. A file gone from disk is not: a save writes it back.
+    /// program wrote it, or it is no longer a file that can be read here (a symbolic link out of
+    /// the repository, a file too large). A file gone from disk is not: a save writes it back.
     pub fn changed_on_disk(&self, root: &str) -> bool {
-        std::fs::read(Path::new(root).join(&self.path))
-            .is_ok_and(|bytes| disk_hash(&bytes) != self.on_disk)
+        use ctrlgit_core::contained::{Refusal, read_regular_file_within};
+        match read_regular_file_within(root, &self.path, MAX_EDITABLE_BYTES as u64) {
+            Ok(bytes) => disk_hash(&bytes) != self.on_disk,
+            Err(Refusal::Missing) => false,
+            Err(_) => true,
+        }
     }
 
-    /// Writes the text to the file and makes it the saved one.
+    /// Writes the text to the file and makes it the saved one. Through a symbolic link only
+    /// while it leads to a file inside the repository: a link put in the file's place since it
+    /// was read, leading out, is refused (the file outside is never written).
     pub fn save(&mut self, root: &str) -> Result<(), String> {
-        let full = Path::new(root).join(&self.path);
+        use ctrlgit_core::contained::{Refusal, metadata_within, regular_file_within};
+        let refused = |refusal: Refusal| {
+            let why = refusal.describe(&format!("'{}'", self.path));
+            format!("{why}: not saved.")
+        };
+        let full = match regular_file_within(root, &self.path) {
+            Ok(full) => full,
+            Err(Refusal::Missing) => {
+                // Not there: written where the path says, in a folder that is inside the
+                // repository, and never through a link to a file that is not there (Windows
+                // reads a `..` in its target by its text, which may lead out).
+                let full = Path::new(root).join(&self.path);
+                if std::fs::symlink_metadata(&full).is_ok() {
+                    return Err(format!(
+                        "'{}' is a symbolic link to a file that is not there: not saved.",
+                        self.path
+                    ));
+                }
+                let folder = Path::new(&self.path)
+                    .parent()
+                    .and_then(Path::to_str)
+                    .unwrap_or("");
+                match metadata_within(root, folder) {
+                    Err(Refusal::Folder) => full,
+                    Ok(_) => return Err(refused(Refusal::NotRegular)),
+                    Err(refusal) => return Err(refused(refusal)),
+                }
+            }
+            Err(refusal) => return Err(refused(refusal)),
+        };
         let contents = self.contents();
         std::fs::write(&full, &contents)
             .map_err(|e| format!("Could not save '{}': {e}", self.path))?;
@@ -420,7 +452,7 @@ impl CodeEditor {
         }
         self.saved = self.text.clone();
         self.on_disk = disk_hash(contents.as_bytes());
-        self.stamp = file_stamp(&full);
+        self.stamp = file_stamp(root, &self.path);
         Ok(())
     }
 
@@ -443,7 +475,7 @@ impl CodeEditor {
         if self.is_dirty() {
             return;
         }
-        let stamp = file_stamp(&Path::new(root).join(&self.path));
+        let stamp = file_stamp(root, &self.path);
         if stamp.is_some() && stamp != self.stamp {
             self.reload_if_clean(root);
             self.stamp = stamp;
@@ -790,9 +822,12 @@ fn disk_hash(bytes: &[u8]) -> (u64, usize) {
     (hasher.finish(), bytes.len())
 }
 
-/// When a file was last written and its size; `None` when it can't be read.
-fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
+/// When the file `path` of the working tree at `root` was last written, and its size; `None`
+/// when it can't be read, or is not a regular file inside the repository (a symbolic link out of
+/// it is not followed, not even for its time: on Windows a link to `\\host\share` would reach
+/// that host at every refresh).
+pub fn file_stamp(root: &str, path: &str) -> Option<(std::time::SystemTime, u64)> {
+    let (_, meta) = ctrlgit_core::contained::metadata_within(root, path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 

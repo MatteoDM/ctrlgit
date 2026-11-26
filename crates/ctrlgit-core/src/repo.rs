@@ -2369,7 +2369,9 @@ fn shows_a_commit(root: &str, target: &str, bytes: &[u8]) -> bool {
 }
 
 /// Reads raw file bytes from disk or a git revision/index.
-/// - `revision = None`: reads working copy file from disk.
+/// - `revision = None`: reads working copy file from disk, only as a regular file inside the
+///   repository (`contained`: a symbolic link to a device or out of it is refused; a file not
+///   there is a `NotFound` I/O error).
 /// - `revision = Some(":")`: reads staged file from git index.
 /// - `revision = Some(rev)`: reads file at revision `rev` via `git show <rev>:<path>`; a submodule
 ///   there is refused ([`NOT_A_FILE`]).
@@ -2381,9 +2383,11 @@ pub fn read_file_raw_bytes(
     let clean_path = file_path.trim_start_matches('/');
     match revision {
         None => {
-            let full_path = std::path::Path::new(root).join(clean_path);
-            let bytes = std::fs::read(&full_path)?;
-            Ok(bytes)
+            use crate::contained::{Refusal, read_regular_file_within};
+            read_regular_file_within(root, clean_path, u64::MAX).map_err(|refusal| match refusal {
+                Refusal::Missing => AppError::IoError(std::io::ErrorKind::NotFound.into()),
+                refusal => AppError::Refused(refusal.describe(clean_path)),
+            })
         }
         Some(rev) => {
             if crate::git::inproc::enabled() {
@@ -2464,10 +2468,15 @@ pub fn read_diff_images_raw_bytes(
 }
 
 /// The bytes of the image file `path` as the file view shows it: the working tree copy, or the
-/// committed one when it isn't on disk. A file tracked in Git LFS is read from its cache.
+/// committed one when it isn't on disk (one the working tree has but refuses, a link out of the
+/// repository, is not shown). A file tracked in Git LFS is read from its cache.
 pub fn read_file_image_raw_bytes(root: &str, path: &str) -> Option<Vec<u8>> {
-    let bytes = read_file_raw_bytes(root, None, path)
-        .or_else(|_| read_file_raw_bytes(root, Some("HEAD"), path));
+    let bytes = match read_file_raw_bytes(root, None, path) {
+        Err(AppError::IoError(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            read_file_raw_bytes(root, Some("HEAD"), path)
+        }
+        read => read,
+    };
     bytes.ok().map(|bytes| with_lfs_content(root, bytes))
 }
 

@@ -237,6 +237,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one to a file outside it is not shown (*… leads out of the repository*), one to a device such as
   `/dev/zero` no longer reads until memory runs out, and one to a network share is never opened.
   No image is read past 20 MB, whatever its size says.
+- **A file of the working tree that is a symbolic link is shown only while it leads inside the
+  repository.** The *File* view of a diff (the editor), a file opened from **Files**, the image
+  diff and the hex view read it only when it leads to a file of the repository: one linked to a
+  device such as `/dev/zero` (its size is 0) no longer reads until memory runs out, freezing the
+  window, and one linked to a file outside the repository is not shown (*… leads out of the
+  repository*). Save never writes through a link that leads out of the repository since the file
+  was opened, and the blame of a link shows its target path, as `git blame` does.
 - **The mouse's back button goes back one step a click**: it counted twice, so between the
   preview's links it skipped a page, in a submodule it went past its parent, and out of Settings
   it also closed the diff open behind.

@@ -187,16 +187,17 @@ corretti in `e0bbb40`):
   lettura del suo pannello (il clic destro la avvia).
 
 Sicurezza e flusso:
-- [ ] **La vista File (Edit) di un diff segue i symlink** (Alto; contro-revisione dell'unione delle
-  fasi 7–9 della review 2026-11-25): un `README.md` tracciato che è un link a `/dev/zero` ha
-  dimensione 0, passa il controllo della dimensione, e `CodeEditor::open`
-  (`inspector/code_editor.rs`, `metadata` e `fs::read`) lo legge senza fine sul thread della UI; un
-  link a un file fuori dal repository lo mostra. È la classe di M10, che la fase 9 ha chiuso solo
-  per l'anteprima Markdown (modulo core `contained`); la fase 9 ha annotato anche la vista file dei
-  file non Markdown della working tree e il diff di un'immagine symlink (`repo.rs`,
-  `read_file_raw_bytes`), che seguono il link. Correzione proposta: le stesse letture di
-  `contained` (`regular_file_within`, `read_regular_file_within`), un test rosso prima per
-  ciascuna.
+- [ ] **Le azioni sui conflitti leggono i file della working tree seguendo i symlink** (Medio;
+  contro-revisione della correzione della vista File, 26/11): `resolved_file_exists` e
+  `conflict_marker_sizes_to_check` (`ops/conflict.rs`) e la lettura dopo lo strumento esterno
+  (`mergetool.rs`) fanno `read_to_string` del percorso senza limite: un file in conflitto che è un
+  link a `/dev/zero` fa leggere *Mark Resolved* finché la memoria finisce. Correzione proposta:
+  per un link nessun controllo dei marcatori (git aggiunge il link), altrimenti una lettura di
+  `contained` con un limite; un test rosso prima.
+- [ ] **`contained` su Windows: un link assoluto dentro il repository scritto con altre maiuscole,
+  un nome 8.3 o un'unità `subst` è rifiutato come "fuori"** (Basso; stessa contro-revisione):
+  `strip_prefix` confronta maiuscole e minuscole; ora tocca anche l'editor, la vista file e il diff
+  delle immagini. Da provare nella passata Windows insieme al link verso una condivisione UNC.
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
