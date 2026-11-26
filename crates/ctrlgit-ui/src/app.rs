@@ -622,6 +622,9 @@ pub struct CtrlGitApp {
     /// What the panel of the nested repository selected shows, read on a thread
     /// (`nested_repos`).
     nested_panel: Option<nested_repos::NestedPanel>,
+    /// A Discard of submodule rows waits for the read of what a discard of files would leave
+    /// ([`CtrlGitApp::request_destructive`]): one at a time.
+    discard_submodules_read: bool,
     /// The dialogs background answers opened while another was on screen: each shown once the
     /// one before is answered, in the order they came, never in its place (`offer_modal`).
     pub(crate) pending_modal: std::collections::VecDeque<PromptModal>,
@@ -1345,6 +1348,7 @@ impl CtrlGitApp {
             prompt_modal: None,
             patch_check: None,
             nested_panel: None,
+            discard_submodules_read: false,
             pending_modal: std::collections::VecDeque::new(),
             branch_drop_menu: None,
             askpass,
@@ -2405,25 +2409,102 @@ impl CtrlGitApp {
     fn request_destructive(&mut self, action: DestructiveAction) {
         // A submodule listed only for the work inside it: discarding it is discarding that
         // work, which *Discard Submodule Changes* shows before it goes. So is one at another
-        // commit with uncommitted changes inside: a discard of files leaves it at its commit
-        // (moving it would cost that work), so it would ask, then fail (code review 2026-11-25,
-        // B20).
+        // commit that a discard of files would leave there (moving it would cost its work), as
+        // it would ask, then fail (code review 2026-11-25, B20): one with uncommitted changes
+        // inside or an operation in progress, as the list says; one whose work the list can't
+        // tell (its `ignore` setting, commits on no branch) is read first, on a thread.
         if let DestructiveAction::DiscardFiles(paths) = &action
             && !paths.is_empty()
             && paths.iter().all(|path| {
-                self.is_work_inside_submodule(path) || self.is_moved_submodule_with_work(path)
+                self.is_work_inside_submodule(path)
+                    || self.is_moved_submodule_with_work(path)
+                    || self.is_moved_submodule_unread(path)
             })
         {
-            match paths.as_slice() {
-                [path] => self.open_discard_submodule(&path.clone()),
-                _ => self.set_status(
-                    "Nothing discarded: these submodules have uncommitted changes inside them. Discard \
-                     Submodule Changes (a submodule's row, or its menu in the sidebar) shows and \
-                     discards them one submodule at a time",
-                ),
+            let unread: Vec<String> = paths
+                .iter()
+                .filter(|path| self.is_moved_submodule_unread(path))
+                .cloned()
+                .collect();
+            if unread.is_empty() {
+                self.discard_kept_submodules(paths.clone());
+                return;
             }
+            // Every answer counts down `reads_pending`: none left means this one never comes
+            // (its read stopped), and the next click reads again.
+            if self.discard_submodules_read && self.reads_pending > 0 {
+                return;
+            }
+            self.discard_submodules_read = true;
+            let reading = format!(
+                "Reading what a discard would leave in {}\u{2026}",
+                unread
+                    .iter()
+                    .map(|path| format!("'{path}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            self.set_status(reading.clone());
+            let paths = paths.clone();
+            self.read_then(
+                "submodule",
+                move |root| {
+                    unread.iter().all(|path| {
+                        matches!(
+                            ctrlgit_core::ops::why_a_discard_keeps_submodule(root, path),
+                            Ok(Some(_))
+                        )
+                    })
+                },
+                move |app, all_kept| {
+                    app.discard_submodules_read = false;
+                    if app
+                        .status_message
+                        .as_ref()
+                        .is_some_and(|(message, _)| *message == reading)
+                    {
+                        app.status_message = None;
+                    }
+                    // Asked for the rows shown then: not over a dialog opened since, nor for a
+                    // row gone since.
+                    let listed = app.repo_state.as_ref().is_some_and(|repo| {
+                        paths
+                            .iter()
+                            .all(|path| repo.working.unstaged.iter().any(|f| &f.path == path))
+                    });
+                    if app.prompt_modal.is_some() || !listed {
+                        return;
+                    }
+                    if all_kept {
+                        app.discard_kept_submodules(paths);
+                    } else {
+                        app.confirm_destructive(DestructiveAction::DiscardFiles(paths));
+                    }
+                },
+            );
             return;
         }
+        self.confirm_destructive(action);
+    }
+
+    /// A discard of submodules that a discard of files would each leave where they are (work
+    /// inside them, or at another commit with work a checkout would cost): *Discard Submodule
+    /// Changes…* of the one, which says what goes and puts it back; for several, why not.
+    fn discard_kept_submodules(&mut self, paths: Vec<String>) {
+        match paths.as_slice() {
+            [path] => self.open_discard_submodule(&path.clone()),
+            _ => self.set_status(
+                "Nothing discarded: these submodules hold work a discard of files would cost \
+                 (changes inside them, or commits on no branch). Discard Submodule Changes (a \
+                 submodule's row, or its menu in the sidebar) shows and discards it one \
+                 submodule at a time",
+            ),
+        }
+    }
+
+    /// [`Self::request_destructive`] once the submodules it names are known to be discarded as
+    /// files: asks, unless its confirmation is turned off in Settings.
+    fn confirm_destructive(&mut self, action: DestructiveAction) {
         // A Discard all whose list holds only such submodules: nothing of this repository's
         // to discard (git would run and change nothing).
         let only_inside = match &action {

@@ -728,7 +728,9 @@ impl CtrlGitApp {
         self.editors.clear();
         // What was found of the other repository's files and nested repositories.
         self.editor_open_error = None;
-        self.inspector_state.nested_blocked = None;
+        self.inspector_state.nested_reads.clear();
+        // Its answer, for the other repository, is dropped.
+        self.discard_submodules_read = false;
         self.diff_file_mode = false;
         self.diff_file_snapshot = None;
         self.diff_history_active = false;

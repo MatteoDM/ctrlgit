@@ -39,6 +39,7 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 | `core/flows_sec.rs` `flows_sec_markdown_image_symlink_to_device_is_refused` (and its child `flows_sec_inner_read_image_symlink`) | `a_markdown_image_symlinked_to_a_device_is_refused` (`contained_reads.rs`) |
 | `core/flows_submod.rs`: six of the eight | same names (`submodule_management.rs`) |
 | `core/flows_submod.rs` `discarding_an_untracked_folder_with_a_repository_deeper_inside_says_what_stayed` | same name, `discard_nested_repositories.rs` (post-review plan, phase 4) |
+| `core/flows_submod.rs` `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too` | same name (`submodule_management.rs`, after-review plan, phase 5) |
 | `e2e/flows_adv.rs`: the four that failed | same names |
 | `e2e/flows_flowa.rs` `flowa_dismissing_…`, `flowa_a_commit_cancelled_…`, `flowa_a_commit_refused_while_another_repository_…`, `flowa_each_repository_keeps_its_note_above_the_graph` | `e2e_` instead of `flowa_` |
 | `e2e/flows_flowa.rs` `flowa_a_drop_stopped_by_a_hook_is_still_said_after_another_repository` | covered by `e2e_the_hook_stop_survives_a_tab_switch` (same point, M4) |
@@ -61,8 +62,6 @@ suite, most of them renamed. A name below with no arrow kept its name (find it w
 
 ### Still failing, for points left open (in `docs/ROADMAP.md`)
 
-- `core/flows_submod.rs` `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too` —
-  `with_nested_work` and the submodule's own `status.showUntrackedFiles=no`.
 - `e2e/flows_shell.rs` `flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off` —
   *Create Pull Request* left open while pull requests are turned off.
 

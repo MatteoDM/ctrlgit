@@ -141,12 +141,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its right-click menu offers these instead of the file actions, and the palette has *Git: Open
   Nested Repository…* and *Git: Add Nested Repository as Submodule…*. One with no commit yet
   says so before git would refuse it: its panel, its row's menu and the question of a Stage show
-  *Add as Submodule…* and *Stage as Embedded Repository* off, with why. Its state is read only
-  once it is known to run nothing of its own: one whose read would run commands of its settings
-  (filters, `core.fsmonitor`, a `post-index-change` hook; other hooks, which a read never runs, do
-  not count), checked on a thread once per repository, and not trusted, shows its branch, commit
-  and remote, names the commands and offers *Open Repository*, which asks *Trust This
-  Repository?*; its changes are read once you trust it.
+  *Add as Submodule…* and *Stage as Embedded Repository* off, with why (the menu from the first
+  frame it opens: the refresh finds it has no commit from its files, and its panel's read says when
+  one was made since). Its state is read only once it is known to run nothing of its own: one whose
+  read would run commands of its settings (filters, `core.fsmonitor`, a `post-index-change` hook;
+  other hooks, which a read never runs, do not count), checked on a thread once per repository, and
+  not trusted, shows its branch, commit and remote, names the commands and offers *Open Repository*,
+  which asks *Trust This Repository?*; its changes are read once you trust it.
 - **A submodule whose URL git still takes from before `.gitmodules` changed is said, and synced
   in one click.** git copies a submodule's URL out of `.gitmodules` only when it is initialized:
   after a pull that changes it, `git submodule update` still clones from the old one
@@ -311,9 +312,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dialog never mentioned. A nested submodule whose folder was deleted is no longer called "at
   another commit": the discard brings its folder back, not checked out, as git restores a deleted
   submodule. A file newly added to the submodule's index is deleted by the discard whether or not
-  the untracked files are, as a discard of files does. The discards that put many
-  submodules back now split their paths over several git commands, so a repository with hundreds
-  of them stays within Windows' command line.
+  the untracked files are, as a discard of files does. A repository of its own inside the
+  submodule, untracked or newly added to its index, is no longer counted among the untracked
+  files the discard deletes: `git clean -fd` keeps it, and the dialog and the end of the discard
+  say it stays (*Delete Submodule…* still counts it, its folder goes). *Delete Submodule…* takes the
+  submodule's settings out of `.gitmodules` (staged) and `.git/config` also when its name has `]`
+  (`lib[1]`: git's `--remove-section` finds no such section and left them) and when it was never
+  checked out (`git submodule init` writes them; they went only with *Also delete its clone*). The
+  discards that put many submodules back now split their paths over several git commands, so a
+  repository with hundreds of them stays within Windows' command line.
 - **A repository inside the repository runs none of its own commands until you trust it.** A
   folder with its own `.git` that is not a submodule (from an archive or a copied folder), once
   added as a submodule (*Add Submodule…* given its path, `nosuch/../nested` too) or staged as an
@@ -335,7 +342,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   drive (`C:\Users\Public`, on Windows) or a link inside `.git/modules` reached a folder outside
   the repository. The clone is now the one git uses for that working tree, named so in the
   dialog, and a name that is not a plain folder name or a clone reached through a link is
-  refused before anything is deleted.
+  refused before anything is deleted. With `extensions.submodulePathConfig` (Git 2.52 and later)
+  the clone is the folder `submodule.<name>.gitdir` names (`.git/modules/lib%2fa`), where git
+  keeps it, instead of "no clone", and only one inside the `modules` folder of the Git directory
+  is deleted.
+- **Move Submodule… leaves no empty folders behind when git refuses the move.** The folders made
+  above the new path stayed, empty; they go again, each only while empty.
 - **Cancel in a linked worktree removes its own submodules' leftover locks**, not those of the
   main checkout's submodules, which a git there may be holding.
 - **A force push or a pull asked for one branch never acts on another one checked out since.**
@@ -458,14 +470,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Export Working Changes as Patch* don't count it; the graph's WIP row and the header of the
   changes count it apart from the files (*1 file modified, 1 submodule with changes inside*),
   and its panel has none of the diff's tools. It follows `submodule.<name>.ignore`, then
-  `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`,
-  as git does, and *Show submodule status*; the reading stays in process, at the same
-  intervals. A nested submodule is looked into only when it is a submodule of the index inside
-  its parent: a `.gitmodules` naming a path outside (`../..`) is never followed. One also at
-  another commit shows that work above the diff of its commit, also when the file view or blame
-  was on for the row before (which hid the panel and tried to open the folder on every frame),
-  and Discard on its row opens *Discard Submodule Changes…* instead of asking, then failing;
-  *Discard all* of the unstaged list does not count a submodule as one of its files.
+  `diff.ignoreSubmodules`, and leaves untracked files out with `status.showUntrackedFiles=no`, as
+  git does (a submodule's own setting leaves out those of its nested submodules too), and *Show
+  submodule status*; the reading stays in process, at the same intervals. A nested submodule is
+  looked into only when it is a submodule of the index inside its parent: a `.gitmodules` naming a
+  path outside (`../..`) is never followed. One also at another commit shows that work above the
+  diff of its commit, also when the file view or blame was on for the row before (which hid the
+  panel and tried to open the folder on every frame), and Discard on its row opens *Discard
+  Submodule Changes…* instead of asking, then failing, also when what a checkout would cost is not
+  in the list (commits on no branch, or work inside a submodule set to `ignore = dirty`: read first,
+  on a thread); *Discard all* of the unstaged list does not count a submodule as one of its files.
 - **A submodule whose `ignore` is `all` is no longer listed for being at another commit**, as
   `git status` leaves it out (`submodule.<name>.ignore = all` in `.gitmodules` or the
   repository's configuration, else `diff.ignoreSubmodules = all`, in a nested submodule's own

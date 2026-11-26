@@ -1876,3 +1876,137 @@ fn e2e_the_submodule_push_question_links_to_where_git_decides() {
         }
     );
 }
+
+/// Code review 2026-11-25, B20 (the rest): Discard on the row of a submodule at another commit
+/// that a discard of files leaves there for what the list does not show asked "Discard
+/// changes?", then said it stays: a commit on no branch (its HEAD detached past the recorded
+/// commit), and work inside one set to `ignore = dirty`. Such a row is read first now, and
+/// opens *Discard Submodule Changes…*; one whose commit a branch has still gets the question.
+#[test]
+fn e2e_discard_on_a_moved_submodule_the_list_cannot_judge_opens_its_discard() {
+    run_isolated!(
+        "e2e_discard_on_a_moved_submodule_the_list_cannot_judge_opens_its_discard",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            let discard_row = |d: &mut Driver| {
+                d.app
+                    .request_destructive(DestructiveAction::DiscardFiles(vec!["deps/lib".into()]));
+                d.settle();
+            };
+            let opened_its_discard =
+                |d: &Driver| matches!(d.app.prompt_modal, Some(PromptModal::DiscardSubmodule(_)));
+
+            // At the library's second commit, detached, which its branch `main` has: the
+            // question, as before.
+            git(&sub, &["checkout", "-q", "--detach", &f.second]);
+            let mut d = Driver::open(&f.parent);
+            listed_at(&mut d, &f.second, None);
+            discard_row(&mut d);
+            assert!(!opened_its_discard(&d), "{:?}", d.dialog_title());
+            assert!(d.has("Discard changes"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // A commit on no branch: only its reflog would keep it after a checkout.
+            git(
+                &sub,
+                &["commit", "-q", "--allow-empty", "-m", "on no branch"],
+            );
+            let lone = head_hash(&sub);
+            listed_at(&mut d, &lone, None);
+            discard_row(&mut d);
+            assert!(opened_its_discard(&d), "{:?}", d.dialog_title());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(head_hash(&sub), lone);
+
+            // On a branch, with work inside that `ignore = dirty` keeps the list from reading.
+            git(&sub, &["checkout", "-q", "-B", "work"]);
+            fs::write(sub.join("lib.txt"), "mine\n").unwrap();
+            git(&f.parent, &["config", "submodule.deps/lib.ignore", "dirty"]);
+            refocused_until(&mut d, "the submodule read without its work", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| {
+                    s.changes.is_none() && s.head_branch.as_deref() == Some("work")
+                })
+            });
+            discard_row(&mut d);
+            assert!(opened_its_discard(&d), "{:?}", d.dialog_title());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "mine\n");
+        }
+    );
+}
+
+/// Code review 2026-11-25, B21 (the rest): the menu of a nested repository with no commit showed
+/// *Add as Submodule…* and *Stage as Embedded Repository…* on until the read of its panel came
+/// back (the right click starts it). The refresh finds it has no commit: off from the menu's
+/// first frame. A commit made in it since is seen by its panel's read.
+#[test]
+fn e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read() {
+    run_isolated!(
+        "e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read",
+        |area| {
+            let repo = fixture_repo(area);
+            let fresh = repo.join("fresh");
+            fs::create_dir_all(&fresh).unwrap();
+            git(&fresh, &["init", "-q", "-b", "main"]);
+            fs::write(fresh.join("todo.txt"), "todo\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("fresh/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("fresh/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+
+            let stage = "Stage as Embedded Repository\u{2026}".to_string();
+            let add = format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph());
+            // The right click by hand, frame by frame: the menu is checked on the frame it
+            // opens, which selects the row; its panel's read starts on the next one.
+            let pos = d.target("fresh").expect("its row");
+            d.step(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                d.step(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            assert!(
+                !d.app.inspector_state.nested_reads.contains_key("fresh/"),
+                "its panel was read already: the test checks nothing"
+            );
+            for label in [&stage, &add] {
+                let found = d.widget_matches(label);
+                assert!(!found.is_empty(), "{label}: {:?}", d.visible_labels());
+                assert!(
+                    found.iter().all(|widget| widget.disabled),
+                    "{label} is on before its panel's read"
+                );
+            }
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // A commit made in it: its panel's read says so, the refresh's word is old.
+            git(&fresh, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&fresh, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&fresh, &["add", "todo.txt"]);
+            git(&fresh, &["commit", "-qm", "first"]);
+            d.app.inspector_state.nested_reads.clear();
+            if let Some(panel) = d.app.nested_panel.as_mut() {
+                panel.read = None;
+            }
+            d.settle();
+            d.run_until("its panel read again", |app| {
+                app.inspector_state.nested_reads.get("fresh/") == Some(&None)
+            });
+            d.context_click_label("fresh");
+            d.settle();
+            assert_eq!(d.enabled(&stage), Some(true), "{:?}", d.visible_labels());
+        }
+    );
+}

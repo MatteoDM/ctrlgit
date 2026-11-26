@@ -177,18 +177,6 @@ corretti in `e0bbb40`):
   gitlink (numeri prima e dopo); *Stage*, *Discard* e *Discard all* su quella riga come git. Il
   diff in stage è già senza hunk né vista file (fase 8, `ops::is_gitlink_diff`,
   `e2e_an_embedded_repositorys_diff_has_no_hunk_buttons_nor_file_view`).
-- [ ] **Punti aperti dei sottomoduli della review 2026-11-25** (fasi 1, 3 e 8): un sottomodulo con
-  `]` nel nome (`lib[1]`) cancellato lascia la sua sezione in `.gitmodules` e le chiavi in
-  `.git/config` (`git config --remove-section` fallisce con `]`: chiave per chiave con
-  `--unset-all`); la sezione `submodule.<nome>` di un sottomodulo mai clonato non si ripulisce più
-  senza clone; `submodule.<nome>.gitdir` (git ≥ 2.52) non è seguito (il clone resta e il dialogo
-  dice "no clone"); un annidato aggiunto all'indice del sottomodulo resta come repository non
-  tracciato dopo il discard; *Discard* sulla riga di un sottomodulo spostato (B20) apre *Discard
-  Submodule Changes…* per le modifiche tracciate e un'operazione in corso, non per i commit su
-  nessun branch né per un sottomodulo `ignore=dirty` (lì la domanda, poi il messaggio che non lo
-  rimette, come prima); il menu di un annidato senza commit o non fidato è grigio solo dopo la
-  lettura del suo pannello (il clic destro la avvia).
-
 Sicurezza e flusso:
 - [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
   conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il
@@ -212,27 +200,23 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
-- [ ] *Move Submodule* (`ops/submodule.rs`, `move_submodule`) crea le cartelle sopra il nuovo
-  percorso prima di `git mv`; se git rifiuta, restano vuote nella cartella di lavoro (code review
-  2026-11-21, punto 8). Correzione proposta: ricordare le cartelle create e toglierle (solo se
-  vuote) quando `git mv` fallisce. Review 2026-11-25 (sezione 4): ancora aperta, il
-  `create_dir_all` prima di `git mv` è invariato.
 - [ ] *Create Pull Request* aperta mentre si spengono le pull request (trovato il 21/11/2026 con
   la correzione delle PR spente): la finestra resta aperta e può ancora creare una PR, mentre il
   dialogo *Pull Requests* ora si chiude. Decidere se chiuderla anche lei o lasciarla, visto che è
   un'azione chiesta dall'utente. Review 2026-11-25 (sezione 4): riprodotta, *Create* invia ancora
   (`flows_shell_create_pull_request_window_closes_when_pull_requests_are_turned_off`, in
   `reviews/CODE_REVIEW_2026-11-25_tests/e2e/flows_shell.rs`).
-- [ ] Punti minori della contro-revisione del 24/11/2026 (sottomoduli), ricontrollati dalla review
+- [ ] Il menu di un repository annidato non fidato (i suoi comandi girerebbero a una lettura)
+  mostra *Add as Submodule…* e *Stage as Embedded Repository…* grigi solo dopo la lettura del suo
+  pannello (il clic destro la avvia); il clic prima della risposta rifiuta comunque con il motivo.
+  La fase 5 del piano dopo la review (26/11/2026) ha tolto il caso "senza commit" (dal refresh,
+  scelta di Matteo); la fiducia resta dalla lettura del pannello: leggerla al refresh vorrebbe un
+  `git config --list` per annidato.
+- [ ] Punto minore della contro-revisione del 24/11/2026 (sottomoduli), ricontrollato dalla review
   2026-11-25 (sezione 4): `read_submodules` rilegge il `.git` e la `config` di ogni submodulo
   inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
-  sottomoduli: una cache per data e dimensione del file; `collect_uncommitted`
-  (`ops/submodule.rs`) conta tra i non tracciati un repository non tracciato dentro il submodulo,
-  che `git clean -fd` lascia (il submodulo annidato cancellato detto "at another commit" è corretto,
-  B16, fase 3); `with_nested_work` ignora lo `status.showUntrackedFiles=no` del submodulo stesso,
-  quindi può dire "untracked content" dove git non dice nulla (riprodotto:
-  `a_submodule_hiding_untracked_files_hides_them_in_its_nested_submodules_too`, in
-  `reviews/CODE_REVIEW_2026-11-25_tests/core/flows_submod.rs`).
+  sottomoduli: una cache per data e dimensione del file. Lasciato dalla fase 5 del piano dopo la
+  review (punto opzionale, 26/11/2026): nessun percorso per frame, costo solo a digest cambiato.
 - [ ] Punti aperti di stash, autostash e hook della review 2026-11-25 (fasi 1, 4, 5 e 6): *Undo
   Stash Apply* lascia tenuto e in stage (`AD`, e lo nomina) un file aggiunto dallo stash e
   cancellato dopo l'apply, e lascia una cartella vuota lasciata dallo stash; il Cestino che rifiuta
