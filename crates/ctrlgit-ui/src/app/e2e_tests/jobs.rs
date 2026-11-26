@@ -357,3 +357,140 @@ fn e2e_put_back_after_a_cancelled_checkout_leaves_only_the_users_change() {
         }
     );
 }
+
+/// [`slow_branch`] with `a.txt` changed on `slow` too, and on `main` the user's own change of
+/// its first line, in a hunk of its own: the checkout of `slow` refuses to carry it over and goes
+/// through the autostash, whose pop on `slow` merges cleanly. `dir/b.txt` is the fixture's change.
+fn slow_branch_over_the_users_change(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-q", "-b", "slow"]);
+    fs::create_dir_all(repo.join("many")).unwrap();
+    for i in 0..SLOW_FILES {
+        fs::write(
+            repo.join(format!("many/f{i:02}.txt")),
+            format!("slow {i}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(repo.join("a.txt"), "one\ntwo\nslow\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "slow"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    fs::write(repo.join("a.txt"), "zero\none\ntwo\n").unwrap();
+    repo
+}
+
+/// A checkout of `slow` with the autostash (on by default), cancelled once git has written a
+/// few files: `a.txt`, first in the index, already has `slow`'s version.
+fn cancel_a_slow_autostash_checkout(d: &mut Driver, repo: &Path) {
+    assert!(d.app.config.checkout_autostash, "on by default");
+    cancel_a_slow_checkout(d, repo);
+    assert_eq!(d.dialog_title().as_deref(), Some("Checkout Cancelled"));
+    assert!(
+        status_text(&d.app).contains("Your own changes are kept in the stash"),
+        "{}",
+        status_text(&d.app)
+    );
+    assert_eq!(stash_count(repo), 1, "the autostash");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "one\ntwo\nslow\n",
+        "git had written slow's a.txt"
+    );
+}
+
+fn stash_count(repo: &Path) -> usize {
+    git_stdout(repo, &["stash", "list"]).lines().count()
+}
+
+/// Code review 2026-11-25, A8: *Put Back 'main'* after a checkout with the autostash was
+/// cancelled said "'main' is as it was before the checkout" and left `a.txt` with `slow`'s
+/// version (listed before, so not counted as written) and the user's changes in the stash. It
+/// puts back what git wrote over the user's files too, then applies the autostash.
+#[test]
+fn e2e_put_back_after_a_cancelled_autostash_checkout_brings_the_users_changes_back() {
+    run_isolated!(
+        "e2e_put_back_after_a_cancelled_autostash_checkout_brings_the_users_changes_back",
+        |area| {
+            let repo = slow_branch_over_the_users_change(area);
+            let mut d = Driver::open(&repo);
+            cancel_a_slow_autostash_checkout(&mut d, &repo);
+            d.click_label("Put Back 'main'");
+            d.run_until("the files put back", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).starts_with("Put back")
+            });
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("applied your changes again from the stash")
+                    && status.ends_with("'main' is as it was before the checkout"),
+                "{status}"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "zero\none\ntwo\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n"
+            );
+            assert!(
+                !repo
+                    .join("many")
+                    .read_dir()
+                    .is_ok_and(|mut dir| dir.any(|entry| entry.is_ok_and(|e| e.path().is_file()))),
+                "slow's new files went"
+            );
+            assert_eq!(stash_count(&repo), 0, "the autostash applied and dropped");
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.branch.as_deref()),
+                Some("main")
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-25, A8: *Finish Checking Out* after a checkout with the autostash was
+/// cancelled stashed `slow`'s `a.txt` as if it were the user's, said "your uncommitted changes
+/// were stashed and applied again", and left the real ones in the first stash. It finishes the
+/// checkout and applies that autostash, as the checkout would have.
+#[test]
+fn e2e_finish_after_a_cancelled_autostash_checkout_brings_the_users_changes() {
+    run_isolated!(
+        "e2e_finish_after_a_cancelled_autostash_checkout_brings_the_users_changes",
+        |area| {
+            let repo = slow_branch_over_the_users_change(area);
+            let mut d = Driver::open(&repo);
+            cancel_a_slow_autostash_checkout(&mut d, &repo);
+            d.click_label("Finish Checking Out 'slow'");
+            d.run_until("the checkout finished", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("slow")
+            });
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("your uncommitted changes were applied again from the stash"),
+                "{status}"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "zero\none\ntwo\nslow\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n"
+            );
+            assert_eq!(stash_count(&repo), 0, "no stash left behind");
+            assert_eq!(
+                (0..SLOW_FILES)
+                    .filter(|i| repo.join(format!("many/f{i:02}.txt")).is_file())
+                    .count(),
+                SLOW_FILES
+            );
+        }
+    );
+}

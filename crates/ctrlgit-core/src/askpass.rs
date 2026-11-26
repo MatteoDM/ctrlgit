@@ -884,18 +884,36 @@ fn use_session_credentials(cmd: &mut Command, active: &Active) {
     let Some(program) = active.program.as_ref() else {
         return;
     };
-    let index = std::env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|count| count.parse::<usize>().ok())
+    add_config_entry(
+        cmd,
+        "credential.helper",
+        &credential_helper_command(program),
+    );
+    cmd.env(CREDENTIAL_SOCKET_ENV, &active.endpoint.address)
+        .env(CREDENTIAL_TOKEN_ENV, &active.credential_token);
+}
+
+/// Adds `key = value` to the configuration of the git `cmd` starts, and of the git it starts in
+/// turn, in `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, after the entries
+/// already there: `cmd`'s own, else this process's (the user's environment). The one place
+/// that writes them (`tests/git_config_environment.rs`): a setting for one git call goes on its
+/// command line (`-c`); this is for what git reaches only through the environment (a helper
+/// for submodule clones, a program that runs git: `gh pr checkout`).
+pub(crate) fn add_config_entry(cmd: &mut Command, key: &str, value: &str) {
+    let set_here = cmd
+        .get_envs()
+        .find(|(name, _)| *name == "GIT_CONFIG_COUNT")
+        .map(|(_, count)| count.map(std::ffi::OsStr::to_os_string));
+    let count = match set_here {
+        Some(count) => count,
+        None => std::env::var_os("GIT_CONFIG_COUNT"),
+    };
+    let index = count
+        .and_then(|count| count.to_str().and_then(|count| count.parse::<usize>().ok()))
         .unwrap_or(0);
     cmd.env("GIT_CONFIG_COUNT", (index + 1).to_string())
-        .env(format!("GIT_CONFIG_KEY_{index}"), "credential.helper")
-        .env(
-            format!("GIT_CONFIG_VALUE_{index}"),
-            credential_helper_command(program),
-        )
-        .env(CREDENTIAL_SOCKET_ENV, &active.endpoint.address)
-        .env(CREDENTIAL_TOKEN_ENV, &active.credential_token);
+        .env(format!("GIT_CONFIG_KEY_{index}"), key)
+        .env(format!("GIT_CONFIG_VALUE_{index}"), value);
 }
 
 /// The `credential.helper` value that runs `program` as the helper: a shell snippet (`!`),

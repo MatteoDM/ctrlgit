@@ -12,7 +12,11 @@
 //! time fetching without the lock, and a git in a terminal or an editor can take it then. So a
 //! lock is removed only when CtrlGit's git could not remove it itself, and nobody holds it:
 //! - on Unix git answers the `SIGTERM` of a cancel by removing its locks, so after a git that
-//!   ended by itself, any lock is another program's; only after a `SIGKILL` are they looked at;
+//!   ended by itself, any lock is another program's. After a `SIGKILL` (git had not ended two
+//!   seconds after the `SIGTERM`: stuck on a slow disk) nothing is removed either: Unix cannot
+//!   tell whether a git in a terminal took the lock meanwhile and is still writing, so the lock
+//!   is left to the offer 30 s later, which says another program may be using it (code review
+//!   2026-11-25, B25; Matteo's choice over a check of the lock's age);
 //! - on Windows, where a cancel always stops git by force, a lock some process still holds
 //!   open (a git writing the index keeps it open until it renames it) is never removed: one of
 //!   the git just stopped, whose end Windows has not finished, is waited for up to a second.
@@ -115,14 +119,22 @@ pub(crate) fn before(repo_path: &Path, args: &[&str]) -> Option<LocksBefore> {
 /// Removes the locks the stopped command left: those of its Git directory that were not there
 /// before it, and, for a command that updates submodules, those of its submodules' Git
 /// directories written since it started. `stopped_by_force`: git was stopped without the chance
-/// to remove them itself (always on Windows); otherwise nothing is removed. A lock a process
-/// holds open is waited for up to a second (Windows, a process that has not finished exiting),
-/// then left. Returns the paths removed.
+/// to remove them itself (always on Windows); otherwise nothing is removed. On Unix nothing is
+/// removed either way (see the module). A lock a process holds open is waited for up to a
+/// second (Windows, a process that has not finished exiting), then left. Returns the paths
+/// removed.
 pub(crate) fn remove_left(before: &LocksBefore, stopped_by_force: bool) -> Vec<PathBuf> {
-    if !stopped_by_force {
-        // git removed its own locks on `SIGTERM`: any there now is another program's.
+    // Unix: git removed its own locks on `SIGTERM`, so any there now is another program's; or
+    // it took `SIGKILL`, and a lock still there may be a terminal's git's, at work.
+    if !stopped_by_force || cfg!(unix) {
         return Vec::new();
     }
+    remove_found(before)
+}
+
+/// What [`remove_left`] removes once it has decided to: the locks not there before, those of
+/// the submodules written since the command started. Every platform, for the tests.
+fn remove_found(before: &LocksBefore) -> Vec<PathBuf> {
     let mut left: Vec<PathBuf> = LOCKS
         .iter()
         .zip(before.present)
@@ -176,7 +188,7 @@ fn submodule_locks(dir: &Path, since: SystemTime, found: &mut Vec<PathBuf>, dept
 
 /// Whether a process holds `path` open, which a git writing the index does with its lock until
 /// it renames it: Windows refuses to open it with no sharing then. Never on Unix, which cannot
-/// tell, and needs not: only a git stopped by force left locks there.
+/// tell, and needs not: nothing is removed there.
 fn held_open(path: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -285,7 +297,7 @@ mod tests {
         assert!(super::before(&dir, &["fetch", "origin"]).is_none());
         // The checkout took index.lock and was stopped.
         std::fs::write(git_dir.join("index.lock"), "").unwrap();
-        let removed = remove_left(&before, true);
+        let removed = remove_found(&before);
         assert_eq!(removed, vec![git_dir.join("index.lock")]);
         assert!(!git_dir.join("index.lock").exists());
         assert!(git_dir.join("HEAD.lock").exists(), "not CtrlGit's");
@@ -363,9 +375,9 @@ mod tests {
         let update = before(&dir, &["submodule", "update", "--", "lib"]).expect("an update");
         let lock = module.join("index.lock");
         std::fs::write(&lock, "").unwrap();
-        assert_eq!(remove_left(&commit, true), Vec::<PathBuf>::new());
+        assert_eq!(remove_found(&commit), Vec::<PathBuf>::new());
         assert!(lock.exists());
-        assert_eq!(remove_left(&update, true), vec![lock.clone()]);
+        assert_eq!(remove_found(&update), vec![lock.clone()]);
         assert!(!lock.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -406,7 +418,7 @@ mod tests {
             std::fs::write(lock, "").unwrap();
         }
         let [main_lock, wt_lock] = [&locks[0], &locks[1]];
-        let removed = remove_left(&update, true);
+        let removed = remove_found(&update);
         assert!(
             main_lock.exists(),
             "the main checkout's submodule lock was removed by a stop in the worktree"
@@ -416,6 +428,36 @@ mod tests {
             "the worktree's own submodule lock, left by the update, is still there"
         );
         assert_eq!(removed.len(), 1, "{removed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Code review 2026-11-25, B25: on Unix a git that took `SIGKILL` (it had not ended two
+    /// seconds after the `SIGTERM`) cannot tell CtrlGit whose a lock is: a git in a terminal may
+    /// have taken it meanwhile and still be writing. Nothing is removed; the offer 30 s later
+    /// asks. On Windows the lock left by the git stopped by force goes at once.
+    #[test]
+    fn a_lock_found_after_a_sigkill_is_left_on_unix() {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_left_locks_sigkill_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let before = before(&dir, &["checkout", "other"]).expect("a checkout writes the index");
+        let lock = git_dir.join("index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let removed = remove_left(&before, true);
+        if cfg!(unix) {
+            assert_eq!(removed, Vec::<PathBuf>::new());
+            assert!(lock.exists(), "left to the offer 30 s later");
+        } else {
+            assert_eq!(removed, vec![lock.clone()]);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -647,6 +647,8 @@ fn a_3_way_merge_that_leaves_conflicts_is_applied_and_says_so() {
     let said = apply_patch(repo.root(), &file.0, true, false).unwrap();
     assert!(said.contains("with conflicts"), "{said}");
     assert!(said.contains("Resolve the conflicts"), "{said}");
+    // An outcome, not an error (code review 2026-11-25, A9).
+    assert!(!said.contains("Git error"), "{said}");
     assert_eq!(
         repo.git(&["diff", "--name-only", "--diff-filter=U"]),
         "f.txt"
@@ -728,4 +730,184 @@ fn a_commit_applied_with_changes_staged_is_refused_before_git_am_starts() {
         "no am left in progress"
     );
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "base");
+}
+
+/// Code review 2026-11-25, A9: a patch over two files, one the 3-way merge applies with
+/// conflicts and one with changes not staged, which the merge refuses ("does not match index").
+/// git writes "Applied patch to 'b.txt' with conflicts." while it checks, then applies nothing:
+/// the answer is that refusal, never "applied with conflicts, resolve them".
+#[test]
+fn a_patch_the_3_way_merge_refuses_on_one_file_applies_nothing_and_says_so() {
+    let repo = Repo::empty("atomic");
+    repo.write("a.txt", &lines(&[]));
+    repo.write("b.txt", &lines(&[]));
+    repo.commit_all("base");
+    repo.write("a.txt", &lines(&[(2, "A2")]));
+    repo.write("b.txt", &lines(&[(5, "B5")]));
+    let file = Outside(outside(&repo, "two-files.patch"));
+    export_working_patch(repo.root(), WorkingPatch::Tracked, &file.0).unwrap();
+    repo.git(&["checkout", "-q", "--", "."]);
+    repo.write("b.txt", "completely\ndifferent\n");
+    repo.commit_all("b rewritten");
+    // The user's change, not staged, elsewhere in a.txt.
+    repo.write("a.txt", &lines(&[(19, "mine")]));
+
+    let refused = apply_patch(repo.root(), &file.0, true, false)
+        .unwrap_err()
+        .to_string();
+    assert!(!refused.contains("Resolve the conflicts"), "{refused}");
+    assert!(refused.contains("does not match index"), "{refused}");
+    assert!(refused.contains("Stage or stash them"), "{refused}");
+    assert_eq!(repo.read("a.txt"), lines(&[(19, "mine")]));
+    assert_eq!(repo.read("b.txt"), "completely\ndifferent\n");
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(repo.git(&["ls-files", "-u"]), "");
+}
+
+/// Code review 2026-11-25, M9: the 3-way fallback with "Stage changes" off stages what it
+/// applies (the merge works in the index), and says so; the check says it first.
+#[test]
+fn the_3_way_fallback_with_stage_off_stages_and_says_so() {
+    let repo = Repo::new("stage-off");
+    let file = patch_needing_a_merge(&repo);
+
+    let checked = check_patch(repo.root(), &file.0, dialog_default()).unwrap();
+    assert!(checked.contains("stages it"), "{checked}");
+    let said = apply_patch(repo.root(), &file.0, true, false).unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "f.txt");
+    assert!(said.contains("It is staged"), "{said}");
+
+    // Asked to stage: nothing more to say.
+    let repo = Repo::new("stage-on");
+    let file = patch_needing_a_merge(&repo);
+    let said = apply_patch(repo.root(), &file.0, true, true).unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "f.txt");
+    assert!(!said.contains("It is staged"), "{said}");
+}
+
+/// Code review 2026-11-25, M8: the working tree's patch with the untracked files leaves a
+/// nested repository out, as `git stash -u` does: with no commit `git add -N` refused it and
+/// nothing was exported; with one the patch carried a gitlink no `git apply` uses.
+#[test]
+fn a_nested_repository_is_left_out_of_the_working_tree_patch() {
+    let repo = Repo::new("nested");
+    repo.write("f.txt", &lines(&[(3, "three")]));
+    repo.write("new.txt", "new\n");
+    let nested = repo.path("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let in_nested = |args: &[&str]| {
+        let out = common::git()
+            .args(args)
+            .current_dir(&nested)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    in_nested(&["init", "-q", "-b", "main"]);
+    repo.write("nested/x.txt", "x\n");
+
+    let file = Outside(outside(&repo, "with-nested.patch"));
+    export_working_patch(repo.root(), WorkingPatch::WithUntracked, &file.0)
+        .expect("a nested repository with no commit does not stop the export");
+    let patch = fs::read_to_string(&file.0).unwrap();
+    assert!(
+        patch.contains("new.txt") && patch.contains("three"),
+        "{patch}"
+    );
+    assert!(!patch.contains("nested"), "{patch}");
+
+    in_nested(&["add", "x.txt"]);
+    in_nested(&[
+        "-c",
+        "user.name=CtrlGit",
+        "-c",
+        "user.email=ctrlgit@example.invalid",
+        "commit",
+        "-qm",
+        "n1",
+    ]);
+    export_working_patch(repo.root(), WorkingPatch::WithUntracked, &file.0).unwrap();
+    let patch = fs::read_to_string(&file.0).unwrap();
+    assert!(!patch.contains("Subproject commit"), "{patch}");
+    assert!(!patch.contains("nested"), "{patch}");
+    assert_eq!(
+        repo.git(&["ls-files", "--", "nested"]),
+        "",
+        "the index untouched"
+    );
+
+    // Only the nested repository untracked: nothing to export, and why.
+    repo.git(&["checkout", "-q", "--", "f.txt"]);
+    fs::remove_file(repo.path("new.txt")).unwrap();
+    let nothing = export_working_patch(repo.root(), WorkingPatch::WithUntracked, &file.0)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        nothing.contains("'nested/'") || nothing.contains("nested/"),
+        "{nothing}"
+    );
+}
+
+/// Counter-review of code review 2026-11-25, A9: `git apply --numstat -z` writes a path with a
+/// tab as it is; a conflict there is a conflict, not a refusal.
+#[cfg(unix)]
+#[test]
+fn a_3_way_conflict_on_a_name_with_a_tab_is_applied_and_says_so() {
+    let repo = Repo::empty("tab");
+    repo.write("p.txt", &lines(&[]));
+    repo.write("t\tab.txt", &lines(&[]));
+    repo.commit_all("base");
+    repo.write("p.txt", &lines(&[(2, "two")]));
+    repo.write("t\tab.txt", &lines(&[(10, "ten")]));
+    let file = Outside(outside(&repo, "tab.patch"));
+    export_working_patch(repo.root(), WorkingPatch::Tracked, &file.0).unwrap();
+    repo.git(&["checkout", "-q", "--", "."]);
+    repo.write("t\tab.txt", &lines(&[(10, "TEN")]));
+    repo.commit_all("clash");
+
+    let said = apply_patch(repo.root(), &file.0, true, false).unwrap();
+    assert!(said.contains("Resolve the conflicts"), "{said}");
+    assert!(!repo.git(&["ls-files", "-u"]).is_empty());
+}
+
+/// Counter-review of code review 2026-11-25, A9: a file already in conflict that the patch
+/// touches makes git refuse the patch ("does not exist in index") while it prints "with
+/// conflicts" for another: nothing applied, said as a refusal.
+#[test]
+fn a_patch_on_a_file_already_in_conflict_is_not_said_applied() {
+    let repo = Repo::empty("unmerged-before");
+    repo.write("p.txt", &lines(&[]));
+    repo.write("q.txt", &lines(&[]));
+    repo.commit_all("base");
+    repo.write("p.txt", &lines(&[(3, "three")]));
+    repo.write("q.txt", &lines(&[(10, "ten")]));
+    let file = Outside(outside(&repo, "two.patch"));
+    export_working_patch(repo.root(), WorkingPatch::Tracked, &file.0).unwrap();
+    repo.git(&["checkout", "-q", "--", "."]);
+    repo.write("q.txt", &lines(&[(10, "TEN")]));
+    repo.commit_all("clash on q");
+    // p.txt left in conflict by a stash applied over a commit changing the same line.
+    repo.write("p.txt", &lines(&[(3, "mine")]));
+    repo.git(&["stash", "-q"]);
+    repo.write("p.txt", &lines(&[(3, "theirs")]));
+    repo.commit_all("p changed");
+    let _ = common::git()
+        .args(["stash", "pop"])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert_eq!(
+        repo.git(&["ls-files", "-u", "--", "p.txt"]).lines().count(),
+        3
+    );
+    let q_before = repo.read("q.txt");
+
+    let refused = apply_patch(repo.root(), &file.0, true, false);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(repo.read("q.txt"), q_before, "nothing applied");
+    assert_eq!(repo.git(&["ls-files", "-u", "--", "q.txt"]), "");
 }

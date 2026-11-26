@@ -387,7 +387,9 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
     let is_regular_file = |path: &str| {
         std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_file())
     };
-    to_compare.retain(|path| !path.contains('\n') && is_regular_file(path));
+    // `--stdin-paths` and `--batch-check` read lines, a `\r` at the end dropped: a name with a
+    // line break is kept, never compared (code review 2026-11-25, counter-review of B6).
+    to_compare.retain(|path| !path.contains(['\n', '\r']) && is_regular_file(path));
     let targets_version = same_as_in_commit(root, commit, &to_compare)?;
 
     let mut kept = Vec::new();
@@ -441,7 +443,19 @@ fn same_as_in_commit(
     if files.is_empty() {
         return Ok(Default::default());
     }
-    let mut paths = files.join("\n");
+    // `--stdin-paths` reads a line that starts with `"` as a C-quoted path (code review
+    // 2026-11-25, B6): such a name goes quoted, as git writes it.
+    let mut paths: String = files
+        .iter()
+        .map(|file| {
+            if file.starts_with('"') {
+                super::patch_path("", file)
+            } else {
+                file.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     paths.push('\n');
     let hashed = git_exec_stdin(root, &["hash-object", "--stdin-paths"], &paths)?;
     let names: String = files

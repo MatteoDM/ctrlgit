@@ -2296,8 +2296,11 @@ pub fn checkout_pull_request(
             }
         }
         crate::git::exec::hide_console_window(&mut cmd);
-        // The CLI runs git, whose messages say which files it could not update.
+        // The CLI runs git, whose messages say which files it could not update, and which
+        // checks the files out without trusting the file system monitor, as every git of
+        // CtrlGit's does.
         crate::git::exec::english_messages(&mut cmd);
+        crate::git::exec::ignore_fsmonitor_in_environment(&mut cmd);
         if let Ok(output) = cmd.output()
             && output.status.success()
         {

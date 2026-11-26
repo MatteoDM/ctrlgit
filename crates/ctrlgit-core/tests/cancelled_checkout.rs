@@ -312,6 +312,212 @@ fn put_back_half_done_removes_a_new_folder_only_when_all_of_it_is_the_targets() 
     assert!(repo.join("mixed/x.txt").exists());
 }
 
+/// Code review 2026-11-25, B6: `git hash-object --stdin-paths` reads a line that starts with
+/// `"` as a C-quoted path, so a file named `"q".txt` (legal on Linux and macOS) made the whole
+/// Put Back fail. Such names, tracked or new, are put back like the others.
+#[cfg(unix)]
+#[test]
+fn put_back_half_done_puts_back_a_file_whose_name_starts_with_a_quote() {
+    let area = Area::new("put_back_quote");
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("\"t\".txt"), "t\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    git(&repo, &["checkout", "-q", "-b", "other"]);
+    let others = [
+        ("\"t\".txt", "t of other\n"),
+        ("\"q\".txt", "quoted\n"),
+        ("x.txt", "ex\n"),
+    ];
+    for (name, text) in others {
+        std::fs::write(repo.join(name), text).unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "other"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    // What a checkout stopped halfway leaves: other's versions, written by git.
+    for (name, text) in others {
+        std::fs::write(repo.join(name), text).unwrap();
+    }
+    let listed: Vec<String> = others.iter().map(|(name, _)| name.to_string()).collect();
+
+    let done = ops::put_back_half_done(root(&repo), "other", &listed).expect("Put Back");
+    assert_eq!(done.put_back, 3, "{done:?}");
+    assert!(done.kept.is_empty(), "{done:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("\"t\".txt")).unwrap(),
+        "t\n"
+    );
+    assert!(!repo.join("\"q\".txt").exists());
+    assert!(!repo.join("x.txt").exists());
+}
+
+/// Counter-review of code review 2026-11-25, B6: `--stdin-paths` drops a `\r` at the end of a
+/// line, so a name ending with one made the whole Put Back fail. It is kept, the rest put back.
+#[cfg(unix)]
+#[test]
+fn put_back_half_done_keeps_a_file_whose_name_ends_with_a_carriage_return() {
+    let area = Area::new("put_back_cr");
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    git(&repo, &["checkout", "-q", "-b", "other"]);
+    let others = [("x\r", "cr\n"), ("y.txt", "why\n")];
+    for (name, text) in others {
+        std::fs::write(repo.join(name), text).unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "other"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    for (name, text) in others {
+        std::fs::write(repo.join(name), text).unwrap();
+    }
+    let listed: Vec<String> = others.iter().map(|(name, _)| name.to_string()).collect();
+
+    let done = ops::put_back_half_done(root(&repo), "other", &listed).expect("Put Back");
+    assert_eq!(done.put_back, 1, "{done:?}");
+    assert_eq!(done.kept, ["x\r"]);
+    assert!(!repo.join("y.txt").exists());
+}
+
+/// A repository on `main` with `a.txt` (three lines), `t.txt` and `m.txt`, and `other`
+/// changing the first two.
+fn autostash_repo(area: &Area) -> PathBuf {
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("a.txt"), "l1\nl2\nl3\n").unwrap();
+    std::fs::write(repo.join("t.txt"), "base\n").unwrap();
+    std::fs::write(repo.join("m.txt"), "m\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    git(&repo, &["checkout", "-q", "-b", "other"]);
+    std::fs::write(repo.join("a.txt"), "l1\nl2\nl3\nother1\nother2\n").unwrap();
+    std::fs::write(repo.join("t.txt"), "other-t\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "other"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    repo
+}
+
+const AUTOSTASH: &str = "CtrlGit autostash before checking out 'other'";
+
+/// Code review 2026-11-25, A8 and its counter-review: the autostash of a cancelled checkout is
+/// found by its message and popped by its id, wherever it is in the list. Files already in
+/// conflict (a second autostash's pop, in Finish) make it say so and keep the stash, never
+/// "conflicts" for a pop git refused.
+#[test]
+fn the_autostash_of_a_cancelled_checkout_is_popped_by_its_id_and_never_onto_conflicts() {
+    let area = Area::new("autostash_pop");
+    let repo = autostash_repo(&area);
+    std::fs::write(repo.join("m.txt"), "mine-m\n").unwrap();
+    git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
+    let id = ops::autostash_id(root(&repo), AUTOSTASH)
+        .unwrap()
+        .expect("the autostash");
+    // A second one with the same message, conflicting on `other`.
+    std::fs::write(repo.join("a.txt"), "l1\nl2\nl3\noth\n").unwrap();
+    git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
+    git(&repo, &["checkout", "-q", "other"]);
+    let _ = common::git()
+        .args(["stash", "pop", "--index", "stash@{0}"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(!git(&repo, &["ls-files", "-u"]).is_empty(), "a conflict");
+
+    let popped = ops::pop_autostash_id(root(&repo), &id).unwrap();
+    assert!(
+        matches!(&popped, ops::AutostashPopped::NotApplied(why) if why.contains("conflict")),
+        "{popped:?}"
+    );
+    assert_eq!(std::fs::read_to_string(repo.join("m.txt")).unwrap(), "m\n");
+    assert_eq!(
+        git(&repo, &["stash", "list"]).lines().count(),
+        2,
+        "both kept"
+    );
+
+    // Conflicts resolved: the first one, now second in the list, is applied.
+    git(&repo, &["checkout", "-q", "--theirs", "--", "a.txt"]);
+    git(&repo, &["reset", "-q"]);
+    git(&repo, &["checkout", "-q", "--", "a.txt"]);
+    assert_eq!(
+        ops::pop_autostash_id(root(&repo), &id).unwrap(),
+        ops::AutostashPopped::Applied
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("m.txt")).unwrap(),
+        "mine-m\n"
+    );
+    assert_eq!(
+        git(&repo, &["stash", "list"]).lines().count(),
+        1,
+        "the other one"
+    );
+    assert!(
+        ops::autostash_id(root(&repo), "not there")
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Counter-review of code review 2026-11-25, A8: an autostash holding an untracked file that is
+/// there now is applied to the tracked files and stops on it: said as such, never "not
+/// applied".
+#[test]
+fn an_autostash_whose_untracked_file_is_in_the_way_says_what_it_applied() {
+    let area = Area::new("autostash_untracked");
+    let repo = autostash_repo(&area);
+    std::fs::write(repo.join("m.txt"), "mine-m\n").unwrap();
+    std::fs::write(repo.join("u.txt"), "mine-u\n").unwrap();
+    git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
+    let id = ops::autostash_id(root(&repo), AUTOSTASH).unwrap().unwrap();
+    std::fs::write(repo.join("u.txt"), "in the way\n").unwrap();
+
+    let popped = ops::pop_autostash_id(root(&repo), &id).unwrap();
+    assert!(
+        matches!(popped, ops::AutostashPopped::UntrackedKept(_)),
+        "{popped:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("m.txt")).unwrap(),
+        "mine-m\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("u.txt")).unwrap(),
+        "in the way\n"
+    );
+    assert_eq!(git(&repo, &["stash", "list"]).lines().count(), 1, "kept");
+
+    // A tracked file in the way too: git refuses the merge, then says the same about the
+    // untracked one, having applied nothing.
+    git(&repo, &["checkout", "-q", "--", "m.txt"]);
+    std::fs::write(repo.join("m.txt"), "partial\n").unwrap();
+    let popped = ops::pop_autostash_id(root(&repo), &id).unwrap();
+    assert!(
+        matches!(popped, ops::AutostashPopped::NotApplied(_)),
+        "{popped:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("m.txt")).unwrap(),
+        "partial\n"
+    );
+}
+
 #[test]
 fn a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone() {
     let area = Area::new("other_lock");
