@@ -5,11 +5,16 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-26 (le verifiche della review
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-27 (la chiusura della review
+2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e la ristrutturazione; le verifiche della review
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
 2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11;
 la chiusura della review 2026-11-25, fase 12 del suo piano: i punti aperti delle fasi 1–10, la sua
 sezione 11, le voci della sua sezione 4 ancora aperte e la passata Windows mai fatta).
+
+Review chiusa il 27/11/2026: [`reviews/CODE_REVIEW_2026-11-26.md`](reviews/CODE_REVIEW_2026-11-26.md),
+fasi 1–8 e 5b del piano fatte (con i passi 1 e 3 della ristrutturazione); i suoi test esplorativi sono in
+[`reviews/CODE_REVIEW_2026-11-26_tests/`](reviews/CODE_REVIEW_2026-11-26_tests/README.md).
 
 Review chiusa il 26/11/2026: [`reviews/CODE_REVIEW_2026-11-25.md`](reviews/CODE_REVIEW_2026-11-25.md),
 fasi 1–10 del piano fatte, la fase 11 (Windows) è la voce della sezione 2 qui sotto. Le voci che la
@@ -241,10 +246,9 @@ corretti in `e0bbb40`):
   (git lo nasconde; con le letture in process spente era già così); dopo un checkout annullato con
   autostash `HalfDone::written` lo conta tra i file scritti da git. Più piccoli, dalla
   contro-revisione: un embedded con `repositoryformatversion=1` e un'estensione sconosciuta, che
-  git non apre, è in lista; `discard_files`
-  (verso HEAD) di un embedded in stage dice "Nothing was discarded" anche se toglie il commit
-  dallo stage (nessun chiamante nell'interfaccia); con decine di embedded ogni tick apre ciascuno
-  (config e HEAD), come fa `git status`.
+  git non apre, è in lista; con decine di embedded ogni tick apre ciascuno (config e HEAD), come
+  fa `git status`. (`discard_files` di un embedded in stage ora dice giusto: review 2026-11-26,
+  sezione 4.)
 Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
 - [ ] **Il rifiuto di un hook impostato nelle impostazioni non è riconosciuto come tale**
   (`hooks.rs`, `active_hooks`): si legge solo la cartella degli hook, quindi un `pre-commit` o un
@@ -276,6 +280,27 @@ Sicurezza e flusso:
   processi: named pipe o socket).
 
 ### Bassa priorità
+
+- [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
+  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):
+  - un file *assume-unchanged* con una modifica in stage resta in stage dopo il discard della sua
+    cartella, e il messaggio non lo dice; un unstage fatto da un discard non conta come "scartato"
+    (fase 2);
+  - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3);
+  - in una selezione multipla un repository embedded non si riconosce come tale (solo dal diff
+    della riga sola); `read_once_then` distingue le letture per nome, non per argomenti; con *Quit
+    when finished* l'app esce con il dialogo messo da parte di nuovo a schermo; un file scelto con
+    *Ctrl+O* apre l'editor sotto un dialogo (non agisce su un altro repository) (fase 4);
+  - con Git 2.54 un fetch che entra nel clone di un sottomodulo non estratto non ne spegne gli hook
+    per nome; Undo e Redo del drop della radice leggono il reflog di ogni ramo fuori dalla storia di
+    prima (un processo per ramo, solo in quel caso); l'id di uno stash nella barra laterale è di 7
+    caratteri, quello della barra di stato segue `core.abbrev`; *Finish* con lo stash in conflitto
+    resta un errore e non aggiorna i sottomoduli dopo il checkout (fase 5);
+  - con *Also delete its clone* e il Cestino spento, la storia di un annidato con il `.git`
+    cartella, spostata nel clone da `absorbgitdirs`, va con il clone (fase 5b);
+  - la vista di un file della working tree legge per intero un file enorme sul thread
+    dell'interfaccia (`load_editor_file`, `get_file_bytes` senza limite); `Ctrl+Z`, `Ctrl+H` e
+    `Ctrl+,` non si fermano dietro un dialogo (B25, preesistenti).
 
 - [ ] **Il difftool con molti file su Windows**: mette tutti i percorsi scelti su una riga sola,
   senza lotti (passata Windows del 26/11/2026).
@@ -463,6 +488,14 @@ sistemi che mancavano. I passi dettagliati sono in
   `bounded_size`: serve una GPU vera). Gli altri sono stati provati nella fase 7 del piano dopo la
   review (26/11/2026). Le CLI e i servizi veri restano quelli delle voci sopra. Su macOS nulla di
   quella review è stato provato a run time (solo clippy): vale la voce *macOS* sopra.
+
+- [ ] **Windows e macOS, le correzioni della review 2026-11-26** (sezione 11): su Windows con
+  l'antivirus il costo dei due processi git in più di *Discard all* e della visita dei repository
+  rotti (B2, e il modulo della fase 2), le esclusioni passate su standard input, e una cartella del
+  percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows il link è ancora
+  seguito); su macOS il confronto dei nomi dei link senza maiuscole e in NFC (B16, provato solo con
+  i test e clippy). Sospetti della contro-revisione della fase 6, non verificati: kernel overlayfs
+  4.12–4.18 (dev e inode diversi, file rifiutati), lease NFS e Samba con `O_NONBLOCK`.
 
 ## 3. Limiti noti
 

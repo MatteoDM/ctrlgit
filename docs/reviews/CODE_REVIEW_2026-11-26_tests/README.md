@@ -25,3 +25,7 @@ real suite as regression tests.
 | `e2e/flows_flowb.rs` | user flows B | 15 | 5 (M6, M7, B17, B18, one roadmap entry) |
 | `e2e/flows_adv.rs` | adversarial pass | 3 | 3 (A3, M11) |
 | `core/flows_crmerge.rs` | counter-review of the wave 1 merge (27/11) | 8 | 4 on the merged `main` (U1, U2, U3; U4 is read in the UI code) |
+
+The fix phases (27/11/2026) copied each finding's test into the real suite as its regression test, under the
+names of the review (for example `sec_a_push_url_with_a_leading_space_runs_a_command_when_a_refused_push_is_explained`
+in `tests/test_push_ops.rs`); these files stay as the record of what failed on `7c1bde4`.

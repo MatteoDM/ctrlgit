@@ -217,7 +217,7 @@ ctrlgit-app/
 | **Toggle Sidebar** | `Ctrl + Shift + B` | Global |
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
-| **Back to Parent Repository** | `Alt + Left` / mouse back | Submodule, with no diff or file open (one open closes first) |
+| **Return to the Main Repository** | `Alt + Left` / mouse back | Submodule, with no diff or file open (one open closes first) |
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Toggle Markdown Preview** | `Ctrl + Shift + V` | File view / Diff of a `.md` file |
 | **Back Along the Preview's Links** | `Alt + Left` / mouse back | Markdown preview: the links followed, then the diff it was opened from |
@@ -242,7 +242,7 @@ ctrlgit-app/
 | **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
 | **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |
 | **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
-| **Back Navigation** | Mouse Button 4 / `Alt + Left` | One step a click: closes the diff or file shown; exits Settings; in a submodule, the parent repository |
+| **Back to Graph** | Mouse Button 4 / `Alt + Left` | One step a click: closes the diff, the file or the merge tool shown; exits Settings; in a submodule, the parent repository |
 | **Skip the Startup Animation** | Any key, click or wheel turn | Startup: it reaches nothing under the animation |
 
 The in-app cheat sheet lives under *Settings → Shortcuts*. On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and

@@ -206,7 +206,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   created again) get the same dialog with *Pull* first, and replacing them asks for confirmation.
   Someone else's commits — including one you pulled and then reset away — keep **Push Rejected**,
   which now names them with their authors, and its force push confirmation says which of them it
-  would delete. A colleague's commit you pulled that a reword or a rebase of an older commit below
+  would delete; the old versions of your own amended or rebased commits are never counted among
+  them. A colleague's commit you pulled that a reword or a rebase of an older commit below
   it rewrote is known as re-applied, not as one you dropped. *Force with Lease* of a branch pushed
   to a fork leases on the fork's branch. **Force Push…** is also in the *Repository* menu and the
   command palette (*Git: Force Push Current Branch…*), and its confirmation names the remote
@@ -400,7 +401,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`:(literal)`): delete, deinitialize, update, update from remote and
   the discards. *Delete Submodule…* and *Discard Submodule Changes…* now count the untracked files a
   submodule's `status.showUntrackedFiles=no` hides (`git submodule deinit -f` deleted them with the
-  folder while the dialog said nothing was lost), and *Also delete its untracked files* deletes
+  folder while the dialog said nothing was lost), and *Also delete its N untracked file(s) and
+  folder(s)* deletes
   the files the dialog listed and no other, instead of a `git clean -fd` of every repository in the
   submodule. *Discard Submodule Changes* does what its dialog showed or nothing: when the
   submodule changed after the dialog read it (a commit made in a terminal, a file changed), it is
@@ -461,7 +463,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the commit recorded has a file where the submodule has an untracked one, the changed files were
   discarded, then `git submodule update` refused to overwrite it and the status said only
   *failed*, not that the files had gone. The dialog now names those files and can't be confirmed,
-  saying why, until *Also delete its untracked files* is ticked (it never ticks itself); an error after files were
+  saying why, until *Also delete its N untracked file(s) and folder(s)* is ticked (it never ticks
+  itself); an error after files were
   discarded says what was already done. A `submodule update` cancelled halfway is put right by
   the *Discard Submodule Changes* the status bar points to.
 - **Edit Submodule's Path checks what is typed before Save.** `/abs/lib` was saved as `abs/lib`
@@ -470,24 +473,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   refused, an occupied one is said in the dialog, and the status says *Submodule 'deps/lib' moved
   to 'third/lib'*. A move with `.gitmodules` changes not staged (`git mv` refuses then) says so
   before the click, with *Stage .gitmodules*.
-- **Move Submodule… leaves no empty folders behind when git refuses the move.** The folders made
-  above the new path stayed, empty; they go again, each only while empty.
+- **Changing a submodule's *Path* (*Edit Submodule…*) leaves no empty folders behind when git
+  refuses the move.** The folders made above the new path stayed, empty; they go again, each only while empty.
 - **Cancel in a linked worktree removes its own submodules' leftover locks**, not those of the
   main checkout's submodules, which a git there may be holding.
 - **A force push or a pull asked for one branch never acts on another one checked out since.**
   When a push of `main` was slow (a `pre-push` hook, the network) and `feature` was checked out
   meanwhile, *Push Rejected* opened about `main`, but its *Force Push…* forced `feature` over its
   remote branch, deleting what others had pushed there, and said it had force-pushed `main`; its
-  *Pull* (and the one of *Replace the Remote Branch*) pulled into `feature`. A force push now
+  *Pull* pulled into `feature`. A force push now
   goes only while the branch it names is checked out, and names that branch in the push itself;
   otherwise nothing is pushed, or pulled, and the status says why.
 - **Commits dated before their parents no longer count as unpushed.** With a remote whose
   commits were made with a clock behind (a board without a clock battery, a virtual machine
-  resumed), the ↑ count of a branch counted commits the remote has, and a push asked about
-  submodule commits already on the submodule's remote. The in-process reads now walk the history
-  as git does.
-- **The refusal of *Force with Lease* counts only the commits the branch never had**: the old
-  versions of the user's own amended or rebased commits were counted among them.
+  resumed), the ↑ count of a branch counted commits the remote has. The in-process reads now walk
+  the history as git does.
 - **A commit skipped at a conflict, or continued without hooks, leaves a clean conflicts
   panel.** When the next commit stopped on the same file in conflict, the merge tool kept the
   conflict of the commit before (and its picks); it now shows the new one. When it stopped on a
@@ -672,7 +672,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A branch's menu fits the window with a long branch name.** Its entries, which name the
   branch, are cut with "…" at the window's edge instead of without a mark, and at a large font
   the menu scrolls, so *Delete Branch* and the entries after it can be reached.
-
 - **A discard never deletes a repository git cannot open, nor a bare one.** A folder with a `.git`
   but no valid `HEAD` (a half-copied clone, a damaged repository, a worktree whose record was
   pruned) deeper in an untracked folder is no repository for git, and `git clean -fd` deleted it
