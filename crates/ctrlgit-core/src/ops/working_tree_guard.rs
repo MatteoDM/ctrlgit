@@ -32,7 +32,7 @@ use std::collections::{BTreeSet, HashSet};
 /// Given to every `restore` and `checkout` that discards or restores: with `submodule.recurse=true`
 /// git would force each submodule back to the commit recorded (`read-tree --reset` inside it),
 /// throwing away the uncommitted work there with nothing in the bin. A submodule at another
-/// commit is moved back by `put_back_discarded_submodules`, only when that costs none of its work.
+/// commit is moved back by `put_back_discarded_submodules_in`, only when that costs none of its work.
 pub(crate) const NO_RECURSE_SUBMODULES: &str = "--no-recurse-submodules";
 
 /// A folder holding a repository that `git clean -fd` would delete with all its history, kept

@@ -924,24 +924,8 @@ pub fn nested_moved_note(path: &str, moved: &[String]) -> String {
 /// diff` looks at the submodules under `under` only (following `submodule.<name>.ignore`, so one
 /// the list does not show is left alone), and only the changed ones are read further.
 ///
-/// Its message says the other changes went to the bin whenever discards go there: a caller that
-/// knows whether the bin took anything says it with [`put_back_discarded_submodules_in`].
-pub(crate) fn put_back_discarded_submodules(
-    root: &str,
-    under: &[String],
-    discarded_else: bool,
-) -> (AppResult<()>, bool) {
-    put_back_discarded_submodules_in(
-        root,
-        under,
-        discarded_else,
-        crate::trash::discards_go_to_trash(),
-    )
-}
-
-/// [`put_back_discarded_submodules`], its message saying "(in the Trash)" only when `binned`:
-/// the bin took some of the other changes (code review 2026-11-26, B3: a deleted file restored
-/// or a repository kept puts nothing there).
+/// Its message says "(in the Trash)" only when `binned`: the bin took some of the other changes
+/// (code review 2026-11-26, B3: a deleted file restored or a repository kept puts nothing there).
 pub(crate) fn put_back_discarded_submodules_in(
     root: &str,
     under: &[String],
@@ -1074,7 +1058,7 @@ pub(crate) fn put_back_discarded_submodules_in(
 }
 
 /// Why a discard of files would leave the submodule at `path` where it is
-/// ([`put_back_discarded_submodules`]): uncommitted changes inside it (read whatever
+/// ([`put_back_discarded_submodules_in`]): uncommitted changes inside it (read whatever
 /// `submodule.<name>.ignore` hides from the list), commits on no branch, an operation in
 /// progress, a conflict. `None` when it would put it back, or when it is not at another commit.
 /// Read before a discard of its row asks, when the list can't tell (code review 2026-11-25,

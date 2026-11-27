@@ -24,3 +24,4 @@ real suite as regression tests.
 | `e2e/flows_flowa.rs` | user flows A | 17 | 9 (M8, M9, M10, B19–B24) |
 | `e2e/flows_flowb.rs` | user flows B | 15 | 5 (M6, M7, B17, B18, one roadmap entry) |
 | `e2e/flows_adv.rs` | adversarial pass | 3 | 3 (A3, M11) |
+| `core/flows_crmerge.rs` | counter-review of the wave 1 merge (27/11) | 8 | 4 on the merged `main` (U1, U2, U3; U4 is read in the UI code) |

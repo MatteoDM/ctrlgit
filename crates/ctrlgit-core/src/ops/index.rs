@@ -607,7 +607,7 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     // changed, what went to the bin or a clean removed.
     let discarded_else = split.plain_tracked() > 0 || folders_changed || binned || removed;
     let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules(root, paths, discarded_else);
+        super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
     guard.say(
         super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
         &kept,
@@ -788,7 +788,7 @@ fn changed_besides_gitlinks(
             let (index, worktree) = (status.next(), status.next());
             let staged = with_head && index.is_some_and(|x| x != ' ');
             if gitlinks.contains(entry.get(3..).unwrap_or_default()) {
-                // At another commit: put back or kept by `put_back_discarded_submodules`.
+                // At another commit: put back or kept by `put_back_discarded_submodules_in`.
                 staged || worktree == Some('D')
             } else {
                 worktree.is_some_and(|y| y != ' ') || staged
@@ -836,7 +836,7 @@ fn refuse_nested_repositories(root: &str, selected: usize, untracked: &[String])
 /// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
 /// staged; [`discard_files`] would take that back to `HEAD` too. A submodule at another commit
 /// goes back to the commit the index records, unless that would cost its own work
-/// (`put_back_discarded_submodules`, which says why it stayed). Repositories nested in the
+/// (`put_back_discarded_submodules_in`, which says why it stayed). Repositories nested in the
 /// folders given are kept and named, as in [`discard_files`].
 pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
@@ -864,7 +864,7 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     // discarded by themselves, nor is a folder of nothing but a repository kept.
     let discarded_else = split.plain_tracked() > 0 || folders_changed || binned || removed;
     let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules(root, paths, discarded_else);
+        super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
     guard.say(
         super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
         &kept,
@@ -962,7 +962,7 @@ pub fn discard_unstaged_changes(
                 && !is_a_repository(&Path::new(root).join(&f.path))
         });
     let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules(root, &tracked, discarded_else);
+        super::submodule::put_back_discarded_submodules_in(root, &tracked, discarded_else, binned);
     guard.say(
         super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
         &kept,
@@ -980,15 +980,19 @@ pub(super) fn nul_separated(output: &str) -> Vec<String> {
 
 /// Every uncommitted change thrown away, the graph's *Discard all changes*: the files back to
 /// `HEAD`, the untracked ones deleted, and the submodules at another commit back at the commit
-/// `HEAD` records (`put_back_discarded_submodules`). The repositories nested in untracked
+/// `HEAD` records (`put_back_discarded_submodules_in`). The repositories nested in untracked
 /// folders stay, as `git clean -fd` keeps them, and so does an embedded repository at another
 /// commit (`nested::say_embedded_left`): the error says which ([`AppError::PartlyDone`]).
 pub fn discard_all(root: &str) -> AppResult<()> {
     let everything = [".".to_string()];
     let discarded = discard_changes_in(root, true, &everything)?;
     let embedded = super::nested::embedded_left(root, &everything);
-    let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules(root, &everything, discarded.anything_else);
+    let (put_back, anything_else) = super::submodule::put_back_discarded_submodules_in(
+        root,
+        &everything,
+        discarded.anything_else,
+        discarded.binned,
+    );
     discarded.say(
         root,
         super::nested::say_embedded_left(embedded, anything_else, put_back, discarded.binned),

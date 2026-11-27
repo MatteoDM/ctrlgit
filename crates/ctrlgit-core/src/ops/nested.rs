@@ -458,7 +458,7 @@ impl EmbeddedLeft {
 }
 
 /// Adds what [`embedded_left`] found to the discard's result: `previous` is the discard's
-/// outcome so far, from `put_back_discarded_submodules` given the count of the other paths, so
+/// outcome so far, from `put_back_discarded_submodules_in` given the count of the other paths, so
 /// its `Refused` means nothing else was discarded; `anything_else` says whether the discard
 /// changed anything besides them (an embedded repository given counts as nothing). `Refused`
 /// ("Nothing was discarded") when it did not, else `PartlyDone`, "(in the Trash)" only when the
@@ -582,7 +582,7 @@ fn embedded_left_by_diff(root: &str, under: &[String]) -> AppResult<Vec<(String,
         return Ok(moved);
     }
     // The submodules `.gitmodules` declares are the discard's to put back
-    // (`put_back_discarded_submodules`, which reads them the same way); a `.gitmodules` that
+    // (`put_back_discarded_submodules_in`, which reads them the same way); a `.gitmodules` that
     // cannot be read names no gitlink, rather than a submodule as an embedded repository.
     let declared: std::collections::HashSet<String> =
         match crate::git::parse::gitmodules_listing(root, false) {

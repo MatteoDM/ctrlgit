@@ -1157,7 +1157,7 @@ fn in_the_bin() -> String {
 }
 
 /// A discard's error as the status bar says it: one git did in part (the files discarded, a
-/// submodule left at its commit, `ops::put_back_discarded_submodules`) as it is, since it says
+/// submodule left at its commit, `ops::put_back_discarded_submodules_in`) as it is, since it says
 /// both; any other after "<what> failed: ".
 fn discard_error(failed: &str, error: ctrlgit_core::AppError) -> String {
     match error {
