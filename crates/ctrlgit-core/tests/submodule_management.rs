@@ -3018,7 +3018,9 @@ fn deleting_the_clone_of_a_submodule_never_deletes_another_submodules_clone() {
         parent.join(".gitmodules"),
         format!(
             "[submodule \"a/b\"]\n\tpath = y\n\turl = {0}\n[submodule \"a\"]\n\tpath = x\n\turl = {0}\n",
-            root(&lib)
+            // With `/`: `\U` and the like in a Windows path are no escapes git knows in a
+            // config file.
+            root(&lib).replace('\\', "/")
         ),
     )
     .unwrap();

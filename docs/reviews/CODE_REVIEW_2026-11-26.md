@@ -731,3 +731,17 @@ Lettura: R1 e R11 sono preesistenti, ma sono la stessa forma della lettura d'ins
 la regola giusta esiste in un posto (*Undo Stash Apply*, i `PromptModal`) e manca in un altro (il
 modulo delle cancellazioni per i file diventati cartelle, i menu dell'app per il cambio di
 repository).
+
+Verifica su Windows 11 di `97d3a49` (27/11/2026, sessione Windows, Git 2.56.0.windows.4): fmt e
+clippy puliti; suite 2398 passati, 3 test falliti, 30 ignorati, 24 minuti. Nessun errore del
+prodotto: la corsa sul flag `inproc` dei test (in roadmap) e due difetti di test, corretti dalla
+regista (`deleting_the_clone_of_a_submodule_never_deletes_another_submodules_clone` scriveva in
+`.gitmodules` un percorso con `\`; `e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off`
+non aspettava il refresh). I file mai girati su Windows passano (`working_tree_rewrites`,
+`discard_protections`, `discard_invariants`, `discard_nested_repositories`, `discard_to_trash`,
+`contained_windows` con giunzioni, `subst` e nomi 8.3, le esclusioni su standard input con 600
+sottomoduli, `repo_trust`), e `core.worktree` con maiuscole, `/`, `\\?\`, 8.3 e `subst` non è preso
+per un'altra cartella (sonda). Git 2.54 non c'è: i test che lo chiedono sono saltati.
+*Discard all*: 25,5 s e 10 processi git per 20 000 file (in roadmap). R1–R14 sono successivi a
+questa verifica: il `main` finale va verificato di nuovo.
+

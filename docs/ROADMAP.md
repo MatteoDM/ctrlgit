@@ -490,8 +490,11 @@ sistemi che mancavano. I passi dettagliati sono in
   quella review è stato provato a run time (solo clippy): vale la voce *macOS* sopra.
 
 - [ ] **Windows e macOS, le correzioni della review 2026-11-26** (sezione 11): su Windows con
-  l'antivirus il costo dei due processi git in più di *Discard all* e della visita dei repository
-  rotti (B2, e il modulo della fase 2), le esclusioni passate su standard input, e una cartella del
+  l'antivirus il costo dei processi git in più di *Discard all* e della visita dei repository
+  rotti (B2, e il modulo della fase 2). Misurato il 27/11/2026 su Windows 11 a `97d3a49`
+  (`bench_discard`, 20 000 file, Cestino sostitutivo sullo stesso disco): 25,5 s e 10 processi git
+  (Linux circa 4,2 s), di cui `checkout -- .` 8,4 s, le 20 001 rinomine 6,4 s, `git diff` 2,0 s e
+  circa 7–8 s di letture del disco di CtrlGit tra un comando e l'altro, da misurare e ridurre; le esclusioni passate su standard input, e una cartella del
   percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows il link è ancora
   seguito); su macOS il confronto dei nomi dei link senza maiuscole e in NFC (B16, provato solo con
   i test e clippy). Sospetti della contro-revisione della fase 6, non verificati: kernel overlayfs
@@ -548,6 +551,10 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   `an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it` fallisce ("in-process
   reads are off"; su Windows tre giri su tre nella suite, verde da solo; passata Windows del
   26/11/2026).
+- [ ] **L'hook `rustfmt.sh` e le righe CRLF su Windows** (`.claude/hooks/rustfmt.sh`): sceglie
+  `newline_style` guardando solo il file scritto, così un file nuovo in LF che contiene
+  `mod common;` fa riscrivere a rustfmt anche `tests/common/mod.rs` in LF (contenuto uguale, ma con
+  `autocrlf` il file risulta modificato). Visto dalla verifica su Windows del 27/11/2026.
 - [ ] **Due modi di spezzare la riga di comando**: `ops::index::command_line_batches` e
   `git::exec::command_line_runs` (passata Windows) hanno lo stesso limite e stime diverse per
   argomento (+16 e +3): unificarli.

@@ -1009,6 +1009,11 @@ fn e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off() {
             ctrlgit_core::config::save_config(&d.app.config).expect("save the account");
             d.app.refresh_state();
             d.run_until("feature checked out", current_branch_is("feature"));
+            // The refresh says "Repository refreshed" when it ends: on a slow git (Windows) it
+            // ended after the toggle and covered what the toggle says.
+            d.run_until("the refresh", |app| {
+                !app.is_refreshing && app.status_after_refresh.is_none()
+            });
             d.app.open_create_pull_request("feature", Some("main"));
             d.settle();
             {
