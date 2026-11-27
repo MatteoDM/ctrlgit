@@ -563,6 +563,94 @@ fn an_autostash_whose_untracked_file_is_in_the_way_says_what_it_applied() {
     );
 }
 
+/// Code review 2026-11-26, M4: *Finish Checking Out* applies the autostash on the branch it
+/// checked out. When its untracked file is tracked there, git applies the changes to tracked
+/// files and refuses the untracked one; on a branch that changed the same file (merged with the
+/// user's change) the file differs from the stash's, and the pop was said `NotApplied` ("could
+/// not be applied again … still kept") while the change was in the file. Said from the files
+/// that were clean before the pop and are changed after it.
+#[test]
+fn area3_finish_says_the_tracked_changes_came_back_on_a_branch_that_changed_them_too() {
+    let area = Area::new("finish_untracked");
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "target"]);
+    std::fs::write(repo.join("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "the branch's\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "target"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\neight (mine)\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "mine\n").unwrap();
+    git(
+        &repo,
+        &[
+            "stash",
+            "push",
+            "-q",
+            "--include-untracked",
+            "-m",
+            "CtrlGit autostash before checking out 'target'",
+        ],
+    );
+    let id = git(&repo, &["rev-parse", "stash@{0}"]).trim().to_string();
+    git(&repo, &["checkout", "-q", "target"]);
+
+    let popped = ops::pop_autostash_id(root(&repo), &id).expect("read");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "one\n2\n3\n4\n5\n6\n7\neight (mine)\n"
+    );
+    assert!(
+        matches!(popped, ops::AutostashPopped::UntrackedKept(_)),
+        "the change to a.txt is back, but the pop is said: {popped:?}"
+    );
+    assert_eq!(git(&repo, &["stash", "list"]).lines().count(), 1, "kept");
+}
+
+/// Counter-review of code review 2026-11-26, M4: the branch checked out already has the
+/// stash's very change of `a.txt` (and tracks its untracked `new.txt`): after the pop the file
+/// is as in HEAD, so not "changed", but it holds the user's change: said as applied, the
+/// untracked file kept.
+#[test]
+fn an_autostash_whose_change_the_branch_already_has_is_said_applied() {
+    let area = Area::new("same_change");
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("a.txt"), "1\n2\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "target"]);
+    std::fs::write(repo.join("a.txt"), "1\ntwo\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "the branch's\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "target"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("a.txt"), "1\ntwo\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "mine\n").unwrap();
+    git(&repo, &["stash", "push", "-q", "-u", "-m", AUTOSTASH]);
+    let id = git(&repo, &["rev-parse", "stash@{0}"]).trim().to_string();
+    git(&repo, &["checkout", "-q", "target"]);
+
+    let popped = ops::pop_autostash_id(root(&repo), &id).expect("read");
+    assert!(
+        matches!(popped, ops::AutostashPopped::UntrackedKept(_)),
+        "{popped:?}"
+    );
+    assert_eq!(git(&repo, &["stash", "list"]).lines().count(), 1, "kept");
+}
+
 #[test]
 fn a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone() {
     let area = Area::new("other_lock");

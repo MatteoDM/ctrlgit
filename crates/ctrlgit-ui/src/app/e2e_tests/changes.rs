@@ -4661,3 +4661,88 @@ fn e2e_file_entries_are_off_on_gitlink_rows() {
         assert!(problems.is_empty(), "{problems:#?}");
     });
 }
+
+/// Opens the Apply Patch dialog on `patch`, with the 3-way fallback as it opens (on), and
+/// returns what *Test Patch Cleanliness* said.
+fn test_patch_cleanliness(d: &mut Driver, patch: &Path) -> String {
+    d.app.open_apply_patch_prompt();
+    d.settle();
+    if let Some(PromptModal::ApplyPatch { patch_path, .. }) = d.app.prompt_modal.as_mut() {
+        *patch_path = patch.to_string_lossy().into_owned();
+    }
+    d.settle();
+    d.click_label("Test Patch Cleanliness (apply --check)");
+    d.run_until("the check", |app| {
+        matches!(
+            &app.prompt_modal,
+            Some(PromptModal::ApplyPatch {
+                checking: false,
+                check_result: Some(_),
+                ..
+            })
+        )
+    });
+    d.settle();
+    match &d.app.prompt_modal {
+        Some(PromptModal::ApplyPatch {
+            check_result: Some(result),
+            ..
+        }) => match result {
+            Ok(said) => format!("ok: {said}"),
+            Err(said) => format!("err: {said}"),
+        },
+        _ => unreachable!(),
+    }
+}
+
+/// Code review 2026-11-26, M6: *Apply Patch* (to the working copy, 3-way on as the dialog opens)
+/// of a patch whose changes the branch already has, one file and two: `git apply --3way` exits 0
+/// and writes "Applied patch to 'x' cleanly." while it changes nothing, and CtrlGit said "Applied
+/// patch … cleanly. It is staged"; *Test Patch Cleanliness* said it applies with the 3-way merge.
+/// Both say nothing is to apply (it applies in reverse).
+#[test]
+fn flowb_apply_patch_already_applied_says_nothing_changed() {
+    run_isolated!(
+        "flowb_apply_patch_already_applied_says_nothing_changed",
+        |area| {
+            let repo = fixture_repo(area);
+            // One file: the change of `dir/b.txt` exported, then committed.
+            let one = area.join("one.patch");
+            fs::write(&one, git_stdout(&repo, &["diff"])).unwrap();
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+            let two = area.join("two.patch");
+            fs::write(&two, git_stdout(&repo, &["diff"])).unwrap();
+            git(&repo, &["commit", "-qam", "both"]);
+            fs::write(repo.join("notes.txt"), "unrelated\n").unwrap();
+            let head = head_hash(&repo);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository", super::hooks::idle);
+
+            for patch in [&one, &two] {
+                let check = test_patch_cleanliness(&mut d, patch);
+                assert!(
+                    check.starts_with("ok: Nothing to apply: the files already have"),
+                    "{}: {check}",
+                    patch.display()
+                );
+                d.click_label("Apply Patch");
+                d.run_until("the patch job", jobs_and_their_refresh_done);
+                d.settle();
+                let status = status_text(&d.app);
+                assert!(
+                    status.contains("Nothing was applied from")
+                        && !status.contains("cleanly")
+                        && !status.contains("staged"),
+                    "{}: {status}",
+                    patch.display()
+                );
+                assert_eq!(head_hash(&repo), head);
+                assert_eq!(
+                    git_stdout(&repo, &["status", "--porcelain"]),
+                    "?? notes.txt\n",
+                    "nothing changed"
+                );
+            }
+        }
+    );
+}

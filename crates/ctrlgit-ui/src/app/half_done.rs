@@ -102,8 +102,8 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
                 done.put_back
             ))),
             Ok(AutostashPopped::Conflicts) => Err(with_kept(format!(
-                "Put back {} file(s); your changes from the stash {stash} conflict with the \
-                 files: resolve the conflicts (the stash is kept)",
+                "Put back {} file(s); your changes conflict with the files: resolve the \
+                 conflicts (they are also kept in the stash {stash})",
                 done.put_back
             ))),
             Ok(AutostashPopped::UntrackedKept(why)) => Err(with_kept(format!(
@@ -200,8 +200,8 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
                 "{done}; your uncommitted changes were applied again from the stash"
             ))),
             Ok(AutostashPopped::Conflicts) => Err(with_kept(format!(
-                "{done}; your uncommitted changes from the stash {stash} conflict with it: \
-                 resolve the conflicts (the stash is kept)"
+                "{done}; your uncommitted changes conflict with it: resolve the conflicts (they \
+                 are also kept in the stash {stash})"
             ))),
             Ok(AutostashPopped::UntrackedKept(why)) => Err(with_kept(format!(
                 "{done}; your changes to tracked files were applied again, but not your \

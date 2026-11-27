@@ -3975,8 +3975,16 @@ Right-click for options",
             if repo.stashes.is_empty() {
                 ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
             } else {
+                // Two stashes with the same title (an autostash left in the list and a new one)
+                // show the short id of their commit, which the status names them by (code review
+                // 2026-11-26, B17).
+                let mut titles: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+                for s in &repo.stashes {
+                    *titles.entry(ctrlgit_core::types::split_stash_message(&s.message).0).or_default() += 1;
+                }
                 for s in &repo.stashes {
                     let is_muted = state.hide_stashes != (state.muted_stashes.contains(&s.r#ref) || state.muted_stashes.contains(&s.hash));
+                    let short_id = &s.hash[..s.hash.len().min(7)];
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));
@@ -4035,11 +4043,19 @@ Right-click for options",
                         pos2(row_rect.right() - 24.0, row_rect.bottom()),
                     ));
                     let (title, tail) = ctrlgit_core::types::split_stash_message(&s.message);
+                    let mut text_right = row_rect.right() - 24.0;
+                    if titles.get(title).is_some_and(|count| *count > 1) {
+                        // At the right end, before the title is shortened: always seen.
+                        let id = painter.layout_no_wrap(short_id.to_string(), font_small(), text_dim());
+                        let left = text_right - id.size().x;
+                        text_clip.galley(pos2(left, row_rect.center().y - id.size().y / 2.0), id, text_dim());
+                        text_right = left - 6.0;
+                    }
                     crate::fit::paint_title_and_tail(
                         &text_clip,
                         row_rect.left() + 24.0,
                         row_rect.center().y,
-                        row_rect.right() - 24.0,
+                        text_right,
                         title,
                         tail,
                         font_small(),
@@ -4065,7 +4081,7 @@ Right-click for options",
                     let stash_ref = s.r#ref.clone();
                     let stash_hash = s.hash.clone();
                     let resp = resp.on_hover_text(format!(
-                        "{}: {}\nCtrl+click or Shift+click to pick several, then Delete to drop them",
+                        "{} ({short_id}): {}\nCtrl+click or Shift+click to pick several, then Delete to drop them",
                         s.r#ref, s.message
                     ));
                     crate::popup::context_menu(&resp, ("stash", &s.hash), |ui| {

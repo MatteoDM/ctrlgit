@@ -6,8 +6,8 @@
 //!
 //! Ignored: run with `CTRLGIT_TEST_GIT` set to the git to check, one built in a scratch folder,
 //! e.g. `CTRLGIT_TEST_GIT=~/git-2.54.0/bin/git cargo test -p ctrlgit-core --test
-//! config_hooks_git_versions -- --ignored`. The test sets CtrlGit's git to it for this process
-//! (its own binary), and builds its repository with it.
+//! config_hooks_git_versions -- --ignored`. Each test sets CtrlGit's git to it for this process
+//! (its own binary), one test at a time, and builds its repositories with it.
 
 use ctrlgit_core::git::exec::without_hooks;
 use ctrlgit_core::ops::{
@@ -53,7 +53,7 @@ fn root(path: &Path) -> &str {
 #[test]
 #[ignore = "needs CTRLGIT_TEST_GIT, the path of an older git to check (2.54, 2.55)"]
 fn hooks_set_in_the_settings_stay_off_without_hooks_with_this_git() {
-    ctrlgit_core::git::exec::set_git_executable(Some(&git_bin()));
+    let _git = GitUnderTest::set();
     let area = std::env::temp_dir().join(format!("ctrlgit_config_hooks_{}", std::process::id()));
     let _ = fs::remove_dir_all(&area);
     let repo = area.join("repo");
@@ -149,6 +149,199 @@ fn hooks_set_in_the_settings_stay_off_without_hooks_with_this_git() {
         "1"
     );
 
-    ctrlgit_core::git::exec::set_git_executable(None);
     let _ = fs::remove_dir_all(&area);
+}
+
+/// The tests of this file set CtrlGit's git for the whole process: one at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// CtrlGit's git set to the git checked for as long as it lives, back to the system's after.
+struct GitUnderTest(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl GitUnderTest {
+    fn set() -> Self {
+        let guard = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ctrlgit_core::git::exec::set_git_executable(Some(&git_bin()));
+        Self(guard)
+    }
+}
+
+impl Drop for GitUnderTest {
+    fn drop(&mut self) {
+        ctrlgit_core::git::exec::set_git_executable(None);
+    }
+}
+
+/// A folder of the test, removed when it ends, passed or not.
+struct Area(PathBuf);
+
+impl Area {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_config_hooks_{name}_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn init(repo: &Path) {
+    fs::create_dir_all(repo).unwrap();
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.name", "Test"]);
+    git(repo, &["config", "user.email", "test@example.invalid"]);
+}
+
+/// Review 2026-11-26, M2: a hook set in the settings whose name holds `=` (`[hook "a=b"]`, which
+/// git takes) kept running with Git 2.54 in *Commit without hooks* and *Continue without hooks*:
+/// CtrlGit passed `-c hook.a=b.enabled=false`, which git splits at the first `=` (the key
+/// `hook.a`). The switch by name goes in the environment (`GIT_CONFIG_KEY_<n>`), where the key is
+/// taken whole.
+#[test]
+#[ignore = "needs CTRLGIT_TEST_GIT, the path of an older git to check (2.54, 2.55)"]
+fn area3_a_config_hook_named_with_an_equals_sign_stays_off_without_hooks() {
+    let _git = GitUnderTest::set();
+    let area = Area::new("equals");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "f.txt", "base\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&repo, "c.txt", "side\n", "side");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "c.txt", "main\n", "main");
+    let marker = area.0.join("ran");
+    git(
+        &repo,
+        &[
+            "config",
+            "hook.a=b.command",
+            &format!("echo ran >> '{}'; exit 1", marker.display()),
+        ],
+    );
+    for event in [
+        "pre-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "pre-merge-commit",
+    ] {
+        git(&repo, &["config", "--add", "hook.a=b.event", event]);
+    }
+    let ran = || {
+        let ran = marker.exists();
+        let _ = fs::remove_file(&marker);
+        ran
+    };
+    let version = ctrlgit_core::ops::git_version(root(&repo));
+
+    // It runs: this git has the hooks of the settings, and takes the name.
+    fs::write(repo.join("n.txt"), "n\n").unwrap();
+    git(&repo, &["add", "n.txt"]);
+    ctrlgit_core::ops::commit_changes(root(&repo), "n", false)
+        .expect_err("the hook refuses the commit");
+    assert!(ran(), "git {version:?} runs no hook named 'a=b'");
+
+    commit_changes_without_hooks(root(&repo), "n", false, false, None, true)
+        .expect("committed without hooks");
+    assert!(
+        !ran(),
+        "the hook 'a=b' ran in Commit without hooks (git {version:?})"
+    );
+
+    // Continue without hooks builds its command by hand (`no_hooks_args`).
+    merge(root(&repo), "side").expect_err("stops on the conflict");
+    let _ = ran();
+    fs::write(repo.join("c.txt"), "resolved\n").unwrap();
+    git(&repo, &["add", "c.txt"]);
+    continue_operation_without_hooks(root(&repo), "merge", None).expect("Continue without hooks");
+    assert!(
+        !ran(),
+        "the hook 'a=b' ran in the merge's Continue without hooks (git {version:?})"
+    );
+}
+
+/// Review 2026-11-26, M3: with Git 2.54 a hook set in a submodule's own settings ran in a push of
+/// the parent made without hooks when the parent pushes its submodules
+/// (`push.recurseSubmodules=on-demand`): the names switched off were read in the parent's
+/// settings only, and 2.54 has no switch per event. The push is the retry of *Push without
+/// hooks*.
+#[test]
+#[ignore = "needs CTRLGIT_TEST_GIT, the path of an older git to check (2.54, 2.55)"]
+fn area3_a_submodules_config_hook_stays_off_in_a_push_without_hooks() {
+    let _git = GitUnderTest::set();
+    let area = Area::new("submodule_push");
+    git(&area.0, &["init", "-q", "--bare", "-b", "main", "sub.git"]);
+    git(&area.0, &["init", "-q", "--bare", "-b", "main", "par.git"]);
+    let seed = area.0.join("seed");
+    init(&seed);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "s1"]);
+    git(&seed, &["push", "-q", "../sub.git", "main"]);
+    let par = area.0.join("par");
+    init(&par);
+    git(
+        &par,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../sub.git",
+            "sub",
+        ],
+    );
+    git(&par, &["commit", "-qm", "p1"]);
+    git(&par, &["remote", "add", "origin", "../par.git"]);
+    git(&par, &["push", "-q", "-u", "origin", "main"]);
+    let sub = par.join("sub");
+    git(&sub, &["config", "user.name", "Test"]);
+    git(&sub, &["config", "user.email", "test@example.invalid"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "s2"]);
+    let marker = area.0.join("ran");
+    // Named with `=` too: the switch by name of the submodule's hook is in the environment.
+    for name in ["guard", "a=b"] {
+        git(&sub, &["config", &format!("hook.{name}.event"), "pre-push"]);
+        git(
+            &sub,
+            &[
+                "config",
+                &format!("hook.{name}.command"),
+                &format!("echo {name} >> '{}'; exit 1", marker.display()),
+            ],
+        );
+    }
+    git(&par, &["commit", "-qam", "p2"]);
+    git(&par, &["config", "push.recurseSubmodules", "on-demand"]);
+    let version = ctrlgit_core::ops::git_version(root(&par));
+
+    // It runs: the push of the submodule is refused by its hook.
+    ctrlgit_core::ops::push(root(&par), None).expect_err("the submodule's hook refuses its push");
+    assert!(
+        marker.exists(),
+        "git {version:?} runs no hook of the submodule"
+    );
+    fs::remove_file(&marker).unwrap();
+
+    let result = without_hooks(|| ctrlgit_core::ops::push_without_hooks(root(&par)));
+    let ran = fs::read_to_string(&marker).unwrap_or_default();
+    assert!(
+        ran.is_empty(),
+        "the submodule's hooks of the settings ran in a push without hooks (git {version:?}): \
+         {ran:?} {result:?}"
+    );
+    result.expect("pushed without hooks");
+    assert_eq!(
+        git(&sub, &["rev-parse", "HEAD"]),
+        git(&area.0.join("sub.git"), &["rev-parse", "main"]),
+        "the submodule pushed first"
+    );
 }
