@@ -25,6 +25,8 @@ real suite as regression tests.
 | `e2e/flows_flowb.rs` | user flows B | 15 | 5 (M6, M7, B17, B18, one roadmap entry) |
 | `e2e/flows_adv.rs` | adversarial pass | 3 | 3 (A3, M11) |
 | `core/flows_crmerge.rs` | counter-review of the wave 1 merge (27/11) | 8 | 4 on the merged `main` (U1, U2, U3; U4 is read in the UI code) |
+| `core/flows_gateguard.rs` | release check of the guard module (27/11) | 17 | 15 on `97d3a49` (R1–R9; run with `GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null` and `--test-threads=1`) |
+| `e2e/flows_gatedialog.rs` | release check of the dialog model (27/11) | 5 | 5 on `97d3a49` (R11–R14) |
 
 The fix phases (27/11/2026) copied each finding's test into the real suite as its regression test, under the
 names of the review (for example `sec_a_push_url_with_a_leading_space_runs_a_command_when_a_refused_push_is_explained`

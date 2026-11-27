@@ -260,7 +260,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `Ctrl+Shift+V`, *View: Toggle Markdown Preview* and the *View* menu (ticked while the preview
   is shown) do the same as the eye.
 
-### Fixed
+### Security
 - **Trust This Repository? lists a credential helper that runs a command, a working tree set
   elsewhere and a URL that reads as an option.** A repository's own settings could, with no
   question when it opened: run a shell command through a `credential.helper` written as a name
@@ -282,6 +282,76 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   not read, and no git is started for it (one would wait on a FIFO for good); a `.git` file or a
   `commondir` whose path ends in a space is read as git reads it, keeping the space (the hooks and
   settings of another folder were looked at).
+- **A repository inside the repository runs none of its own commands until you trust it.** A
+  folder with its own `.git` that is not a submodule (from an archive or a copied folder), once
+  added as a submodule (*Add Submodule…* given its path, `nosuch/../nested` too) or staged as an
+  embedded repository, had its status read by every later refresh (or `git status`), which runs
+  the filters, `core.fsmonitor` and `post-index-change` hook of its own settings with no *Trust
+  This Repository?*. Both now leave such a folder out until you trust it, and say why; a hook of
+  yours it turns back on (`hook.<name>.enabled=true`) counts too.
+- **A worktree with settings of its own is asked about on its own.** The answer to *Trust This
+  Repository?* (or a repository found to run nothing) covered all its worktrees, also when one of
+  them had its own `config.worktree`, which the question never listed: opening the other ran
+  those commands without asking. Each linked worktree is now asked about on its own once the
+  worktrees have such settings (so, once the main worktree or a linked one is sparse, a linked
+  worktree of a trusted repository that runs commands asks once more).
+  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too, and so is
+  a repository's own `hook.<name>.event` that sets off a command of your global settings, or its
+  `hook.<name>.enabled=true` (with Git 2.56 also `hook.<event>.enabled=true`) that turns back on
+  a hook your global or system settings turn off. A
+  repository git skips (its folders not readable, owned by another user, an unknown extension) is
+  read as it is, or said not read, instead of being taken as running nothing.
+- **Resolving a conflict never reads through a symbolic link.** A conflicted file replaced by a
+  symbolic link is marked resolved as the link, as `git add` stages it, without reading what it
+  leads to: one linked to a device such as `/dev/zero` no longer reads until memory runs out, one
+  linked to a file outside the repository is no longer read (nor refused for the conflict markers in
+  it), and one linked to nothing is no longer staged as deleted. A FIFO in its place is refused
+  instead of waiting forever. The check for conflict markers reads a file in pieces, never whole,
+  once instead of twice; it finds the markers in a file that is not in UTF-8 too, as the check after
+  the merge tool did, and skips a binary file or one over 1 GB, which git never merges line by line.
+  A conflict of symbolic links is no longer opened in the external merge tool, which wrote its text
+  through the link: keep the current or the incoming version, as `git mergetool` asks. The merge
+  editor does not read a working file over 50 MB (it says so and offers the sides).
+- **The Markdown preview reads only the repository's own files.** An image, a link to a Markdown
+  file or the Markdown file itself that is a symbolic link is followed only while it stays inside
+  the repository:
+  one to a file outside it is not shown (*… leads out of the repository*), one to a device such as
+  `/dev/zero` no longer reads until memory runs out, and one to a network share is never opened.
+  No image is read past 20 MB, whatever its size says.
+- **A file of the working tree that is a symbolic link is shown only while it leads inside the
+  repository.** The *File* view of a diff (the editor), a file opened from **Files**, the image
+  diff and the hex view read it only when it leads to a file of the repository: one linked to a
+  device such as `/dev/zero` (its size is 0) no longer reads until memory runs out, freezing the
+  window, and one linked to a file outside the repository is not shown (*… leads out of the
+  repository*). Save never writes through a link that leads out of the repository since the file
+  was opened, and the blame of a link shows its target path, as `git blame` does. A link or a
+  FIFO another program puts in the place of the file while it is being opened or saved (on Linux
+  and macOS, of a folder on its path too) is neither followed nor waited on. On macOS a link that names the repository's
+  folder with other capitals, or an accented letter written the other way (NFC or NFD), leads
+  inside it, as the file system reads it, instead of being refused as *out of the repository*.
+- **Delete Submodule… deletes only that submodule's own clone.** With *Also delete its clone*,
+  it deleted `.git/modules` joined with the name in `.gitmodules`: from a linked worktree that was
+  the main checkout's clone (with its unpushed commits), not the worktree's, and a name with a
+  drive (`C:\Users\Public`, on Windows) or a link inside `.git/modules` reached a folder outside
+  the repository. The clone is now the one git uses for that working tree, named so in the
+  dialog, and a name that is not a plain folder name or a clone reached through a link is
+  refused before anything is deleted. With `extensions.submodulePathConfig` (Git 2.52 and later)
+  the clone is the folder `submodule.<name>.gitdir` names (`.git/modules/lib%2fa`), where git
+  keeps it, instead of "no clone", and only one inside the `modules` folder of the Git directory
+  is deleted. A clone is now one only if it is a Git directory of its own: with submodules named
+  `a` and `a/b`, *Also delete its clone* of `a` deleted `.git/modules/a`, which only held the
+  clone of `a/b` with its commits; a clone inside another one, or holding another submodule's,
+  is refused, as git refuses such names. With `extensions.submodulePathConfig` a submodule
+  deinitialized (no `submodule.<name>.gitdir` any more) has no false warning, and the clone git
+  takes again (`.git/modules/lib%2fa`) can be deleted. A submodule whose `.git` is a folder inside
+  it said "no clone", but `git submodule deinit -f` moves that folder to `.git/modules/<name>`
+  with its history: the dialog says so and offers to delete it. `.gitmodules` with changes not
+  staged, which makes git refuse, is said in the dialog before the click, with *Stage
+  .gitmodules*. In a linked worktree, the settings of a submodule another worktree has checked
+  out are kept by its name, also when this branch moved it to another path (they were taken out
+  of the shared `.git/config`).
+
+### Fixed
 - **A dialog acts only on the repository it was opened in.** The folder picked with *Open
   Repository* (`Ctrl+O`, the system's dialog, which leaves the window usable) opened under a
   dialog of CtrlGit when the repository was known, and the dialog then acted on it: *Delete
@@ -336,17 +406,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   FIFO kept it waiting for good (the window showed nothing new from then on). They are now read
   only when they are regular files, at most 1 MB, as git reads a `.git` file; a `.git` that is
   something else is no repository, as for git.
-- **Resolving a conflict never reads through a symbolic link.** A conflicted file replaced by a
-  symbolic link is marked resolved as the link, as `git add` stages it, without reading what it
-  leads to: one linked to a device such as `/dev/zero` no longer reads until memory runs out, one
-  linked to a file outside the repository is no longer read (nor refused for the conflict markers in
-  it), and one linked to nothing is no longer staged as deleted. A FIFO in its place is refused
-  instead of waiting forever. The check for conflict markers reads a file in pieces, never whole,
-  once instead of twice; it finds the markers in a file that is not in UTF-8 too, as the check after
-  the merge tool did, and skips a binary file or one over 1 GB, which git never merges line by line.
-  A conflict of symbolic links is no longer opened in the external merge tool, which wrote its text
-  through the link: keep the current or the incoming version, as `git mergetool` asks. The merge
-  editor does not read a working file over 50 MB (it says so and offers the sides).
 - **A discard says which Git repositories it kept deeper inside a folder.** `git clean -fd`
   keeps a repository of its own at any depth (`tools/vendor/` in a new `tools/` folder) and exits
   without an error, so Discard of the folder, *Discard All Unstaged* and the graph's *Discard all*
@@ -360,23 +419,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   File*) closed the view, which then opened again by itself when the file arrived.
 - **`Alt+←` leaves Settings first**, as the mouse's back button does: in a submodule opened in
   CtrlGit it opened the parent repository with Settings still shown.
-- **The Markdown preview reads only the repository's own files.** An image, a link to a Markdown
-  file or the Markdown file itself that is a symbolic link is followed only while it stays inside
-  the repository:
-  one to a file outside it is not shown (*… leads out of the repository*), one to a device such as
-  `/dev/zero` no longer reads until memory runs out, and one to a network share is never opened.
-  No image is read past 20 MB, whatever its size says.
-- **A file of the working tree that is a symbolic link is shown only while it leads inside the
-  repository.** The *File* view of a diff (the editor), a file opened from **Files**, the image
-  diff and the hex view read it only when it leads to a file of the repository: one linked to a
-  device such as `/dev/zero` (its size is 0) no longer reads until memory runs out, freezing the
-  window, and one linked to a file outside the repository is not shown (*… leads out of the
-  repository*). Save never writes through a link that leads out of the repository since the file
-  was opened, and the blame of a link shows its target path, as `git blame` does. A link or a
-  FIFO another program puts in the place of the file while it is being opened or saved (on Linux
-  and macOS, of a folder on its path too) is neither followed nor waited on. On macOS a link that names the repository's
-  folder with other capitals, or an accented letter written the other way (NFC or NFD), leads
-  inside it, as the file system reads it, instead of being refused as *out of the repository*.
 - **The mouse's back button goes back one step a click**: it counted twice, so between the
   preview's links it skipped a page, in a submodule it went past its parent, and out of Settings
   it also closed the diff open behind.
@@ -419,46 +461,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   checked out (`git submodule init` writes them; they went only with *Also delete its clone*). The
   discards that put many submodules back now split their paths over several git commands, so a
   repository with hundreds of them stays within Windows' command line.
-- **A repository inside the repository runs none of its own commands until you trust it.** A
-  folder with its own `.git` that is not a submodule (from an archive or a copied folder), once
-  added as a submodule (*Add Submodule…* given its path, `nosuch/../nested` too) or staged as an
-  embedded repository, had its status read by every later refresh (or `git status`), which runs
-  the filters, `core.fsmonitor` and `post-index-change` hook of its own settings with no *Trust
-  This Repository?*. Both now leave such a folder out until you trust it, and say why; a hook of
-  yours it turns back on (`hook.<name>.enabled=true`) counts too.
-- **A worktree with settings of its own is asked about on its own.** The answer to *Trust This
-  Repository?* (or a repository found to run nothing) covered all its worktrees, also when one of
-  them had its own `config.worktree`, which the question never listed: opening the other ran
-  those commands without asking. Each linked worktree is now asked about on its own once the
-  worktrees have such settings (so, once the main worktree or a linked one is sparse, a linked
-  worktree of a trusted repository that runs commands asks once more).
-  Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too, and so is
-  a repository's own `hook.<name>.event` that sets off a command of your global settings, or its
-  `hook.<name>.enabled=true` (with Git 2.56 also `hook.<event>.enabled=true`) that turns back on
-  a hook your global or system settings turn off. A
-  repository git skips (its folders not readable, owned by another user, an unknown extension) is
-  read as it is, or said not read, instead of being taken as running nothing.
-- **Delete Submodule… deletes only that submodule's own clone.** With *Also delete its clone*,
-  it deleted `.git/modules` joined with the name in `.gitmodules`: from a linked worktree that was
-  the main checkout's clone (with its unpushed commits), not the worktree's, and a name with a
-  drive (`C:\Users\Public`, on Windows) or a link inside `.git/modules` reached a folder outside
-  the repository. The clone is now the one git uses for that working tree, named so in the
-  dialog, and a name that is not a plain folder name or a clone reached through a link is
-  refused before anything is deleted. With `extensions.submodulePathConfig` (Git 2.52 and later)
-  the clone is the folder `submodule.<name>.gitdir` names (`.git/modules/lib%2fa`), where git
-  keeps it, instead of "no clone", and only one inside the `modules` folder of the Git directory
-  is deleted. A clone is now one only if it is a Git directory of its own: with submodules named
-  `a` and `a/b`, *Also delete its clone* of `a` deleted `.git/modules/a`, which only held the
-  clone of `a/b` with its commits; a clone inside another one, or holding another submodule's,
-  is refused, as git refuses such names. With `extensions.submodulePathConfig` a submodule
-  deinitialized (no `submodule.<name>.gitdir` any more) has no false warning, and the clone git
-  takes again (`.git/modules/lib%2fa`) can be deleted. A submodule whose `.git` is a folder inside
-  it said "no clone", but `git submodule deinit -f` moves that folder to `.git/modules/<name>`
-  with its history: the dialog says so and offers to delete it. `.gitmodules` with changes not
-  staged, which makes git refuse, is said in the dialog before the click, with *Stage
-  .gitmodules*. In a linked worktree, the settings of a submodule another worktree has checked
-  out are kept by its name, also when this branch moved it to another path (they were taken out
-  of the shared `.git/config`).
 - **Discard Submodule Changes… no longer stops halfway on an untracked file in the way.** When
   the commit recorded has a file where the submodule has an untracked one, the changed files were
   discarded, then `git submodule update` refused to overwrite it and the status said only
