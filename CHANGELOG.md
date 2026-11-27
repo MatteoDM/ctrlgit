@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-11-27
+
 ### Added
 - **Undo Stash Apply… for a stash that git left in conflict.** Applying or popping a stash (or
   the changes put back after a checkout with autostash) that conflicts leaves no operation to
@@ -3681,7 +3683,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.22.0...v0.23.0
