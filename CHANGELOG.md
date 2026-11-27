@@ -12,6 +12,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **The operation panel always shows its message and buttons.** The room they had could only
+  shrink (0.25.0): after a moment with no room (the window minimized or made very short), a
+  rebase, cherry-pick, revert, merge or patch in progress showed only its files on the right,
+  without the commit message, *Continue*, *Abort*, *Skip commit* or, for a step a hook stopped,
+  *Continue without hooks*, until CtrlGit was restarted; and a hook's note that appeared on a
+  panel already shown pushed the buttons out of sight. In a short window, or with the Git
+  Console open, the message and the progress were drawn over the list of files: now the files
+  keep a few rows, the message, the hook's note and the links scroll, and *Continue* and
+  *Abort* stay at the bottom, always in sight.
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

@@ -160,6 +160,10 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui
     .on_hover_text(&file.path)
 }
 
+/// The height the operation panel's file lists keep, at least, when the inspector is short: a
+/// section header and a few rows.
+const FILES_MIN_HEIGHT: f32 = 96.0;
+
 pub fn render_operation_panel(
     ui: &mut Ui,
     state: &mut InspectorState,
@@ -261,23 +265,56 @@ pub fn render_operation_panel(
     }
     ui.separator();
 
-    // The finishing area sits in its own bottom panel, so it always gets its height and the
-    // file lists take what is left. A panel keeps the size it had and only grows (egui), so it
-    // is given the height its content took the frame before: a hook note gone (a skip, a
-    // continue) gives the room back instead of leaving the message and the buttons halfway up.
+    // The finishing area sits in its own bottom panel and the file lists take what is left. A
+    // panel keeps the size it had and only grows (egui), so it is given the height its content
+    // took the frame before: a hook note gone (a skip, a continue) gives the room back instead of
+    // leaving the message and the buttons halfway up. In a short inspector (a small window, the
+    // Git Console open) it takes no more than leaves the files a few rows: the message, the
+    // hook's note and the links scroll, and the buttons stay at the bottom, always in sight (user
+    // report 2026-11-28, v0.25.0: they were drawn over the files, or cut).
     let actions_height_id = ui.scope_id().with("operation_panel_actions_height");
-    let mut actions = egui::Panel::bottom("operation_panel_actions")
-        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-            top: 6,
-            bottom: 4,
-            ..Default::default()
-        }))
-        .show_separator_line(true);
-    if let Some(height) = ui.ctx().data(|d| d.get_temp::<f32>(actions_height_id)) {
-        actions = actions.exact_size(height);
-    }
+    let buttons_height_id = ui.scope_id().with("operation_panel_buttons_height");
+    let files_height_id = ui.scope_id().with("operation_panel_files_height");
+    let actions_frame = egui::Frame::NONE.inner_margin(egui::Margin {
+        top: 6,
+        bottom: 4,
+        ..Default::default()
+    });
+    // egui adds the separator line's width to the frame's outer margin.
+    let separator = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+    let chrome = actions_frame.total_margin().sum().y + separator;
+    let buttons_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(buttons_height_id))
+        .unwrap_or(ACTION_HEIGHT);
+    let room = ui.available_height().max(0.0);
+    // The files keep a few rows, or all of them when they take less.
+    let files_min = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(files_height_id))
+        .map_or(ui_px(FILES_MIN_HEIGHT), |files| {
+            files.min(ui_px(FILES_MIN_HEIGHT))
+        });
+    let cap = (room - files_min)
+        .max(buttons_height + ui.spacing().item_spacing.y + chrome)
+        .min(room);
+    let height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(actions_height_id))
+        .unwrap_or(cap)
+        .min(cap);
+    let actions = egui::Panel::bottom("operation_panel_actions")
+        .frame(actions_frame)
+        .show_separator_line(true)
+        .exact_size(height);
     let shown = actions.show(ui, |ui| {
-        let content = ui.vertical(|ui| {
+        let spacing_y = ui.spacing().item_spacing.y;
+        let upper = egui::ScrollArea::vertical()
+            .id_salt("operation_panel_actions_scroll")
+            .auto_shrink([false, true])
+            .min_scrolled_height(0.0)
+            .max_height((ui.available_height() - buttons_height - spacing_y).max(0.0))
+            .show(ui, |ui| {
             let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
             // A hook stopped the last Continue: said first, where the user looks, with the
             // way on. A conflict is never a hook's doing.
@@ -458,6 +495,8 @@ pub fn render_operation_panel(
                 }
                 ui.add_space(4.0);
             }
+        });
+        let buttons_row = ui.vertical(|ui| {
             let spacing = ui.spacing().item_spacing.x;
             let abort_label = if kind == "am" {
                 "Abort Patch".to_string()
@@ -503,24 +542,42 @@ pub fn render_operation_panel(
                 ui.vertical(buttons);
             }
         });
-        // The panel's frame holds what was drawn (`min_rect`, at least the size given): its
-        // margins are what the frame adds to it.
-        (ui.min_rect().height(), content.response.rect.height())
+        (
+            upper.content_size.y,
+            buttons_row.response.rect.height(),
+            spacing_y,
+        )
     });
-    let (drawn, content) = shown.inner;
-    let needed = (shown.response.rect.height() - drawn + content).ceil();
-    if ui.ctx().data(|d| d.get_temp::<f32>(actions_height_id)) != Some(needed) {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(actions_height_id, needed));
+    // What the content takes (the scrolled part whole) plus the frame's margins and the
+    // separator line, never the panel's own rect: egui cuts that to the given size and the room
+    // left, so the height kept could never grow. A hook note that appeared pushed the message and
+    // the buttons out of sight, and a frame with no room (the window minimized, which Windows
+    // reports as a zero size) left none of them for good (user report 2026-11-28, v0.25.0).
+    let (upper, buttons, spacing_y) = shown.inner;
+    // Each part rounded up on its own: the next frame's scrolled part is the panel less the
+    // buttons rounded up, which must still hold the whole of it (else it scrolls by a fraction
+    // of a point, with a large interface font).
+    let buttons = buttons.ceil();
+    let needed = (upper.ceil() + spacing_y + buttons + chrome).ceil();
+    if ui.ctx().data(|d| d.get_temp::<f32>(actions_height_id)) != Some(needed)
+        || ui.ctx().data(|d| d.get_temp::<f32>(buttons_height_id)) != Some(buttons)
+    {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(actions_height_id, needed);
+            d.insert_temp(buttons_height_id, buttons);
+        });
         ui.ctx().request_repaint();
     }
 
-    egui::CentralPanel::default()
+    let files = egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("operation_panel_files")
                 .auto_shrink([false, false])
+                // Never taller than the room left (egui's default is 64 points at least): it
+                // was drawn over the actions in a short inspector.
+                .min_scrolled_height(0.0)
                 .show(ui, |ui| {
                     // A step a hook stopped that was never in conflict has no conflicts to list,
                     // resolve or restart: only its changes, staged for the commit.
@@ -643,7 +700,15 @@ pub fn render_operation_panel(
                             }
                         }
                     }
-                });
+                })
+                .content_size
+                .y
         });
+    // What the lists take, for the next frame's share of a short inspector.
+    let files = files.inner.ceil();
+    if ui.ctx().data(|d| d.get_temp::<f32>(files_height_id)) != Some(files) {
+        ui.ctx().data_mut(|d| d.insert_temp(files_height_id, files));
+        ui.ctx().request_repaint();
+    }
     action
 }

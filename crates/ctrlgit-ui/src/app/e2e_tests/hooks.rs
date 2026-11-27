@@ -1962,6 +1962,94 @@ fn e2e_dismissing_the_panels_hook_note_does_not_turn_it_into_resolved_conflicts(
     );
 }
 
+/// The operation panel's message and buttons, drawn in full: a widget there and its text inside
+/// what is shown of the panel (a panel cut short keeps its widgets, below the window's edge).
+fn assert_operation_panel_whole(d: &Driver, step: &str) {
+    for label in ["Continue without hooks", "Abort Drop", "Message of commit"] {
+        assert!(
+            shows_whole(d, label),
+            "{step}: {label} not shown in {:?}",
+            d.visible_labels()
+        );
+    }
+    for label in ["Continue without hooks", "Abort Drop"] {
+        assert!(d.has(label), "{step}: no {label} widget");
+    }
+}
+
+/// A text starting with `prefix` (the message heading names the commit) shown whole.
+fn shows_whole(d: &Driver, prefix: &str) -> bool {
+    d.texts
+        .iter()
+        .any(|hit| hit.text.starts_with(prefix) && hit.clip.contains_rect(hit.rect))
+}
+
+/// A short window with the Git Console open leaves the operation panel little height: nothing in
+/// it is drawn over anything else (user report 2026-11-28, v0.25.0: the message and the
+/// progress were drawn over the list of files), and *Continue* and *Abort* stay in sight.
+#[test]
+fn e2e_the_operation_panel_fits_a_short_window_with_the_console_open() {
+    run_isolated!(
+        "e2e_the_operation_panel_fits_a_short_window_with_the_console_open",
+        |area| {
+            let (_repo, mut d) = drop_stopped_by_a_hook(area);
+            d.app.console_state.is_open = true;
+            d.app.console_state.height = 700.0;
+            for viewport in [vec2(1280.0, 620.0), vec2(800.0, 500.0), vec2(1440.0, 900.0)] {
+                d.viewport = viewport;
+                d.settle();
+                d.settle();
+                let inspector = d.app.config.inspector_width.clamp(200.0, 750.0);
+                let in_inspector = |hit: &TextHit| hit.rect.left() >= viewport.x - inspector - 1.0;
+                let problems = text_problems(d.texts.iter().filter(|t| in_inspector(t)), &d.inputs);
+                assert!(problems.is_empty(), "{viewport:?}: {problems:#?}");
+                for label in ["Abort Drop", "Continue Drop"] {
+                    assert!(
+                        shows_whole(&d, label),
+                        "{viewport:?}: {label} not in sight in {:?}",
+                        d.visible_labels()
+                    );
+                }
+            }
+        }
+    );
+}
+
+/// The operation panel's message and buttons survive a few frames with no room (the window
+/// minimized, which Windows reports as a zero size, or made very short), and a hook note that
+/// appears on a panel already shown without one: they came back no more, or were pushed out of
+/// sight (user report 2026-11-28, v0.25.0: a rebase stopped by a hook showed only its staged
+/// files, with no *Continue without hooks*, *Continue* or *Abort*). The height kept for them was
+/// measured from the panel egui had already cut to that height and to the room left, so it could
+/// never grow.
+#[test]
+fn e2e_the_operation_panels_buttons_come_back_after_a_frame_with_no_room() {
+    run_isolated!(
+        "e2e_the_operation_panels_buttons_come_back_after_a_frame_with_no_room",
+        |area| {
+            let (_repo, mut d) = drop_stopped_by_a_hook(area);
+            assert_operation_panel_whole(&d, "before");
+            let full = d.viewport;
+            for room in [vec2(0.0, 0.0), vec2(full.x, 120.0)] {
+                d.viewport = room;
+                d.settle();
+                d.viewport = full;
+                d.settle();
+                assert_operation_panel_whole(&d, &format!("after a frame of {room:?}"));
+            }
+            // The panel shown without the hook's note (its *Dismiss*), then the note again: it
+            // takes its room. (The status bar says the hook's stop all along.)
+            let stop = d.app.inspector_state.hook_stop.take();
+            d.settle();
+            assert!(!d.has("Dismiss"), "{:?}", d.visible_labels());
+            d.app.inspector_state.hook_stop = stop;
+            d.settle();
+            assert!(d.has("Dismiss"), "{:?}", d.visible_labels());
+            assert_operation_panel_whole(&d, "after the note came back");
+        }
+    );
+}
+
 /// M6: a commit cancelled while its `pre-commit` hook runs: the user stopped it, not the hook,
 /// and *Commit without hooks* is not offered.
 #[test]
