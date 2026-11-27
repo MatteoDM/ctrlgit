@@ -31,6 +31,41 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
+- [ ] **Ristrutturazione: le protezioni in un punto solo** (review 2026-11-26, sezione 12; chiesta
+  da Matteo il 27/11/2026, che ha scelto i passi 1 e 3 prima della release 0.25.0, come fasi 2 e 4
+  del piano di quella review, e i passi 2 e 4 dopo). Le review continuano a trovare lo
+  stesso difetto in un posto diverso, perché ogni strada reimplementa le sue protezioni: dei 6
+  critici della review del 26/11 tre sono in codice di prima, due sono la regola dei repository
+  rotti data ai discard e non all'autostash e a *Put Back* (C5, C6), e la passata avversaria ha
+  trovato un dialogo che agisce sul repository aperto dopo (A3), perché solo quattro tipi di
+  dialogo si chiudono al cambio di repository. Quattro passi, ognuno un piano a fasi:
+  1. **Un solo modulo per ciò che cancella o riscrive la working tree** (`clean`, `restore -- .`,
+     `checkout -- .`, `stash push -u`, *Put Back*, *Undo Stash Apply*, `deinit`, il Cestino): riceve
+     cosa si vuole scartare, calcola cosa andrebbe perso e tiene, in un posto, repository annidati,
+     embedded, rotti e bare, file *assume-unchanged*, ignorati, sottomoduli, worktree; la conferma e
+     il messaggio finale vengono dalla stessa lettura. `clippy.toml` (`disallowed-methods`, o un
+     test che cerca le chiamate) vieta quei comandi fuori dal modulo, così una strada nuova non lo
+     salta. Prima della release, come fase 2 del piano della review del 26/11.
+  2. **Fiducia a lista bianca**: per un repository non fidato git gira con le chiavi che eseguono
+     comandi neutralizzate (`-c` o l'ambiente), invece di elencare quelle pericolose
+     (`credential.helper`, `core.worktree`, `pushurl` sono arrivate una alla volta); ogni argomento
+     che viene dalla config o da `.gitmodules` passa dopo `--end-of-options`, con un controllo che
+     lo fa rispettare.
+  3. **Dialoghi legati al loro repository**: ogni `prompt_modal` porta la radice di cui parla, le
+     sue azioni girano su quella e non su `self.repo_root`; un cambio di repository (scheda,
+     *Ctrl+O*, trascinamento, sottomodulo aperto) mette da parte o chiude ogni dialogo dell'altro, non
+     quattro tipi; una risposta letta su un thread sa se nel frattempo si è aperto un dialogo (A3,
+     M8, M11, B18 della stessa review). Prima della release, come fase 4 dello stesso piano.
+  4. **Test di invarianti generati**: repository fatti a caso con annidati, rotti, bare,
+     sottomoduli spostati e nascosti, file *assume-unchanged*, ignorati e in stage; ogni discard,
+     stash, checkout con autostash e *Put Back*, con il Cestino acceso e spento; l'invariante è che
+     nessun repository e nessuna modifica non elencata nella conferma vada persa, e che il messaggio
+     dica ciò che è successo. Trova la classe, non l'esempio.
+
+  Finché i passi 1 e 4 non ci sono, niente funzioni nuove su sottomoduli e repository annidati, e
+  le fasi in parallelo non toccano gli stessi file del core (`ops/index.rs`, `ops/submodule.rs`,
+  `trust.rs`): le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva.
+
 Le tre voci di questa sezione (Bitbucket nelle PR e nella CI, creare la PR nell'app, status in
 process sui repository enormi) sono fatte con il piano
 [`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md) e stanno
