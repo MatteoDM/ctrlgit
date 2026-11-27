@@ -417,7 +417,7 @@ fn e2e_every_background_answer_waits_for_the_dialog_on_screen() {
                 .app
                 .pending_modal
                 .front()
-                .is_some_and(|(_, m)| lfs_locks(m))
+                .is_some_and(|(_, _, m)| lfs_locks(m))
             {
                 vec![lfs_locks, clear_stashes]
             } else {
@@ -1032,5 +1032,535 @@ fn e2e_a_patch_test_answered_under_quit_is_not_lost() {
             ),
             _ => panic!("Stay did not give Apply Patch back: {:?}", d.dialog_title()),
         }
+    });
+}
+
+/// A second fixture repository in `area/<name>/repo`, with `topic` one commit ahead of `main`.
+fn second_repo(area: &Path, name: &str) -> (PathBuf, String) {
+    let root = area.join(name);
+    fs::create_dir_all(&root).unwrap();
+    let repo = fixture_repo(&root);
+    let topic = commit_on_branch(&repo, "topic", "topic-of-b.txt");
+    (repo, topic)
+}
+
+/// The settings of a test that opens `a`, with `b` trusted: it opens at once, with no check
+/// waiting for what is on screen.
+fn trusting(b: &Path) -> CtrlGitConfig {
+    let key = ctrlgit_core::trust::trust_key(b.to_str().unwrap()).unwrap();
+    CtrlGitConfig {
+        trusted_repositories: vec![key],
+        ..test_config()
+    }
+}
+
+fn shows_root(app: &CtrlGitApp, repo: &Path) -> bool {
+    Path::new(&app.repo_root) == repo && app.repo_state.is_some() && !app.is_refreshing
+}
+
+/// The menu a branch dropped on another one opens is an `Area` of the app, not a dialog: Ctrl+Tab
+/// switched repository under it, and its Fast-forward then moved the `main` of the repository
+/// shown, with the branch names of the one left (review 2026-11-26, R11). The keys that switch
+/// wait for it, as for a dialog.
+#[test]
+fn e2e_the_branch_drop_menu_holds_back_ctrl_tab() {
+    run_isolated!("e2e_the_branch_drop_menu_holds_back_ctrl_tab", |area| {
+        let a = fixture_repo(area);
+        commit_on_branch(&a, "topic", "topic.txt");
+        let (b, _) = second_repo(area, "b");
+        let b_main = git_stdout(&b, &["rev-parse", "main"]);
+        let mut d = Driver::open(&a);
+        d.app.open_repo_tabs = vec![
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ];
+        d.settle();
+        d.drag_label_onto("Branch label topic", "Local branch main");
+        assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
+        d.key(Key::Tab, Modifiers::COMMAND);
+        frames_for(&mut d, 300);
+        assert_eq!(
+            Path::new(&d.app.repo_root),
+            a,
+            "Ctrl+Tab switched repository under the drop menu"
+        );
+        assert!(d.app.branch_drop_menu.is_some());
+        // The palette waits for it too.
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        d.settle();
+        assert!(!d.app.command_palette.is_open);
+        // Esc closes the menu, and only it; then Ctrl+Tab switches.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.branch_drop_menu.is_none());
+        d.key(Key::Tab, Modifiers::COMMAND);
+        d.run_until("the other repository", |app| shows_root(app, &b));
+        assert_eq!(git_stdout(&b, &["rev-parse", "main"]), b_main);
+    });
+}
+
+/// *Ctrl+O* while the drop menu is open: the folder picked waits for the menu, as it waits for
+/// a dialog (review 2026-11-26, R11).
+#[test]
+fn e2e_a_folder_picked_under_the_branch_drop_menu_waits_for_it() {
+    run_isolated!(
+        "e2e_a_folder_picked_under_the_branch_drop_menu_waits_for_it",
+        |area| {
+            let a = fixture_repo(area);
+            commit_on_branch(&a, "topic", "topic.txt");
+            let (b, _) = second_repo(area, "b");
+            let mut d = Driver::open(&a);
+            d.settle();
+            d.drag_label_onto("Branch label topic", "Local branch main");
+            assert!(d.app.branch_drop_menu.is_some());
+            d.app.folder_pick_tx.send(b.clone()).unwrap();
+            frames_for(&mut d, 300);
+            assert_eq!(
+                Path::new(&d.app.repo_root),
+                a,
+                "the folder picked opened under the drop menu"
+            );
+            assert!(d.app.branch_drop_menu.is_some());
+            assert!(
+                status_text(&d.app).contains("opens once the dialog is closed"),
+                "{}",
+                status_text(&d.app)
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("the folder picked", |app| shows_root(app, &b));
+            assert!(d.app.branch_drop_menu.is_none());
+        }
+    );
+}
+
+/// Whatever shows another repository with the drop menu open (a route that does not wait for
+/// it), the menu closes and the status bar names it; and a menu of another repository still
+/// on screen runs nothing (review 2026-11-26, R11).
+#[test]
+fn e2e_a_switch_closes_the_branch_drop_menu_and_its_action_runs_nowhere_else() {
+    run_isolated!(
+        "e2e_a_switch_closes_the_branch_drop_menu_and_its_action_runs_nowhere_else",
+        |area| {
+            let a = fixture_repo(area);
+            commit_on_branch(&a, "topic", "topic.txt");
+            let a_main = git_stdout(&a, &["rev-parse", "main"]);
+            let (b, _) = second_repo(area, "b");
+            let b_main = git_stdout(&b, &["rev-parse", "main"]);
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle();
+            d.drag_label_onto("Branch label topic", "Local branch main");
+            let menu = d.app.branch_drop_menu.clone().expect("the drop menu");
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            assert!(
+                d.app.branch_drop_menu.is_none(),
+                "the drop menu of A stayed open over B"
+            );
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("'topic' → 'main'") && said.contains("unanswered"),
+                "{said}"
+            );
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle();
+            // The menu of A on screen over B, as a route that forgot to close it would leave it.
+            d.app.branch_drop_menu = Some(menu);
+            d.settle();
+            d.click_label("\u{E6A6} Fast-forward 'main' to 'topic'");
+            d.settle();
+            d.run_until("nothing running", jobs_and_their_refresh_done);
+            assert_eq!(
+                git_stdout(&b, &["rev-parse", "main"]),
+                b_main,
+                "B's main moved"
+            );
+            assert_eq!(git_stdout(&a, &["rev-parse", "main"]), a_main);
+            assert!(
+                status_text(&d.app).contains("Nothing was done"),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// The palette is a window without a backdrop: a click on another repository's tab shows that
+/// repository with the palette still open, and a pick listed for the one left (its branches)
+/// then ran on the one shown (review 2026-11-26, R11, the counter-review's sweep). The palette
+/// closes with its repository, and the status names a pick left unanswered.
+#[test]
+fn e2e_the_palettes_pick_closes_when_another_repository_is_shown() {
+    run_isolated!(
+        "e2e_the_palettes_pick_closes_when_another_repository_is_shown",
+        |area| {
+            let a = fixture_repo(area);
+            commit_on_branch(&a, "topic", "topic.txt");
+            let (b, _) = second_repo(area, "b");
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle();
+            d.app.command_palette.open_pick(
+                PickKind::SwitchBranch,
+                "Switch to Branch",
+                vec![crate::modals::command_palette::PickItem {
+                    label: "topic".into(),
+                    detail: String::new(),
+                    value: "topic".into(),
+                }],
+            );
+            d.settle();
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.settle();
+            assert!(
+                !d.app.command_palette.is_open,
+                "the pick of {} stayed open over {}",
+                a.display(),
+                b.display()
+            );
+            assert!(
+                status_text(&d.app).contains("'Switch to Branch'"),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// `read_once_then` keeps the read's name until its answer comes, but an answer of a repository
+/// no longer shown is dropped: the same click in the next repository was refused with "it asks
+/// once that is done", and nothing ever asked (review 2026-11-26, R12).
+#[test]
+fn e2e_a_read_in_flight_does_not_refuse_the_same_click_in_the_next_repository() {
+    run_isolated!(
+        "e2e_a_read_in_flight_does_not_refuse_the_same_click_in_the_next_repository",
+        |area| {
+            let a = super::rewrite::drop_fixture(area);
+            let root_b = area.join("b");
+            fs::create_dir_all(&root_b).unwrap();
+            let b = super::rewrite::drop_fixture(&root_b);
+            let key = ctrlgit_core::trust::trust_key(b.to_str().unwrap()).unwrap();
+            let config = CtrlGitConfig {
+                trusted_repositories: vec![key],
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&a, config);
+            d.settle_until_still();
+            let a_third = super::rewrite::rev(&a, "HEAD~1");
+            let b_third = super::rewrite::rev(&b, "HEAD~1");
+            // Delete on a commit of A, Ctrl+Tab, Delete on a commit of B, all before the plan
+            // of A is read (a second under an antivirus).
+            d.app.request_drop_commits(vec![a_third]);
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            assert_eq!(Path::new(&d.app.repo_root), b);
+            d.app.request_drop_commits(vec![b_third]);
+            let said = status_text(&d.app);
+            d.run_until("every read", |app| app.reads_pending == 0);
+            frames_for(&mut d, 300);
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::DropCommits(_))),
+                "Delete on a commit of B: nothing asked; the status said \"{said}\", now \"{}\"",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// A file picker opened by a dialog of A answered whatever dialog of the same kinds was on
+/// screen when the pick arrived, in whatever repository: the file picked for *Apply Patch* in A
+/// became the destination of *Export Patch* in B, which would write over it (review
+/// 2026-11-26, R13). The pick goes to the dialog that asked, and only to it.
+#[test]
+fn e2e_a_file_picked_for_a_dialog_of_another_repository_fills_nothing_else() {
+    run_isolated!(
+        "e2e_a_file_picked_for_a_dialog_of_another_repository_fills_nothing_else",
+        |area| {
+            let a = fixture_repo(area);
+            let (b, _) = second_repo(area, "b");
+            let picked = area.join("precious.patch");
+            fs::write(&picked, "a patch kept for later\n").unwrap();
+            let mut d = Driver::open(&a);
+            d.settle_until_still();
+            d.app.open_apply_patch_prompt();
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Apply Patch from File"));
+            // Browse… clicked: the system's picker stays open. The dialog is cancelled and B
+            // shown meanwhile, where Export Patch is opened.
+            d.click_label("Browse...");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle();
+            let head = head_hash(&b);
+            let destination = b.join("out.patch").to_string_lossy().into_owned();
+            d.app.prompt_modal = Some(PromptModal::ExportPatch {
+                source: PatchSource::Commit(head.clone()),
+                description: "second".into(),
+                note: None,
+                output_path: destination.clone(),
+            });
+            d.settle();
+            // The pick of A's picker arrives.
+            d.app.patch_file_pick_tx.send(picked.clone()).unwrap();
+            d.settle();
+            let output = match &d.app.prompt_modal {
+                Some(PromptModal::ExportPatch { output_path, .. }) => output_path.clone(),
+                other => panic!("{:?}", other.as_ref().map(dialog_title)),
+            };
+            assert_eq!(
+                output,
+                destination,
+                "Export Patch in {} now writes over the file picked for Apply Patch in {}",
+                b.display(),
+                a.display()
+            );
+            assert!(
+                status_text(&d.app).contains("not used"),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// The pick reaches the dialog that asked, also while it waits under *Quit CtrlGit?*, and once
+/// *Stay* gives it back (review 2026-11-26, B18 and R13).
+#[test]
+fn e2e_a_file_picked_reaches_its_dialog_set_aside_under_quit() {
+    run_isolated!(
+        "e2e_a_file_picked_reaches_its_dialog_set_aside_under_quit",
+        |area| {
+            let a = fixture_repo(area);
+            let picked = area.join("change.patch");
+            fs::write(&picked, "a patch\n").unwrap();
+            let mut d = Driver::open(&a);
+            d.settle_until_still();
+            d.app.open_apply_patch_prompt();
+            d.settle();
+            d.click_label("Browse...");
+            d.app
+                .git_actions
+                .insert(d.app.repo_root.clone(), "Push".into());
+            d.app.handle_close_request(&d.ctx.clone(), true);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Quit CtrlGit?"));
+            d.app.patch_file_pick_tx.send(picked.clone()).unwrap();
+            d.settle();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            d.app.git_actions.clear();
+            match &d.app.prompt_modal {
+                Some(PromptModal::ApplyPatch { patch_path, .. }) => {
+                    assert_eq!(Path::new(patch_path), picked)
+                }
+                _ => panic!("Stay did not give Apply Patch back: {:?}", d.dialog_title()),
+            }
+            // A second pick, after the first was taken, goes nowhere.
+            d.app
+                .patch_file_pick_tx
+                .send(area.join("other.patch"))
+                .unwrap();
+            d.settle();
+            match &d.app.prompt_modal {
+                Some(PromptModal::ApplyPatch { patch_path, .. }) => {
+                    assert_eq!(Path::new(patch_path), picked)
+                }
+                _ => panic!("{:?}", d.dialog_title()),
+            }
+        }
+    );
+}
+
+/// Closing the active tab when the next one is still to be looked at (its trust check): the
+/// questions of the closed repository waiting behind the palette were dropped without a word
+/// (review 2026-11-26, R14). They are named before the repository leaves the screen.
+#[test]
+fn e2e_closing_a_tab_names_the_questions_it_drops() {
+    run_isolated!("e2e_closing_a_tab_names_the_questions_it_drops", |area| {
+        let a = fixture_repo(area);
+        let (b, _) = second_repo(area, "b");
+        git(&b, &["config", "filter.evil.clean", "cat"]);
+        let mut d = Driver::open(&a);
+        d.settle_until_still();
+        d.app.open_repo_tabs = vec![
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ];
+        d.app.command_palette.open(
+            crate::modals::PaletteMode::Commands,
+            &d.app.repo_root.clone(),
+        );
+        d.settle();
+        let rejected = PromptModal::PushRejected {
+            branch: "main".into(),
+            pull: d.app.configured_pull(),
+            refusal: None,
+        };
+        let title = dialog_title(&rejected);
+        d.app.offer_modal(rejected);
+        assert_eq!(d.app.pending_modal.len(), 1, "it waits behind the palette");
+        d.app.command_palette.close();
+        // *Tabs: Close Active Repository Tab*.
+        d.app.close_repo_tab(0);
+        d.settle();
+        frames_for(&mut d, 300);
+        assert!(
+            status_text(&d.app).contains(title),
+            "'{title}' of {} dropped without a word (shown: {:?}, status: {}, root: '{}')",
+            a.display(),
+            d.dialog_title(),
+            status_text(&d.app),
+            d.app.repo_root
+        );
+        assert!(d.app.pending_modal.is_empty());
+    });
+}
+
+/// Settings stays open over a switch: the template file picked with **Browse…** for A filled
+/// B's field once B's values were shown, and *Apply Template to Current Repository* wrote it
+/// into B (counter-review of phase 9b). The pick of the repository left is dropped, and named.
+#[test]
+fn e2e_a_template_picked_in_settings_for_a_is_not_written_into_b() {
+    run_isolated!(
+        "e2e_a_template_picked_in_settings_for_a_is_not_written_into_b",
+        |area| {
+            let a = fixture_repo(area);
+            let (b, _) = second_repo(area, "b");
+            let picked = a.join(".git").join("a-template.txt");
+            fs::write(&picked, "a: \n").unwrap();
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle_until_still();
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.search_query = "template".into();
+            d.settle();
+            // Browse… clicked in A: the system's picker stays open (its channel stands in).
+            let (tx, rx) = crossbeam_channel::unbounded();
+            d.app.settings_state.commit_template_pick = Some(rx);
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            assert!(
+                status_text(&d.app).contains("the commit template being picked"),
+                "{}",
+                status_text(&d.app)
+            );
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            // The pick arrives, for nobody.
+            let _ = tx.send(picked.clone());
+            d.settle();
+            let shown = d.app.settings_state.commit_template_input.clone();
+            assert_ne!(Path::new(&shown), picked);
+            d.click_label("Apply Template to Current Repository");
+            d.run_until("the job", |app| app.local_jobs_pending == 0);
+            d.settle();
+            let written = git_stdout(
+                &b,
+                &["config", "--local", "--default", "", "commit.template"],
+            );
+            assert!(
+                written.trim().is_empty(),
+                "the template picked for {} was written into {}: field '{shown}', config '{}'",
+                a.display(),
+                b.display(),
+                written.trim()
+            );
+        }
+    );
+}
+
+/// While the repository just opened is read, the identity fields of Settings still hold the
+/// last one's values: its *Apply … to Current Repository* buttons are not offered then, as they
+/// would write those values into this one (counter-review of phase 9b).
+#[test]
+fn e2e_settings_apply_to_the_repository_waits_for_its_values() {
+    run_isolated!(
+        "e2e_settings_apply_to_the_repository_waits_for_its_values",
+        |area| {
+            let a = fixture_repo(area);
+            let mut d = Driver::open(&a);
+            d.settle_until_still();
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.search_query = "template".into();
+            d.settle();
+            assert!(d.has("Apply Template to Current Repository"));
+            // As between a switch and the first read of the next repository.
+            d.app.repo_state = None;
+            d.step(Vec::new());
+            assert!(
+                !d.has("Apply Template to Current Repository"),
+                "offered with the values of the repository left"
+            );
+        }
+    );
+}
+
+/// Removing the only tab with a question of it waiting: the status named it for an instant,
+/// then "Removed …" replaced it, and the sentence came back at the next repository opened
+/// (counter-review of phase 9b).
+#[test]
+fn e2e_removing_the_only_tab_names_its_questions_now_not_later() {
+    run_isolated!(
+        "e2e_removing_the_only_tab_names_its_questions_now_not_later",
+        |area| {
+            let a = fixture_repo(area);
+            let (b, _) = second_repo(area, "b");
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle_until_still();
+            d.app.open_repo_tabs = vec![a.to_string_lossy().into_owned()];
+            d.app.command_palette.open(
+                crate::modals::PaletteMode::Commands,
+                &d.app.repo_root.clone(),
+            );
+            d.settle();
+            let rejected = PromptModal::PushRejected {
+                branch: "main".into(),
+                pull: d.app.configured_pull(),
+                refusal: None,
+            };
+            let title = dialog_title(&rejected);
+            d.app.offer_modal(rejected);
+            assert_eq!(d.app.pending_modal.len(), 1);
+            d.app
+                .remove_repository_from_list(a.to_string_lossy().into_owned());
+            d.settle();
+            let now = status_text(&d.app);
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle();
+            let later = status_text(&d.app);
+            assert!(
+                now.contains(title) && !later.contains(title),
+                "status at the removal: \"{now}\"; once B opened: \"{later}\""
+            );
+        }
+    );
+}
+
+/// One Esc with the drop menu open over *Search Code* closed both (counter-review of phase
+/// 9b): the menu takes its Esc alone.
+#[test]
+fn e2e_esc_on_the_drop_menu_leaves_search_code_open() {
+    run_isolated!("e2e_esc_on_the_drop_menu_leaves_search_code_open", |area| {
+        let a = fixture_repo(area);
+        commit_on_branch(&a, "topic", "topic.txt");
+        let mut d = Driver::open(&a);
+        d.settle_until_still();
+        d.drag_label_onto("Branch label topic", "Local branch main");
+        assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
+        d.app.open_code_search(head_hash(&a));
+        d.settle();
+        assert!(d.app.code_search.is_some());
+        assert!(d.app.branch_drop_menu.is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.branch_drop_menu.is_none());
+        assert!(
+            d.app.code_search.is_some(),
+            "one Esc closed the drop menu and Search Code"
+        );
     });
 }

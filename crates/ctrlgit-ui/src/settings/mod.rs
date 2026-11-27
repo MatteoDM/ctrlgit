@@ -350,6 +350,11 @@ pub struct SettingsState {
     /// The repository the identity and signing fields were filled from: another repository
     /// (or the first one opened after none) fills them again.
     pub identity_loaded_for: Option<String>,
+    /// The identity, signing and template fields show the repository open: false while the
+    /// one just opened is still read, when they still hold the last one's values, which its
+    /// *Apply … to Current Repository* buttons would write into this one (review 2026-11-26,
+    /// phase 9b's counter-review).
+    pub identity_of_repository_shown: bool,
     /// *Commit Signing*: `gpg.format`, `user.signingKey` and `commit.gpgSign` as typed.
     pub signing_format_input: String,
     pub signing_key_input: String,
@@ -485,6 +490,7 @@ impl Default for SettingsState {
             git_name_input: String::new(),
             git_email_input: String::new(),
             identity_loaded_for: None,
+            identity_of_repository_shown: false,
             signing_format_input: "openpgp".to_string(),
             signing_key_input: String::new(),
             sign_commits_input: false,
@@ -959,6 +965,7 @@ pub fn render_settings_content(
         state.commit_template_input = identity.commit_template_path.clone();
         state.identity_loaded_for = Some(state_repo.root.clone());
     }
+    state.identity_of_repository_shown = repo_state.is_some();
     if let Some(path) = state
         .commit_template_pick
         .as_ref()

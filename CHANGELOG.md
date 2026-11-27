@@ -360,13 +360,33 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   opens (a submodule cloned to open it) and the answer of *Trust This Repository?*; a dialog
   still open when another repository is shown closes, whatever its kind (four kinds did), and the
   status bar names it, and those waiting behind it, and its buttons never run on another
-  repository.
+  repository. A file or folder picked with a dialog's **Browse…** goes to that dialog only, on
+  screen or waiting under *Quit CtrlGit?*: the file picked for *Apply Patch* in one repository
+  became the destination of *Export Patch* opened meanwhile in another (which would have written
+  over it), and one picked for a dialog closed since is said not used. Closing the active tab
+  while the next repository is still being checked names the questions it closes, which went
+  without a word.
+- **The menu of a branch dropped on another one acts only on the repository it was opened in.**
+  `Ctrl+Tab`, `Ctrl+O`, `Alt+←` and the palette passed under it, and its *Fast-forward*, *Merge*,
+  *Rebase* or *Push* then ran on the repository shown, with the branch names of the one left: a
+  menu opened in one repository moved the `main` of another. The keys, the folder picked and the
+  other questions now wait for the menu, as for a dialog, `Esc` closes it alone, and another
+  repository shown closes it and names it in the status bar. So do the app's other menus and
+  windows: the command palette (a pick listed for the repository left, its branches, ran on the
+  one shown after a click on another tab), *Create Pull Request*, *Search Code*, *Range-Diff*,
+  *Sparse Checkout* and the right-click menus; a place chosen for *Save This Version As…* once
+  another repository is shown saves nothing, and says so. On the Settings page, a commit template
+  or signing key being picked for the repository left is dropped (it filled the next one's field,
+  and *Apply Template to Current Repository* wrote it there), and the *Apply … to Current
+  Repository* buttons wait until the values of the repository just opened are read.
 - **A question read in the background is asked once.** `Delete` pressed twice on a commit (or
   held), or *Undo Stash Apply…* double-clicked, asked again after the first question was
   answered, for what was already done or cancelled: the check "answer the dialog open first"
   never saw the dialog. A second read waits for the first, the same question is not asked twice,
   and a discard read before runs only when no dialog opened meanwhile. Each dialog has its safe
-  button focused when it opens, also the same question asked again.
+  button focused when it opens, also the same question asked again. A read still running in a
+  repository left does not hold back the same click in the next one, which said *Still
+  reading…* and then asked nothing.
 - ***Stay* on *Quit CtrlGit?* gives back the dialog that was open**, as it was (with what was typed
   or ticked, and the answer of a *Test Patch* or a folder picked meanwhile); so do *Stay* on
   *Close Repository Tab?* and *Leave This Repository?*.

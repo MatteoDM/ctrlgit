@@ -36,6 +36,47 @@ impl Drop for PickerOpen {
     }
 }
 
+/// Which system picker a dialog opened with its **Browse…**.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picker {
+    /// A folder, answered on [`DialogPickers::folder_tx`].
+    Folder,
+    /// A file to open or to save, answered on [`DialogPickers::file_tx`].
+    File,
+}
+
+/// The system pickers a dialog opens, and the one it opened on this frame: the app then knows
+/// which dialog the answer is for (review 2026-11-26, R13: an answer went to whatever dialog of
+/// the same kind was on screen when it came, in whatever repository).
+pub struct DialogPickers<'a> {
+    pub folder_tx: &'a Sender<PathBuf>,
+    pub file_tx: &'a Sender<PathBuf>,
+    pub opened: Option<Picker>,
+}
+
+impl DialogPickers<'_> {
+    /// A folder picker, answered on `folder_tx`.
+    pub fn folder(&mut self, starting_dir: Option<PathBuf>, title: &str) {
+        if spawn_safe_folder_dialog_with_title(self.folder_tx.clone(), starting_dir, title) {
+            self.opened = Some(Picker::Folder);
+        }
+    }
+
+    /// A file picker, answered on `file_tx`.
+    pub fn file(&mut self, starting_dir: Option<PathBuf>, title: &str) {
+        if spawn_safe_file_dialog(self.file_tx.clone(), starting_dir, title) {
+            self.opened = Some(Picker::File);
+        }
+    }
+
+    /// A save-file picker, answered on `file_tx`.
+    pub fn save_file(&mut self, starting_dir: Option<PathBuf>, default_name: &str, title: &str) {
+        if spawn_safe_save_file_dialog(self.file_tx.clone(), starting_dir, default_name, title) {
+            self.opened = Some(Picker::File);
+        }
+    }
+}
+
 enum FolderPickerResult {
     Selected(PathBuf),
     Cancelled,
@@ -67,25 +108,26 @@ fn parse_folder_picker_result(
 /// On Linux, prioritizes out-of-process `zenity` or `kdialog` to eliminate
 /// any risk of in-process D-Bus / portal / GTK segfaults or connection drops
 /// terminating the main process while scrolling directories.
-pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>) {
-    spawn_safe_folder_dialog_with_title(tx, starting_dir, "Open Git Repository");
+pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>) -> bool {
+    spawn_safe_folder_dialog_with_title(tx, starting_dir, "Open Git Repository")
 }
 
-/// Safely spawns a folder picker with custom title.
+/// Safely spawns a folder picker with custom title. `false` when it did not open (another
+/// picker is open, or its thread did not start): its answer will not come.
 pub fn spawn_safe_folder_dialog_with_title(
     tx: Sender<PathBuf>,
     starting_dir: Option<PathBuf>,
     title: &str,
-) {
+) -> bool {
     #[cfg(test)]
     {
         let _ = (&tx, &starting_dir, title);
         DIALOGS_REQUESTED.with(|count| count.set(count.get() + 1));
-        return;
+        return true;
     }
     #[allow(unreachable_code)]
     let Some(guard) = PickerOpen::claim() else {
-        return;
+        return false;
     };
     let title_string = title.to_string();
     std::thread::Builder::new()
@@ -162,20 +204,24 @@ pub fn spawn_safe_folder_dialog_with_title(
                 let _ = tx.send(path);
             }
         })
-        .ok();
+        .is_ok()
 }
 
-/// Safely spawns a file picker.
-pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>, title: &str) {
+/// Safely spawns a file picker. `false` when it did not open.
+pub fn spawn_safe_file_dialog(
+    tx: Sender<PathBuf>,
+    starting_dir: Option<PathBuf>,
+    title: &str,
+) -> bool {
     #[cfg(test)]
     {
         let _ = (&tx, &starting_dir, title);
         DIALOGS_REQUESTED.with(|count| count.set(count.get() + 1));
-        return;
+        return true;
     }
     #[allow(unreachable_code)]
     let Some(guard) = PickerOpen::claim() else {
-        return;
+        return false;
     };
     let title_string = title.to_string();
     std::thread::Builder::new()
@@ -237,25 +283,25 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                 let _ = tx.send(path);
             }
         })
-        .ok();
+        .is_ok()
 }
 
-/// Safely spawns a save-file dialog with a default file name.
+/// Safely spawns a save-file dialog with a default file name. `false` when it did not open.
 pub fn spawn_safe_save_file_dialog(
     tx: Sender<PathBuf>,
     starting_dir: Option<PathBuf>,
     default_name: &str,
     title: &str,
-) {
+) -> bool {
     #[cfg(test)]
     {
         let _ = (&tx, &starting_dir, default_name, title);
         DIALOGS_REQUESTED.with(|count| count.set(count.get() + 1));
-        return;
+        return true;
     }
     #[allow(unreachable_code)]
     let Some(guard) = PickerOpen::claim() else {
-        return;
+        return false;
     };
     let title_string = title.to_string();
     let default_file_name = default_name.to_string();
@@ -336,7 +382,7 @@ pub fn spawn_safe_save_file_dialog(
                 let _ = tx.send(path);
             }
         })
-        .ok();
+        .is_ok()
 }
 
 #[cfg(test)]

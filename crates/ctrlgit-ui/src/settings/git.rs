@@ -98,6 +98,7 @@ fn render_commit_signing_card(
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 if !repo_root.is_empty()
+                    && state.identity_of_repository_shown
                     && ui
                         .button("Apply Signing to Current Repository")
                         .on_hover_text("Writes gpg.format, user.signingKey and commit.gpgSign in this repository's .git/config")
@@ -332,6 +333,7 @@ fn render_commit_template_card(ui: &mut Ui, state: &mut SettingsState, repo_root
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 if !repo_root.is_empty()
+                    && state.identity_of_repository_shown
                     && ui
                         .button("Apply Template to Current Repository")
                         .on_hover_text("Writes commit.template in this repository's .git/config")
@@ -403,6 +405,7 @@ pub(super) fn render_git_identity_section(
 
                 ui.horizontal_wrapped(|ui| {
                     if !repo_root.is_empty()
+                        && state.identity_of_repository_shown
                         && ui
                             .button("Apply to Current Repository")
                             .on_hover_text(

@@ -626,7 +626,7 @@ impl CtrlGitApp {
             for modal in self
                 .prompt_modal
                 .iter_mut()
-                .chain(self.pending_modal.iter_mut().map(|(_, modal)| modal))
+                .chain(self.pending_modal.iter_mut().map(|(_, _, modal)| modal))
             {
                 if let PromptModal::RewordCommit { hash, impact, .. } = modal
                     && *hash == asked
@@ -1120,32 +1120,31 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
+        // A picker answers who opened it, and only them: a dialog by its repository and
+        // number, on screen or set aside under another one (*Quit CtrlGit?*), never another
+        // dialog of the same kind shown since (review 2026-11-26, R13).
         while let Ok(path) = self.clone_dest_pick_rx.try_recv() {
-            // The dialog that asked, on screen or set aside under another one (*Quit CtrlGit?*).
-            let root = self.repo_root.clone();
-            let asking = self
-                .prompt_modal
-                .iter_mut()
-                .chain(
-                    self.pending_modal
-                        .iter_mut()
-                        .filter(|(of, _)| *of == root)
-                        .map(|(_, modal)| modal),
-                )
-                .find(|modal| matches!(modal, PromptModal::AddWorktree(_)));
-            if let Some(PromptModal::AddWorktree(form)) = asking {
-                if path.is_dir() {
-                    form.picked_folder(&path);
+            match self.folder_pick_asker.take() {
+                Some(PickAsker::Dialog { root, instance }) => {
+                    match self.dialog_numbered(&root, instance) {
+                        Some(PromptModal::AddWorktree(form)) => {
+                            if path.is_dir() {
+                                form.picked_folder(&path);
+                            }
+                        }
+                        _ => self.pick_not_used(&path),
+                    }
                 }
-            } else if !self.clone_repo_modal.is_open && self.active_tab == AppTab::Settings {
-                if path.is_dir() {
-                    let chosen = path.to_string_lossy().to_string();
-                    self.settings_state.clone_folder_input = chosen.clone();
-                    self.config.clone_default_folder = chosen;
-                    let _ = ctrlgit_core::config::save_config(&self.config);
+                Some(PickAsker::DefaultCloneFolder) => {
+                    if path.is_dir() {
+                        let chosen = path.to_string_lossy().to_string();
+                        self.settings_state.clone_folder_input = chosen.clone();
+                        self.config.clone_default_folder = chosen;
+                        let _ = ctrlgit_core::config::save_config(&self.config);
+                    }
                 }
-            } else {
-                self.clone_repo_modal.set_destination_dir(path);
+                Some(PickAsker::CloneWindow) => self.clone_repo_modal.set_destination_dir(path),
+                None => self.pick_not_used(&path),
             }
             ctx.request_repaint();
         }
@@ -1183,25 +1182,10 @@ impl CtrlGitApp {
 
         while let Ok(path) = self.patch_file_pick_rx.try_recv() {
             let path_str = path.to_string_lossy().to_string();
-            // The dialog that asked, on screen or set aside under another one (*Quit CtrlGit?*).
-            let root = self.repo_root.clone();
-            let asking = self
-                .prompt_modal
-                .iter_mut()
-                .chain(
-                    self.pending_modal
-                        .iter_mut()
-                        .filter(|(of, _)| *of == root)
-                        .map(|(_, modal)| modal),
-                )
-                .find(|modal| {
-                    matches!(
-                        modal,
-                        PromptModal::ExportPatch { .. }
-                            | PromptModal::ApplyPatch { .. }
-                            | PromptModal::ExportArchive { .. }
-                    )
-                });
+            let asking = match self.file_pick_asker.take() {
+                Some((root, instance)) => self.dialog_numbered(&root, instance),
+                None => None,
+            };
             match asking {
                 Some(PromptModal::ExportPatch { output_path, .. }) => {
                     *output_path = path_str;
@@ -1219,7 +1203,7 @@ impl CtrlGitApp {
                 Some(PromptModal::ExportArchive { output_path, .. }) => {
                     *output_path = path_str;
                 }
-                _ => {}
+                _ => self.pick_not_used(&path),
             }
             ctx.request_repaint();
         }

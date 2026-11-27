@@ -7,6 +7,8 @@ use super::*;
 /// A *Save This Version As…* waiting for the place the dialog gives.
 pub(crate) struct SaveVersionPick {
     pub rx: crossbeam_channel::Receiver<std::path::PathBuf>,
+    /// The repository the version is read from: the one shown when it was asked.
+    pub root: String,
     pub rev: String,
     pub path: String,
 }
@@ -131,11 +133,18 @@ impl CtrlGitApp {
             &saved_version_name(&path, &rev),
             "Save This Version As",
         );
-        self.save_version_pick = Some(SaveVersionPick { rx, rev, path });
+        self.save_version_pick = Some(SaveVersionPick {
+            rx,
+            root: self.repo_root.clone(),
+            rev,
+            path,
+        });
     }
 
     /// Each frame: the place chosen for a *Save This Version As…*, written off the window's
-    /// thread. A dialog closed without a place ends it.
+    /// thread. A dialog closed without a place ends it. The system's dialog is not modal: a
+    /// place chosen once another repository is shown saves nothing (the job would read the
+    /// file there; review 2026-11-26, R11, the counter-review's sweep).
     pub(super) fn poll_save_version_pick(&mut self) {
         let Some(pick) = self.save_version_pick.as_ref() else {
             return;
@@ -143,7 +152,15 @@ impl CtrlGitApp {
         match pick.rx.try_recv() {
             Ok(destination) => {
                 if let Some(pick) = self.save_version_pick.take() {
-                    self.save_file_version_to(pick.rev, pick.path, destination);
+                    if pick.root == self.repo_root {
+                        self.save_file_version_to(pick.rev, pick.path, destination);
+                    } else {
+                        self.set_status(format!(
+                            "'{}' was not saved: it was asked in {}, which is no longer shown",
+                            pick.path,
+                            repo_display_name(&pick.root)
+                        ));
+                    }
                 }
             }
             Err(crossbeam_channel::TryRecvError::Disconnected) => self.save_version_pick = None,

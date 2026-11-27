@@ -127,6 +127,18 @@ const MORE_COMMITS_PAGE: usize = 500;
 /// status message to show, or the error message.
 type LocalJob = Box<dyn FnOnce(&str) -> Result<String, String> + Send>;
 
+/// Who opened the folder picker that answers on `clone_dest_pick_rx`: its answer goes there
+/// only (review 2026-11-26, R13).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PickAsker {
+    /// A dialog (*Add Worktree*): the repository it is about and its number.
+    Dialog { root: String, instance: u64 },
+    /// The clone window's destination.
+    CloneWindow,
+    /// The default clone folder of Settings.
+    DefaultCloneFolder,
+}
+
 /// What the UI does after a local Git job succeeds.
 pub enum JobFollowUp {
     /// Update submodules if configured, as after any checkout.
@@ -619,14 +631,24 @@ pub struct CtrlGitApp {
     /// Counts the dialogs shown, one number each: the keyboard focus goes to a dialog's safe
     /// button once per dialog, not once per title (review 2026-11-26, M11).
     pub(crate) prompt_modal_instance: u64,
+    /// The last number given to a dialog: a dialog set aside comes back with its own number,
+    /// and the next one shown still gets a new one.
+    dialog_numbers: u64,
     /// While the answer of a thread is applied ([`CtrlGitApp::apply_answer`]): the dialog on
-    /// screen then, with its repository, set aside so the answer cannot replace it, which its
-    /// checks still see ([`CtrlGitApp::dialog_open`]).
-    answer_under_dialog: Option<(PromptModal, Option<String>)>,
-    /// The names of the reads started with [`CtrlGitApp::read_once_then`] still running: a
-    /// second one waits for no answer of its own (Delete held on a commit, a button
-    /// double-clicked, review 2026-11-26, M11).
-    reads_in_flight: HashSet<&'static str>,
+    /// screen then, with its repository and its number, set aside so the answer cannot replace
+    /// it, which its checks still see ([`CtrlGitApp::dialog_open`]).
+    answer_under_dialog: Option<(PromptModal, Option<String>, u64)>,
+    /// The reads started with [`CtrlGitApp::read_once_then`] still running, by repository and
+    /// name: a second one waits for no answer of its own (Delete held on a commit, a button
+    /// double-clicked, review 2026-11-26, M11). The same read of another repository is not held
+    /// back by it (R12).
+    reads_in_flight: HashSet<(String, &'static str)>,
+    /// The dialog whose **Browse…** opened the file picker answering on `patch_file_pick_rx`:
+    /// its repository and number. The file picked goes to that dialog only, on screen or set
+    /// aside (review 2026-11-26, R13).
+    file_pick_asker: Option<(String, u64)>,
+    /// Who opened the folder picker answering on `clone_dest_pick_rx` (R13).
+    folder_pick_asker: Option<PickAsker>,
     /// A folder picked in *Open Repository* (its dialog is the system's, on a thread) while a
     /// dialog of CtrlGit was open: it opens once that one is answered, never under it (review
     /// 2026-11-26, A3).
@@ -647,9 +669,12 @@ pub struct CtrlGitApp {
     /// The dialogs background answers opened while another was on screen, each with the
     /// repository it is about: shown once the one before is answered, in the order they came,
     /// never in its place (`offer_modal`); a dialog set aside by *Quit CtrlGit?* waits here too.
-    /// Only the shown repository's are shown; a switch drops the others.
-    pub(crate) pending_modal: std::collections::VecDeque<(String, PromptModal)>,
-    /// The menu opened where a branch was dropped on another one.
+    /// Only the shown repository's are shown; a switch drops the others. The number is the
+    /// dialog's own for one set aside, kept when it comes back; 0 for one never shown.
+    pub(crate) pending_modal: std::collections::VecDeque<(String, u64, PromptModal)>,
+    /// The menu opened where a branch was dropped on another one, about the repository in its
+    /// `root`: it counts as a dialog (`dialog_on_top`), and a switch closes it (review
+    /// 2026-11-26, R11).
     pub branch_drop_menu: Option<BranchDropMenu>,
 
     // Compare tab state
@@ -1372,8 +1397,11 @@ impl CtrlGitApp {
             prompt_modal: None,
             prompt_modal_root: None,
             prompt_modal_instance: 0,
+            dialog_numbers: 0,
             answer_under_dialog: None,
             reads_in_flight: HashSet::new(),
+            file_pick_asker: None,
+            folder_pick_asker: None,
             picked_folder_waiting: None,
             patch_check: None,
             nested_panel: None,
@@ -5100,7 +5128,7 @@ impl eframe::App for CtrlGitApp {
             }) = self
                 .prompt_modal
                 .iter_mut()
-                .chain(self.pending_modal.iter_mut().map(|(_, modal)| modal))
+                .chain(self.pending_modal.iter_mut().map(|(_, _, modal)| modal))
                 .find(|modal| matches!(modal, PromptModal::ApplyPatch { .. }))
         {
             *checking = false;
@@ -5122,17 +5150,35 @@ impl eframe::App for CtrlGitApp {
             .prompt_modal_root
             .clone()
             .unwrap_or_else(|| self.repo_root.clone());
+        let instance = self.prompt_modal_instance;
+        let mut pickers = crate::dialog::DialogPickers {
+            folder_tx: &self.clone_dest_pick_tx,
+            file_tx: &self.patch_file_pick_tx,
+            opened: None,
+        };
         let mut msg = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
             &dialog_root,
-            self.prompt_modal_instance,
-            &self.clone_dest_pick_tx,
-            &self.patch_file_pick_tx,
+            instance,
+            &mut pickers,
             &mut run,
             self.repo_state.as_ref(),
             &mut self.sidebar_state.ci,
         );
+        // The answer of the picker opened goes to this dialog only (review 2026-11-26, R13).
+        match pickers.opened {
+            Some(crate::dialog::Picker::File) => {
+                self.file_pick_asker = Some((dialog_root.clone(), instance));
+            }
+            Some(crate::dialog::Picker::Folder) => {
+                self.folder_pick_asker = Some(PickAsker::Dialog {
+                    root: dialog_root.clone(),
+                    instance,
+                });
+            }
+            None => {}
+        }
         self.bind_dialog();
         if (run.is_some() || msg.is_some()) && dialog_root != self.repo_root {
             (run, msg) = (None, None);
@@ -5303,6 +5349,16 @@ impl eframe::App for CtrlGitApp {
             match render_drop_menu(&ctx, menu) {
                 DropMenuOutcome::Open => {}
                 DropMenuOutcome::Close => self.branch_drop_menu = None,
+                // The menu acts on the repository it was opened in, never on another one shown
+                // since (review 2026-11-26, R11): a switch closes it, and this is the last line
+                // of defence, as for a dialog's `DialogRun`.
+                DropMenuOutcome::Run(_) if menu.root != self.repo_root => {
+                    let about = repo_display_name(&menu.root);
+                    self.branch_drop_menu = None;
+                    self.set_status(format!(
+                        "Nothing was done: the menu was about {about}, which is no longer shown"
+                    ));
+                }
                 DropMenuOutcome::Run(action) => {
                     self.branch_drop_menu = None;
                     self.run_drop_action(action);
@@ -5415,20 +5471,24 @@ impl eframe::App for CtrlGitApp {
         if self.clone_repo_modal.request_system_picker {
             self.clone_repo_modal.request_system_picker = false;
             let current = PathBuf::from(&self.clone_repo_modal.parent_dir_input);
-            spawn_safe_folder_dialog_with_title(
+            if spawn_safe_folder_dialog_with_title(
                 self.clone_dest_pick_tx.clone(),
                 Some(current),
                 "Select Clone Destination Directory",
-            );
+            ) {
+                self.folder_pick_asker = Some(PickAsker::CloneWindow);
+            }
         }
         if self.settings_state.request_clone_folder_picker {
             self.settings_state.request_clone_folder_picker = false;
             let current = self.default_clone_dir();
-            spawn_safe_folder_dialog_with_title(
+            if spawn_safe_folder_dialog_with_title(
                 self.clone_dest_pick_tx.clone(),
                 current,
                 "Select Default Clone Directory",
-            );
+            ) {
+                self.folder_pick_asker = Some(PickAsker::DefaultCloneFolder);
+            }
         }
         if self.settings_state.request_export_settings_picker {
             self.settings_state.request_export_settings_picker = false;
@@ -6667,6 +6727,7 @@ mod tests {
                 Some(Vec::new()),
             ))
             .expect("send rejected push result");
+        app.folder_pick_asker = Some(PickAsker::CloneWindow);
         app.clone_dest_pick_tx
             .send(std::env::temp_dir())
             .expect("send clone destination");
