@@ -603,12 +603,13 @@ fn e2e_restore_names_the_file_where_its_folder_goes() {
             d.run_until("the restore", jobs_and_their_refresh_done);
             let said = status_text(&d.app);
             assert!(a.join("dir/c.txt").exists(), "bin {bin}: {said}");
+            // The bin's name is the system's ("Recycle Bin" on Windows).
             let after = if bin {
-                "'dir' went to the Trash"
+                format!("'dir' went to the {}", ctrlgit_core::trash::bin_name())
             } else {
-                "it replaced 'dir'"
+                "it replaced 'dir'".to_string()
             };
-            assert!(said.contains(after), "bin {bin}: {said}");
+            assert!(said.contains(&after), "bin {bin}: {said}");
         }
     });
 }

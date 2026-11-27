@@ -172,11 +172,17 @@ fn the_refresh_marks_the_untracked_folders_that_are_repositories() {
     );
 }
 
+/// The in-process reads are switched off for the whole process (`inproc::set_enabled`): a test
+/// that turns them off and one that reads in process never run at once (the second failed with
+/// "in-process reads are off", every run on Windows: code review 2026-11-26).
+static IN_PROCESS_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The panel's read says what git says inside the repository: its branch and commit, its
 /// remote (origin first), and how many changes `git status` lists there; one with no commit
 /// has no head, and a folder that is no longer a repository says so.
 #[test]
 fn the_panel_reads_what_git_says_inside_the_repository() {
+    let _switch = IN_PROCESS_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     let fx = fixture("read");
     let parent = &fx.parent;
     let nested = parent.join("nested");
@@ -904,6 +910,7 @@ fn embedded_fixture(area: &TestArea) -> (PathBuf, String, String) {
 /// as git does not list it.
 #[test]
 fn an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it() {
+    let _switch = IN_PROCESS_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     let area = TestArea::new("embedded_listed");
     let (parent, _, _) = embedded_fixture(&area);
     let porcelain = |with: &str| -> String {

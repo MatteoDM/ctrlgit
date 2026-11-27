@@ -314,6 +314,8 @@ Sicurezza e flusso:
     resta un errore e non aggiorna i sottomoduli dopo il checkout (fase 5);
   - con *Also delete its clone* e il Cestino spento, la storia di un annidato con il `.git`
     cartella, spostata nel clone da `absorbgitdirs`, va con il clone (fase 5b);
+  - un *Restore* fermato dopo il Cestino dice "took the files to discard" (il testo è quello dei
+    discard; verifica su Windows di `5a11300`);
   - la vista di un file della working tree legge per intero un file enorme sul thread
     dell'interfaccia (`load_editor_file`, `get_file_bytes` senza limite); `Ctrl+Z`, `Ctrl+H` e
     `Ctrl+,` non si fermano dietro un dialogo (B25, preesistenti).
@@ -562,11 +564,11 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 
 ## 4. Test e infrastruttura
 
-- [ ] **Corsa sul flag globale `inproc` nei test di `nested_repositories`**: un test dello stesso
-  binario spegne le letture in-process e
-  `an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it` fallisce ("in-process
-  reads are off"; su Windows tre giri su tre nella suite, verde da solo; passata Windows del
-  26/11/2026).
+- [ ] **Il flag globale `inproc` spento dai test**: in `nested_repositories` la corsa (un test
+  spegneva le letture in process mentre un altro leggeva in process; su Windows falliva a ogni
+  suite) è chiusa da un lucchetto (`IN_PROCESS_SWITCH`, 27/11/2026). Lo stesso interruttore è
+  spento anche in `commit_template.rs`, `discard_protections.rs`, `history_pages.rs`: da
+  controllare se un altro test dello stesso binario legge in process mentre è spento.
 - [ ] **L'hook `rustfmt.sh` e le righe CRLF su Windows** (`.claude/hooks/rustfmt.sh`): sceglie
   `newline_style` guardando solo il file scritto, così un file nuovo in LF che contiene
   `mod common;` fa riscrivere a rustfmt anche `tests/common/mod.rs` in LF (contenuto uguale, ma con

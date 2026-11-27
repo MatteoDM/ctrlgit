@@ -755,3 +755,11 @@ la sua cartella), anche quando la lista mostra già il file; *Discard Submodule 
 che il Cestino ha preso. Seconda passata della contro-revisione senza punti; suite 2526 passati,
 0 falliti; fmt e clippy puliti sulle tre piattaforme.
 
+Verifica su Windows 11 di `5a11300` (27/11/2026): fmt e clippy puliti; suite 2445 passati, 4 test
+falliti, 30 ignorati, 26 minuti. Nessun errore del prodotto: due sonde della fase 9a con nomi che
+Windows non ammette (`*`, `?`, `:`, spazio finale), la corsa sul flag `inproc` dei test, e un test
+di *Restore* che si aspettava "Trash" dove Windows dice "Recycle Bin"; corretti dalla regista (nomi
+per piattaforma, il lucchetto `IN_PROCESS_SWITCH`, `bin_name()`). I file cambiati dalla fase 9
+passano; il Cestino prima di un git che fallisce, provato con una sonda (l'indice tenuto aperto),
+dà `PartlyDone` con i file nel Cestino. *Discard all*: 25,57 s e 10 processi git, come a `97d3a49`.
+

@@ -346,15 +346,28 @@ fn link_to_an_outside_folder_where_a_folder_goes() {
 #[test]
 fn folders_in_the_way_with_odd_names_bin_off() {
     let _lock = BIN.lock().unwrap_or_else(|e| e.into_inner());
-    let names = [
-        "we ird [1]*",
-        "p/q r/[x]?",
-        "#hash",
-        "!bang",
-        "trail ",
-        "x\\y",
-        "deep/a:b/c",
-    ];
+    // Windows takes none of `*`, `?`, `:`, `\` or a trailing space in a name.
+    let names: &[&str] = if cfg!(windows) {
+        &[
+            "we ird [1]",
+            "p/q r/[x]",
+            "#hash",
+            "!bang",
+            " lead",
+            "x;y {1} %z",
+            "deep/a b/c",
+        ]
+    } else {
+        &[
+            "we ird [1]*",
+            "p/q r/[x]?",
+            "#hash",
+            "!bang",
+            "trail ",
+            "x\\y",
+            "deep/a:b/c",
+        ]
+    };
     for way in ["Discard all", "Discard All Unstaged"] {
         ctrlgit_core::trash::set_discard_to_trash(false);
         let area = Area::new("probe_p6");
@@ -822,6 +835,9 @@ fn staged_rename_and_folder_at_the_old_name() {
     }
 }
 
+/// P18's folder: `*` is no name on Windows.
+const P18: &str = if cfg!(windows) { "p q/[d]" } else { "p q/[d]*" };
+
 /// P18. With the bin on and the discard said Ok: everything that left the working tree is in the
 /// bin (a file in the way named with spaces and brackets, deep).
 #[test]
@@ -832,11 +848,11 @@ fn file_in_the_way_odd_name_bin_on() {
         let area = Area::new("probe_p18");
         let repo = area.0.join("repo");
         init(&repo);
-        commit_file(&repo, "p q/[d]*/x", "committed\n");
-        fs::remove_dir_all(repo.join("p q/[d]*")).unwrap();
-        write(&repo, "p q/[d]*", "p18 file where a folder was\n");
+        commit_file(&repo, &format!("{P18}/x"), "committed\n");
+        fs::remove_dir_all(repo.join(P18)).unwrap();
+        write(&repo, P18, "p18 file where a folder was\n");
         let root = repo.to_str().unwrap();
-        let paths = ["p q/[d]*/x".to_string()];
+        let paths = [format!("{P18}/x")];
         let result = match way {
             "Discard" => ctrlgit_core::ops::discard_files(root, &paths),
             "Discard (unstaged)" => {
@@ -845,12 +861,12 @@ fn file_in_the_way_odd_name_bin_on() {
             _ => ctrlgit_core::ops::discard_all(root).map(|_| ()),
         };
         assert!(
-            kept_or_binned(&repo, "p q/[d]*", "p18 file where a folder was\n"),
+            kept_or_binned(&repo, P18, "p18 file where a folder was\n"),
             "{way}: {result:?}"
         );
         assert!(result.is_ok(), "{way}: {result:?}");
         assert_eq!(
-            read(&repo, "p q/[d]*/x").as_deref(),
+            read(&repo, &format!("{P18}/x")).as_deref(),
             Some("committed\n"),
             "{way}"
         );
