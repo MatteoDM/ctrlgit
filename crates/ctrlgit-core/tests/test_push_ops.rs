@@ -1994,3 +1994,82 @@ fn integrate_and_replace_re_applies_a_colleagues_submodule_move() {
         "M sub"
     );
 }
+
+/// A `remote.<name>.pushurl` that starts with a space and then reads as an option (code review
+/// 2026-11-26, C1): git pushes to it as a local path (a bare repository the archive brings, in a
+/// folder named so), and the push is refused (*fetch first*). CtrlGit then fetches the push
+/// target to explain the refusal: the URL was trimmed and went on `git fetch`'s command line as
+/// an option, `--upload-pack=touch pwned`, which ran the command. Now it is fetched as it is,
+/// after `--end-of-options`, and the trust question lists the URL.
+#[cfg(unix)]
+#[test]
+fn sec_a_push_url_with_a_leading_space_runs_a_command_when_a_refused_push_is_explained() {
+    let area = TestRepo::new("pushurl_space");
+    let repo = area.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "Sec"),
+        ("user.email", "sec@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    // The bare repository in the folder git pushes to: ` --upload-pack=touch pwned`.
+    let target = " --upload-pack=touch pwned";
+    git(&repo, &["clone", "-q", "--bare", "--", ".", target]);
+    let other = area.path().join("other");
+    git(
+        area.path(),
+        &[
+            "clone",
+            "-q",
+            "--",
+            repo.join(target).to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.name", "x"]);
+    git(&other, &["config", "user.email", "x@example.invalid"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.url",
+            "https://example.invalid/r.git",
+        ],
+    );
+    git(&repo, &["config", "remote.origin.pushurl", target]);
+    git(&repo, &["config", "branch.main.remote", "origin"]);
+    git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+    let root = repo.to_str().unwrap();
+
+    let listed: Vec<(String, String)> = ctrlgit_core::trust::commands_run_by(root)
+        .into_iter()
+        .map(|c| (c.source, c.command))
+        .collect();
+    assert_eq!(
+        listed,
+        [("remote.origin.pushurl".to_string(), target.to_string())]
+    );
+    let refused = push(root, None).expect_err("the remote has other work");
+    assert!(refused.to_string().contains("fetch first"), "{refused}");
+    assert!(!repo.join("pwned").exists());
+
+    // What `push_refusal::explain` does next on the push's thread: the remote branch is fetched
+    // from the push URL, as it is.
+    ctrlgit_core::ops::fetch_push_target(root, "main").expect("fetch from the push URL");
+    assert!(
+        !repo.join("pwned").exists(),
+        "the push URL ran `touch pwned` through `git fetch --upload-pack=`"
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "refs/remotes/origin/main"]),
+        git(&other, &["rev-parse", "HEAD"]),
+        "the push target's branch was fetched"
+    );
+}

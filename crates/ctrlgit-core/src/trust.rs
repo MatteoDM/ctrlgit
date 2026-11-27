@@ -11,10 +11,15 @@
 //! (`ctrlgit.security.trustedRepositories`, by [`trust_key`], so the worktrees of a repository
 //! share its answer). Repositories without such commands, the common case, open directly.
 //!
+//! Counted with them, because git then works or connects where the repository chose: a
+//! `core.worktree` that takes git's working tree out of the folder opened (git checks files out
+//! and deletes them there), and a remote URL or URL rewrite that reads as an option.
+//!
 //! Not counted, because they are the user's own or well known: the user's global and system
 //! settings; the Git LFS filters and hooks exactly as `git lfs install` writes them; a hook
-//! identical to the one in the user's `init.templateDir`; a credential helper named without
-//! `!` or a path (git runs `git-credential-<name>` from the PATH).
+//! identical to the one in the user's `init.templateDir`; a credential helper that is a plain
+//! name (git runs `git credential-<name>` from the PATH; any other line, git runs with the
+//! shell).
 
 use std::path::{Path, PathBuf};
 
@@ -127,6 +132,12 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
                 command: e.value.clone(),
             }),
     );
+    if let Some(elsewhere) = working_tree_elsewhere(dir, &entries) {
+        found.push(RepoCommand {
+            source: named(elsewhere.source),
+            ..elsewhere
+        });
+    }
     found.extend(
         hooks_set_off_here(&entries)
             .into_iter()
@@ -215,6 +226,47 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
     }
 }
 
+/// The repository's own `core.worktree` (its settings, a worktree's `config.worktree`), when it
+/// takes git's working tree out of `dir`, the folder opened (code review 2026-11-26, C3): git
+/// then checks the branch's files out there (a login script in the user's home) and a discard
+/// deletes files there, while CtrlGit shows `dir`. Relative to the Git folder, as git reads it
+/// (git changes into the Git folder, then into the value). Every value of its own counts, not
+/// only the last: git reads `core.worktree` from the settings file itself, not from the files
+/// it includes, so the last value of the listing may not be git's. A linked worktree takes it
+/// only from its `config.worktree` (git leaves the shared one's out there). The one git writes
+/// for a submodule (`../../../<path>` in `.git/modules/<name>/config`) leads back to `dir`, and
+/// is not counted. A value that leads nowhere is counted too: not read is not safe.
+fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> {
+    let dirs = crate::git::gitdir::resolve_git_dirs(dir)?;
+    let linked = dirs.git_dir != dirs.common_dir;
+    let opened = std::fs::canonicalize(dir).ok()?;
+    entries
+        .iter()
+        .filter(|e| e.scope == "worktree" || (e.scope == "local" && !linked))
+        .filter(|e| e.key.eq_ignore_ascii_case("core.worktree") && !e.value.is_empty())
+        .find_map(|entry| {
+            let set = PathBuf::from(&entry.value);
+            let set = if set.is_absolute() {
+                set
+            } else {
+                dirs.git_dir.join(set)
+            };
+            let reached = std::fs::canonicalize(&set).ok();
+            if reached.as_deref() == Some(opened.as_path()) {
+                return None;
+            }
+            let shown = reached.map_or_else(|| set.clone(), |path| dunce_canonical(&path));
+            Some(RepoCommand {
+                source: entry.key.clone(),
+                command: format!(
+                    "{} (Git checks this repository's files out and discards them in {}, not in the folder opened)",
+                    entry.value,
+                    shown.display()
+                ),
+            })
+        })
+}
+
 /// Whether the repository at `dir` has a settings file of its own with a setting in it.
 /// One file read.
 fn has_own_settings(dir: &Path) -> bool {
@@ -267,10 +319,13 @@ fn submodule_paths(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone)]
 struct Entry {
     scope: String,
     key: String,
     value: String,
+    /// Written without `=` (`[hook "x"] enabled`): true for git, unlike an empty value.
+    bare: bool,
 }
 
 /// `git config --list --show-scope -z`: `scope NUL key LF value NUL`, or `scope NUL key NUL`
@@ -283,23 +338,30 @@ fn parse_scoped_listing(bytes: &[u8]) -> Vec<Entry> {
         if scope.is_empty() {
             break;
         }
-        let (key, value) = item.split_once('\n').unwrap_or((item, ""));
+        let (key, value, bare) = match item.split_once('\n') {
+            Some((key, value)) => (key, value, false),
+            None => (item, "", true),
+        };
         entries.push(Entry {
             scope: scope.to_string(),
             key: key.to_string(),
             value: value.to_string(),
+            bare,
         });
     }
     entries
 }
 
 /// The hooks set in the settings whose command is not the repository's (the user's global
-/// settings, the system's) but whose event it sets (`hook.<name>.event` in its own settings):
-/// the repository chooses when git runs that command, so it counts, named by the event's key
-/// (code review 2026-11-25, phase 1, left open; Matteo's choice of 2026-11-26). A command the
-/// repository sets itself is listed as `hook.<name>.command` already. As git reads them: the
-/// command is the last value (none, or an empty one, runs nothing); an empty `event` clears the
-/// events listed before it; `hook.<name>.enabled=false` turns the hook off.
+/// settings, the system's) but that the repository sets off (code review 2026-11-25, phase 1,
+/// left open; Matteo's choice of 2026-11-26): by an event of its own (`hook.<name>.event`,
+/// named by that key), or by turning on again what the user's settings turn off — the hook
+/// (`hook.<name>.enabled=true` over their `false`) or, with Git 2.56, its event
+/// (`hook.<event>.enabled=true`), named by the key that turns it on (code review 2026-11-26,
+/// B12). A command the repository sets itself is listed as `hook.<name>.command` already. As
+/// git reads them: the command is the last value (none, or an empty one, runs nothing); an
+/// empty `event` clears the events listed before it; the last `hook.<name>.enabled` that is
+/// false turns the hook off.
 fn hooks_set_off_here(entries: &[Entry]) -> Vec<RepoCommand> {
     // `hook.<name>.event`: the section and the key are lower case in git's listing, the name
     // as written.
@@ -309,9 +371,29 @@ fn hooks_set_off_here(entries: &[Entry]) -> Vec<RepoCommand> {
         (!name.is_empty()).then(|| name.to_string())
     };
     let own = |e: &Entry| e.scope == "local" || e.scope == "worktree";
+    let named = |name: &str, field: &str| -> Vec<&Entry> {
+        entries
+            .iter()
+            .filter(|e| hook_name(&e.key, field).as_deref() == Some(name))
+            .collect()
+    };
+    // The repository's own `hook.<name>.enabled` that turns on what the user's settings turn
+    // off: the last one is its own and on, the last of the others is off.
+    let turned_on_here = |name: &str| -> Option<&Entry> {
+        let enabled = named(name, "enabled");
+        enabled.last().copied().filter(|last| {
+            own(last)
+                && !is_false(last)
+                && enabled
+                    .iter()
+                    .rev()
+                    .find(|e| !own(e))
+                    .is_some_and(|theirs| is_false(theirs))
+        })
+    };
     let mut names: Vec<String> = Vec::new();
-    for entry in entries.iter().filter(|e| own(e)) {
-        if let Some(name) = hook_name(&entry.key, "event")
+    for entry in entries {
+        if let Some(name) = hook_name(&entry.key, "command")
             && !names.contains(&name)
         {
             names.push(name);
@@ -319,39 +401,41 @@ fn hooks_set_off_here(entries: &[Entry]) -> Vec<RepoCommand> {
     }
     let mut found: Vec<RepoCommand> = Vec::new();
     for name in names {
-        let named = |field: &str| -> Vec<&Entry> {
-            entries
-                .iter()
-                .filter(|e| hook_name(&e.key, field).as_deref() == Some(name.as_str()))
-                .collect()
+        let Some(command) = named(&name, "command").last().copied() else {
+            continue;
         };
+        if own(command) || command.value.trim().is_empty() {
+            continue;
+        }
         // The events git keeps: an empty value clears those before it.
         let mut events: Vec<&Entry> = Vec::new();
-        for event in named("event") {
+        for event in named(&name, "event") {
             if event.value.trim().is_empty() {
                 events.clear();
             } else {
                 events.push(event);
             }
         }
-        let Some(event) = events.into_iter().find(|e| own(e)) else {
-            continue;
-        };
-        let off = named("enabled").last().is_some_and(|enabled| {
-            matches!(
-                enabled.value.trim().to_ascii_lowercase().as_str(),
-                "false" | "no" | "off" | "0"
-            )
-        });
-        if off {
+        if events.is_empty()
+            || named(&name, "enabled")
+                .last()
+                .is_some_and(|last| is_false(last))
+        {
             continue;
         }
-        if let Some(command) = named("command").last().copied()
-            && !own(command)
-            && !command.value.trim().is_empty()
-        {
+        let set_off_by = events
+            .iter()
+            .copied()
+            .find(|e| own(e))
+            .or_else(|| turned_on_here(&name))
+            .or_else(|| {
+                events
+                    .iter()
+                    .find_map(|event| turned_on_here(event.value.trim()))
+            });
+        if let Some(set_off_by) = set_off_by {
             found.push(RepoCommand {
-                source: event.key.clone(),
+                source: set_off_by.key.clone(),
                 command: command.value.clone(),
             });
         }
@@ -359,9 +443,37 @@ fn hooks_set_off_here(entries: &[Entry]) -> Vec<RepoCommand> {
     found
 }
 
+/// Whether git reads the boolean setting `entry` as false: `false`, `no`, `off`, an empty value
+/// (`key =`, unlike `key` alone), or a number that is zero in any base, with or without a unit
+/// (`0`, `0x0`, `00`, `0k`).
+fn is_false(entry: &Entry) -> bool {
+    if entry.bare {
+        return false;
+    }
+    let value = entry.value.to_ascii_lowercase();
+    if matches!(value.as_str(), "false" | "no" | "off" | "") {
+        return true;
+    }
+    let number = value.trim_start();
+    let number = number.strip_prefix(['-', '+']).unwrap_or(number);
+    let (digits, unit) = match number.strip_prefix("0x") {
+        Some(hex) => hex.split_at(
+            hex.find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(hex.len()),
+        ),
+        None => number.split_at(
+            number
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(number.len()),
+        ),
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b == b'0') && matches!(unit, "" | "k" | "m" | "g")
+}
+
 /// Whether git runs `value` as a command for the setting `key` (`section.name` or
 /// `section.subsection.name`; sections and names are case-insensitive, subsections not).
 fn runs_a_command(key: &str, value: &str) -> bool {
+    let as_written = value;
     let value = value.trim();
     let lower = key.to_ascii_lowercase();
     let section = lower.split('.').next().unwrap_or("");
@@ -418,8 +530,28 @@ fn runs_a_command(key: &str, value: &str) -> bool {
         // A hook set in the settings (`hook.<name>.command`, with `hook.<name>.event`): git
         // runs it as it runs a hook's file, `post-index-change` on `git status` included.
         ("hook", true, "command") => true,
-        ("credential", _, "helper") => {
-            value.starts_with('!') || value.contains('/') || value.contains('\\')
+        // git runs a helper's line with the shell (`git credential-<line>`, `!<line>`, a path):
+        // only a plain name is the program of that name (code review 2026-11-26, C2).
+        ("credential", _, "helper") => !is_plain_credential_helper(as_written),
+        // git runs `git credential-<name>` for a helper, `git remote-<name>` for a URL
+        // `<name>::…`, and a hook or a filter may run `git lfs`: when there is no such program,
+        // git runs the alias of that name, the repository's own included.
+        ("alias", _, _)
+            if ["alias.credential-", "alias.remote-"]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
+                || lower == "alias.lfs"
+                || lower.starts_with("alias.lfs.") =>
+        {
+            true
+        }
+        // A URL that reads as an option once its spaces are gone: wherever it reaches a command
+        // line (a fetch of the push URL after a refused push did), it is `--upload-pack=<command>`
+        // (code review 2026-11-26, C1). git itself refuses one that starts with `-`.
+        ("remote", true, "url" | "pushurl") => value.starts_with('-'),
+        // `url.<base>.insteadOf = <prefix>`: URLs starting with the prefix become the base.
+        ("url", true, "insteadof" | "pushinsteadof") => {
+            value.starts_with('-') || subsection.trim_start().starts_with('-')
         }
         // The `ext::` transport runs its URL as a command.
         ("protocol", _, "allow") => {
@@ -428,6 +560,24 @@ fn runs_a_command(key: &str, value: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether git runs the credential helper `line` as the program `git credential-<name>` and
+/// nothing else: a name of letters, digits, `.`, `_` and `-`, exactly as written. Only
+/// `cache --timeout=<seconds>` is taken with an option: `store --file=<file>` and
+/// `cache --socket=<file>` keep the credentials in a file the repository chose.
+fn is_plain_credential_helper(line: &str) -> bool {
+    let plain = |word: &str| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if plain(line) {
+        return true;
+    }
+    line.strip_prefix("cache --timeout=")
+        .is_some_and(|seconds| !seconds.is_empty() && seconds.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_bool(value: &str) -> bool {
@@ -629,6 +779,7 @@ mod tests {
             scope: scope.to_string(),
             key: key.to_string(),
             value: value.to_string(),
+            bare: false,
         };
         let listed = |entries: &[Entry]| -> Vec<(String, String)> {
             hooks_set_off_here(entries)
@@ -685,8 +836,171 @@ mod tests {
                 entry("global", "hook.l.enabled", "false"),
                 entry("local", "hook.l.event", "pre-commit"),
             ],
+            // Turned on here, but never turned off by the user (it runs anyway), or turned off
+            // again after; turned on here with no event to run on.
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("global", "hook.l.event", "pre-commit"),
+                entry("local", "hook.l.enabled", "true"),
+            ],
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("global", "hook.l.event", "pre-commit"),
+                entry("global", "hook.l.enabled", "false"),
+                entry("local", "hook.l.enabled", "true"),
+                entry("worktree", "hook.l.enabled", "false"),
+            ],
+            vec![
+                entry("global", "hook.l.command", "user"),
+                entry("global", "hook.l.enabled", "false"),
+                entry("local", "hook.l.enabled", "true"),
+            ],
         ] {
             assert!(listed(&entries).is_empty(), "{:?}", listed(&entries));
+        }
+        // The user's hook, turned off in their settings, turned on again here (code review
+        // 2026-11-26, B12): named by the key that turns it on.
+        assert_eq!(
+            listed(&[
+                entry("global", "hook.lint.command", "npx lint"),
+                entry("global", "hook.lint.event", "pre-commit"),
+                entry("global", "hook.lint.enabled", "false"),
+                entry("local", "hook.lint.enabled", "yes"),
+            ]),
+            [("hook.lint.enabled".to_string(), "npx lint".to_string())]
+        );
+        // Turned off by the user with a value git reads as false; turned on here by `enabled`
+        // alone, which git reads as true.
+        let mut on_alone = entry("local", "hook.lint.enabled", "");
+        on_alone.bare = true;
+        for off in ["0x0", "00", "0k", "", "No", "OFF"] {
+            assert_eq!(
+                listed(&[
+                    entry("global", "hook.lint.command", "npx lint"),
+                    entry("global", "hook.lint.event", "pre-commit"),
+                    entry("global", "hook.lint.enabled", off),
+                    on_alone.clone(),
+                ]),
+                [("hook.lint.enabled".to_string(), "npx lint".to_string())],
+                "{off:?}"
+            );
+        }
+        // Git 2.56: the user turns the event off (`hook.<event>.enabled`), the repository on.
+        assert_eq!(
+            listed(&[
+                entry("global", "hook.lint.command", "npx lint"),
+                entry("global", "hook.lint.event", "pre-commit"),
+                entry("global", "hook.pre-commit.enabled", "false"),
+                entry("local", "hook.pre-commit.enabled", "true"),
+            ]),
+            [(
+                "hook.pre-commit.enabled".to_string(),
+                "npx lint".to_string()
+            )]
+        );
+        // Turned on for another event than the hook's: nothing of it runs.
+        assert!(
+            listed(&[
+                entry("global", "hook.lint.command", "npx lint"),
+                entry("global", "hook.lint.event", "pre-commit"),
+                entry("global", "hook.pre-push.enabled", "false"),
+                entry("local", "hook.pre-push.enabled", "true"),
+            ])
+            .is_empty()
+        );
+        // With an event of its own too: named by the event, once.
+        assert_eq!(
+            listed(&[
+                entry("global", "hook.lint.command", "npx lint"),
+                entry("global", "hook.lint.enabled", "false"),
+                entry("local", "hook.lint.enabled", "true"),
+                entry("local", "hook.lint.event", "pre-push"),
+            ]),
+            [("hook.lint.event".to_string(), "npx lint".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_credential_helper_counts_unless_it_is_a_plain_name() {
+        // git runs the line with the shell (code review 2026-11-26, C2); `store` and `cache`
+        // keep the credentials in a file the repository chose.
+        for value in [
+            "x; touch pwned",
+            "x && evil",
+            "x$(evil)",
+            "x `evil`",
+            "x|evil",
+            "store --file=.git-credentials",
+            "store --file /tmp/creds",
+            "cache --socket=/tmp/s",
+            "cache --timeout=1 --socket=/tmp/s",
+            "manager --any",
+            " store",
+            "!f() { echo; }; f",
+            "/usr/local/bin/helper",
+        ] {
+            assert!(runs_a_command("credential.helper", value), "{value}");
+            assert!(
+                runs_a_command("credential.https://h.example.helper", value),
+                "{value}"
+            );
+        }
+        for value in [
+            "store",
+            "cache",
+            "cache --timeout=3600",
+            "manager",
+            "manager-core",
+            "osxkeychain",
+            "libsecret",
+            "gnome-keyring",
+            "1password_cli",
+            "my.helper",
+            "",
+        ] {
+            assert!(!runs_a_command("credential.helper", value), "{value}");
+        }
+    }
+
+    #[test]
+    fn an_alias_git_runs_for_a_program_it_does_not_find_counts() {
+        for key in [
+            "alias.credential-x",
+            "alias.credential-manager",
+            "alias.remote-evil",
+            "alias.lfs",
+            "alias.lfs.command",
+        ] {
+            assert!(runs_a_command(key, "!touch pwned"), "{key}");
+        }
+        for key in ["alias.st", "alias.lfsx", "alias.co"] {
+            assert!(!runs_a_command(key, "!touch pwned"), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_url_that_reads_as_an_option_counts() {
+        // Code review 2026-11-26, C1: with its spaces gone, `--upload-pack=<command>`.
+        for (key, value) in [
+            ("remote.origin.pushurl", " --upload-pack=touch pwned"),
+            ("remote.origin.pushurl", "--receive-pack=evil"),
+            ("remote.origin.url", "\t-oProxyCommand=evil"),
+            ("remote.origin.url", "-oProxyCommand=evil"),
+            ("url.https://h.example/.insteadOf", " -x"),
+            ("url.https://h.example/.pushInsteadOf", "--evil"),
+            ("url. --upload-pack=evil .insteadOf", "https://h.example/"),
+            ("url.--receive-pack=evil.pushinsteadof", "git@h.example:"),
+        ] {
+            assert!(runs_a_command(key, value), "{key} = {value}");
+        }
+        for (key, value) in [
+            ("remote.origin.pushurl", "git@h.example:me/r.git"),
+            ("remote.origin.url", "https://h.example/r-x.git"),
+            ("remote.origin.url", "../relative-repo"),
+            ("url.git@github.com:.insteadOf", "https://github.com/"),
+            ("url.ssh://h.example/.pushInsteadOf", "https://h.example/"),
+        ] {
+            assert!(!runs_a_command(key, value), "{key} = {value}");
         }
     }
 
@@ -757,6 +1071,10 @@ mod tests {
             .iter()
             .map(|e| (e.scope.as_str(), e.key.as_str(), e.value.as_str()))
             .collect();
+        assert_eq!(
+            entries.iter().map(|e| e.bare).collect::<Vec<_>>(),
+            [false, false, true]
+        );
         assert_eq!(
             got,
             [

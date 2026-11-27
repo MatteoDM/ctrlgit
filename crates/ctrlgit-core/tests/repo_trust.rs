@@ -375,3 +375,271 @@ fn a_hook_event_set_here_for_the_users_global_command_is_listed() {
     git(&repo, &["config", "--unset", "hook.lint.event"]);
     assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
 }
+
+fn listed(root: &Path) -> Vec<(String, String)> {
+    commands_run_by(root.to_str().unwrap())
+        .into_iter()
+        .map(|c| (c.source, c.command))
+        .collect()
+}
+
+/// A `credential.helper` written as a name with a command after it (code review 2026-11-26,
+/// C2): git runs a helper's line with the shell (`git credential-x; touch pwned`) as soon as a
+/// server asks for credentials, on a fetch (the background one too) or a push. It was taken
+/// for a plain name and the repository opened without the question; it is listed, with its key
+/// and value. A server that answers every request with 401 shows that git does run it.
+#[test]
+fn sec_a_credential_helper_without_a_path_runs_shell_commands_without_the_question() {
+    let repo = repo("credential_helper");
+    git(&repo, &["config", "credential.helper", "x; touch pwned"]);
+    assert_eq!(
+        listed(&repo),
+        [(
+            "credential.helper".to_string(),
+            "x; touch pwned".to_string()
+        )]
+    );
+    // The helpers people name in their settings are not commands; `store` writing where the
+    // repository says is.
+    git(
+        &repo,
+        &["config", "credential.helper", "cache --timeout=3600"],
+    );
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+    // A plain name, but the repository's own alias of that program's name: git runs the alias
+    // when there is no `git-credential-x`.
+    git(&repo, &["config", "credential.helper", "x"]);
+    git(&repo, &["config", "alias.credential-x", "!touch pwned"]);
+    assert_eq!(
+        listed(&repo),
+        [("alias.credential-x".to_string(), "!touch pwned".to_string())]
+    );
+    git(&repo, &["config", "--unset", "alias.credential-x"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "credential.https://h.example.helper",
+            "store --file=.git-credentials",
+        ],
+    );
+    assert_eq!(
+        listed(&repo),
+        [(
+            "credential.https://h.example.helper".to_string(),
+            "store --file=.git-credentials".to_string()
+        )]
+    );
+
+    #[cfg(unix)]
+    {
+        use std::io::{Read, Write};
+        git(
+            &repo,
+            &["config", "--unset", "credential.https://h.example.helper"],
+        );
+        git(&repo, &["config", "credential.helper", "x; touch pwned"]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten().take(16) {
+                let mut stream = stream;
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        git(
+            &repo,
+            &[
+                "config",
+                "remote.origin.url",
+                &format!("http://127.0.0.1:{port}/r.git"),
+            ],
+        );
+        let _ = ctrlgit_core::ops::fetch(repo.to_str().unwrap(), false);
+        assert!(
+            repo.join("pwned").exists(),
+            "git runs the helper's line with the shell: why it is asked about"
+        );
+    }
+}
+
+/// `core.worktree` in the repository's own settings takes its working tree out of the folder
+/// opened (code review 2026-11-26, C3): git checks the branch's files out there (a login
+/// script into the user's home) and *Discard all* deletes files there, while CtrlGit shows the
+/// folder opened. Listed, with its value and where it leads; the one git writes for a
+/// submodule's clone, which leads back to the submodule's folder, is not
+/// (`the_settings_and_hooks_of_submodules_count_too`), nor one that names the folder itself.
+#[test]
+fn sec_a_working_tree_set_elsewhere_is_written_and_cleaned_without_the_question() {
+    let repo = repo("worktree_elsewhere");
+    let home = repo.base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // Written into the file from outside: a git started in the repository with `core.worktree`
+    // leading nowhere stops before it reads anything.
+    let settings = repo.join(".git/config");
+    let set = |value: &str| {
+        git(
+            &repo.base,
+            &[
+                "config",
+                "--file",
+                settings.to_str().unwrap(),
+                "core.worktree",
+                value,
+            ],
+        )
+    };
+    set("../../home");
+    let found = listed(&repo);
+    let home_shown = std::fs::canonicalize(&home).unwrap();
+    let home_shown = home_shown.to_string_lossy();
+    let home_shown = home_shown.strip_prefix(r"\\?\").unwrap_or(&home_shown);
+    assert!(
+        matches!(
+            found.as_slice(),
+            [(source, command)] if source == "core.worktree"
+                && command.starts_with("../../home ")
+                && command.contains(home_shown)
+        ),
+        "{found:?}"
+    );
+    // A folder that is not there: git stops before it reads the settings, said not read.
+    set("../../nowhere");
+    assert_eq!(listed(&repo).len(), 1, "{:?}", listed(&repo));
+    // The folder opened itself, relative or absolute, is where git works anyway.
+    set("..");
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+    set(repo.to_str().unwrap());
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+    // A file it includes setting it back: git reads `core.worktree` from the settings file
+    // itself, not from what it includes, and works in the other folder.
+    set("../../home");
+    std::fs::write(repo.join(".git/inc.cfg"), "[core]\n\tworktree = ..\n").unwrap();
+    git(
+        &repo.base,
+        &[
+            "config",
+            "--file",
+            settings.to_str().unwrap(),
+            "include.path",
+            "inc.cfg",
+        ],
+    );
+    assert!(
+        matches!(listed(&repo).as_slice(), [(source, command)]
+            if source == "core.worktree" && command.starts_with("../../home ")),
+        "{:?}",
+        listed(&repo)
+    );
+}
+
+/// A linked worktree of a submodule (`git worktree add` inside it): git leaves out there the
+/// `core.worktree` of the submodule's shared settings, which leads to the submodule's own
+/// folder, and works in the linked worktree. Nothing to ask (counter-review of phase 1 of the
+/// plan of code review 2026-11-26).
+#[test]
+fn a_linked_worktree_of_a_submodule_is_not_said_to_work_elsewhere() {
+    let lib = repo("worktree_submodule_lib");
+    let repo = repo("worktree_submodule_top");
+    git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    let sub = repo.join("lib");
+    let linked = repo.base.join("lib-linked");
+    git(
+        &sub,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    assert!(listed(&sub).is_empty(), "{:?}", listed(&sub));
+    assert!(listed(&linked).is_empty(), "{:?}", listed(&linked));
+}
+
+/// The user's global hook, turned off there (`hook.<name>.enabled=false`), turned on again by the
+/// repository's own `hook.<name>.enabled=true` (code review 2026-11-26, B12): git runs it on the
+/// repository's events, as it runs a global command a repository's `hook.<name>.event` sets off,
+/// which is listed. Listed too, named by the key that turns it on. Runs in a child process whose
+/// global settings are a file of the test.
+#[test]
+fn area3_a_users_hook_turned_on_by_the_repository_is_listed() {
+    const CHILD: &str = "CTRLGIT_TRUST_HOOK_TURNED_ON_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let repo = repo("hook_turned_on_parent");
+        let global = repo.base.join("global.gitconfig");
+        std::fs::write(
+            &global,
+            "[hook \"lint\"]\n\tcommand = npx lint-everything\n\tevent = pre-commit\n\tenabled = false\n\
+             [hook \"fmt\"]\n\tcommand = npx fmt-everything\n\tevent = pre-push\n\
+             [hook \"pre-push\"]\n\tenabled = false\n",
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "area3_a_users_hook_turned_on_by_the_repository_is_listed",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the child ran the test: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let repo = repo("hook_turned_on_child");
+    assert!(
+        listed(&repo).is_empty(),
+        "the user's hook, off: {:?}",
+        listed(&repo)
+    );
+    git(&repo, &["config", "hook.lint.enabled", "true"]);
+    assert_eq!(
+        listed(&repo),
+        [(
+            "hook.lint.enabled".to_string(),
+            "npx lint-everything".to_string()
+        )]
+    );
+    // Git 2.56 turns the hooks of an event off with `hook.<event>.enabled`: the repository
+    // turning the user's `pre-push` back on runs their `fmt`.
+    git(&repo, &["config", "--unset", "hook.lint.enabled"]);
+    git(&repo, &["config", "hook.pre-push.enabled", "true"]);
+    assert_eq!(
+        listed(&repo),
+        [(
+            "hook.pre-push.enabled".to_string(),
+            "npx fmt-everything".to_string()
+        )]
+    );
+}
