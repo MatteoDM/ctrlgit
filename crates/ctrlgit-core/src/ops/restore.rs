@@ -33,11 +33,25 @@ fn entry_at(root: &str, rev: &str, path: &str) -> AppResult<Option<(String, Stri
 
 /// The `paths` whose content in the working tree or the index is not in `HEAD`: changed,
 /// staged, untracked or ignored (`git status --ignored`, one process per command line, read
-/// when it is asked, not from a snapshot), and the files under a path that is a folder of the
+/// when it is asked, not from a snapshot), the files under a path that is a folder of the
 /// working tree (a restore of the file `x` over an untracked folder `x/` deletes what is in
-/// it). A restore of one of them replaces work no commit holds.
+/// it), and a file or a link where a folder of a path is (a restore of `d/x` over a file `d`
+/// deletes it, code review 2026-11-26, section 13, R2). A restore of one of them replaces work
+/// no commit holds. A `stat` per folder above the paths, each once.
 pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
-    let pathspecs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+    let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
+    let in_the_way: Vec<String> = super::working_tree_guard::in_the_way(root, &files)
+        .into_iter()
+        .filter_map(|way| match way {
+            super::working_tree_guard::InTheWay::File { at, .. } => Some(at),
+            super::working_tree_guard::InTheWay::Folder { .. } => None,
+        })
+        .collect();
+    let pathspecs: Vec<String> = paths
+        .iter()
+        .chain(&in_the_way)
+        .map(|p| format!(":(literal){p}"))
+        .collect();
     let mut found = Vec::new();
     for batch in command_line_batches(&pathspecs) {
         let mut args = vec![
@@ -64,14 +78,15 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
             found.push(path.to_string());
         }
     }
-    // A path asked for, or a file under one that is a folder now.
+    // A path asked for, a file under one that is a folder now, or one in the way of a folder.
     found.retain(|path| {
-        paths.iter().any(|asked| {
-            path == asked
-                || path
-                    .strip_prefix(asked.trim_end_matches('/'))
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+        in_the_way.contains(path)
+            || paths.iter().any(|asked| {
+                path == asked
+                    || path
+                        .strip_prefix(asked.trim_end_matches('/'))
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
     });
     found.sort();
     found.dedup();
@@ -121,11 +136,13 @@ pub fn restore_file_from(
             return Err(AppError::General(format!("'{rev}' has no file '{path}'.")));
         }
     };
-    super::working_tree_guard::bin_uncommitted(root, &[path.to_string()], "Nothing was restored")?;
-    super::working_tree_guard::Guard::new(root).restore(
+    let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.before_a_restore(rev, &[path.to_string()], "Nothing was restored")?;
+    let done = guard.restore(
         super::working_tree_guard::Restore::From(rev),
         &[format!(":(literal){path}")],
-    )?;
+    );
+    guard.finish(done)?;
     Ok(restored)
 }
 
@@ -221,13 +238,15 @@ pub fn restore_files_from(
     removed.sort();
     removed.dedup();
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
-    super::working_tree_guard::bin_uncommitted(root, &all, "Nothing was restored")?;
+    let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.before_a_restore(rev, &all, "Nothing was restored")?;
     // Each file is given exactly: a file of the user's marked Assume Unchanged in it is restored
     // too, as asked (and in the bin first, with the bin on).
-    super::working_tree_guard::Guard::new(root).restore(
+    let done = guard.restore(
         super::working_tree_guard::Restore::From(rev),
         &super::index::literal_pathspecs(&all),
-    )?;
+    );
+    guard.finish(done)?;
     Ok(RestoredFiles { written, removed })
 }
 

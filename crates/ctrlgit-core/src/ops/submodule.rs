@@ -823,12 +823,15 @@ pub fn discard_submodule_changes(
     }
     // What is done is said when a step after it fails: the files are gone by then.
     let mut discarded_in: Vec<String> = Vec::new();
-    let stopped = |discarded_in: &[String], error: AppError| match error {
+    // The bin's files of the repositories done are said to be there (code review 2026-11-26,
+    // section 13, R3).
+    let stopped = |discarded_in: &[String], binned: bool, error: AppError| match error {
         AppError::PartlyDone(message) if discarded_in.is_empty() => AppError::PartlyDone(message),
         error if discarded_in.is_empty() => error,
         error => AppError::PartlyDone(format!(
-            "Discarded the changes of {}, but then: {}",
+            "Discarded the changes of {}{}, but then: {}",
             and_list(discarded_in),
+            super::working_tree_guard::in_the_bin(binned),
             git_message(&error).trim()
         )),
     };
@@ -836,6 +839,10 @@ pub fn discard_submodule_changes(
     // files, paths from the parent's root), and whether the bin took anything (code review
     // 2026-11-26, merge of wave 1, U3).
     let mut kept_out: Vec<super::working_tree_guard::KeptRepository> = Vec::new();
+    // What stood in the way of a file and stayed, said; and what went to the bin first, named
+    // (section 13, R1 and R2): paths from the parent's root.
+    let mut in_the_way_notes: Vec<String> = Vec::new();
+    let mut aside: Vec<String> = Vec::new();
     let mut binned = false;
     for (repo_root, restore, untracked) in work {
         let inside_parent = repo_root
@@ -851,11 +858,22 @@ pub fn discard_submodule_changes(
         };
         let repo_root = repo_root.to_string_lossy();
         let pathspecs = super::index::untracked_pathspecs(&repo_root, &untracked)
-            .map_err(|error| stopped(&discarded_in, error))?;
+            .map_err(|error| stopped(&discarded_in, binned, error))?;
         let discarded = super::index::discard_changes_in(&repo_root, restore, &pathspecs)
-            .map_err(|error| stopped(&discarded_in, error))?;
-        binned |= discarded.binned;
-        kept_out.extend(discarded.kept_out.into_iter().map(|kept| {
+            .map_err(|error| stopped(&discarded_in, binned, error))?;
+        binned |= discarded.binned();
+        in_the_way_notes.extend(super::working_tree_guard::in_the_way_sentence(
+            &discarded.outcome.blocked,
+            &format!("{inside_parent}/"),
+        ));
+        aside.extend(
+            discarded
+                .outcome
+                .aside
+                .iter()
+                .map(|path| format!("{inside_parent}/{path}")),
+        );
+        kept_out.extend(discarded.outcome.kept.into_iter().map(|kept| {
             super::working_tree_guard::KeptRepository {
                 path: format!("{inside_parent}/{}", kept.path),
                 ..kept
@@ -870,9 +888,10 @@ pub fn discard_submodule_changes(
                 AppError::PartlyDone(message) => AppError::PartlyDone(message),
                 error if discarded_in.is_empty() => error,
                 error => AppError::PartlyDone(format!(
-                    "Discarded the changes of {}, but its HEAD could not go back to {}, the commit \
-                 recorded here: {}",
+                    "Discarded the changes of {}{}, but its HEAD could not go back to {}, the \
+                     commit recorded here: {}",
                     and_list(&discarded_in),
+                    super::working_tree_guard::in_the_bin(binned),
                     preview.target.as_deref().map(short_hash).unwrap_or("?"),
                     git_message(&error).trim()
                 )),
@@ -899,6 +918,7 @@ pub fn discard_submodule_changes(
     notes.extend(super::working_tree_guard::kept_repositories_sentence(
         &kept_out,
     ));
+    notes.extend(in_the_way_notes);
     if !notes.is_empty() {
         let done = if discarded_in.is_empty() {
             String::new()
@@ -906,12 +926,12 @@ pub fn discard_submodule_changes(
             format!(
                 "Discarded the changes of {}{}. ",
                 and_list(&discarded_in),
-                super::working_tree_guard::in_the_bin(binned)
+                super::working_tree_guard::in_the_bin_with(binned, &aside)
             )
         };
         return Err(AppError::PartlyDone(format!("{done}{}", notes.join(" "))));
     }
-    Ok(Discarded { binned })
+    Ok(Discarded { binned, aside })
 }
 
 /// Whether the folder `dir` is a repository of its own: it holds a `.git` (a folder, or the

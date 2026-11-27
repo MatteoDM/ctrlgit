@@ -3,8 +3,11 @@
 //! one, a broken one, a bare one, a linked worktree and a submodule with work inside, in
 //! untracked folders; a file marked *Assume Unchanged* with local changes; ignored files and an
 //! ignored folder; an ignored file staged with `git add -f`; staged files; an untracked folder
-//! with a broken repository inside an ignored folder of it — and every discard, the checkout's
-//! autostash and *Put Back* run on it, with the bin on and off. After each: no repository and no
+//! with a broken repository inside an ignored folder of it; and from the review's section 13, a
+//! committed file become a folder holding a repository (R1), one become a folder of the user's
+//! files (R1), a bare repository damaged in an untracked folder (R4) and one committed as files
+//! (R5) — and every discard, the checkout's autostash and *Put Back* run on it, with the bin on
+//! and off. After each: no repository and no
 //! change the action was not given is lost, and the message names what stayed. Deterministic:
 //! the generated version is step 4 of the restructuring.
 
@@ -67,6 +70,8 @@ const PROTECTED: &[&str] = &[
     "node_modules/",
     "build.log",
     "local.cfg",
+    "was-file/",
+    "backup/proj.git/",
 ];
 
 /// The repository with every case. `other` is a branch that changes `f.txt`, which is changed
@@ -84,6 +89,16 @@ fn every_case(dir: &Path) -> PathBuf {
     commit_file(&parent, "modified.txt", "committed\n");
     commit_file(&parent, "staged-modified.txt", "committed\n");
     commit_file(&parent, "local.cfg", "committed\n");
+    commit_file(&parent, "was-file", "committed file\n");
+    commit_file(&parent, "became-folder", "committed file\n");
+    // A bare repository committed as files, a test fixture (R5).
+    let fixture = parent.join("fixtures/t.git");
+    fs::create_dir_all(&fixture).unwrap();
+    git(&fixture, &["init", "-q", "--bare"]);
+    fs::write(fixture.join("refs/heads/keep"), "").unwrap();
+    fs::write(fixture.join("objects/keep"), "").unwrap();
+    git(&parent, &["add", "fixtures"]);
+    git(&parent, &["commit", "-qm", "fixture"]);
     git(&parent, &["checkout", "-q", "-b", "other"]);
     commit_file(&parent, "f.txt", "other\n");
     git(&parent, &["checkout", "-q", "main"]);
@@ -148,6 +163,30 @@ fn every_case(dir: &Path) -> PathBuf {
         &["worktree", "add", "-q", "-b", "wt", "trees/wt", "main"],
     );
     write(&parent, "trees/wt/unsaved.txt", "unsaved in the worktree\n");
+
+    // A bare repository whose `HEAD` a half copy lost, in an untracked folder (R4).
+    fs::create_dir_all(parent.join("backup")).unwrap();
+    git(
+        &parent.join("backup"),
+        &["init", "-q", "--bare", "proj.git"],
+    );
+    git(&parent, &["push", "-q", "backup/proj.git", "main"]);
+    fs::remove_file(parent.join("backup/proj.git/HEAD")).unwrap();
+
+    // Committed files become folders (R1): one holding a repository, one the user's files. `git
+    // status` lists only ` D <file>`.
+    fs::remove_file(parent.join("was-file")).unwrap();
+    write(&parent, "was-file/notes.txt", "notes, never committed\n");
+    let inside = parent.join("was-file/repo");
+    init(&inside);
+    commit_file(&inside, "history.txt", "history\n");
+    fs::remove_file(parent.join("became-folder")).unwrap();
+    write(&parent, "became-folder/draft.md", "the user's file\n");
+    write(
+        &parent,
+        "fixtures/t.git/description",
+        "edited by a test run\n",
+    );
 
     // Ignored: files, a folder, and in an untracked folder a broken repository in an ignored one.
     write(&parent, "build.log", "ignored\n");
@@ -261,6 +300,8 @@ fn nothing_else_lost(
         "lib.txt",
         "index.js",
         "build.log",
+        "history.txt",
+        "notes.txt",
     ] {
         assert!(
             !bin.iter().any(|binned| binned.ends_with(name)),
@@ -296,6 +337,8 @@ fn names_what_stayed(action: &str, result: &ctrlgit_core::AppResult<()>) {
         "tools/broken/",
         "remotes/origin.git/",
         "trees/wt/",
+        "backup/proj.git/",
+        "was-file/",
     ] {
         assert!(
             message.contains(&format!("'{path}'")),
@@ -303,7 +346,7 @@ fn names_what_stayed(action: &str, result: &ctrlgit_core::AppResult<()>) {
         );
     }
     assert!(
-        message.contains("bare Git repository") && message.contains("worktree"),
+        message.contains("bare Git repositor") && message.contains("worktree"),
         "{action}: {message}"
     );
     assert!(!message.contains("vendor/cache"), "{action}: {message}");
@@ -312,6 +355,39 @@ fn names_what_stayed(action: &str, result: &ctrlgit_core::AppResult<()>) {
         message.contains(&format!("(in the {bin})")),
         ctrlgit_core::trash::discards_go_to_trash(),
         "{action}: {message}"
+    );
+}
+
+/// After a discard of every row: the committed file become a folder of the user's files went
+/// to the bin first and is back, or with the bin off the folder stayed and is named (R1); the
+/// committed fixture's file is back as committed (R5).
+fn in_the_way_handled(action: &str, parent: &Path, result: &ctrlgit_core::AppResult<()>) {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        assert_eq!(
+            fs::read_to_string(parent.join("became-folder")).unwrap(),
+            "committed file\n",
+            "{action}: {result:?}"
+        );
+        let bin = snapshot_names(&ctrlgit_core::trash::stand_in_folder());
+        assert!(
+            bin.iter().any(|name| name == "draft.md"),
+            "{action}: not in the bin: {bin:?}"
+        );
+    } else {
+        assert!(
+            parent.join("became-folder/draft.md").is_file(),
+            "{action}: {result:?}"
+        );
+        assert!(
+            format!("{result:?}").contains("'became-folder/'"),
+            "{action}: not named: {result:?}"
+        );
+    }
+    let description = git(parent, &["show", "HEAD:fixtures/t.git/description"]);
+    assert_eq!(
+        fs::read_to_string(parent.join("fixtures/t.git/description")).unwrap(),
+        description,
+        "{action}: the fixture's file was not discarded: {result:?}"
     );
 }
 
@@ -373,6 +449,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let action = format!("Discard all ({on})");
             nothing_else_lost(&action, &before, &parent, &listed);
             names_what_stayed(&action, &result);
+            in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("secret.env").exists(), "{action}: B4");
             assert!(!parent.join("staged-new.txt").exists(), "{action}");
             assert_eq!(fs::read_to_string(parent.join("f.txt")).unwrap(), "base\n");
@@ -391,6 +468,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let action = format!("Discard All Unstaged ({on})");
             nothing_else_lost(&action, &before, &parent, &given);
             names_what_stayed(&action, &result);
+            in_the_way_handled(&action, &parent, &result);
             assert!(parent.join("secret.env").is_file(), "{action}: staged");
             assert_eq!(
                 fs::read_to_string(parent.join("staged-modified.txt")).unwrap(),
@@ -423,6 +501,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             );
             nothing_else_lost(&action, &before, &parent, &given);
             names_what_stayed(&action, &result);
+            in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("tools/loose.txt").exists(), "{action}");
             assert!(!parent.join("vendor/lib.js").exists(), "{action}");
         }
@@ -452,7 +531,13 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let Err(AppError::Refused(message)) = &result else {
                 panic!("{action}: not refused: {result:?}");
             };
-            for path in ["'tools/broken/'", "'remotes/origin.git/'", "'local.cfg'"] {
+            for path in [
+                "'tools/broken/'",
+                "'remotes/origin.git/'",
+                "'local.cfg'",
+                "'backup/proj.git/'",
+                "'was-file/'",
+            ] {
                 assert!(
                     message.contains(path),
                     "{action}: {path} not named: {message}"

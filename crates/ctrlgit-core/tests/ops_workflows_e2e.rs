@@ -2629,8 +2629,10 @@ unstaged
     let commands = commands_since(&repo, before);
     // At most `rm --cached`, `restore`, `clean`, the look for the repositories it kept and,
     // as an untracked file is listed, the untracked folders where a broken repository could be
-    // (plan after review 2026-11-25, phase 7).
-    assert!(commands.len() <= 5, "{commands:?}");
+    // (plan after review 2026-11-25, phase 7); and, with the bin off, the one `git diff` of the
+    // deleted files that tells what stands where git writes a file (code review 2026-11-26,
+    // section 13, R1 and R2: with the bin on, the bin's own `git diff` tells).
+    assert!(commands.len() <= 6, "{commands:?}");
 
     assert_eq!(
         status(&repo),

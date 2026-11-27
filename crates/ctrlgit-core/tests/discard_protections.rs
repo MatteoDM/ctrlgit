@@ -992,3 +992,211 @@ fn a_discard_is_refused_where_git_would_wait_on_a_fifo() {
         "nothing was discarded"
     );
 }
+
+// --- Code review 2026-11-26, section 13: the module of what a discard deletes ------------------
+
+/// R4: a bare repository damaged in an untracked folder (its `HEAD` lost, or its `refs/` dropped
+/// by a copy that skips empty folders once `git gc` packed every ref) is kept out of `git clean`
+/// as a broken non-bare one is, and named; the bin never takes its files.
+#[test]
+fn a_damaged_bare_repository_in_an_untracked_folder_is_kept_and_named() {
+    for bin in [false, true] {
+        for damage in ["HEAD", "refs"] {
+            let area = Area::new("damaged_bare", bin);
+            let parent = area.parent();
+            fs::create_dir_all(parent.join("backup")).unwrap();
+            git(
+                &parent.join("backup"),
+                &["init", "-q", "--bare", "proj.git"],
+            );
+            git(&parent, &["push", "-q", "backup/proj.git", "main"]);
+            let bare = parent.join("backup/proj.git");
+            git(&bare, &["gc", "-q"]);
+            let gone = bare.join(damage);
+            if gone.is_dir() {
+                fs::remove_dir_all(&gone).unwrap();
+            } else {
+                fs::remove_file(&gone).unwrap();
+            }
+            write(&parent, "backup/notes.txt", "untracked\n");
+            write(&parent, "root.txt", "changed\n");
+            let result = ctrlgit_core::ops::discard_all(s(&parent)).map(|_| ());
+            let case = format!("bin {bin}, no {damage}");
+            assert!(
+                bare.join("objects/pack").is_dir() && bare.join("packed-refs").is_file(),
+                "{case}: the bare repository was deleted: {result:?}"
+            );
+            assert!(!anywhere_in_the_bin("packed-refs"), "{case}");
+            assert!(!parent.join("backup/notes.txt").exists(), "{case}");
+            let Err(AppError::PartlyDone(message)) = &result else {
+                panic!("{case}: {result:?}");
+            };
+            assert!(
+                message.contains("'backup/proj.git/'") && message.contains("bare"),
+                "{case}: {message}"
+            );
+        }
+    }
+}
+
+/// R5: a bare repository committed as files (a test fixture such as libgit2's
+/// `tests/resources/testrepo.git/`) is files of this repository: a discard of one of them
+/// restores it, and says nothing of a repository kept.
+#[test]
+fn a_bare_repository_committed_as_files_is_discarded_as_files() {
+    for bin in [false, true] {
+        let area = Area::new("fixture", bin);
+        let parent = area.parent();
+        let fixture = parent.join("tests/resources/testrepo.git");
+        fs::create_dir_all(&fixture).unwrap();
+        git(&fixture, &["init", "-q", "--bare"]);
+        fs::write(fixture.join("refs/heads/keep"), "").unwrap();
+        fs::write(fixture.join("objects/keep"), "").unwrap();
+        git(&parent, &["add", "tests"]);
+        git(&parent, &["commit", "-qm", "fixture"]);
+        let committed = fs::read_to_string(fixture.join("description")).unwrap();
+        fs::write(fixture.join("description"), "edited by a test run\n").unwrap();
+        let file = "tests/resources/testrepo.git/description".to_string();
+        let result = ctrlgit_core::ops::discard_files(s(&parent), std::slice::from_ref(&file));
+        assert!(result.is_ok(), "bin {bin}: {result:?}");
+        assert_eq!(
+            fs::read_to_string(fixture.join("description")).unwrap(),
+            committed,
+            "bin {bin}"
+        );
+        fs::write(fixture.join("description"), "edited again\n").unwrap();
+        let result = discard_unstaged_files(s(&parent), &[file]).map(|_| ());
+        assert!(result.is_ok(), "bin {bin}: {result:?}");
+        assert_eq!(
+            fs::read_to_string(fixture.join("description")).unwrap(),
+            committed,
+            "bin {bin}"
+        );
+    }
+}
+
+/// R6: a file marked *Assume Unchanged* whose name is not UTF-8, with local changes: CtrlGit
+/// can't hand its name to git to leave it out of the restore of `.`, so *Discard all* and
+/// *Discard All Unstaged* are refused before anything is touched.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_assume_unchanged_file_with_a_name_not_utf8_refuses_the_discard() {
+    use std::os::unix::ffi::OsStrExt;
+    for bin in [false, true] {
+        let area = Area::new("assumed_not_utf8", bin);
+        let parent = area.parent();
+        let odd = parent
+            .join("cfg")
+            .join(std::ffi::OsStr::from_bytes(b"local\xff.conf"));
+        fs::create_dir_all(parent.join("cfg")).unwrap();
+        fs::write(&odd, "committed\n").unwrap();
+        git(&parent, &["add", "cfg"]);
+        git(&parent, &["commit", "-qm", "cfg"]);
+        let out = common::git()
+            .args(["update-index", "--assume-unchanged", "--"])
+            .arg(&odd)
+            .current_dir(&parent)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        fs::write(&odd, "my local settings\n").unwrap();
+        write(&parent, "root.txt", "changed\n");
+        for all in [true, false] {
+            let result = if all {
+                ctrlgit_core::ops::discard_all(s(&parent)).map(|_| ())
+            } else {
+                ctrlgit_core::ops::discard_unstaged_changes(s(&parent), &[row("M", "root.txt")])
+                    .map(|_| ())
+            };
+            let case = format!("bin {bin}, all {all}");
+            assert_eq!(
+                fs::read_to_string(&odd).unwrap(),
+                "my local settings\n",
+                "{case}: {result:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(parent.join("root.txt")).unwrap(),
+                "changed\n",
+                "{case}: something was discarded before the refusal: {result:?}"
+            );
+            assert!(
+                matches!(&result, Err(AppError::Refused(m)) if m.contains("not valid UTF-8")),
+                "{case}: {result:?}"
+            );
+        }
+    }
+}
+
+/// R7: a name that is not UTF-8 among the files of a discard is refused before any file is
+/// touched (it used to be refused only at the clean, once the tracked files were restored), and
+/// the refusal says nothing was discarded.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_not_utf8_is_refused_before_anything_is_discarded() {
+    use std::os::unix::ffi::OsStrExt;
+    for bin in [false, true] {
+        let area = Area::new("not_utf8", bin);
+        let parent = area.parent();
+        write(&parent, "root.txt", "an hour of work\n");
+        fs::write(
+            parent.join(std::ffi::OsStr::from_bytes(b"odd\xff.txt")),
+            "x",
+        )
+        .unwrap();
+        let odd = "odd\u{FFFD}.txt".to_string();
+        let result =
+            ctrlgit_core::ops::discard_files(s(&parent), &["root.txt".to_string(), odd.clone()]);
+        assert_eq!(
+            fs::read_to_string(parent.join("root.txt")).unwrap(),
+            "an hour of work\n",
+            "bin {bin}: {result:?}"
+        );
+        assert!(
+            matches!(&result, Err(AppError::Refused(m)) if m.starts_with("Nothing was discarded")),
+            "bin {bin}: {result:?}"
+        );
+        // With the bin on, *Discard all* would hand the bin a name it can't take, and git would
+        // then delete the file with no copy: refused too.
+        if bin {
+            let result = ctrlgit_core::ops::discard_all(s(&parent)).map(|_| ());
+            assert!(
+                parent
+                    .join(std::ffi::OsStr::from_bytes(b"odd\xff.txt"))
+                    .is_file(),
+                "{result:?}"
+            );
+            assert!(matches!(result, Err(AppError::Refused(_))), "{result:?}");
+        }
+    }
+}
+
+/// R9: a tracked folder holding a `.git` (`git init` run in it by mistake) is no gitlink: the
+/// index says so. A discard of the folder still leaves out the file marked *Assume Unchanged*
+/// in it.
+#[test]
+fn a_tracked_folder_with_a_dot_git_keeps_its_assume_unchanged_file() {
+    for bin in [false, true] {
+        let area = Area::new("tracked_dot_git", bin);
+        let parent = area.parent();
+        write(&parent, "lib/a.txt", "committed\n");
+        write(&parent, "lib/local.cfg", "committed\n");
+        git(&parent, &["add", "lib"]);
+        git(&parent, &["commit", "-qm", "lib"]);
+        set_assume_unchanged(s(&parent), &["lib/local.cfg".to_string()], true).unwrap();
+        git(&parent.join("lib"), &["init", "-q"]);
+        write(&parent, "lib/local.cfg", "my local settings\n");
+        write(&parent, "lib/a.txt", "changed\n");
+        let result = discard_unstaged_files(s(&parent), &["lib".to_string()]).map(|_| ());
+        assert_eq!(
+            fs::read_to_string(parent.join("lib/local.cfg")).unwrap(),
+            "my local settings\n",
+            "bin {bin}: {result:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("lib/a.txt")).unwrap(),
+            "committed\n",
+            "bin {bin}: {result:?}"
+        );
+        assert!(parent.join("lib/.git").is_dir(), "bin {bin}");
+    }
+}
