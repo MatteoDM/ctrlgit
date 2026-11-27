@@ -12,30 +12,108 @@ pub(super) fn mouse_back_pressed(input: &egui::InputState) -> bool {
 impl CtrlGitApp {
     /// Opens `modal`, the answer of a read that ran in the background: at once when nothing is
     /// on top, else once the dialog or window open meanwhile is closed, which it never
-    /// replaces (with what was typed or ticked in it).
+    /// replaces (with what was typed or ticked in it). A question the same as the one on screen
+    /// or one already waiting is not asked twice (Delete pressed twice on a commit, a button
+    /// double-clicked: review 2026-11-26, M11).
     pub(super) fn offer_modal(&mut self, modal: PromptModal) {
+        let asked = format!("{modal:?}");
+        let same = |other: &PromptModal| format!("{other:?}") == asked;
+        if self.prompt_modal.as_ref().is_some_and(same)
+            || self
+                .answer_under_dialog
+                .as_ref()
+                .is_some_and(|(shown, _)| same(shown))
+            || self
+                .pending_modal
+                .iter()
+                .any(|(root, waiting)| *root == self.repo_root && same(waiting))
+        {
+            return;
+        }
         if self.something_on_top(&self.repaint.clone()) {
-            self.pending_modal.push_back(modal);
+            self.pending_modal
+                .push_back((self.repo_root.clone(), modal));
         } else {
-            self.prompt_modal = Some(modal);
+            self.show_dialog(modal);
         }
     }
 
-    /// Each frame: a dialog waiting for the one on screen to close.
+    /// Shows `modal` over the dialog on screen, which waits and comes back as it was once
+    /// `modal` is answered (*Quit CtrlGit?* over a question: *Stay* gives the question back,
+    /// review 2026-11-26, B18).
+    pub(super) fn show_dialog_over(&mut self, modal: PromptModal) {
+        self.bind_dialog();
+        if let (Some(shown), Some(root)) = (self.prompt_modal.take(), self.prompt_modal_root.take())
+        {
+            self.pending_modal.push_front((root, shown));
+        }
+        self.show_dialog(modal);
+    }
+
+    /// Puts `modal` on screen as a dialog of its own, about the repository shown.
+    fn show_dialog(&mut self, modal: PromptModal) {
+        self.prompt_modal = Some(modal);
+        self.prompt_modal_root = Some(self.repo_root.clone());
+        self.prompt_modal_instance += 1;
+    }
+
+    /// Ties the dialog on screen to the repository it is about. A dialog is opened in many
+    /// places (`prompt_modal = Some(..)`), each while the repository it asks about is shown:
+    /// this, run at the start of each frame, before the dialog is drawn and before the
+    /// repository shown changes, gives it that repository and a number of its own.
+    pub(super) fn bind_dialog(&mut self) {
+        match (&self.prompt_modal, &self.prompt_modal_root) {
+            (None, _) => self.prompt_modal_root = None,
+            (Some(_), None) => {
+                self.prompt_modal_root = Some(self.repo_root.clone());
+                self.prompt_modal_instance += 1;
+            }
+            (Some(_), Some(_)) => {}
+        }
+    }
+
+    /// Each frame: a dialog waiting for the one on screen to close, if it is about the
+    /// repository shown. One about another repository is dropped (a switch drops them too).
     pub(super) fn show_pending_modal(&mut self, ctx: &egui::Context) {
-        if !self.pending_modal.is_empty() && !self.something_on_top(ctx) {
-            self.prompt_modal = self.pending_modal.pop_front();
+        self.bind_dialog();
+        if self.pending_modal.is_empty() || self.something_on_top(ctx) {
+            return;
+        }
+        while let Some((root, modal)) = self.pending_modal.pop_front() {
+            if root == self.repo_root {
+                self.show_dialog(modal);
+                return;
+            }
         }
     }
 
     /// Applies the answer of a background thread so that a dialog it opens never takes the place
     /// of one opened meanwhile (review 2026-11-18, B24): the dialog on screen stays, and the
-    /// answer's waits for it through [`Self::offer_modal`], however the answer opened it.
+    /// answer's waits for it through [`Self::offer_modal`], however the answer opened it. The
+    /// answer's own checks for a dialog open see the one set aside ([`Self::dialog_on_top`]:
+    /// review 2026-11-26, M11).
     pub(super) fn apply_answer(&mut self, answer: impl FnOnce(&mut Self)) {
-        let shown = self.prompt_modal.take();
+        self.bind_dialog();
+        let shown = self
+            .prompt_modal
+            .take()
+            .map(|modal| (modal, self.prompt_modal_root.take()));
+        let outer = std::mem::replace(&mut self.answer_under_dialog, shown);
         answer(self);
+        let shown = std::mem::replace(&mut self.answer_under_dialog, outer);
+        // An answer that switched repository closed what was shown with it.
+        let (shown, shown_root) = match shown {
+            Some((modal, root)) if root.as_ref().is_none_or(|root| *root == self.repo_root) => {
+                (Some(modal), root)
+            }
+            _ => (None, None),
+        };
         let opened = std::mem::replace(&mut self.prompt_modal, shown);
-        if let Some(modal) = opened {
+        let opened_root = std::mem::replace(&mut self.prompt_modal_root, shown_root);
+        self.bind_dialog();
+        if let Some(modal) = opened
+            && opened_root.is_none_or(|root| root == self.repo_root)
+        {
             self.offer_modal(modal);
         }
     }
@@ -44,6 +122,7 @@ impl CtrlGitApp {
     /// window is over the main view: the keys of the views under it do nothing.
     pub(super) fn dialog_on_top(&self) -> bool {
         self.prompt_modal.is_some()
+            || self.answer_under_dialog.is_some()
             || self.askpass_dialog.is_some()
             || self.command_palette.is_open
             || self.clone_repo_modal.is_open
@@ -51,6 +130,12 @@ impl CtrlGitApp {
             || self.create_pr.is_some()
             || self.code_search.is_some()
             || self.range_diff.is_some()
+    }
+
+    /// Whether a dialog of CtrlGit is open, on screen or set aside while an answer is applied:
+    /// what an answer checks before it asks or acts ("answer the dialog open first").
+    pub(super) fn dialog_open(&self) -> bool {
+        self.prompt_modal.is_some() || self.answer_under_dialog.is_some()
     }
 
     /// An Escape that closed something else (the console, the rows picked in the sidebar) while
@@ -113,6 +198,26 @@ impl CtrlGitApp {
             None => return false,
         }
         true
+    }
+
+    /// The mouse's back button or Alt+← with the merge tool on screen: it closes, as a diff
+    /// does, unless its picks are not saved yet (a back button is easily pressed): then the
+    /// status says how to keep or drop them, and nothing else moves.
+    fn close_merge_tool_from_the_back_keys(&mut self) {
+        self.back_keys_taken = true;
+        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
+            return;
+        };
+        if editor.has_unsaved_work() {
+            let path = editor.path.clone();
+            self.set_status(format!(
+                "Your picks in the merge tool for '{path}' are not saved: save them, or close the merge tool to drop them"
+            ));
+            return;
+        }
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
     }
 
     /// The keyboard shortcuts and the mouse's back button, read before anything is drawn. A
@@ -430,10 +535,15 @@ impl CtrlGitApp {
         }
         // A diff or a file on screen closes first (`graph_tab.rs`): one step back per click, not
         // that and the parent repository too.
-        let view_to_close = self.active_tab == AppTab::Graph
-            && ((self.inspector_state.selected_file.is_some()
-                && self.inspector_state.diff_content.is_some())
-                || self.editor_file_path.is_some());
+        // The merge tool is a view of its own (its `diff_content` is `None`): the back keys close
+        // it before they go to the parent repository (review 2026-11-26, B13).
+        let merge_tool_open =
+            self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some();
+        let view_to_close = merge_tool_open
+            || (self.active_tab == AppTab::Graph
+                && ((self.inspector_state.selected_file.is_some()
+                    && self.inspector_state.diff_content.is_some())
+                    || self.editor_file_path.is_some()));
         // Behind a dialog, the palette or a menu the back keys do nothing: they would close the
         // diff under a confirmation, or open the parent repository with a dialog of the
         // submodule still open, whose action would then run on the parent.
@@ -442,6 +552,8 @@ impl CtrlGitApp {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
                 self.back_keys_taken = true;
+            } else if merge_tool_open {
+                self.close_merge_tool_from_the_back_keys();
             } else if !view_to_close
                 && let Some(parent) = self
                     .repo_state
@@ -452,10 +564,13 @@ impl CtrlGitApp {
             }
         }
         // In a text field Alt+← moves a word back (Option+← on macOS).
-        let return_to_parent_key = !self.back_keys_taken
+        let alt_left = !self.back_keys_taken
             && !ui.ctx().egui_wants_keyboard_input()
-            && !view_to_close
             && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
+        let return_to_parent_key = alt_left && !view_to_close;
+        if alt_left && merge_tool_open {
+            self.close_merge_tool_from_the_back_keys();
+        }
         if return_to_parent_key && self.active_tab == AppTab::Settings {
             // Out of Settings first, as the mouse's back button: in a submodule it opened the
             // parent repository with Settings still shown (code review 2026-11-25, phase 10).

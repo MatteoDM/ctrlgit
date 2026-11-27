@@ -826,6 +826,8 @@ impl CtrlGitApp {
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
             stash_apply_undoable: self.undoable_stash_apply().is_some(),
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
+            hook_retry: self.hook_retry_offered(),
+            git_busy: self.git_action_running() || self.repo_busy(&self.repo_root),
             bisecting: repo.is_some_and(|r| r.bisect.is_some()),
             redo_available: self.redo_available,
             repo_tabs: self.open_repo_tabs.len(),
@@ -1223,6 +1225,7 @@ impl CtrlGitApp {
                 }
             }
             PaletteCommand::ContinueWithoutHooks => self.continue_without_hooks(),
+            PaletteCommand::RetryWithoutHooks => self.retry_hook_stop_without_hooks(),
             PaletteCommand::OpenHooksFolder => self.open_hooks_folder(),
             PaletteCommand::SkipCommit => {
                 let repo = self.repo_state.as_ref();

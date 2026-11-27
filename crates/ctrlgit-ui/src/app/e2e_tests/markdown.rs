@@ -2466,3 +2466,61 @@ fn e2e_alt_left_in_a_submodules_settings_leaves_settings_first() {
         }
     );
 }
+
+/// A link of a commit's preview followed (its file read on a worker), then a click on a row of
+/// the commit's files before the read answers: the diff clicked stays on screen. Only Previous
+/// / Next File checked for a click since; a link's read opened the file view over the diff
+/// clicked (review 2026-11-26, B14).
+#[test]
+fn e2e_a_row_clicked_while_a_links_file_is_read_keeps_its_diff() {
+    run_isolated!(
+        "e2e_a_row_clicked_while_a_links_file_is_read_keeps_its_diff",
+        |area| {
+            let (repo, first) = docs_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.select_commit_in_graph(first.clone());
+            let h = first.clone();
+            d.run_until("the commit's files", move |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == h)
+            });
+            d.settle_until_still();
+            // A link to the guide followed from the README's preview at that commit.
+            d.app.open_file_at(
+                "docs/GUIDE.md".into(),
+                Some(first.clone()),
+                true,
+                None,
+                None,
+            );
+            assert!(d.app.editor_revision_read.is_some(), "a read pending");
+            // Then the README's row clicked, before any frame takes the answer.
+            let file = d
+                .app
+                .commit_detail
+                .as_ref()
+                .unwrap()
+                .files
+                .iter()
+                .find(|f| f.path == "README.md")
+                .cloned()
+                .unwrap();
+            d.app.inspector_state.selected_file = Some(file.clone());
+            let source = d.app.commit_detail.as_ref().unwrap().diff_source_for(&file);
+            d.app.request_file_diff(source, &file, true);
+            for _ in 0..30 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert!(
+                d.app.editor_file_path.is_none()
+                    && d.app
+                        .inspector_state
+                        .selected_file
+                        .as_ref()
+                        .is_some_and(|f| f.path == "README.md"),
+                "the README's diff clicked is on screen; file view: {:?}",
+                d.app.editor_file_path
+            );
+        }
+    );
+}

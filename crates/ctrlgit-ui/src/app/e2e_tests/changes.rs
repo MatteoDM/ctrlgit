@@ -4252,3 +4252,412 @@ fn e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_
         }
     );
 }
+
+/// A repository at `dir` with the test identity, its first commit not made.
+fn init_repo(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "CtrlGit Changes E2E"]);
+    git(dir, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
+}
+
+/// A repository with one commit at `dir`.
+fn repository_with_a_commit(dir: &Path, file: &str) -> String {
+    init_repo(dir);
+    fs::write(dir.join(file), "1\n").unwrap();
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-qm", "one"]);
+    head_hash(dir)
+}
+
+/// The submodules of the repository shown, by path.
+fn submodule_state<'a>(
+    app: &'a CtrlGitApp,
+    path: &str,
+) -> Option<&'a ctrlgit_core::types::Submodule> {
+    app.repo_state
+        .as_ref()?
+        .submodules
+        .iter()
+        .find(|s| s.path == path)
+}
+
+fn unstaged_listed(app: &CtrlGitApp, wanted: &[&str]) -> bool {
+    app.repo_state.as_ref().is_some_and(|r| {
+        wanted
+            .iter()
+            .all(|p| r.working.unstaged.iter().any(|f| f.path == *p))
+    })
+}
+
+/// The questions of the three discards with every note at once (a nested repository, a
+/// submodule at another commit, one with work inside, long paths), in the smallest window: the
+/// dialog stays on screen with its Cancel, its text scrolling; it went past the window's top
+/// and bottom (review 2026-11-26, M10).
+#[test]
+fn e2e_discard_questions_with_every_note_fit_a_small_window() {
+    run_isolated!(
+        "e2e_discard_questions_with_every_note_fit_a_small_window",
+        |area| {
+            let parent = super::dialogs::submodule_parent(area);
+            let library = area.join("library");
+            let second = head_hash(&library);
+            git(
+                &parent,
+                &[
+                    "submodule",
+                    "add",
+                    "-q",
+                    library.to_str().unwrap(),
+                    "deps/second-library-with-a-rather-long-folder-name",
+                ],
+            );
+            git(&parent, &["commit", "-qm", "second lib"]);
+            fs::write(
+                parent.join("deps/second-library-with-a-rather-long-folder-name/lib.txt"),
+                "work inside\n",
+            )
+            .unwrap();
+            git(&parent.join("deps/lib"), &["checkout", "-q", &second]);
+            repository_with_a_commit(
+                &parent.join("tools/a-nested-repository-with-a-very-long-name-indeed"),
+                "n.txt",
+            );
+            for i in 0..12 {
+                fs::write(
+                    parent.join(format!("some-untracked-file-number-{i:02}.txt")),
+                    "x\n",
+                )
+                .unwrap();
+            }
+            let mut d = Driver::open(&parent);
+            d.run_until("the submodules read", |app| {
+                submodule_state(app, "deps/lib").is_some_and(|s| s.is_moved())
+                    && submodule_state(app, "deps/second-library-with-a-rather-long-folder-name")
+                        .is_some_and(|s| s.is_dirty())
+            });
+            d.settle_until_still();
+            let mut problems = Vec::new();
+            for size in [
+                vec2(860.0, 600.0),
+                vec2(800.0, 600.0) / ctrlgit_core::config::UI_ZOOM_BASE,
+            ] {
+                d.viewport = size;
+                d.settle_until_still();
+                let repo = d.app.repo_state.clone().unwrap();
+                let unstaged = repo.working.unstaged.clone();
+                let paths: Vec<String> = unstaged.iter().map(|f| f.path.clone()).collect();
+                let actions = [
+                    ("Discard Changes", DestructiveAction::DiscardFiles(paths)),
+                    (
+                        "Discard All Unstaged Changes",
+                        DestructiveAction::DiscardUnstaged(unstaged),
+                    ),
+                    ("Discard All Changes", d.app.discard_all_action()),
+                ];
+                for (title, action) in actions {
+                    let before = d.texts.clone();
+                    d.app.request_destructive(action);
+                    d.settle_until_still();
+                    if d.dialog_title().as_deref() != Some(title) {
+                        problems.push(format!("{size:?} {title}: opened {:?}", d.dialog_title()));
+                        d.key(Key::Escape, Modifiers::NONE);
+                        d.settle();
+                        continue;
+                    }
+                    let (rect, _) = d.window(title).unwrap();
+                    let screen = d.ctx.content_rect();
+                    if !screen.contains_rect(rect.shrink(0.5)) {
+                        problems.push(format!("{size:?} {title}: window {rect:?} past {screen:?}"));
+                    }
+                    let cancel_shown = d
+                        .widget_matches("Cancel")
+                        .iter()
+                        .any(|w| rect.contains(w.center) && screen.contains(w.center));
+                    if !cancel_shown {
+                        problems.push(format!("{size:?} {title}: no visible Cancel"));
+                    }
+                    let overlay = d.overlay_problems(&before);
+                    if !overlay.is_empty() {
+                        problems.push(format!("{size:?} {title}: {overlay:?}"));
+                    }
+                    d.key(Key::Escape, Modifiers::NONE);
+                    d.settle();
+                    assert!(d.app.prompt_modal.is_none());
+                }
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}
+
+/// A submodule set to `ignore = dirty`, at another commit with work inside, which the refresh
+/// does not read: the questions of *Discard All Unstaged* and of the graph's *Discard all*
+/// promised it goes back to the commit recorded; it stays, with its work (review 2026-11-26,
+/// B19). Not read is said: it goes back unless it has uncommitted changes.
+#[test]
+fn e2e_discard_questions_promise_nothing_of_a_submodule_not_read() {
+    run_isolated!(
+        "e2e_discard_questions_promise_nothing_of_a_submodule_not_read",
+        |area| {
+            let parent = super::dialogs::submodule_parent(area);
+            let second = head_hash(&area.join("library"));
+            git(
+                &parent,
+                &[
+                    "config",
+                    "-f",
+                    ".gitmodules",
+                    "submodule.deps/lib.ignore",
+                    "dirty",
+                ],
+            );
+            git(&parent, &["commit", "-qam", "ignore dirty"]);
+            let sub = parent.join("deps/lib");
+            git(&sub, &["checkout", "-q", &second]);
+            fs::write(sub.join("lib.txt"), "work inside\n").unwrap();
+            let mut d = Driver::open(&parent);
+            d.click_label("Changes");
+            d.run_until("deps/lib listed", |app| {
+                unstaged_listed(app, &["deps/lib", "working.txt"])
+            });
+            d.settle_until_still();
+            let unconditional = |d: &Driver| {
+                d.texts.iter().any(|t| {
+                    t.text.contains("records; with commits on no branch")
+                        || t.text.contains("records (not to the")
+                })
+            };
+            let said_not_read = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .any(|t| t.text.contains("unless it has uncommitted changes"))
+            };
+            let repo = d.app.repo_state.clone().unwrap();
+            for action in [
+                DestructiveAction::DiscardUnstaged(repo.working.unstaged.clone()),
+                d.app.discard_all_action(),
+            ] {
+                d.app.request_destructive(action);
+                d.settle_until_still();
+                let title = d.dialog_title();
+                assert!(
+                    !unconditional(&d) && said_not_read(&d),
+                    "{title:?} promises deps/lib goes back: {:?}",
+                    d.texts
+                        .iter()
+                        .filter(|t| t.text.contains("deps/lib"))
+                        .map(|t| t.text.clone())
+                        .collect::<Vec<_>>()
+                );
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
+            assert_eq!(head_hash(&sub), second);
+        }
+    );
+}
+
+/// *Discard Changes* of a selection holding a nested repository and a submodule at another
+/// commit: the question said the discard will be refused (the repository) and, below, that
+/// the submodule goes back (review 2026-11-26, B24). A refused discard promises nothing else;
+/// confirmed, nothing is done, as it says.
+#[test]
+fn e2e_a_refused_discard_promises_nothing_else() {
+    run_isolated!("e2e_a_refused_discard_promises_nothing_else", |area| {
+        let parent = super::dialogs::submodule_parent(area);
+        let second = head_hash(&area.join("library"));
+        git(&parent.join("deps/lib"), &["checkout", "-q", &second]);
+        repository_with_a_commit(&parent.join("nested"), "n.txt");
+        let mut d = Driver::open(&parent);
+        d.run_until("the rows", |app| {
+            unstaged_listed(app, &["deps/lib", "nested/", "working.txt"])
+                && submodule_state(app, "deps/lib").is_some_and(|s| s.is_moved())
+        });
+        d.settle();
+        d.app
+            .request_destructive(DestructiveAction::DiscardFiles(vec![
+                "deps/lib".into(),
+                "nested/".into(),
+                "working.txt".into(),
+            ]));
+        d.settle_until_still();
+        let refused = d.has_text_starting_with(
+            "'nested/' is a Git repository: CtrlGit does not delete repositories, so this discard will be refused.",
+        );
+        let promised = d
+            .texts
+            .iter()
+            .any(|t| t.text.contains("Submodule 'deps/lib' goes back"));
+        assert!(refused, "the refusal is said");
+        assert!(
+            !promised,
+            "the question says both that the discard is refused and that the submodule goes back"
+        );
+        d.click_label("Discard changes");
+        d.run_until("the discard", jobs_and_their_refresh_done);
+        d.settle();
+        assert_eq!(head_hash(&parent.join("deps/lib")), second, "nothing done");
+        assert!(parent.join("working.txt").is_file());
+    });
+}
+
+/// A nested repository whose own settings run a command (a filter), in a repository: *Stage
+/// all* asks about it, and offered *Stage as Embedded Repository* on, which the Stage then
+/// refused (review 2026-11-26, B20). The question knows: the choice is off, with why, and the
+/// rest still stages.
+#[test]
+fn e2e_stage_alls_question_never_offers_to_embed_an_untrusted_repository() {
+    run_isolated!(
+        "e2e_stage_alls_question_never_offers_to_embed_an_untrusted_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let nested = repo.join("nested");
+            repository_with_a_commit(&nested, "a.txt");
+            fs::write(nested.join(".gitattributes"), "a.txt filter=evil\n").unwrap();
+            git(
+                &nested,
+                &[
+                    "config",
+                    "filter.evil.clean",
+                    "echo ran > ran-by-nested; cat",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("nested/ marked", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.is_nested_repository("nested/"))
+            });
+            d.click_label("Changes");
+            d.settle();
+            d.click_label("Stage all");
+            d.run_until("the question", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::StageNestedRepositories { .. })
+                )
+            });
+            d.settle_until_still();
+            assert_eq!(
+                d.enabled("Stage as Embedded Repository"),
+                Some(false),
+                "offered for a repository that runs commands of its own"
+            );
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|t| t.text.contains("settings of its own that run commands")),
+                "why is said"
+            );
+            assert_eq!(d.enabled("Stage the Rest"), Some(true));
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(
+                git_stdout(&repo, &["ls-files", "-s", "--", "nested"])
+                    .trim()
+                    .is_empty()
+            );
+            assert!(!nested.join("ran-by-nested").exists(), "its filter ran");
+        }
+    );
+}
+
+/// The right-click menu of a gitlink's row (an embedded repository at another commit, a
+/// submodule at another commit with nothing inside), in the list and in the tree: the file
+/// entries were on and failed (*Quick Stash File*: "did not create a stash") or did nothing
+/// (review 2026-11-26, B23). They are off, and the row opens as the repository it is.
+#[test]
+fn e2e_file_entries_are_off_on_gitlink_rows() {
+    run_isolated!("e2e_file_entries_are_off_on_gitlink_rows", |area| {
+        let parent = super::dialogs::submodule_parent(area);
+        let second = head_hash(&area.join("library"));
+        git(&parent.join("deps/lib"), &["checkout", "-q", &second]);
+        let emb = parent.join("emb");
+        repository_with_a_commit(&emb, "e.txt");
+        git(&parent, &["add", "emb"]);
+        git(&parent, &["commit", "-qm", "embed"]);
+        fs::write(emb.join("e.txt"), "2\n").unwrap();
+        git(&emb, &["commit", "-qam", "e2"]);
+        let mut d = Driver::open(&parent);
+        d.click_label("Changes");
+        d.run_until("the rows", |app| {
+            unstaged_listed(app, &["deps/lib", "emb", "working.txt"])
+        });
+        d.settle_until_still();
+        let file_entries = ["Quick Stash File", "Stash File...", "Edit in CtrlGit"];
+        let mut problems = Vec::new();
+        for (view, rows) in [
+            ("Path View", ["emb", "deps/lib"]),
+            ("Tree View", ["emb", "lib"]),
+        ] {
+            if d.has(view) {
+                d.click_label(view);
+                d.settle_until_still();
+            }
+            if view == "Tree View" && !d.has("lib") {
+                d.click_label("deps");
+                d.settle_until_still();
+            }
+            for path in rows {
+                let pos = d
+                    .text_center(path)
+                    .unwrap_or_else(|| panic!("{view}: row {path} in {:?}", d.visible_labels()));
+                d.click(pos);
+                d.run_until("its diff", |app| !app.diff_loading);
+                d.settle_until_still();
+                d.click_with(pos, PointerButton::Secondary);
+                d.settle_until_still();
+                for entry in file_entries {
+                    if d.enabled(entry) != Some(false) {
+                        problems.push(format!("{view} {path}: {entry} {:?}", d.enabled(entry)));
+                    }
+                }
+                let open = format!("{} Open Repository", Codicon::Folder.glyph());
+                if !d.has(&open) || !d.has_text_starting_with("A repository's commit") {
+                    problems.push(format!(
+                        "{view} {path}: not said to be a repository's commit"
+                    ));
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
+            // A file's row keeps its entries.
+            let pos = d.text_center("working.txt").expect("row");
+            d.click(pos);
+            d.run_until("its diff", |app| !app.diff_loading);
+            d.settle_until_still();
+            d.click_with(pos, PointerButton::Secondary);
+            d.settle_until_still();
+            if d.enabled("Quick Stash File") != Some(true) {
+                problems.push(format!("{view} working.txt: Quick Stash File off"));
+            }
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+        }
+        // A selection holding a submodule's row: the file entries of the selection are off too
+        // (an embedded repository is told by its diff, of the one row selected).
+        if d.has("Path View") {
+            d.click_label("Path View");
+            d.settle_until_still();
+        }
+        let sub = d.text_center("deps/lib").expect("deps/lib");
+        d.click(sub);
+        d.settle_until_still();
+        let file = d.text_center("working.txt").expect("working.txt");
+        d.ctrl_click(file);
+        d.settle_until_still();
+        d.click_with(file, PointerButton::Secondary);
+        d.settle_until_still();
+        if d.enabled("Quick Stash 2 Selected Files") != Some(false) {
+            problems.push(format!(
+                "a selection with deps/lib: Quick Stash 2 Selected Files {:?}",
+                d.enabled("Quick Stash 2 Selected Files")
+            ));
+        }
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(problems.is_empty(), "{problems:#?}");
+    });
+}

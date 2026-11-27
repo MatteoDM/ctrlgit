@@ -612,6 +612,25 @@ pub struct CtrlGitApp {
     pub hide_tags: bool,
     pub hide_stashes: bool,
     pub prompt_modal: Option<PromptModal>,
+    /// The repository the dialog on screen is about: the one shown when it opened
+    /// ([`CtrlGitApp::bind_dialog`]). Its buttons run there and nowhere else, and a switch to
+    /// another repository closes it (review 2026-11-26, A3).
+    pub(crate) prompt_modal_root: Option<String>,
+    /// Counts the dialogs shown, one number each: the keyboard focus goes to a dialog's safe
+    /// button once per dialog, not once per title (review 2026-11-26, M11).
+    pub(crate) prompt_modal_instance: u64,
+    /// While the answer of a thread is applied ([`CtrlGitApp::apply_answer`]): the dialog on
+    /// screen then, with its repository, set aside so the answer cannot replace it, which its
+    /// checks still see ([`CtrlGitApp::dialog_open`]).
+    answer_under_dialog: Option<(PromptModal, Option<String>)>,
+    /// The names of the reads started with [`CtrlGitApp::read_once_then`] still running: a
+    /// second one waits for no answer of its own (Delete held on a commit, a button
+    /// double-clicked, review 2026-11-26, M11).
+    reads_in_flight: HashSet<&'static str>,
+    /// A folder picked in *Open Repository* (its dialog is the system's, on a thread) while a
+    /// dialog of CtrlGit was open: it opens once that one is answered, never under it (review
+    /// 2026-11-26, A3).
+    picked_folder_waiting: Option<PathBuf>,
     /// What *Test Patch* of the Apply Patch dialog found, for the patch and choices it tested:
     /// given to the dialog on the next frame (an answer may not change the dialog shown).
     patch_check: Option<(
@@ -625,9 +644,11 @@ pub struct CtrlGitApp {
     /// A Discard of submodule rows waits for the read of what a discard of files would leave
     /// ([`CtrlGitApp::request_destructive`]): one at a time.
     discard_submodules_read: bool,
-    /// The dialogs background answers opened while another was on screen: each shown once the
-    /// one before is answered, in the order they came, never in its place (`offer_modal`).
-    pub(crate) pending_modal: std::collections::VecDeque<PromptModal>,
+    /// The dialogs background answers opened while another was on screen, each with the
+    /// repository it is about: shown once the one before is answered, in the order they came,
+    /// never in its place (`offer_modal`); a dialog set aside by *Quit CtrlGit?* waits here too.
+    /// Only the shown repository's are shown; a switch drops the others.
+    pub(crate) pending_modal: std::collections::VecDeque<(String, PromptModal)>,
     /// The menu opened where a branch was dropped on another one.
     pub branch_drop_menu: Option<BranchDropMenu>,
 
@@ -1349,6 +1370,11 @@ impl CtrlGitApp {
             hide_tags: false,
             hide_stashes: false,
             prompt_modal: None,
+            prompt_modal_root: None,
+            prompt_modal_instance: 0,
+            answer_under_dialog: None,
+            reads_in_flight: HashSet::new(),
+            picked_folder_waiting: None,
             patch_check: None,
             nested_panel: None,
             discard_submodules_read: false,
@@ -2296,11 +2322,11 @@ impl CtrlGitApp {
             return;
         };
         let named = branch.clone();
-        self.read_then(
+        self.read_once_then(
             "force push destination",
             move |root| ctrlgit_core::ops::push_destination(root, &named),
             move |app, destination| {
-                if app.prompt_modal.is_some() {
+                if app.dialog_open() {
                     app.set_status(
                         "Nothing was pushed: answer the dialog open first, then force push again",
                     );
@@ -2479,7 +2505,7 @@ impl CtrlGitApp {
                             .iter()
                             .all(|path| repo.working.unstaged.iter().any(|f| &f.path == path))
                     });
-                    if app.prompt_modal.is_some() || !listed {
+                    if app.dialog_open() || !listed {
                         return;
                     }
                     if all_kept {
@@ -3025,7 +3051,7 @@ impl CtrlGitApp {
     /// rewriting it involves.
     fn open_reword_prompt(&mut self, hash: String) {
         let asked = hash.clone();
-        self.read_then(
+        self.read_once_then(
             "commit message",
             move |root| commit_message(root, &asked),
             move |app, message| match message {
@@ -3220,11 +3246,11 @@ impl CtrlGitApp {
             self.set_status("Select the commits to drop in the graph first");
             return;
         }
-        self.read_then(
+        self.read_once_then(
             "drop plan",
             move |root| ctrlgit_core::interactive_rebase::drop_plan(root, &hashes),
             |app, plan| match plan {
-                Ok(plan) if app.prompt_modal.is_none() => {
+                Ok(plan) if !app.dialog_open() => {
                     app.prompt_modal = Some(PromptModal::DropCommits(Box::new(plan)));
                 }
                 Ok(_) => app.set_status(
@@ -3881,6 +3907,17 @@ impl CtrlGitApp {
                         .insert(format!("{new}/{}", &name[prefix.len()..]));
                 }
                 self.sidebar_state.muted_branches = self.muted_branches.clone();
+            }
+            // A job's repository (a submodule just cloned) waits for a dialog open since, as a
+            // folder picked does (review 2026-11-26, A3).
+            JobFollowUp::OpenRepository { path }
+                if self.something_on_top(&self.repaint.clone()) =>
+            {
+                self.status_after_refresh = Some(format!(
+                    "{} opens once the dialog is closed",
+                    repo_display_name(&path)
+                ));
+                self.picked_folder_waiting = Some(PathBuf::from(path));
             }
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
@@ -5051,6 +5088,7 @@ impl eframe::App for CtrlGitApp {
 
         // Modals
 
+        // The dialog on screen, or set aside under *Quit CtrlGit?* (B18).
         if let Some((tested, how, result)) = self.patch_check.take()
             && let Some(PromptModal::ApplyPatch {
                 patch_path,
@@ -5059,7 +5097,11 @@ impl eframe::App for CtrlGitApp {
                 index,
                 check_result,
                 checking,
-            }) = &mut self.prompt_modal
+            }) = self
+                .prompt_modal
+                .iter_mut()
+                .chain(self.pending_modal.iter_mut().map(|(_, modal)| modal))
+                .find(|modal| matches!(modal, PromptModal::ApplyPatch { .. }))
         {
             *checking = false;
             // The answer for the patch and choices still shown, not for older ones.
@@ -5073,16 +5115,32 @@ impl eframe::App for CtrlGitApp {
             }
         }
         let mut run = None;
-        let msg = render_prompt_modal(
+        // The dialog acts on the repository it is about, never on another one shown since
+        // (review 2026-11-26, A3): a switch closes it, and this is the last line of defence.
+        self.bind_dialog();
+        let dialog_root = self
+            .prompt_modal_root
+            .clone()
+            .unwrap_or_else(|| self.repo_root.clone());
+        let mut msg = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
-            &self.repo_root,
+            &dialog_root,
+            self.prompt_modal_instance,
             &self.clone_dest_pick_tx,
             &self.patch_file_pick_tx,
             &mut run,
             self.repo_state.as_ref(),
             &mut self.sidebar_state.ci,
         );
+        self.bind_dialog();
+        if (run.is_some() || msg.is_some()) && dialog_root != self.repo_root {
+            (run, msg) = (None, None);
+            self.set_status(format!(
+                "Nothing was done: the dialog was about {}, which is no longer shown",
+                repo_display_name(&dialog_root)
+            ));
+        }
         match run {
             Some(DialogRun::Job(QueuedJob {
                 label,

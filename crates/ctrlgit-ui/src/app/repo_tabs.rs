@@ -59,7 +59,7 @@ impl CtrlGitApp {
         if is_active {
             let reasons = self.unsaved_work(false);
             if !reasons.is_empty() {
-                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                self.show_dialog_over(PromptModal::LeaveConfirm {
                     target: LeaveTarget::CloseTab(index),
                     reasons,
                     running: false,
@@ -78,7 +78,7 @@ impl CtrlGitApp {
         if path == self.repo_root {
             let reasons = self.unsaved_work(false);
             if !reasons.is_empty() {
-                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                self.show_dialog_over(PromptModal::LeaveConfirm {
                     target: LeaveTarget::RemoveRepository(path),
                     reasons,
                     running: false,
@@ -239,7 +239,7 @@ impl CtrlGitApp {
             .then(|| (target.clone(), self.repo_root.clone()));
         let reasons = self.unsaved_work(false);
         if target != self.repo_root && !reasons.is_empty() {
-            self.prompt_modal = Some(PromptModal::LeaveConfirm {
+            self.show_dialog_over(PromptModal::LeaveConfirm {
                 target: LeaveTarget::OpenRepository(path),
                 reasons,
                 running: false,
@@ -327,11 +327,24 @@ impl CtrlGitApp {
             }
             if !reasons.is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                // The dialog open waits under the question: *Stay* gives it back as it was
+                // (review 2026-11-26, B18).
+                if let Some(PromptModal::LeaveConfirm {
                     target: LeaveTarget::Quit,
-                    reasons,
-                    running: running.is_some(),
-                });
+                    reasons: asked,
+                    running: asked_running,
+                }) = self.prompt_modal.as_mut()
+                {
+                    // Asked already: the question says what is true now, once.
+                    *asked = reasons;
+                    *asked_running = running.is_some();
+                } else {
+                    self.show_dialog_over(PromptModal::LeaveConfirm {
+                        target: LeaveTarget::Quit,
+                        reasons,
+                        running: running.is_some(),
+                    });
+                }
             }
         }
         if self.quit_when_idle && self.running_work().is_none() {
@@ -406,7 +419,9 @@ impl CtrlGitApp {
     /// a repository that runs nothing of its own opens, another one asks to be trusted. A check
     /// that ended without answering asks too: not read is not safe.
     pub(super) fn take_trust_check(&mut self) {
-        if self.prompt_modal.is_some() {
+        // The repository opens, or asks to be trusted, once nothing is over the window: a
+        // dialog open answers for the repository shown (review 2026-11-26, A3).
+        if self.something_on_top(&self.repaint.clone()) {
             return;
         }
         let Some((_, _, rx)) = &self.trust_check else {
@@ -675,20 +690,39 @@ impl CtrlGitApp {
         let mut commit_limit = initial_limit;
         let mut selection = (HashSet::new(), None);
         if path != self.repo_root {
-            // A confirmation asked about the repository left would act on this one.
-            if matches!(
-                self.prompt_modal,
-                Some(
-                    PromptModal::DestructiveConfirm { .. }
-                        | PromptModal::ForcePushConfirm { .. }
-                        | PromptModal::ReplaceRemote { .. }
-                        | PromptModal::PushRejected { .. }
-                )
-            ) {
-                self.prompt_modal = None;
+            // Every dialog is about the repository it was opened in: one of the repository
+            // left closes, whatever it is, and so do the ones waiting behind it (review
+            // 2026-11-26, A3: only four kinds closed, and *Delete Submodule…* read in one
+            // repository deleted the submodule of the next).
+            self.bind_dialog();
+            let mut titles: Vec<&'static str> = Vec::new();
+            if self
+                .prompt_modal_root
+                .as_ref()
+                .is_some_and(|root| *root != path)
+                && let Some(modal) = self.prompt_modal.take()
+            {
+                self.prompt_modal_root = None;
+                titles.push(dialog_title(&modal));
             }
-            // A dialog a read of the repository left was going to open is for that one.
-            self.pending_modal.clear();
+            self.pending_modal.retain(|(root, modal)| {
+                let kept = *root == path;
+                if !kept && *root == self.repo_root {
+                    titles.push(dialog_title(modal));
+                }
+                kept
+            });
+            if !titles.is_empty() {
+                let names: Vec<String> = titles.iter().map(|t| format!("'{t}'")).collect();
+                let closed = format!(
+                    "Closed {} unanswered: about {}",
+                    names.join(", "),
+                    repo_display_name(&self.repo_root)
+                );
+                self.status_after_refresh
+                    .get_or_insert_with(|| closed.clone());
+                self.set_status(closed);
+            }
             (commit_limit, selection) = self.swap_repo_view(&path, top);
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.

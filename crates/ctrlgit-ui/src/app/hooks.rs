@@ -251,6 +251,80 @@ pub(crate) struct HookNotice {
     pub retry: HookRetry,
 }
 
+/// What the note of `notice` offers to run again with its hooks off, and how it says it; `None`
+/// when nothing is to be run again. The note's button and the palette's *Git: Retry Without
+/// Hooks* (review 2026-11-26, B7) both say this.
+pub(crate) fn without_hooks_offered(
+    notice: &HookNotice,
+    busy: bool,
+) -> Option<WithoutHooks<'static>> {
+    match &notice.retry {
+        HookRetry::Push(PushAgain::Branch { request, .. }) if request.forces() => {
+            Some(WithoutHooks {
+                label: "Force push without hooks",
+                tooltip: if request.leases() {
+                    "The same force push, this once without the pre-push hook, with the \
+                     same lease: git still refuses if the remote branch moved since. When \
+                     the repository uses Git LFS, its files are uploaded first (git lfs \
+                     push). The hook stays in the repository."
+                } else {
+                    "The same force push (--force, as chosen), this once without the \
+                     pre-push hook: it replaces the remote branch whatever is there. When \
+                     the repository uses Git LFS, its files are uploaded first (git lfs \
+                     push). The hook stays in the repository."
+                },
+                enabled: !busy,
+            })
+        }
+        HookRetry::Push(PushAgain::Branch { .. }) => Some(WithoutHooks {
+            label: "Push without hooks",
+            tooltip: "The same push, to the same place, this once without the pre-push \
+                      hook; when the repository uses Git LFS, its files are uploaded first \
+                      (git lfs push). The hook stays in the repository.",
+            enabled: !busy,
+        }),
+        HookRetry::Push(PushAgain::Tags(names)) => Some(WithoutHooks {
+            label: if names.len() == 1 {
+                "Push tag without hooks"
+            } else {
+                "Push tags without hooks"
+            },
+            tooltip: "The same tags, to the remote tags go to, this once without the pre-push \
+                      hook; when the repository uses Git LFS, its files are uploaded first \
+                      (git lfs push). The hook stays in the repository.",
+            enabled: !busy,
+        }),
+        HookRetry::Again(_) if skips_pre_rebase_only(&notice.stop) => Some(WithoutHooks {
+            label: "Retry without pre-rebase",
+            tooltip: "Run it again with git rebase --no-verify, which skips the pre-rebase hook \
+                      alone: the hooks of the commits it replays (prepare-commit-msg, \
+                      post-rewrite) still run. Only on the branch and commit it was refused \
+                      on. The hook stays in the repository.",
+            enabled: !busy,
+        }),
+        HookRetry::Again(_) if notice.stop.operation == HookedOperation::Pull => {
+            Some(WithoutHooks {
+                label: "Retry without any hooks",
+                tooltip: "Run the pull again with every hook of the repository off, this \
+                          once: git cannot skip pre-rebase alone for a pull, so \
+                          prepare-commit-msg, post-merge, post-rewrite and Git LFS's \
+                          post-checkout do not run either. Only on the branch and commit it \
+                          was refused on. The hooks stay in the repository.",
+                enabled: !busy,
+            })
+        }
+        HookRetry::Again(_) => Some(WithoutHooks {
+            label: "Retry without any hooks",
+            tooltip: "Run it again with every hook of the repository off, this once \
+                      (prepare-commit-msg too, which --no-verify leaves running). Only on \
+                      the branch and commit it was refused on. The hooks stay in the \
+                      repository.",
+            enabled: !busy,
+        }),
+        HookRetry::Nothing => None,
+    }
+}
+
 /// What a hook that stopped an action of a repository not shown needs to be said on the return
 /// ([`CtrlGitApp::keep_hook_stop_unread`]): kept in its `RepoView`, settled by the first read of
 /// it (`settle_hook_notes`).
@@ -768,71 +842,7 @@ impl CtrlGitApp {
             return;
         };
         let busy = self.git_action_running() || self.repo_busy(&self.repo_root);
-        let without = match &notice.retry {
-            HookRetry::Push(PushAgain::Branch { request, .. }) if request.forces() => {
-                Some(WithoutHooks {
-                    label: "Force push without hooks",
-                    tooltip: if request.leases() {
-                        "The same force push, this once without the pre-push hook, with the \
-                         same lease: git still refuses if the remote branch moved since. When \
-                         the repository uses Git LFS, its files are uploaded first (git lfs \
-                         push). The hook stays in the repository."
-                    } else {
-                        "The same force push (--force, as chosen), this once without the \
-                         pre-push hook: it replaces the remote branch whatever is there. When \
-                         the repository uses Git LFS, its files are uploaded first (git lfs \
-                         push). The hook stays in the repository."
-                    },
-                    enabled: !busy,
-                })
-            }
-            HookRetry::Push(PushAgain::Branch { .. }) => Some(WithoutHooks {
-                label: "Push without hooks",
-                tooltip: "The same push, to the same place, this once without the pre-push \
-                          hook; when the repository uses Git LFS, its files are uploaded first \
-                          (git lfs push). The hook stays in the repository.",
-                enabled: !busy,
-            }),
-            HookRetry::Push(PushAgain::Tags(names)) => Some(WithoutHooks {
-                label: if names.len() == 1 {
-                    "Push tag without hooks"
-                } else {
-                    "Push tags without hooks"
-                },
-                tooltip: "The same tags, to the remote tags go to, this once without the pre-push \
-                          hook; when the repository uses Git LFS, its files are uploaded first \
-                          (git lfs push). The hook stays in the repository.",
-                enabled: !busy,
-            }),
-            HookRetry::Again(_) if skips_pre_rebase_only(&notice.stop) => Some(WithoutHooks {
-                label: "Retry without pre-rebase",
-                tooltip: "Run it again with git rebase --no-verify, which skips the pre-rebase hook \
-                          alone: the hooks of the commits it replays (prepare-commit-msg, \
-                          post-rewrite) still run. Only on the branch and commit it was refused \
-                          on. The hook stays in the repository.",
-                enabled: !busy,
-            }),
-            HookRetry::Again(_) if notice.stop.operation == HookedOperation::Pull => {
-                Some(WithoutHooks {
-                    label: "Retry without any hooks",
-                    tooltip: "Run the pull again with every hook of the repository off, this \
-                              once: git cannot skip pre-rebase alone for a pull, so \
-                              prepare-commit-msg, post-merge, post-rewrite and Git LFS's \
-                              post-checkout do not run either. Only on the branch and commit it \
-                              was refused on. The hooks stay in the repository.",
-                    enabled: !busy,
-                })
-            }
-            HookRetry::Again(_) => Some(WithoutHooks {
-                label: "Retry without any hooks",
-                tooltip: "Run it again with every hook of the repository off, this once \
-                          (prepare-commit-msg too, which --no-verify leaves running). Only on \
-                          the branch and commit it was refused on. The hooks stay in the \
-                          repository.",
-                enabled: !busy,
-            }),
-            HookRetry::Nothing => None,
-        };
+        let without = without_hooks_offered(&notice, busy);
         ui.add_space(6.0);
         let clicked = hook_note::hook_note(
             ui,
@@ -854,6 +864,38 @@ impl CtrlGitApp {
             Some(HookNoteClick::Dismiss) => self.hook_notice = None,
             None => {}
         }
+    }
+
+    /// The note above the graph's retry without hooks, offered by the palette (*Git: Retry
+    /// Without Hooks*): what its button runs, or why nothing can run.
+    pub(crate) fn hook_retry_offered(&self) -> Option<&'static str> {
+        let notice = self
+            .hook_notice
+            .as_ref()
+            .filter(|notice| notice.root == self.repo_root)?;
+        without_hooks_offered(notice, false).map(|without| without.label)
+    }
+
+    /// *Git: Retry Without Hooks* of the palette: the note's button, from the keyboard.
+    pub(crate) fn retry_hook_stop_without_hooks(&mut self) {
+        let Some(notice) = self
+            .hook_notice
+            .clone()
+            .filter(|notice| notice.root == self.repo_root)
+        else {
+            self.set_status("No action stopped by a hook to run again");
+            return;
+        };
+        if matches!(notice.retry, HookRetry::Nothing) {
+            self.set_status("The note of the hook offers nothing to run again");
+            return;
+        }
+        if self.git_action_running() || self.repo_busy(&self.repo_root) {
+            self.set_status("A Git operation is already running");
+            return;
+        }
+        self.hook_notice = None;
+        self.run_without_hooks(notice.retry, &notice.stop);
     }
 
     fn run_without_hooks(&mut self, retry: HookRetry, stop: &HookStop) {

@@ -51,11 +51,21 @@ Tra parentesi, i client che ce l'hanno.
      (`credential.helper`, `core.worktree`, `pushurl` sono arrivate una alla volta); ogni argomento
      che viene dalla config o da `.gitmodules` passa dopo `--end-of-options`, con un controllo che
      lo fa rispettare.
-  3. **Dialoghi legati al loro repository**: ogni `prompt_modal` porta la radice di cui parla, le
-     sue azioni girano su quella e non su `self.repo_root`; un cambio di repository (scheda,
-     *Ctrl+O*, trascinamento, sottomodulo aperto) mette da parte o chiude ogni dialogo dell'altro, non
-     quattro tipi; una risposta letta su un thread sa se nel frattempo si è aperto un dialogo (A3,
-     M8, M11, B18 della stessa review). Prima della release, come fase 4 dello stesso piano.
+  3. **Dialoghi legati al loro repository** — *fatto il 27/11/2026* (fase 4 del piano della review
+     del 26/11): il dialogo a schermo e quelli in coda portano la radice in cui si sono aperti
+     (`prompt_modal_root`, `pending_modal` con la radice, `bind_dialog`); un cambio di repository
+     chiude il dialogo dell'altro di qualunque tipo e scarta quelli in coda; ciò che un dialogo
+     restituisce (`DialogRun`) è scartato se la sua radice non è più quella mostrata; la cartella di
+     *Ctrl+O*, il repository aperto da un job e la risposta della fiducia aspettano che il dialogo
+     si chiuda; una risposta letta su un thread vede il dialogo messo da parte (`dialog_open`), una
+     lettura che chiede si fa una alla volta (`read_once_then`) e la stessa domanda non si fa due
+     volte; *Quit CtrlGit?* e le altre domande prima di lasciare un repository mettono da parte il
+     dialogo e lo ridanno su *Stay*. **Non fatto**: le azioni non ricevono la radice del dialogo
+     come argomento (girano su `self.repo_root`, uguale alla radice del dialogo per costruzione e
+     controllata dopo il disegno); un dialogo chiuso dal cambio di repository non si rimette da
+     parte per il ritorno (si chiude, e la barra di stato lo nomina); i dialoghi aperti assegnando
+     `prompt_modal` direttamente sono legati al primo `bind_dialog`, non nel punto in cui si aprono
+     (un tipo `OpenDialog` che renda impossibile aprirli senza radice resta da fare).
   4. **Test di invarianti generati**: repository fatti a caso con annidati, rotti, bare,
      sottomoduli spostati e nascosti, file *assume-unchanged*, ignorati e in stage; ogni discard,
      stash, checkout con autostash e *Put Back*, con il Cestino acceso e spento; l'invariante è che
