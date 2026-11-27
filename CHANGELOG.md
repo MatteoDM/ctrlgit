@@ -138,6 +138,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   on a branch there. When you set `push.recurseSubmodules` or `submodule.recurse` in git, git
   decides, as in a terminal; **Settings → Submodules & Worktrees → Submodules on Push**, which
   the question links to, sets `push.recurseSubmodules` for the repository or for all of them.
+  A submodule that can't be read (its clone is gone) is passed, as git's check passes it, and
+  named *not checked* in the question when another submodule's commit asks it; it no longer makes
+  the whole check fail and the push go on unchecked. A check that can't run at all asks too,
+  saying why, instead of pushing as if there were no check.
   Without a `.gitmodules` the push costs nothing more.
 - **A folder that is a Git repository of its own (not a submodule) is shown as one** in the list
   of changes, where git lists it as one untracked folder (`?? nested/`) and never looks inside:
@@ -434,7 +438,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   refused before anything is deleted. With `extensions.submodulePathConfig` (Git 2.52 and later)
   the clone is the folder `submodule.<name>.gitdir` names (`.git/modules/lib%2fa`), where git
   keeps it, instead of "no clone", and only one inside the `modules` folder of the Git directory
-  is deleted.
+  is deleted. A clone is now one only if it is a Git directory of its own: with submodules named
+  `a` and `a/b`, *Also delete its clone* of `a` deleted `.git/modules/a`, which only held the
+  clone of `a/b` with its commits; a clone inside another one, or holding another submodule's,
+  is refused, as git refuses such names. With `extensions.submodulePathConfig` a submodule
+  deinitialized (no `submodule.<name>.gitdir` any more) has no false warning, and the clone git
+  takes again (`.git/modules/lib%2fa`) can be deleted. A submodule whose `.git` is a folder inside
+  it said "no clone", but `git submodule deinit -f` moves that folder to `.git/modules/<name>`
+  with its history: the dialog says so and offers to delete it. `.gitmodules` with changes not
+  staged, which makes git refuse, is said in the dialog before the click, with *Stage
+  .gitmodules*. In a linked worktree, the settings of a submodule another worktree has checked
+  out are kept by its name, also when this branch moved it to another path (they were taken out
+  of the shared `.git/config`).
+- **Discard Submodule Changes… no longer stops halfway on an untracked file in the way.** When
+  the commit recorded has a file where the submodule has an untracked one, the changed files were
+  discarded, then `git submodule update` refused to overwrite it and the status said only
+  *failed*, not that the files had gone. The dialog now names those files and can't be confirmed,
+  saying why, until *Also delete its untracked files* is ticked (it never ticks itself); an error after files were
+  discarded says what was already done. A `submodule update` cancelled halfway is put right by
+  the *Discard Submodule Changes* the status bar points to.
+- **Edit Submodule's Path checks what is typed before Save.** `/abs/lib` was saved as `abs/lib`
+  (its `/` trimmed before the check), a path where a file or folder already is was refused only
+  after the dialog closed, and the status of a move named the new path twice: an absolute path is
+  refused, an occupied one is said in the dialog, and the status says *Submodule 'deps/lib' moved
+  to 'third/lib'*. A move with `.gitmodules` changes not staged (`git mv` refuses then) says so
+  before the click, with *Stage .gitmodules*.
 - **Move Submodule… leaves no empty folders behind when git refuses the move.** The folders made
   above the new path stayed, empty; they go again, each only while empty.
 - **Cancel in a linked worktree removes its own submodules' leftover locks**, not those of the

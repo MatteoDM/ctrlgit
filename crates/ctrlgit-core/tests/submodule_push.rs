@@ -232,6 +232,7 @@ fn a_submodule_commit_no_remote_has_is_named_and_pushed_first_on_request() {
             commits: vec![commit.clone()],
             branch: Some("main".into()),
             remote: Some("origin".into()),
+            unchecked: None,
         }]
     );
 
@@ -644,6 +645,7 @@ fn a_submodule_named_with_a_space_is_checked_too() {
             commits: vec![commit],
             branch: Some("main".into()),
             remote: Some("origin".into()),
+            unchecked: None,
         }]
     );
 }
@@ -783,12 +785,14 @@ fn push_submodules_first_checks_the_level_below() {
                 commits: vec![inner_commit.clone()],
                 branch: Some("main".into()),
                 remote: Some("origin".into()),
+                unchecked: None,
             },
             UnpushedSubmodule {
                 path: "lib".into(),
                 commits: vec![lib_commit.clone()],
                 branch: Some("main".into()),
                 remote: Some("origin".into()),
+                unchecked: None,
             },
         ]
     );
@@ -981,4 +985,49 @@ fn a_push_refused_after_the_level_below_says_what_was_pushed() {
     );
     assert!(Nested::published(&n.inner_remote, &inner_commit));
     assert!(!Nested::published(&n.lib_remote, &lib_commit));
+}
+
+/// Code review 2026-11-26, A2: one submodule that can't be read (its `.git` file leads to a
+/// clone that is gone, the state a deleted clone leaves) made the whole check fail, and the push
+/// then went on unchecked: the other submodule's commit, on no remote, was never named. git's
+/// `--recurse-submodules=check` passes the unreadable one and still refuses for the other.
+#[test]
+fn a_submodule_that_cant_be_read_does_not_stop_the_check_of_the_others() {
+    let f = Fixture::new("unreadable_one");
+    git(
+        &f.parent,
+        &["submodule", "add", "-q", root(&f.lib_remote), "deps/other"],
+    );
+    git(&f.parent, &["commit", "-qm", "other"]);
+    git(&f.parent, &["push", "-q"]);
+    let commit = f.record_new_lib_commit("v2\n");
+    // deps/other moved too (to a commit its remote has), and its clone then lost.
+    let other = f.parent.join("deps/other");
+    configure(&other);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "o2"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/heads/o2"]);
+    git(&f.parent, &["add", "deps/other"]);
+    git(&f.parent, &["commit", "-qm", "other moved"]);
+    std::fs::remove_dir_all(f.parent.join(".git/modules/deps/other")).unwrap();
+
+    assert!(f.git_check_refuses(), "git refuses for deps/lib");
+    let found = unpushed_submodules(root(&f.parent), None, None)
+        .expect("one unreadable submodule does not make the whole check fail");
+    assert!(
+        found
+            .iter()
+            .any(|s| s.path == "deps/lib" && s.commits == [commit.clone()]),
+        "{found:?}"
+    );
+    // The unreadable one is named, with why and no commits, and pushed by nobody.
+    let unchecked: Vec<_> = found.iter().filter(|s| s.unchecked.is_some()).collect();
+    assert_eq!(unchecked.len(), 1, "{found:?}");
+    assert_eq!(unchecked[0].path, "deps/other");
+    assert!(unchecked[0].commits.is_empty() && unchecked[0].branch.is_none());
+    let pushed = push_submodules(root(&f.parent), &found).expect("push the readable one");
+    assert!(
+        pushed.contains("deps/lib") && !pushed.contains("deps/other"),
+        "{pushed}"
+    );
+    assert!(f.on_lib_remote(&commit));
 }

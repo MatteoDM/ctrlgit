@@ -314,7 +314,8 @@ impl HalfDone {
             parts.push(format!(
                 "git had already written files in {submodule}, which {stays}: they show as \
                  changes inside {it}, and the next update refuses to overwrite them. Discard \
-                 Submodule Changes in {its} puts them back and checks out the commit recorded."
+                 Submodule Changes in {its}, with its untracked files deleted, discards them and \
+                 checks out the commit recorded."
             ));
         }
         (!parts.is_empty()).then(|| format!("{}: {}", self.cancelled, parts.join(" ")))
@@ -598,7 +599,8 @@ mod tests {
                 "Update of submodule 'sub' cancelled: git had already written files in \
                  submodule 'sub', which stays at its commit: they show as changes inside it, \
                  and the next update refuses to overwrite them. Discard Submodule Changes in its \
-                 sidebar menu puts them back and checks out the commit recorded."
+                 sidebar menu, with its untracked files deleted, discards them and checks out \
+                 the commit recorded."
             )
         );
         // Nothing written before the cancel: nothing more to say.

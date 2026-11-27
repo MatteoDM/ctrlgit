@@ -2099,3 +2099,444 @@ fn e2e_a_submodule_update_cancelled_halfway_names_what_it_left() {
         }
     );
 }
+
+/// Whether a text of the window contains `part`.
+fn shows(d: &Driver, part: &str) -> bool {
+    d.texts.iter().any(|hit| hit.text.contains(part))
+}
+
+/// Whether the button labelled `label` is on (`None`: there is none): not the dialog's title of
+/// the same name.
+fn button_enabled(d: &Driver, label: &str) -> Option<bool> {
+    d.widgets
+        .iter()
+        .find(|widget| widget.role == Role::Button && widget.label == label)
+        .map(|widget| !widget.disabled)
+}
+
+/// Clicks the button labelled `label` inside the dialog titled `title` (the list has a row's
+/// button of the same name).
+fn click_in_dialog(d: &mut Driver, title: &str, label: &str) {
+    let (_, inside) = d
+        .window(title)
+        .unwrap_or_else(|| panic!("no dialog {title}: {:?}", d.visible_labels()));
+    let at = inside
+        .iter()
+        .find(|widget| widget.label == label)
+        .unwrap_or_else(|| panic!("no {label} in {title}"))
+        .center;
+    d.click(at);
+}
+
+/// Code review 2026-11-26, M9: *Discard Submodule Changes…* of a submodule at another commit,
+/// with an untracked file where the recorded commit has one (`extra.txt`) and a changed file. The
+/// dialog kept the untracked file by default; confirmed so, the changed file was discarded, then
+/// `git submodule update` refused to overwrite `extra.txt`: the status said "failed", the HEAD
+/// stayed, and nothing said the changed file went. Now the dialog names it before the click and
+/// the discard can't be confirmed until the box is ticked, which it never is by itself (Matteo,
+/// 27/11/2026: "Spenta, bottone spento").
+#[test]
+fn e2e_discard_submodule_changes_stopped_by_an_untracked_file_in_the_way() {
+    run_isolated!(
+        "e2e_discard_submodule_changes_stopped_by_an_untracked_file_in_the_way",
+        |area| {
+            let f = fixture(area);
+            fs::write(f.library.join("extra.txt"), "theirs\n").unwrap();
+            git(&f.library, &["add", "extra.txt"]);
+            git(&f.library, &["commit", "-qm", "extra"]);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["fetch", "-q", "origin"]);
+            git(&sub, &["checkout", "-q", "origin/main"]);
+            let recorded = head_hash(&sub);
+            git(&f.parent, &["add", "deps/lib"]);
+            git(&f.parent, &["commit", "-qm", "lib with extra"]);
+            git(&sub, &["checkout", "-q", &f.first]);
+            fs::write(sub.join("lib.txt"), "my edit\n").unwrap();
+            fs::write(sub.join("extra.txt"), "mine, untracked\n").unwrap();
+
+            let mut d = Driver::open(&f.parent);
+            d.run_until("dirty and moved", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.is_dirty() && s.is_moved())
+            });
+            d.settle();
+            d.app.open_discard_submodule("deps/lib");
+            d.run_until("the preview", |app| {
+                matches!(&app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some())
+            });
+            d.settle();
+            d.settle();
+            let untracked = "Also delete its 1 untracked file(s) and folder(s)";
+            // Off as it opens: the discard can't be confirmed, and why is said, naming the file.
+            assert_eq!(
+                d.toggled(untracked),
+                Some(false),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(button_enabled(&d, "Discard Submodule Changes"), Some(false));
+            assert!(
+                shows(&d, "git's checkout does not overwrite untracked files")
+                    && shows(&d, "'extra.txt'"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label(untracked);
+            d.settle();
+            assert_eq!(d.toggled(untracked), Some(true));
+            assert_eq!(button_enabled(&d, "Discard Submodule Changes"), Some(true));
+            // Off again: off again.
+            d.click_label(untracked);
+            d.settle();
+            assert_eq!(button_enabled(&d, "Discard Submodule Changes"), Some(false));
+            d.click_label(untracked);
+            d.settle();
+            d.click_label("Discard Submodule Changes");
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            d.settle();
+            let status = status_text(&d.app);
+            assert_eq!(head_hash(&sub), recorded, "{status}");
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "v2\n");
+            assert_eq!(
+                fs::read_to_string(sub.join("extra.txt")).unwrap(),
+                "theirs\n"
+            );
+            assert!(status.contains("back at its recorded commit"), "{status}");
+        }
+    );
+}
+
+/// Code review 2026-11-26, M9: *Update deps/lib* cancelled halfway leaves the files git wrote in
+/// the submodule, new ones among them; what the status says to do (*Discard Submodule Changes*)
+/// ran into those new files, kept by default, and stopped. Done from the app, the submodule ends
+/// at its recorded commit with nothing of the half-done checkout left.
+#[test]
+fn e2e_a_cancelled_submodule_update_is_put_right_from_the_app() {
+    run_isolated!(
+        "e2e_a_cancelled_submodule_update_is_put_right_from_the_app",
+        |area| {
+            const FILES: usize = 40;
+            let f = fixture(area);
+            fs::create_dir_all(f.library.join("many")).unwrap();
+            for i in 0..FILES {
+                fs::write(
+                    f.library.join(format!("many/f{i:02}.txt")),
+                    format!("{i}\n"),
+                )
+                .unwrap();
+            }
+            git(&f.library, &["add", "many"]);
+            git(&f.library, &["commit", "-qm", "many"]);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["fetch", "-q", "origin"]);
+            git(&sub, &["checkout", "-q", "origin/main"]);
+            git(&f.parent, &["add", "deps/lib"]);
+            git(&f.parent, &["commit", "-qm", "lib with many files"]);
+            let recorded = head_hash(&sub);
+            git(&sub, &["checkout", "-q", &f.first]);
+            let modules = f.parent.join(".git/modules/deps/lib");
+            fs::create_dir_all(modules.join("info")).unwrap();
+            fs::write(modules.join("info/attributes"), "*.txt filter=slow\n").unwrap();
+            git(&sub, &["config", "filter.slow.smudge", "sleep 0.2; cat"]);
+            git(&sub, &["config", "filter.slow.clean", "cat"]);
+            let written = || {
+                (0..FILES)
+                    .filter(|i| sub.join(format!("many/f{i:02}.txt")).is_file())
+                    .count()
+            };
+            let trusted = [&f.parent, &sub]
+                .iter()
+                .map(|repo| {
+                    ctrlgit_core::trust::trust_key(repo.to_str().unwrap()).expect("a repository")
+                })
+                .collect();
+            let mut d = Driver::open_with_config(
+                &f.parent,
+                CtrlGitConfig {
+                    trusted_repositories: trusted,
+                    ..test_config()
+                },
+            );
+            d.settle();
+            let ctx = d.ctx.clone();
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::UpdateSubmodule {
+                    path: "deps/lib".to_string(),
+                    recursive: false,
+                },
+            );
+            d.run_until("git writing the files", |_| written() >= 3);
+            d.click_label("Cancel");
+            d.run_until("what the cancel left", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).contains("cancelled")
+            });
+            d.settle();
+            let status = status_text(&d.app);
+            assert!(
+                status.contains(
+                    "Discard Submodule Changes in its sidebar menu, with its untracked files \
+                     deleted"
+                ),
+                "{status}"
+            );
+            assert_ne!(head_hash(&sub), recorded, "{status}");
+            // The files from here on come at once.
+            git(&sub, &["config", "--unset", "filter.slow.smudge"]);
+
+            // What the status says, as it says it: the dialog, its untracked files ticked.
+            d.app.open_discard_submodule("deps/lib");
+            d.run_until("the preview", |app| {
+                matches!(&app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some())
+            });
+            d.settle();
+            d.settle();
+            assert_eq!(
+                button_enabled(&d, "Discard Submodule Changes"),
+                Some(false),
+                "the files git wrote are in the way: {:?}",
+                d.visible_labels()
+            );
+            let untracked = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.starts_with("Also delete its"))
+                .map(|hit| hit.text.clone())
+                .expect("the box of its untracked files");
+            d.click_label(&untracked);
+            d.settle();
+            assert_eq!(
+                button_enabled(&d, "Discard Submodule Changes"),
+                Some(true),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard Submodule Changes");
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            d.settle();
+            let status = status_text(&d.app);
+            assert_eq!(head_hash(&sub), recorded, "{status}");
+            assert_eq!(
+                git_stdout(&sub, &["status", "--porcelain", "-uall"]),
+                "",
+                "{status}"
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-26, B21 and B22: *Edit Submodule*'s Path. `/abs/lib` was saved as
+/// `abs/lib` (its `/` trimmed before the check), a path that is a file already was offered and
+/// refused only by the job, after the dialog closed ("Error:" twice), and the status of a move
+/// named the new path twice ("Submodule 'x/lib': moved to 'x/lib'").
+#[test]
+fn e2e_edit_submodule_path_checks() {
+    run_isolated!("e2e_edit_submodule_path_checks", |area| {
+        let f = fixture(area);
+        let mut d = Driver::open(&f.parent);
+        d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+        d.settle();
+        for (typed, said) in [
+            ("/abs/lib", "The path must be inside the repository"),
+            ("README.md", "'README.md' already exists"),
+        ] {
+            d.app.open_edit_submodule("deps/lib");
+            d.settle();
+            d.click_label("Path");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text(typed);
+            d.settle();
+            assert_eq!(button_enabled(&d, "Save Changes"), Some(false), "{typed}");
+            assert!(shows(&d, said), "{typed}: {:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+        }
+        assert!(f.parent.join("deps/lib/.git").exists());
+        d.app.open_edit_submodule("deps/lib");
+        d.settle();
+        d.click_label("Path");
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("third/lib");
+        d.settle();
+        d.click_label("Save Changes");
+        d.run_until("moved", |app| submodule(app, "third/lib").is_some());
+        d.run_until("its refresh", jobs_and_their_refresh_done);
+        let status = status_text(&d.app);
+        assert!(
+            status.starts_with("Submodule 'deps/lib' moved to 'third/lib'"),
+            "{status}"
+        );
+        let _ = (&f.library, &f.second);
+    });
+}
+
+/// Code review 2026-11-26, B8: *Delete Submodule…* and a move in *Edit Submodule…* said only
+/// after the click that `.gitmodules` has changes not staged (git refuses then), though the list
+/// knew it. Both say it before, with *Stage .gitmodules* beside, and wait for it.
+#[test]
+fn e2e_a_gitmodules_with_changes_not_staged_is_said_before_delete_and_move() {
+    run_isolated!(
+        "e2e_a_gitmodules_with_changes_not_staged_is_said_before_delete_and_move",
+        |area| {
+            let f = fixture(area);
+            let gitmodules = f.parent.join(".gitmodules");
+            let unstaged = |app: &CtrlGitApp| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.working
+                        .unstaged
+                        .iter()
+                        .any(|file| file.path == ".gitmodules")
+                })
+            };
+            let mut text = fs::read_to_string(&gitmodules).unwrap();
+            text.push_str("# mine\n");
+            fs::write(&gitmodules, &text).unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.run_until(".gitmodules changed", unstaged);
+            d.settle();
+            let note = ".gitmodules has changes that are not staged";
+
+            d.app.open_delete_submodule("deps/lib");
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(shows(&d, note), "{:?}", d.visible_labels());
+            assert_eq!(button_enabled(&d, "Delete Submodule"), Some(false));
+            click_in_dialog(&mut d, "Delete Submodule", "Stage .gitmodules");
+            d.run_until("staged", jobs_and_their_refresh_done);
+            d.settle();
+            assert!(staged_names(&f.parent).contains(".gitmodules"));
+            assert!(!shows(&d, note), "{:?}", d.visible_labels());
+            assert_eq!(button_enabled(&d, "Delete Submodule"), Some(true));
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            text.push_str("# more\n");
+            fs::write(&gitmodules, &text).unwrap();
+            refocused_until(&mut d, ".gitmodules changed again", unstaged);
+            d.app.open_edit_submodule("deps/lib");
+            d.settle();
+            d.click_label("Path");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("third/lib");
+            d.settle();
+            assert!(shows(&d, note), "{:?}", d.visible_labels());
+            assert_eq!(button_enabled(&d, "Save Changes"), Some(false));
+            click_in_dialog(&mut d, "Edit Submodule", "Stage .gitmodules");
+            d.run_until("staged again", |app| {
+                jobs_and_their_refresh_done(app) && !unstaged(app)
+            });
+            d.settle();
+            assert_eq!(button_enabled(&d, "Save Changes"), Some(true));
+            d.click_label("Save Changes");
+            d.run_until("moved", |app| submodule(app, "third/lib").is_some());
+        }
+    );
+}
+
+fn staged_names(repo: &Path) -> String {
+    git_stdout(repo, &["diff", "--cached", "--name-only"])
+}
+
+/// Code review 2026-11-26, B6: *Delete Submodule…* of a submodule whose `.git` is a folder inside
+/// it said it had no clone, but `git submodule deinit -f` moves that folder into
+/// `.git/modules/<name>` with its history, which was never offered. It says where it goes, and
+/// deletes it when asked.
+#[test]
+fn e2e_deleting_a_submodule_with_its_git_folder_inside_offers_its_history() {
+    run_isolated!(
+        "e2e_deleting_a_submodule_with_its_git_folder_inside_offers_its_history",
+        |area| {
+            let f = fixture(area);
+            git(
+                &f.parent,
+                &["clone", "-q", f.library.to_str().unwrap(), "nested"],
+            );
+            git(
+                &f.parent,
+                &[
+                    "submodule",
+                    "add",
+                    "-q",
+                    f.library.to_str().unwrap(),
+                    "nested",
+                ],
+            );
+            git(&f.parent, &["commit", "-qm", "nested"]);
+            assert!(f.parent.join("nested/.git").is_dir());
+            let mut d = Driver::open(&f.parent);
+            d.run_until("the submodule", |app| submodule(app, "nested").is_some());
+            d.settle();
+            d.app.open_delete_submodule("nested");
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
+            let history = "Also delete its history (commits found only there are lost)";
+            assert!(shows(&d, ".git/modules/nested"), "{:?}", d.visible_labels());
+            assert_eq!(d.toggled(history), Some(false), "{:?}", d.visible_labels());
+            d.click_label(history);
+            d.settle();
+            d.click_label("Delete Submodule");
+            d.run_until("the submodule gone", |app| {
+                submodule(app, "nested").is_none()
+            });
+            d.run_until("its refresh", jobs_and_their_refresh_done);
+            assert!(
+                !f.parent.join(".git/modules/nested").exists(),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-26, A2: a submodule that can't be read (its clone is gone) made the whole
+/// check fail and the push went on unchecked. It is passed, as git passes it, and named "not
+/// checked" in the question the other submodule's commit asks.
+#[test]
+fn e2e_a_submodule_that_cant_be_read_is_named_in_the_push_question() {
+    run_isolated!(
+        "e2e_a_submodule_that_cant_be_read_is_named_in_the_push_question",
+        |area| {
+            let f = push_fixture(area, false);
+            git(
+                &f.parent,
+                &[
+                    "submodule",
+                    "add",
+                    "-q",
+                    f.lib_remote.to_str().unwrap(),
+                    "deps/other",
+                ],
+            );
+            git(&f.parent, &["commit", "-qm", "other"]);
+            let other = f.parent.join("deps/other");
+            git(&other, &["commit", "-q", "--allow-empty", "-m", "o2"]);
+            git(&other, &["push", "-q", "origin", "HEAD:refs/heads/o2"]);
+            git(&f.parent, &["add", "deps/other"]);
+            git(&f.parent, &["commit", "-qm", "other moved"]);
+            fs::remove_dir_all(f.parent.join(".git/modules/deps/other")).unwrap();
+            // A repository with a submodule it can't read asks to be trusted when it opens.
+            let mut d = Driver::open_trusted(&f.parent);
+            d.settle();
+            d.app.start_push(
+                super::super::submodule_push::PushRequest::Current,
+                super::super::submodule_push::SubmodulesFirst::Check,
+            );
+            d.run_until("the question", asking);
+            d.settle();
+            let named = format!("deps/lib: commit {}", &f.commit[..7]);
+            assert!(
+                d.has(&named) && d.has("deps/other: not checked"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!f.parent_pushed());
+            assert_eq!(button_enabled(&d, "Push Submodules First"), Some(true));
+            d.click_label("Push Submodules First");
+            d.run_until("pushed", |_| f.parent_pushed());
+            assert!(f.lib_pushed());
+        }
+    );
+}

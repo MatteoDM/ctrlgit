@@ -26,6 +26,11 @@ use crate::git::inproc_push::{PushedGitlinks, SubmoduleCommits};
 /// `push.recurseSubmodules` or `submodule.recurse` (git decides), without a `.gitmodules`, on a
 /// detached HEAD, or when git couldn't choose a remote (the push then says why).
 ///
+/// A submodule that can't be read (its `.git` leads to a clone that is gone) is passed, as git's
+/// check passes it, and listed with why ([`UnpushedSubmodule::unchecked`], no commits): it never
+/// makes the whole check fail (code review 2026-11-26, A2). The question names it only beside
+/// another submodule's missing commits.
+///
 /// Each submodule found is checked the same way in turn (the commits its branch would push to
 /// its remote, against its own submodules), down to the last level, unless that submodule's own
 /// configuration sets `push.recurseSubmodules` or `submodule.recurse`: then the `git push` that
@@ -101,6 +106,11 @@ fn unpushed_here_and_below(
                 depth + 1,
                 &mut found_below,
             ) {
+                // A level below with a submodule that can't be read is left out as one that
+                // can't be read at all: `push_submodules` reads it again and stops there.
+                Ok(()) if found_below.iter().any(|s| s.unchecked.is_some()) => {
+                    log::warn!("a submodule below '{below}' could not be checked before a push")
+                }
                 Ok(()) => out.append(&mut found_below),
                 Err(error) => {
                     log::warn!("checking the submodules of '{below}' before a push failed: {error}")
@@ -144,7 +154,24 @@ fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<Unpushed
         }
         let sub = folder.to_string_lossy().into_owned();
         let commits: Vec<String> = commits.into_iter().collect();
-        let found = submodule_commits(&sub, &commits)?;
+        let found = match submodule_commits(&sub, &commits) {
+            Ok(found) => found,
+            // Only a repository that can't be opened is passed: any other failure (a broken
+            // ref) fails the check, which then asks, never pushing as if it had passed.
+            Err(error) if opens(&folder) => return Err(error),
+            Err(error) => {
+                let why = git_message(&error).trim().to_string();
+                log::warn!("submodule '{path}' could not be checked before a push: {why}");
+                out.push(UnpushedSubmodule {
+                    path,
+                    commits: Vec::new(),
+                    branch: None,
+                    remote: None,
+                    unchecked: Some(why),
+                });
+                continue;
+            }
+        };
         if found.unpushed.is_empty() {
             continue;
         }
@@ -162,9 +189,20 @@ fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<Unpushed
             commits,
             branch,
             remote,
+            unchecked: None,
         });
     }
     Ok(out)
+}
+
+/// Whether the submodule's `.git` at `folder` leads to a Git directory (`HEAD`, `objects`,
+/// `refs`): one that doesn't (its clone gone) can't be read, as git finds.
+fn opens(folder: &Path) -> bool {
+    crate::git::gitdir::resolve_git_dirs(folder).is_some_and(|dirs| {
+        dirs.git_dir.join("HEAD").is_file()
+            && dirs.common_dir.join("objects").is_dir()
+            && dirs.common_dir.join("refs").is_dir()
+    })
 }
 
 /// Pushes the branch of each of `submodules` that holds its missing commits
@@ -210,6 +248,11 @@ fn push_each(
     depth: usize,
     pushed: &mut Vec<(String, String)>,
 ) -> AppResult<()> {
+    // One that could not be checked is not pushed, as git's `on-demand` can't push it either.
+    let submodules: Vec<&UnpushedSubmodule> = submodules
+        .iter()
+        .filter(|s| s.unchecked.is_none())
+        .collect();
     if let Some(stuck) = submodules.iter().find(|s| s.branch.is_none()) {
         let commit = stuck.commits.first().map(|c| short(c)).unwrap_or_default();
         return Err(AppError::Refused(format!(
@@ -259,7 +302,17 @@ fn push_each(
             let mut below = Vec::new();
             crate::git::inproc::config_checked_once(|| {
                 let prefix = format!("{}/", submodule.path);
-                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)
+                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)?;
+                // Below a submodule to push, one that can't be read stops it: nothing it records
+                // is published unchecked.
+                match below.iter().find(|s| s.unchecked.is_some()) {
+                    Some(unreadable) => Err(AppError::General(format!(
+                        "'{}': {}",
+                        unreadable.path,
+                        unreadable.unchecked.as_deref().unwrap_or_default()
+                    ))),
+                    None => Ok(()),
+                }
             })
             .map_err(|error| {
                 AppError::Refused(format!(
