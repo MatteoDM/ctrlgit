@@ -57,11 +57,15 @@ pub enum DestructiveAction {
         owner: String,
     },
     /// A file brought back as `rev` has it, staged, over its uncommitted changes
-    /// (`ops::restore_file_from`); removed when `rev` lacks it and `remove_if_absent`.
+    /// (`ops::restore_file_from`); removed when `rev` lacks it and `remove_if_absent`. `also`:
+    /// the other paths with work no commit holds that the restore replaces
+    /// (`ops::uncommitted_paths`: the files of a folder where the file goes, a file where its
+    /// folder goes), named in the question and in what is said after.
     RestoreFile {
         rev: String,
         path: String,
         remove_if_absent: bool,
+        also: Vec<String>,
     },
     /// Several files brought back as `rev` has them, staged, over their uncommitted changes;
     /// the ones `rev` lacks removed (`ops::restore_files_from`).
@@ -1023,18 +1027,21 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             rev,
             path,
             remove_if_absent,
+            also,
         } => (
             if *remove_if_absent {
                 format!(
-                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it. {}",
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it.{} {}",
                     super::restore_file::short_rev(rev),
                     super::restore_file::short_rev(rev),
+                    also_replaced(also),
                     undo_note()
                 )
             } else {
                 format!(
-                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced. {}",
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced.{} {}",
                     super::restore_file::short_rev(rev),
+                    also_replaced(also),
                     undo_note()
                 )
             },
@@ -1209,8 +1216,50 @@ fn stash_index(stash_ref: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The other paths a restore replaces, named in its question: ` It also replaces 'dir', which
+/// no commit holds.` (empty when there are none).
+fn also_replaced(also: &[String]) -> String {
+    if also.is_empty() {
+        return String::new();
+    }
+    format!(
+        " It also replaces {}, which no commit holds.",
+        some_quoted(also)
+    )
+}
+
+/// What a restore that also replaced `also` says after it: where they went.
+fn replaced_too(also: &[String]) -> String {
+    if also.is_empty() {
+        return String::new();
+    }
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        format!(
+            "; {} went to the {}",
+            some_quoted(also),
+            ctrlgit_core::trash::bin_name()
+        )
+    } else {
+        format!("; it replaced {}", some_quoted(also))
+    }
+}
+
+/// Up to five paths quoted, then how many more.
+fn some_quoted(paths: &[String]) -> String {
+    let shown: Vec<String> = paths
+        .iter()
+        .take(5)
+        .map(|path| format!("'{path}'"))
+        .collect();
+    match paths.len().saturating_sub(5) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
 /// Runs a confirmed destructive action and returns the status message to show. A discard of
-/// files that failed is an error, so what it expected is not checked (`action_check`); the
+/// files or a Restore that failed is an error: what a discard expected is not checked
+/// (`action_check`), and a refusal is said even when another repository is shown by then; the
 /// other actions say how they went in the message.
 pub(super) fn run_destructive(
     action: &DestructiveAction,
@@ -1301,17 +1350,23 @@ pub(super) fn run_destructive(
             rev,
             path,
             remove_if_absent,
+            also,
         } => {
             let short = super::restore_file::short_rev(rev);
-            match ctrlgit_core::ops::restore_file_from(repo_root, rev, path, *remove_if_absent) {
-                Ok(ctrlgit_core::ops::RestoredFile::Written) => {
-                    format!("Restored '{path}' as {short} has it")
-                }
-                Ok(ctrlgit_core::ops::RestoredFile::Removed) => {
-                    format!("Removed '{path}', as {short} has no such file")
-                }
-                Err(e) => format!("Restore of '{path}' failed: {e}"),
-            }
+            // An error, not a message: a refusal or a restore stopped after the bin took files
+            // is said even when another repository is shown by the time it ends.
+            let done =
+                match ctrlgit_core::ops::restore_file_from(repo_root, rev, path, *remove_if_absent)
+                {
+                    Ok(ctrlgit_core::ops::RestoredFile::Written) => {
+                        format!("Restored '{path}' as {short} has it")
+                    }
+                    Ok(ctrlgit_core::ops::RestoredFile::Removed) => {
+                        format!("Removed '{path}', as {short} has no such file")
+                    }
+                    Err(e) => return Err(format!("Restore of '{path}' failed: {e}")),
+                };
+            format!("{done}{}", replaced_too(also))
         }
         DestructiveAction::RestoreFiles { rev, paths, names } => {
             let short = super::restore_file::short_rev(rev);
@@ -1324,7 +1379,7 @@ pub(super) fn run_destructive(
                     done.written.len(),
                     done.removed.len()
                 ),
-                Err(e) => format!("Restore of {} files failed: {e}", names.len()),
+                Err(e) => return Err(format!("Restore of {} files failed: {e}", names.len())),
             }
         }
     })

@@ -745,3 +745,13 @@ per un'altra cartella (sonda). Git 2.54 non c'è: i test che lo chiedono sono sa
 *Discard all*: 25,5 s e 10 processi git per 20 000 file (in roadmap). R1–R14 sono successivi a
 questa verifica: il `main` finale va verificato di nuovo.
 
+Unione della fase 9 (27/11/2026, `97780cd`, `e5a40ae`): suite 2521 passati, 0 falliti. La
+contro-revisione dell'unione ha trovato tre punti, corretti dalla regista con test rossi prima e
+verdi dopo (`e2e_tests/restore.rs`): un *Restore* rifiutato o fermato dopo il Cestino, finito come
+messaggio, non era detto dopo un cambio di repository (ora è un errore, e un rifiuto su un file in
+conflitto non è preso per uno stop sui conflitti); la conferma e il messaggio di *Restore*
+nominano ciò che sostituiscono oltre al file (una cartella dove il file torna, un file dove torna
+la sua cartella), anche quando la lista mostra già il file; *Discard Submodule Changes* nomina ciò
+che il Cestino ha preso. Seconda passata della contro-revisione senza punti; suite 2526 passati,
+0 falliti; fmt e clippy puliti sulle tre piattaforme.
+

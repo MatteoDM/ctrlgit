@@ -1234,9 +1234,30 @@ pub(super) fn render_discard_submodule(
                             remove_untracked,
                         )
                         .map(|done| {
+                            // What stood in the way of a file went to the bin too, and is named
+                            // (code review 2026-11-26, merge of phase 9).
                             let bin = if done.binned {
+                                let aside = match done.aside.as_slice() {
+                                    [] => String::new(),
+                                    aside => {
+                                        let shown: Vec<String> = aside
+                                            .iter()
+                                            .take(4)
+                                            .map(|p| format!("'{p}'"))
+                                            .collect();
+                                        match aside.len().saturating_sub(4) {
+                                            0 => format!(", with {}", shown.join(", ")),
+                                            more => {
+                                                format!(
+                                                    ", with {} and {more} more",
+                                                    shown.join(", ")
+                                                )
+                                            }
+                                        }
+                                    }
+                                };
                                 format!(
-                                    "; its changes are in the {}",
+                                    "; its changes are in the {}{aside}",
                                     ctrlgit_core::trash::bin_name()
                                 )
                             } else {

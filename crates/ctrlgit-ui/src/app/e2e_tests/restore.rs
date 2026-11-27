@@ -462,3 +462,229 @@ fn e2e_restoring_an_ignored_file_asks_first() {
         assert!(d.app.prompt_modal.is_none());
     });
 }
+
+/// A second repository beside the first, trusted, for a switch while a restore runs.
+fn trusted_second_repo(area: &Path) -> (PathBuf, CtrlGitConfig) {
+    let root = area.join("b");
+    fs::create_dir_all(&root).unwrap();
+    let b = fixture_repo(&root);
+    let key = ctrlgit_core::trust::trust_key(b.to_str().unwrap()).unwrap();
+    let config = CtrlGitConfig {
+        trusted_repositories: vec![key],
+        ..test_config()
+    };
+    (b, config)
+}
+
+fn shows(app: &CtrlGitApp, repo: &Path) -> bool {
+    Path::new(&app.repo_root) == repo && app.repo_state.is_some() && !app.is_refreshing
+}
+
+/// `a.txt` (committed) replaced by a folder that holds a repository: Restore of `a.txt` is
+/// refused (code review 2026-11-26, R1).
+fn folder_with_a_repository_at_a(repo: &Path) {
+    fs::remove_file(repo.join("a.txt")).unwrap();
+    fs::create_dir(repo.join("a.txt")).unwrap();
+    git(&repo.join("a.txt"), &["init", "-q"]);
+    fs::write(repo.join("a.txt/inner.txt"), "inner\n").unwrap();
+}
+
+fn restore_of(rev: String, path: &str) -> DestructiveAction {
+    DestructiveAction::RestoreFile {
+        rev,
+        path: path.into(),
+        remove_if_absent: false,
+        also: Vec::new(),
+    }
+}
+
+/// Code review 2026-11-26, counter-review of the merge of phase 9: a Restore refused (a
+/// repository where the file goes) is said in its repository, and also once another one is
+/// shown: it ended as a message, and a message of a repository no longer shown is never said.
+#[test]
+fn e2e_a_restore_refused_is_said_also_after_a_switch() {
+    run_isolated!(
+        "e2e_a_restore_refused_is_said_also_after_a_switch",
+        |area| {
+            let a = fixture_repo(area);
+            folder_with_a_repository_at_a(&a);
+            let head = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
+            let (b, config) = trusted_second_repo(area);
+
+            let mut d = Driver::open_with_config(&a, config);
+            d.settle();
+            d.app.queue_destructive(restore_of(head.clone(), "a.txt"));
+            d.run_until("the restore", jobs_and_their_refresh_done);
+            let here = status_text(&d.app);
+            assert!(here.contains("Nothing was restored"), "{here}");
+
+            d.app.queue_destructive(restore_of(head, "a.txt"));
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B and the restore", |app| {
+                shows(app, &b) && jobs_and_their_refresh_done(app)
+            });
+            d.settle();
+            let said = status_text(&d.app);
+            assert!(a.join("a.txt/inner.txt").exists());
+            assert!(
+                said.contains("Nothing was restored"),
+                "the refusal of the Restore in A was not said: \"{said}\""
+            );
+        }
+    );
+}
+
+/// The same for a Restore stopped after the bin took the file (git cannot write its
+/// `index.lock`): the status says the file is in the bin, after a switch too.
+#[cfg(unix)]
+#[test]
+fn e2e_a_restore_stopped_after_the_bin_is_said_after_a_switch() {
+    run_isolated!(
+        "e2e_a_restore_stopped_after_the_bin_is_said_after_a_switch",
+        |area| {
+            use std::os::unix::fs::PermissionsExt;
+            let a = fixture_repo(area);
+            let head = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
+            let (b, config) = trusted_second_repo(area);
+            let mut d = Driver::open_with_config(&a, config);
+            d.settle_until_still();
+            let git_dir = a.join(".git");
+            fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            d.app.queue_destructive(restore_of(head, "dir/b.txt"));
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B and the restore", |app| {
+                shows(app, &b) && jobs_and_their_refresh_done(app)
+            });
+            d.settle();
+            fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("Trash"),
+                "the file of A went to the bin and nothing said so: \"{said}\""
+            );
+        }
+    );
+}
+
+/// Code review 2026-11-26, R2 and the merge of phase 9: a file of the user's where the
+/// revision has a folder (`dir`, after a commit removed `dir/`); Restore of `dir/c.txt` names
+/// `dir` in its question and says after where it went, with the bin on and off.
+#[test]
+fn e2e_restore_names_the_file_where_its_folder_goes() {
+    run_isolated!("e2e_restore_names_the_file_where_its_folder_goes", |area| {
+        for bin in [true, false] {
+            let repo = area.join(format!("bin_{bin}"));
+            fs::create_dir_all(&repo).unwrap();
+            let a = fixture_repo(&repo);
+            let second = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
+            git(&a, &["rm", "-r", "-q", "-f", "dir"]);
+            git(&a, &["commit", "-qm", "no dir"]);
+            fs::write(a.join("dir"), "mine, no commit holds it\n").unwrap();
+            let config = CtrlGitConfig {
+                discard_to_trash: bin,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&a, config);
+            d.settle_until_still();
+            d.app
+                .restore_file_version(second.clone(), "dir/c.txt".into(), false);
+            d.run_until("the question", |app| app.prompt_modal.is_some());
+            d.settle();
+            let Some(PromptModal::DestructiveConfirm { action }) = d.app.prompt_modal.clone()
+            else {
+                panic!("no question");
+            };
+            let (question, button) = crate::app::prompt_modal::destructive_question(&action);
+            assert!(
+                question.contains("It also replaces 'dir'"),
+                "bin {bin}: the question does not name 'dir': {question}"
+            );
+            d.click_label(button);
+            d.run_until("the restore", jobs_and_their_refresh_done);
+            let said = status_text(&d.app);
+            assert!(a.join("dir/c.txt").exists(), "bin {bin}: {said}");
+            let after = if bin {
+                "'dir' went to the Trash"
+            } else {
+                "it replaced 'dir'"
+            };
+            assert!(said.contains(after), "bin {bin}: {said}");
+        }
+    });
+}
+
+/// Answers the restore's question shown and waits for the job; returns the question.
+fn confirm_restore(d: &mut Driver) -> String {
+    d.run_until("the question", |app| app.prompt_modal.is_some());
+    d.settle();
+    let Some(PromptModal::DestructiveConfirm { action }) = d.app.prompt_modal.clone() else {
+        panic!("no question");
+    };
+    let (question, button) = crate::app::prompt_modal::destructive_question(&action);
+    d.click_label(button);
+    d.run_until("the restore", jobs_and_their_refresh_done);
+    question
+}
+
+/// The counter-review of the fixes above: a Restore refused on a file in conflict was taken
+/// for a stop on conflicts ("Stopped on 1 conflicted file … then continue, or abort", the merge
+/// tool opened) once it ended as an error.
+#[test]
+fn e2e_a_restore_refused_on_a_conflicted_file_says_so() {
+    run_isolated!(
+        "e2e_a_restore_refused_on_a_conflicted_file_says_so",
+        |area| {
+            let a = fixture_repo(area);
+            let head = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
+            git(&a, &["checkout", "-qb", "other"]);
+            fs::write(a.join("a.txt"), "theirs\n").unwrap();
+            git(&a, &["commit", "-qam", "theirs"]);
+            git(&a, &["checkout", "-q", "-"]);
+            fs::write(a.join("a.txt"), "ours\n").unwrap();
+            git(&a, &["commit", "-qam", "ours"]);
+            assert!(
+                !git_output_ok(&a, &["merge", "-q", "other"]),
+                "the merge stops on a conflict"
+            );
+            let mut d = Driver::open(&a);
+            d.settle_until_still();
+            d.app.restore_file_version(head, "a.txt".into(), false);
+            confirm_restore(&mut d);
+            let said = status_text(&d.app);
+            assert!(said.contains("is in conflict"), "{said}");
+            assert!(!said.contains("Stopped on"), "{said}");
+        }
+    );
+}
+
+/// The counter-review of the fixes above: the file in the way was named only when the list on
+/// screen did not show the restored file, and a folder where a deleted file goes, or a file
+/// where its folder goes, shows exactly as ` D` of that file.
+#[test]
+fn e2e_restore_names_what_is_in_the_way_of_a_file_the_list_shows() {
+    run_isolated!(
+        "e2e_restore_names_what_is_in_the_way_of_a_file_the_list_shows",
+        |area| {
+            let a = fixture_repo(area);
+            let head = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
+            // A tracked file become a folder: ` D a.txt`.
+            fs::remove_file(a.join("a.txt")).unwrap();
+            fs::create_dir(a.join("a.txt")).unwrap();
+            fs::write(a.join("a.txt/inner.txt"), "inner\n").unwrap();
+            // A tracked folder become a file: ` D dir/c.txt` and the others of `dir/`.
+            fs::remove_dir_all(a.join("dir")).unwrap();
+            fs::write(a.join("dir"), "mine\n").unwrap();
+            let mut d = Driver::open(&a);
+            d.settle_until_still();
+
+            d.app
+                .restore_file_version(head.clone(), "a.txt".into(), false);
+            let question = confirm_restore(&mut d);
+            assert!(question.contains("'a.txt/inner.txt'"), "{question}");
+
+            d.app.restore_file_version(head, "dir/c.txt".into(), false);
+            let question = confirm_restore(&mut d);
+            assert!(question.contains("'dir'"), "{question}");
+        }
+    );
+}

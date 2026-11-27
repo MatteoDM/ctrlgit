@@ -54,24 +54,39 @@ impl CtrlGitApp {
                 .chain(&working.conflicts)
                 .any(|file| file.path == path)
         });
-        let action = DestructiveAction::RestoreFile {
-            rev,
-            path: path.clone(),
-            remove_if_absent,
-        };
-        if changed {
-            self.request_destructive(action);
-            return;
-        }
         // The status on screen may be older than the file, and never shows an ignored file
         // (a `.env`) or, with `status.showUntrackedFiles=no`, an untracked one: git says now
         // whether the file holds work no commit has. A read that fails asks too.
         self.read_then(
             "changes of the file",
-            move |root| ctrlgit_core::ops::uncommitted_paths(root, &[path]),
-            move |app, uncommitted| match uncommitted {
-                Ok(paths) if paths.is_empty() => app.queue_destructive(action),
-                _ => app.request_destructive(action),
+            {
+                let path = path.clone();
+                move |root| ctrlgit_core::ops::uncommitted_paths(root, &[path])
+            },
+            move |app, uncommitted| {
+                // The paths besides the file itself (a folder's files where the file goes, a
+                // file where its folder goes) are named in the question and after (code review
+                // 2026-11-26, R2: one of them was deleted unnamed).
+                let also: Vec<String> = uncommitted
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|other| **other != path)
+                    .cloned()
+                    .collect();
+                let action = DestructiveAction::RestoreFile {
+                    rev,
+                    path,
+                    remove_if_absent,
+                    also,
+                };
+                // A file the list shows changed is asked about whatever the read says; the read
+                // still names what else the restore replaces (a folder where the deleted file
+                // goes, a file where its folder goes: both show only as ` D` of the file).
+                match uncommitted {
+                    Ok(paths) if paths.is_empty() && !changed => app.queue_destructive(action),
+                    _ => app.request_destructive(action),
+                }
             },
         );
     }
