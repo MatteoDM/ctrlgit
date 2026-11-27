@@ -352,6 +352,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   of the shared `.git/config`).
 
 ### Fixed
+- **A discard or a restore never deletes a folder where git has a file, nor a file where git has
+  a folder.** A committed file you replaced with a folder is listed only as deleted (` D a`), and
+  putting the file back (*Discard*, *Discard all*, *Discard All Unstaged*, the graph's *Discard all
+  changes*, *Restore*, *Discard Submodule Changes…*, the checkout's autostash) deleted the folder
+  with everything in it — a Git repository's history too — even with the bin on, and said it went
+  well; a file you put where git has a folder (`?? d`, ` D d/x`), or where a submodule's folder
+  was (` T sub`), went the same way. Now a folder
+  holding a repository always stays, and the discard says why (*Restore* and the autostash are
+  refused, with the reason). Anything else goes to the bin first and is named in the message
+  ("(in the Trash), 'a/' with them"); with the bin off it stays and is named, since no list of
+  changes showed what is in it. *Restore*'s question names a file where the folder goes, and
+  *Undo Stash Apply* checks the same way. The autostash is refused, with why, over such a folder
+  that holds a repository or ignored files, an ignored file where git has a folder, and a file
+  where a submodule goes: the stash would delete them without saving them.
+- **A discard checks what would stop it before the bin takes anything.** Another git at work in
+  the repository (its `index.lock`) made git fail once the bin had taken the files, and the
+  message was only git's: the discard is now refused first, saying so. When git still fails after
+  the bin took files, the message says they are in the bin. A file in conflict discarded from the
+  unstaged list, which git does not restore from the index, and a file whose name is not UTF-8
+  (Linux), which CtrlGit can't hand to git or to the bin, are refused before any file is touched,
+  instead of after the other files were discarded.
 - **A dialog acts only on the repository it was opened in.** The folder picked with *Open
   Repository* (`Ctrl+O`, the system's dialog, which leaves the window usable) opened under a
   dialog of CtrlGit when the repository was known, and the dialog then acted on it: *Delete
@@ -691,7 +712,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is a FIFO stops the discard before git runs, saying which file: git would wait on it for good. The search for
   them no longer goes into ignored folders (a `node_modules/`
   of 10 000 folders was read at every discard, and a repository in it, which git never touches,
-  was named).
+  was named). A bare repository damaged as a copy or a crash leaves one (its `HEAD` lost, its empty
+  `refs/` dropped once `git gc` packed the refs) is kept too, as a damaged non-bare one is; a bare
+  repository committed as files (a test fixture such as `testrepo.git/`) is files of the
+  repository, and a discard of one of them restores it instead of saying it stayed. A folder that
+  holds more such repositories than one git command can keep out (hundreds, on Windows) is refused
+  before anything is deleted.
 - **The bin never takes the wrong file when git works on another folder.** With a `core.worktree`
   setting, git restores and deletes the files of that other folder, while *Move discarded files to
   the Trash* took the file of the same name in the folder opened (or nothing), leaving git's
@@ -712,7 +738,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A file marked *Assume Unchanged* keeps its local changes through *Discard all* and *Discard all
   changes*.** `git restore -- .` and `git checkout -- .` overwrote it, while no list showed it nor
   did the bin take it. Every discard of a folder or of everything now leaves such a file out, one
-  with a staged change too.
+  with a staged change too, also in a tracked folder where `git init` was run by mistake. One whose
+  name is not UTF-8 (Linux), which CtrlGit can't hand to git to leave it out, refuses the discard
+  of a folder that holds it before anything is touched.
 - ***Discard all changes* deletes a file added with `git add -f` that `.gitignore` ignores**, as
   `git reset --hard` does: with the bin off it stayed, and the discard said everything went.
 - **A discard says *(in the Trash)* only when the bin took something** (a deleted file put back

@@ -718,40 +718,32 @@ pub fn stash_apply_undo_plan(root: &str) -> AppResult<StashApplyUndoPlan> {
                 Ok(_) => unchanged || matching.contains(path),
             }
         });
-    // `restore` of a file of HEAD deletes what stands in its way: a folder at its path (a
-    // conflict replaced with one), or a file or link where one of its folders was (the stash's,
-    // or the user's). Refused, unless all of that is the stash's and goes anyway.
+    // `restore` of a file of HEAD deletes what stands in its way (the module's rule,
+    // `working_tree_guard::in_the_way`): a folder at its path (a conflict replaced with one), or
+    // a file or link where one of its folders was (the stash's, or the user's). Refused, unless
+    // all of that is the stash's and goes anyway.
     let going_anyway = |path: &str| removed.iter().any(|gone| gone == path);
-    for (path, mode) in &in_head {
-        let mut folder = String::new();
-        for part in path
-            .split('/')
-            .collect::<Vec<_>>()
-            .split_last()
-            .map_or(&[][..], |(_, rest)| rest)
-        {
-            if !folder.is_empty() {
-                folder.push('/');
-            }
-            folder.push_str(part);
-            if std::fs::symlink_metadata(Path::new(root).join(&folder))
-                .is_ok_and(|meta| !meta.is_dir())
-                && !going_anyway(&folder)
-            {
+    let written: Vec<(&str, bool)> = in_head
+        .iter()
+        .map(|(path, mode)| (path.as_str(), mode == "160000"))
+        .collect();
+    for way in super::working_tree_guard::in_the_way(root, &written) {
+        match way {
+            super::working_tree_guard::InTheWay::File { at, file } if !going_anyway(&at) => {
                 return Err(AppError::Refused(format!(
-                    "'{folder}' is a file now, where the folder of '{path}' was: undoing the apply would delete it. Move it away, then undo again, or resolve the conflicts instead."
+                    "'{at}' is a file now, where the folder of '{file}' was: undoing the apply would delete it. Move it away, then undo again, or resolve the conflicts instead."
                 )));
             }
-        }
-        if mode != "160000"
-            && std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_dir())
-            && !files_under(root, path)
-                .iter()
-                .all(|file| going_anyway(file))
-        {
-            return Err(AppError::Refused(format!(
-                "'{path}' is a folder now, where the stash's file was: undoing the apply would delete what is in it. Move the folder away, then undo again, or resolve the conflicts instead."
-            )));
+            super::working_tree_guard::InTheWay::Folder { file }
+                if !files_under(root, &file)
+                    .iter()
+                    .all(|inside| going_anyway(inside)) =>
+            {
+                return Err(AppError::Refused(format!(
+                    "'{file}' is a folder now, where the stash's file was: undoing the apply would delete what is in it. Move the folder away, then undo again, or resolve the conflicts instead."
+                )));
+            }
+            _ => {}
         }
     }
     let kept: Vec<String> = record
@@ -861,11 +853,21 @@ pub fn undo_stash_apply_asked(
 
 fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApplyUndone> {
     let going: Vec<String> = plan.restored.iter().chain(&plan.removed).cloned().collect();
-    super::working_tree_guard::bin_uncommitted(root, &going, "Nothing was undone")?;
-    // Through the guard, as every discard: `--no-recurse-submodules` (with
-    // `submodule.recurse=true` a checkout would force a submodule back to the commit recorded and
-    // lose the work inside), each file given exactly.
+    // Through the guard, as every discard: what stands in the way checked, the bin first,
+    // `--no-recurse-submodules` (with `submodule.recurse=true` a checkout would force a submodule
+    // back to the commit recorded and lose the work inside), each file given exactly.
     let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.before_a_restore("HEAD", &going, "Nothing was undone")?;
+    let done = undo_guarded(root, plan, &mut guard);
+    guard.finish(done)
+}
+
+/// [`undo_as_planned`] once the bin took what goes, with its `guard`.
+fn undo_guarded(
+    root: &str,
+    plan: StashApplyUndoPlan,
+    guard: &mut super::working_tree_guard::Guard<'_>,
+) -> AppResult<StashApplyUndone> {
     guard.restore(
         super::working_tree_guard::Restore::From("HEAD"),
         &literal_pathspecs(&plan.restored),

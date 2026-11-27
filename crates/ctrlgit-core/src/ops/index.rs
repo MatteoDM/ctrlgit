@@ -2,7 +2,7 @@
 //! commit.
 
 use super::working_tree_guard::{
-    Clean, Guard, Restore, changed_files, index_files, is_a_repository, repositories_left,
+    Clean, Conflicts, Guard, Restore, Tracked, is_a_repository, repositories_left,
 };
 use super::*;
 
@@ -105,7 +105,7 @@ pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<(
 
 /// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
 /// place of its other bytes, it names nothing on disk. (A name that really holds `�` exists.)
-fn name_not_utf8(root: &str, path: &str) -> bool {
+pub(super) fn name_not_utf8(root: &str, path: &str) -> bool {
     path.contains('\u{FFFD}') && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
 }
 
@@ -463,6 +463,12 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
         }
     }
     guard.restore(Restore::Worktree, &restore)?;
+    // A file or a link of the user's where the folder of one of them goes stays, with that path
+    // (the guard keeps it out of the restore: code review 2026-11-26, section 13, R2).
+    let (left, restore): (Vec<String>, Vec<String>) = restore
+        .into_iter()
+        .partition(|literal| guard.leaves(&plain(literal)));
+    kept.extend(left.iter().map(plain));
     guard.clean(Clean::Untracked, &clean)?;
     // In the order the list showed them.
     let order: std::collections::HashMap<&str, usize> = paths
@@ -569,50 +575,71 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     // A bare or broken repository holding a path given (a file of one, as the list shows them
     // with `status.showUntrackedFiles=all`) or a file of the index under one (a broken
     // repository's files staged with `git add -A`, which a restore to `HEAD` deletes).
-    guard.keep_repositories_holding(paths);
-    guard.keep_repositories_holding(&split.index_files);
+    guard.keep_repositories_holding(paths)?;
+    guard.keep_repositories_holding(&split.index_files)?;
     let folders_changed =
         changed_besides_gitlinks(root, &split.holding_gitlinks, true, &split.gitlink_paths)?;
     let (tracked, untracked) = (&split.tracked, &split.untracked);
-    if crate::trash::discards_go_to_trash() {
-        let changed = if has_head {
-            changed_files(root, Some("HEAD"), tracked)?
-        } else {
-            index_files(root, tracked)?
+    // With a commit the tracked files go back to it; before the first, every file of the index
+    // under them goes (a gitlink's folder stays).
+    let (restored, added) = if has_head {
+        let restored = Tracked {
+            pathspecs: tracked,
+            base: Some("HEAD"),
+            files: &split.index_files,
+            gitlinks: &split.gitlink_paths,
+            conflicts: Conflicts::Restored,
         };
-        guard.bin_first(changed, tracked, untracked, "Nothing was discarded")?;
-    }
+        (Some(restored), Vec::new())
+    } else {
+        let added: Vec<String> = split
+            .index_files
+            .iter()
+            .filter(|file| !split.gitlink_paths.contains(*file))
+            .cloned()
+            .collect();
+        (None, added)
+    };
+    // Before the first commit the tracked folders are cleaned too: their untracked files go to
+    // the bin as those of the untracked folders do.
+    guard.before_discarding(restored, added, &cleaned, "Nothing was discarded")?;
     let binned = guard.binned();
-
-    if !tracked.is_empty() {
-        if has_head {
-            guard.restore(Restore::From("HEAD"), tracked)?;
-        } else {
-            for batch in command_line_batches(tracked) {
-                let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
-                if git_exec_paths(root, &unstage, batch).is_err() {
-                    for path in batch {
-                        git_exec_paths(root, &unstage, std::slice::from_ref(path))?;
+    let mut discard = || -> AppResult<()> {
+        if !tracked.is_empty() {
+            if has_head {
+                guard.restore(Restore::From("HEAD"), tracked)?;
+            } else {
+                for batch in command_line_batches(tracked) {
+                    let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
+                    if git_exec_paths(root, &unstage, batch).is_err() {
+                        for path in batch {
+                            git_exec_paths(root, &unstage, std::slice::from_ref(path))?;
+                        }
                     }
                 }
+                guard.clean(Clean::Untracked, tracked)?;
             }
-            guard.clean(Clean::Untracked, tracked)?;
         }
-    }
-    let removed = guard.clean(Clean::Untracked, untracked)?;
-    let kept = repositories_left(root, &cleaned)?;
-    let embedded = super::nested::embedded_left(root, paths);
-    // What went besides the submodules and embedded repositories given, which `git restore`
-    // leaves as they are: a tracked file or folder, one holding a gitlink only when a file of its
-    // changed, what went to the bin or a clean removed.
-    let discarded_else = split.plain_tracked() > 0 || folders_changed || binned || removed;
-    let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
-    guard.say(
-        super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
-        &kept,
-        anything_else,
-    )
+        let removed = guard.clean(Clean::Untracked, untracked)?;
+        let kept = repositories_left(root, &cleaned)?;
+        let embedded = super::nested::embedded_left(root, paths);
+        // What went besides the submodules and embedded repositories given, which `git restore`
+        // leaves as they are: a tracked file or folder (not one the guard kept out of the
+        // restore), one holding a gitlink only when a file of its changed, what went to the bin
+        // or a clean removed.
+        let restored = !has_head || guard.restored();
+        let discarded_else =
+            (split.plain_tracked() > 0 && restored) || folders_changed || binned || removed;
+        let (put_back, anything_else) =
+            super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
+        guard.say(
+            super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
+            &kept,
+            anything_else,
+        )
+    };
+    let done = discard();
+    guard.finish(done)
 }
 
 /// The paths of a discard of files, as [`split_tracked`] sorts them.
@@ -834,16 +861,20 @@ fn refuse_nested_repositories(root: &str, selected: usize, untracked: &[String])
 /// What a discard that went through did, for its message: whether the bin took anything, so that
 /// "(in the Trash)" is said only then (code review 2026-11-26, B3, and merge of wave 1, U4). A
 /// discard that went through only in part says it in its [`AppError::PartlyDone`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Discarded {
     /// Whether the bin took any file of this discard.
     pub binned: bool,
+    /// What stood where git put back a file (a folder where a file goes, a file where a folder
+    /// goes) and went to the bin too, from the top (code review 2026-11-26, section 13, R1, R2).
+    pub aside: Vec<String>,
 }
 
 impl Discarded {
-    /// ` (in the Trash)` when the bin took something, else nothing.
-    pub fn in_the_bin(self) -> String {
-        super::working_tree_guard::in_the_bin(self.binned)
+    /// ` (in the Trash)` when the bin took something, naming what stood in the way of a file and
+    /// went there too; else nothing.
+    pub fn in_the_bin(&self) -> String {
+        super::working_tree_guard::in_the_bin_with(self.binned, &self.aside)
     }
 }
 
@@ -862,32 +893,45 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<Discard
     refuse_nested_repositories(root, paths.len(), &split.untracked)?;
     let mut guard = Guard::new(root);
     guard.keep_repositories_under(&split.untracked)?;
-    guard.keep_repositories_holding(paths);
-    guard.keep_repositories_holding(&split.index_files);
+    guard.keep_repositories_holding(paths)?;
+    guard.keep_repositories_holding(&split.index_files)?;
     let folders_changed =
         changed_besides_gitlinks(root, &split.holding_gitlinks, false, &split.gitlink_paths)?;
     let (tracked, untracked) = (&split.tracked, &split.untracked);
-    if crate::trash::discards_go_to_trash() {
-        let changed = changed_files(root, None, tracked)?;
-        guard.bin_first(changed, tracked, untracked, "Nothing was discarded")?;
-    }
+    let restored = Tracked {
+        pathspecs: tracked,
+        base: None,
+        files: &split.index_files,
+        gitlinks: &split.gitlink_paths,
+        // `git restore --worktree` refuses a file in conflict: the bin must not take it first.
+        conflicts: Conflicts::Refused,
+    };
+    let restored = (!tracked.is_empty()).then_some(restored);
+    guard.before_discarding(restored, Vec::new(), untracked, "Nothing was discarded")?;
     let binned = guard.binned();
-    guard.restore(Restore::Worktree, tracked)?;
-    let removed = guard.clean(Clean::Untracked, untracked)?;
-    let kept = repositories_left(root, untracked)?;
-    let embedded = super::nested::embedded_left(root, paths);
-    // As in `discard_files`: the submodules and embedded repositories given are nothing
-    // discarded by themselves, nor is a folder of nothing but a repository kept.
-    let discarded_else = split.plain_tracked() > 0 || folders_changed || binned || removed;
-    let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
-    guard
-        .say(
+    let mut discard = || -> AppResult<()> {
+        guard.restore(Restore::Worktree, tracked)?;
+        let removed = guard.clean(Clean::Untracked, untracked)?;
+        let kept = repositories_left(root, untracked)?;
+        let embedded = super::nested::embedded_left(root, paths);
+        // As in `discard_files`: the submodules and embedded repositories given are nothing
+        // discarded by themselves, nor is a folder of nothing but a repository kept, nor what
+        // the guard kept out of the restore.
+        let discarded_else =
+            (split.plain_tracked() > 0 && guard.restored()) || folders_changed || binned || removed;
+        let (put_back, anything_else) =
+            super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
+        guard.say(
             super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
             &kept,
             anything_else,
         )
-        .map(|()| Discarded { binned })
+    };
+    let done = discard();
+    guard.finish(done).map(|()| Discarded {
+        binned,
+        aside: guard.aside().to_vec(),
+    })
 }
 
 /// Throws away every change of `unstaged`, the list of unstaged files — *Discard all* there —
@@ -909,85 +953,98 @@ pub fn discard_unstaged_changes(
     let whole_tree = [".".to_string()];
     let cleans = unstaged.iter().any(|f| f.status == "?");
     let mut guard = Guard::new(root);
-    if crate::trash::discards_go_to_trash() {
+    let no_gitlinks = std::collections::BTreeSet::new();
+    let restored = Tracked {
+        pathspecs: &whole_tree,
+        base: None,
+        files: &[],
+        gitlinks: &no_gitlinks,
         // A file in conflict stays as it is (`--ignore-unmerged` below): its resolution so far
         // must not go to the bin, which git would then not put back.
-        let unmerged = nul_separated(&git_exec(
-            root,
-            &["diff", "--name-only", "-z", "--diff-filter=U", "--", "."],
-        )?);
-        let changed: Vec<String> = changed_files(root, None, &whole_tree)?
-            .into_iter()
-            .filter(|path| !unmerged.contains(path))
-            .collect();
-        let untracked: &[String] = if cleans { &whole_tree } else { &[] };
-        guard.bin_first(changed, &[], untracked, "Nothing was discarded")?;
-    }
+        conflicts: Conflicts::Kept,
+    };
+    let untracked: &[String] = if cleans { &whole_tree } else { &[] };
+    guard.before_discarding(
+        Some(restored),
+        Vec::new(),
+        untracked,
+        "Nothing was discarded",
+    )?;
     let binned = guard.binned();
-    let added = |status: &str| matches!(status, "A" | "R" | "C");
-    let intent_to_add: Vec<String> = unstaged
-        .iter()
-        .filter(|f| added(&f.status))
-        .map(|f| f.path.clone())
-        .collect();
-    if !intent_to_add.is_empty() {
-        let unstage = ["rm", "--cached", "-q"];
-        for batch in command_line_batches(&literal_pathspecs(&intent_to_add)) {
-            if git_exec_paths(root, &unstage, batch).is_err() {
-                for path in batch {
-                    git_exec_paths(root, &unstage, std::slice::from_ref(path))?;
+    let mut discard = || -> AppResult<()> {
+        let added = |status: &str| matches!(status, "A" | "R" | "C");
+        let intent_to_add: Vec<String> = unstaged
+            .iter()
+            .filter(|f| added(&f.status))
+            .map(|f| f.path.clone())
+            .collect();
+        if !intent_to_add.is_empty() {
+            let unstage = ["rm", "--cached", "-q"];
+            for batch in command_line_batches(&literal_pathspecs(&intent_to_add)) {
+                if git_exec_paths(root, &unstage, batch).is_err() {
+                    for path in batch {
+                        git_exec_paths(root, &unstage, std::slice::from_ref(path))?;
+                    }
                 }
             }
         }
-    }
-    // A rename's old name is a tracked file; with no tracked change at all the index may be
-    // empty, and git refuses a pathspec that matches nothing in it.
-    if unstaged
-        .iter()
-        .any(|f| f.status != "?" && (f.status != "A" || f.old_path.is_some()))
-    {
-        // A file marked Assume Unchanged is left out: its changes are listed nowhere (C4).
-        guard.restore(Restore::WorktreeKeepingConflicts, &whole_tree)?;
-    }
-    let mut kept = Vec::new();
-    let mut removed = false;
-    if cleans {
-        // Read once the files added with `-N` left the index, before the clean.
-        guard.keep_repositories_under(&whole_tree)?;
-        removed = guard.clean(Clean::Untracked, &whole_tree)?;
-        kept = repositories_left(root, &whole_tree)?;
-    } else if !intent_to_add.is_empty() {
-        // No untracked file shown: only the ones that just left the index go.
-        guard.clean(Clean::Files, &literal_pathspecs(&intent_to_add))?;
-    }
-    // The submodules the list showed at another commit: back at the commit the index records.
-    let tracked: Vec<String> = unstaged
-        .iter()
-        .filter(|f| f.status != "?")
-        .map(|f| f.path.clone())
-        .collect();
-    let embedded = super::nested::embedded_left(root, &tracked);
-    // What went besides the repositories kept: a tracked row that is no gitlink (a submodule or
-    // an embedded repository, which `git restore` leaves; one at another commit is put back
-    // below), a file added with `-N`, what went to the bin or a clean removed. A probe of a
-    // row's `.git`, up to the first row that counts.
-    let discarded_else = binned
-        || removed
-        || !intent_to_add.is_empty()
-        || unstaged.iter().any(|f| {
-            f.status != "?"
-                && !embedded.contains(&f.path)
-                && !is_a_repository(&Path::new(root).join(&f.path))
-        });
-    let (put_back, anything_else) =
-        super::submodule::put_back_discarded_submodules_in(root, &tracked, discarded_else, binned);
-    guard
-        .say(
+        // A rename's old name is a tracked file; with no tracked change at all the index may be
+        // empty, and git refuses a pathspec that matches nothing in it.
+        if unstaged
+            .iter()
+            .any(|f| f.status != "?" && (f.status != "A" || f.old_path.is_some()))
+        {
+            // A file marked Assume Unchanged is left out: its changes are listed nowhere (C4).
+            guard.restore(Restore::WorktreeKeepingConflicts, &whole_tree)?;
+        }
+        let mut kept = Vec::new();
+        let mut removed = false;
+        if cleans {
+            // Read once the files added with `-N` left the index, before the clean.
+            guard.keep_repositories_under(&whole_tree)?;
+            removed = guard.clean(Clean::Untracked, &whole_tree)?;
+            kept = repositories_left(root, &whole_tree)?;
+        } else if !intent_to_add.is_empty() {
+            // No untracked file shown: only the ones that just left the index go.
+            guard.clean(Clean::Files, &literal_pathspecs(&intent_to_add))?;
+        }
+        // The submodules the list showed at another commit: back at the commit the index records.
+        let tracked: Vec<String> = unstaged
+            .iter()
+            .filter(|f| f.status != "?")
+            .map(|f| f.path.clone())
+            .collect();
+        let embedded = super::nested::embedded_left(root, &tracked);
+        // What went besides the repositories kept: a tracked row that is no gitlink (a submodule or
+        // an embedded repository, which `git restore` leaves; one at another commit is put back
+        // below), a file added with `-N`, what went to the bin or a clean removed. A probe of a
+        // row's `.git`, up to the first row that counts.
+        let discarded_else = binned
+            || removed
+            || !intent_to_add.is_empty()
+            || unstaged.iter().any(|f| {
+                f.status != "?"
+                    && !embedded.contains(&f.path)
+                    && !guard.leaves(&f.path)
+                    && !is_a_repository(&Path::new(root).join(&f.path))
+            });
+        let (put_back, anything_else) = super::submodule::put_back_discarded_submodules_in(
+            root,
+            &tracked,
+            discarded_else,
+            binned,
+        );
+        guard.say(
             super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
             &kept,
             anything_else,
         )
-        .map(|()| Discarded { binned })
+    };
+    let done = discard();
+    guard.finish(done).map(|()| Discarded {
+        binned,
+        aside: guard.aside().to_vec(),
+    })
 }
 
 pub(super) fn nul_separated(output: &str) -> Vec<String> {
@@ -1007,20 +1064,22 @@ pub fn discard_all(root: &str) -> AppResult<Discarded> {
     let everything = [".".to_string()];
     let discarded = discard_changes_in(root, true, &everything)?;
     let embedded = super::nested::embedded_left(root, &everything);
+    let binned = discarded.binned();
     let (put_back, anything_else) = super::submodule::put_back_discarded_submodules_in(
         root,
         &everything,
         discarded.anything_else,
-        discarded.binned,
+        binned,
     );
     discarded
         .say(
             root,
-            super::nested::say_embedded_left(embedded, anything_else, put_back, discarded.binned),
+            super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
             anything_else,
         )
         .map(|()| Discarded {
-            binned: discarded.binned,
+            binned,
+            aside: discarded.outcome.aside.clone(),
         })
 }
 

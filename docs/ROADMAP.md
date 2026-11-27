@@ -63,7 +63,14 @@ Tra parentesi, i client che ce l'hanno.
      `deinit`, il Cestino del clone di *Delete Submodule…* e `submodule update --checkout` sono nel
      modulo, il divieto li vede e le sue eccezioni hanno un conteggio; il Cestino si rifiuta quando
      git lavora su un'altra cartella (`core.worktree`); "(in the Trash)" anche nei messaggi di
-     successo solo se vero (`ops::Discarded`). **Resta**: la conferma dei discard legge ancora la
+     successo solo se vero (`ops::Discarded`). **Fatto il 27/11/2026 (fase 9a, controllo prima
+     della release, R1–R10)**: nel modulo anche ciò che sta dove un restore scrive un file (una
+     cartella dove git ha un file, un file dove ha una cartella: `in_the_way`, la regola che aveva
+     solo *Undo Stash Apply*, ora usata da ogni strada), un controllo unico prima che git o il
+     Cestino tocchino qualcosa (`Guard::before_discarding`, `Guard::before_a_restore`: nomi non
+     UTF-8, un conflitto che git rifiuterebbe, un altro git al lavoro, esclusioni che non stanno su
+     una riga di comando), un errore dopo il Cestino che dice dove sono i file (`Guard::finish`), i
+     bare danneggiati tenuti e quelli committati restaurati, il gitlink letto dall'indice. **Resta**: la conferma dei discard legge ancora la
      lista sullo schermo, non la lettura del modulo
      (la nota dei repository rotti e bare e dei file *assume-unchanged* è solo nel messaggio
      finale); *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che

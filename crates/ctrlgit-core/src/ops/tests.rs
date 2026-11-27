@@ -1217,6 +1217,63 @@ fn each_clean_of_a_discard_keeps_out_only_the_broken_repositories_its_paths_reac
     }
 }
 
+/// Code review 2026-11-26, section 13, R10: a run of `git clean` counts each exclude as
+/// [`working_tree_guard::keep_out`] writes it, its escapes too (`*`, `?`, `[`, `\`, a space each
+/// take two characters), so a run of paths whose kept repositories have such names stays within
+/// what one command line takes.
+#[test]
+fn a_clean_counts_the_escapes_of_its_excludes() {
+    let paths: Vec<String> = (0..12).map(|i| format!(":(literal)p{i}/")).collect();
+    let kept: Vec<String> = (0..12).map(|i| format!("p{i}/[** ?? **]/")).collect();
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(Some(300)));
+    let batches = working_tree_guard::clean_batches(&paths, &kept);
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(None));
+    assert!(batches.len() > 1, "{batches:?}");
+    for (batch, excludes) in &batches {
+        // As a command line carries them: each argument, its quotes and a separator.
+        let length: usize = batch.iter().map(|path| path.len() + 16).sum::<usize>()
+            + excludes.iter().map(|arg| arg.len() + 3).sum::<usize>();
+        assert!(
+            batch.len() == 1 || length <= 300,
+            "{length} characters: {batch:?} {excludes:?}"
+        );
+    }
+}
+
+/// R10: a folder holding more repositories `git clean` would delete than their excludes fit on
+/// one command line refuses the discard before any file is touched: Windows would cut the
+/// command, and `git clean` takes its excludes nowhere else.
+#[test]
+fn a_clean_whose_excludes_do_not_fit_is_refused_before_anything_is_discarded() {
+    let tmp = ScratchDir::new("ctrlgit_clean_too_long");
+    setup_git(&tmp, &["init", "-q", "-b", "main"]);
+    std::fs::write(tmp.join("root.txt"), "committed\n").unwrap();
+    setup_git(&tmp, &["add", "root.txt"]);
+    setup_git(&tmp, &["commit", "-q", "-m", "root"]);
+    std::fs::write(tmp.join("root.txt"), "an hour of work\n").unwrap();
+    for j in 0..12 {
+        // A `.git` without `HEAD`: no repository for git, which `clean` would delete.
+        let broken = tmp.join(format!("tools/a_rather_long_name_for_a_broken_clone_{j}"));
+        std::fs::create_dir_all(broken.join(".git")).unwrap();
+        std::fs::write(broken.join("keep.txt"), "kept\n").unwrap();
+    }
+    std::fs::write(tmp.join("tools/junk.txt"), "junk\n").unwrap();
+    let root = tmp.to_str().unwrap();
+
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(Some(300)));
+    let result = discard_files(root, &["root.txt".to_string(), "tools/".to_string()]);
+    super::index::TEST_COMMAND_LINE_BUDGET.with(|budget| budget.set(None));
+    assert!(
+        matches!(&result, Err(AppError::Refused(message)) if message.contains("'tools/'")),
+        "{result:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("root.txt")).unwrap(),
+        "an hour of work\n"
+    );
+    assert!(tmp.join("tools/junk.txt").is_file());
+}
+
 /// Code review 2026-11-25, A4: the discard of a repository's changes deletes the untracked files
 /// it is given and no other (a `git clean -fd` of the whole tree deleted files never listed),
 /// and the folders those leave empty, also a folder emptied only once its subfolders went.
