@@ -1906,22 +1906,38 @@ fn undeclared_gitlinks_moved(
 /// Whether the repository whose working tree is `folder` uses a format git reads and gitoxide
 /// does not (`extensions.refStorage`, as reftable; `extensions.objectFormat`, as SHA-256), from
 /// the text of its configuration: the status then goes to git, which can say whether it moved.
+/// Each file is read as git reads a `.git` file (`read_gitfile_gently`): only when it is a
+/// regular file, at most [`crate::git::gitdir::SMALL_FILE_LIMIT`] bytes. A `.git` that is neither
+/// a folder nor a regular file (a FIFO, a device) is no repository for git, and so unchanged: a
+/// FIFO there waited forever for a writer (review 2026-11-26, M5). A configuration too large to
+/// read here goes to git, which reads it.
 fn git_reads_what_gix_does_not(folder: &std::path::Path) -> bool {
+    use crate::contained::{Refusal, read_small_file};
+    use crate::git::gitdir::SMALL_FILE_LIMIT;
     let dot_git = folder.join(".git");
-    let git_dir = match std::fs::read_to_string(&dot_git) {
-        Ok(file) => match file.trim().strip_prefix("gitdir:") {
+    let git_dir = match read_small_file(&dot_git, SMALL_FILE_LIMIT) {
+        Ok(file) => match String::from_utf8_lossy(&file)
+            .trim()
+            .strip_prefix("gitdir:")
+        {
             Some(target) => folder.join(target.trim()),
             None => return false,
         },
-        Err(_) => dot_git,
+        Err(Refusal::NotRegular | Refusal::TooLarge(_) | Refusal::Missing) => return false,
+        // A folder (on Windows a folder does not open as a file: unreadable).
+        Err(Refusal::Folder | Refusal::Unreadable(_) | Refusal::Outside) => dot_git,
     };
-    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+    let common_dir = crate::git::gitdir::read_small_text(&git_dir.join("commondir"))
         .map(|common| git_dir.join(common.trim()))
-        .unwrap_or_else(|_| git_dir.clone());
-    std::fs::read_to_string(common_dir.join("config")).is_ok_and(|config| {
-        let config = config.to_ascii_lowercase();
-        config.contains("refstorage") || config.contains("objectformat")
-    })
+        .unwrap_or_else(|| git_dir.clone());
+    match read_small_file(&common_dir.join("config"), SMALL_FILE_LIMIT) {
+        Ok(config) => {
+            let config = String::from_utf8_lossy(&config).to_ascii_lowercase();
+            config.contains("refstorage") || config.contains("objectformat")
+        }
+        Err(Refusal::TooLarge(_)) => true,
+        Err(_) => false,
+    }
 }
 
 /// Hunks with [`crate::ops::diff_context_lines`] lines of context (5 by default), in git's format: `@@ -a,b +c,d @@ <function>` headers where a

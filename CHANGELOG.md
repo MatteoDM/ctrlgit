@@ -273,7 +273,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   shown. It is now listed, with the diff of its commit; *Stage* on its row and *Stage all* record
   the new commit, as `git add` does, and a discard (one row, *Discard all* of the list, or
   *Discard all changes*) says it stays where it is, with the commit to check out in it, instead
-  of saying it was discarded: git does not move such a repository.
+  of saying it was discarded: git does not move such a repository. One whose `.git` is neither a
+  folder nor a regular file (a FIFO) is unchanged, as for git, and the status no longer waits on
+  it forever.
+- **A submodule whose `.git` is a FIFO no longer stops the refresh.** The refresh reads the
+  `.git`, `commondir` and `HEAD` of every submodule and nested repository, and one that was a
+  FIFO kept it waiting for good (the window showed nothing new from then on). They are now read
+  only when they are regular files, at most 1 MB, as git reads a `.git` file; a `.git` that is
+  something else is no repository, as for git.
 - **Resolving a conflict never reads through a symbolic link.** A conflicted file replaced by a
   symbolic link is marked resolved as the link, as `git add` stages it, without reading what it
   leads to: one linked to a device such as `/dev/zero` no longer reads until memory runs out, one
@@ -310,7 +317,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   device such as `/dev/zero` (its size is 0) no longer reads until memory runs out, freezing the
   window, and one linked to a file outside the repository is not shown (*… leads out of the
   repository*). Save never writes through a link that leads out of the repository since the file
-  was opened, and the blame of a link shows its target path, as `git blame` does.
+  was opened, and the blame of a link shows its target path, as `git blame` does. A link or a
+  FIFO another program puts in the place of the file while it is being opened (on Linux and
+  macOS, of a folder on its path too) is neither followed nor waited on. On macOS a link that names the repository's
+  folder with other capitals, or an accented letter written the other way (NFC or NFD), leads
+  inside it, as the file system reads it, instead of being refused as *out of the repository*.
 - **The mouse's back button goes back one step a click**: it counted twice, so between the
   preview's links it skipped a page, in a submodule it went past its parent, and out of Settings
   it also closed the diff open behind.

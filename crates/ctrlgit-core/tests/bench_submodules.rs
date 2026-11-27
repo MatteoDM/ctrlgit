@@ -202,3 +202,100 @@ fn bench_reading_the_submodules_on_a_full_refresh() {
         let _ = std::fs::remove_dir_all(area);
     }
 }
+
+/// What a refresh tick costs while a file is being edited (the status changes at each tick, so
+/// the tick builds a working snapshot) in a parent whose `CTRLGIT_BENCH_SUBMODULES` submodules
+/// (6) of `CTRLGIT_BENCH_SUB_FILES` files (100) are all at another commit than the one recorded
+/// (a ` M` gitlink row each, whose history the tick fingerprints) and that holds
+/// `CTRLGIT_BENCH_NESTED` untracked nested repositories (20), each asked whether it has a commit
+/// yet. The submodules' own working trees are not read (status badges off), so what is timed is
+/// the parent's status and the reads of the `.git` of each gitlink and nested repository.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_a_changing_tick_with_moved_submodules_and_nested_repositories() {
+    let count = env_number("CTRLGIT_BENCH_SUBMODULES", 6);
+    let files = env_number("CTRLGIT_BENCH_SUB_FILES", 100);
+    let nested = env_number("CTRLGIT_BENCH_NESTED", 20);
+    let parent = synthetic(count, files);
+    let commit = |dir: &Path, message: &str| {
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=B",
+                "-c",
+                "user.email=b@e.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        )
+    };
+    for i in 0..count {
+        commit(&parent.join(format!("deps/lib{i}")), "moved");
+    }
+    for i in 0..nested {
+        let dir = parent.join(format!("nested{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("n.txt"), "n\n").unwrap();
+        git(&dir, &["add", "."]);
+        commit(&dir, "nested");
+    }
+    let root = parent.to_string_lossy().to_string();
+    let config = AppConfig {
+        submodules_show_status_badges: false,
+        ..AppConfig::default()
+    };
+    let edit = |i: usize| std::fs::write(parent.join("root.txt"), "x".repeat(i + 1)).unwrap();
+    edit(0);
+    let mut cursor = refresh_repo_state(&root, 200, None, None, &config, None)
+        .expect("refresh")
+        .1;
+    // Warm: the first ticks open the repositories and fill the OS cache.
+    for i in 1..4 {
+        edit(i);
+        cursor = refresh_repo_state(&root, 200, None, None, &config, Some(&cursor))
+            .unwrap()
+            .1;
+    }
+    clear_git_command_log();
+    let mut times: Vec<Duration> = (0..RUNS)
+        .map(|i| {
+            edit(i + 4);
+            let started = Instant::now();
+            let (outcome, next) =
+                refresh_repo_state(&root, 200, None, None, &config, Some(&cursor)).unwrap();
+            let took = started.elapsed();
+            match &outcome {
+                RefreshOutcome::Working(snapshot) => {
+                    let moved = snapshot
+                        .working
+                        .unstaged
+                        .iter()
+                        .filter(|file| file.path.starts_with("deps/lib"))
+                        .count();
+                    assert_eq!(moved, count, "{:?}", snapshot.working.unstaged);
+                    assert_eq!(snapshot.working.nested_repositories.len(), nested);
+                }
+                other => panic!("{other:?}"),
+            }
+            cursor = next;
+            took
+        })
+        .collect();
+    times.sort();
+    let processes = get_git_command_log().len() as f64 / RUNS as f64;
+    eprintln!(
+        "changing tick, {count} moved submodules and {nested} nested repositories: {:.2?} \
+         (median of {RUNS}, {:.2?} to {:.2?}), {processes:.1} git processes",
+        times[RUNS / 2],
+        times[0],
+        times[RUNS - 1]
+    );
+    if let Some(area) = parent.parent() {
+        let _ = std::fs::remove_dir_all(area);
+    }
+}

@@ -33,14 +33,35 @@ pub struct GitDirs {
     pub common_dir: PathBuf,
 }
 
+/// The most a small file of a Git directory (a `.git` file, `commondir`, `HEAD`, a `config`) is
+/// read for: git's own limit for a `.git` file (`read_gitfile_gently`), 1 MiB.
+pub(crate) const SMALL_FILE_LIMIT: u64 = 1 << 20;
+
+/// The text of a small file of a Git directory, when it is a regular file of at most
+/// [`SMALL_FILE_LIMIT`] bytes in UTF-8 ([`crate::contained::read_small_file`]): a FIFO is never
+/// waited on, a device never read.
+pub(crate) fn read_small_text(path: &Path) -> Option<String> {
+    crate::contained::read_small_file(path, SMALL_FILE_LIMIT)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
 /// Resolves `<root>/.git`, following a `gitdir:` file (linked worktrees, submodules) and a
-/// `commondir` file. Returns `None` when `root` is not the top of a working tree.
+/// `commondir` file. Returns `None` when `root` is not the top of a working tree. A `.git` that is
+/// neither a folder nor a regular file (a FIFO, a device) is no repository, as for git.
 pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
+    resolve_git_dirs_with(root, None)
+}
+
+/// [`resolve_git_dirs`], told already that `<root>/.git` is a folder (`Some(true)`, from an
+/// `lstat` that found a folder and not a link to one) when the caller looked at it: one probe
+/// less.
+fn resolve_git_dirs_with(root: &Path, dot_git_is_dir: Option<bool>) -> Option<GitDirs> {
     let dot_git = root.join(".git");
-    let git_dir = if probe(|| dot_git.is_dir()) {
+    let git_dir = if dot_git_is_dir.unwrap_or_else(|| probe(|| dot_git.is_dir())) {
         dot_git
     } else {
-        let content = probe(|| fs::read_to_string(&dot_git)).ok()?;
+        let content = probe(|| read_small_text(&dot_git))?;
         let target = PathBuf::from(content.trim().strip_prefix("gitdir:")?.trim());
         let target = if target.is_relative() {
             root.join(target)
@@ -50,8 +71,8 @@ pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
         probe(|| target.canonicalize()).ok()?
     };
 
-    let common_dir = match probe(|| fs::read_to_string(git_dir.join("commondir"))) {
-        Ok(content) => {
+    let common_dir = match probe(|| read_small_text(&git_dir.join("commondir"))) {
+        Some(content) => {
             let common = PathBuf::from(content.trim());
             let common = if common.is_relative() {
                 git_dir.join(common)
@@ -60,7 +81,7 @@ pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
             };
             probe(|| common.canonicalize()).unwrap_or(common)
         }
-        Err(_) => git_dir.clone(),
+        None => git_dir.clone(),
     };
 
     Some(GitDirs {
@@ -76,7 +97,9 @@ pub fn history_fingerprint(root: &Path) -> Option<u64> {
     let dirs = resolve_git_dirs(root)?;
     let mut hasher = DefaultHasher::new();
 
-    fs::read(dirs.git_dir.join("HEAD")).ok()?.hash(&mut hasher);
+    crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT)
+        .ok()?
+        .hash(&mut hasher);
     for file in [
         "packed-refs",
         "logs/refs/stash",
@@ -208,7 +231,7 @@ fn hash_tree(dir: &Path, hasher: &mut DefaultHasher) {
 /// Reads the branch a working tree has checked out from its `HEAD` file, without running git.
 pub fn read_head_branch(root: &Path) -> Option<String> {
     let dirs = resolve_git_dirs(root)?;
-    let head = fs::read_to_string(dirs.git_dir.join("HEAD")).ok()?;
+    let head = read_small_text(&dirs.git_dir.join("HEAD"))?;
     head.trim()
         .strip_prefix("ref: refs/heads/")
         .map(str::to_string)
@@ -219,11 +242,20 @@ pub fn read_head_branch(root: &Path) -> Option<String> {
 /// files, no git started: a few probes, and `packed-refs` read up to that branch when there is
 /// one. `false` whenever it can't be told (a reftable repository, a file that can't be read).
 pub fn has_no_commit_yet(root: &Path) -> bool {
+    has_no_commit_yet_with(root, None)
+}
+
+/// [`has_no_commit_yet`], told already whether `<root>/.git` is a folder (`Some(true)`, from an
+/// `lstat`: not a link to one), as the listing of nested repositories knows. A repository with a
+/// commit on its branch, kept as a loose ref (as git writes it), costs three probes, its `.git`
+/// told: `commondir`, `HEAD` and the ref (five before review 2026-11-26, B11, and one more for
+/// the `.git`); the reftable check and `packed-refs` come only when the ref is not a file.
+pub(crate) fn has_no_commit_yet_with(root: &Path, dot_git_is_dir: Option<bool>) -> bool {
     use std::io::BufRead;
-    let Some(dirs) = resolve_git_dirs(root) else {
+    let Some(dirs) = resolve_git_dirs_with(root, dot_git_is_dir) else {
         return false;
     };
-    let Ok(head) = probe(|| fs::read_to_string(dirs.git_dir.join("HEAD"))) else {
+    let Some(head) = probe(|| read_small_text(&dirs.git_dir.join("HEAD"))) else {
         return false;
     };
     // Detached, it names a commit.
@@ -235,20 +267,22 @@ pub fn has_no_commit_yet(root: &Path) -> bool {
     else {
         return false;
     };
-    if probe(|| dirs.common_dir.join("reftable").exists())
-        || probe(|| fs::symlink_metadata(dirs.common_dir.join(reference))).is_ok()
+    // The loose ref first: a reftable repository has none (its `HEAD` names `refs/heads/.invalid`,
+    // under a `refs/heads` that is a file), so asking it before the reftable folder loses nothing.
+    if probe(|| fs::symlink_metadata(dirs.common_dir.join(reference))).is_ok()
+        || probe(|| dirs.common_dir.join("reftable").exists())
     {
         return false;
     }
-    match probe(|| fs::File::open(dirs.common_dir.join("packed-refs"))) {
-        Ok(file) => !std::io::BufReader::new(file).lines().any(|line| {
+    match probe(|| crate::contained::open_regular(&dirs.common_dir.join("packed-refs"), true)) {
+        Ok((file, _)) => !std::io::BufReader::new(file).lines().any(|line| {
             line.is_err()
                 || line.is_ok_and(|line| {
                     line.split_once(' ')
                         .is_some_and(|(_, name)| name.trim_end() == reference)
                 })
         }),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Err(refusal) => refusal == crate::contained::Refusal::Missing,
     }
 }
 
@@ -276,8 +310,13 @@ pub fn detect_operation(root: &Path) -> Option<String> {
     if git_dir.join("REVERT_HEAD").exists() {
         return Some("revert".to_string());
     }
-    if let Ok(todo) = fs::read_to_string(git_dir.join("sequencer/todo")) {
-        if todo.starts_with("revert") {
+    // Its first word only, from a regular file: a FIFO there is never waited on, a link to a
+    // device never read, a long todo never read whole (review 2026-11-26, M5).
+    if let Ok((file, _)) = crate::contained::open_regular(&git_dir.join("sequencer/todo"), true) {
+        use std::io::Read;
+        let mut todo = Vec::with_capacity(6);
+        let _ = file.take(6).read_to_end(&mut todo);
+        if todo.starts_with(b"revert") {
             return Some("revert".to_string());
         }
         return Some("cherry-pick".to_string());
@@ -327,5 +366,199 @@ mod tests {
         assert_ne!(history_fingerprint(&linked_root), Some(before));
 
         fs::remove_dir_all(&base).expect("remove temp dirs");
+    }
+
+    fn area(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_gitdir_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A `.git` folder with `HEAD` on `main`, kept as a loose ref when `commit` is given.
+    fn git_dir(root: &Path, commit: Option<&str>) {
+        fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        if let Some(commit) = commit {
+            fs::write(root.join(".git/refs/heads/main"), format!("{commit}\n")).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0, "{path:?}");
+    }
+
+    /// Runs `f` on a thread: its answer, or `None` when it has not answered within 20 seconds
+    /// (a read that waits on a FIFO fails the test instead of hanging the suite).
+    #[cfg(unix)]
+    fn answers<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
+    }
+
+    /// Lets a read left waiting on the FIFO `path` go (a writer opens it and closes), whatever
+    /// the test found.
+    #[cfg(unix)]
+    fn free(path: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+    }
+
+    /// A `.git`, `commondir`, `HEAD` or `packed-refs` that is a FIFO is never waited on (review
+    /// 2026-11-26, M5): a `.git` FIFO is no repository, as for git (`read_gitfile_gently` reads a
+    /// regular file only); a `HEAD` one leaves the history unknown. The refresh reads these of
+    /// every submodule and nested repository at each tick: one FIFO held its thread forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_among_the_files_of_a_git_directory_is_never_waited_on() {
+        let dir = area("fifos");
+        let fifo_git = dir.join("fifo_git");
+        fs::create_dir_all(&fifo_git).unwrap();
+        mkfifo(&fifo_git.join(".git"));
+        let fifo_head = dir.join("fifo_head");
+        fs::create_dir_all(fifo_head.join(".git/refs/heads")).unwrap();
+        mkfifo(&fifo_head.join(".git/HEAD"));
+        let fifo_common = dir.join("fifo_commondir");
+        git_dir(&fifo_common, None);
+        mkfifo(&fifo_common.join(".git/commondir"));
+        let fifo_packed = dir.join("fifo_packed");
+        git_dir(&fifo_packed, None);
+        mkfifo(&fifo_packed.join(".git/packed-refs"));
+        // A cherry-pick's todo, read at each tick for the operation in progress.
+        let fifo_todo = dir.join("fifo_todo");
+        git_dir(&fifo_todo, Some("0123456789012345678901234567890123456789"));
+        fs::create_dir_all(fifo_todo.join(".git/sequencer")).unwrap();
+        mkfifo(&fifo_todo.join(".git/sequencer/todo"));
+        // A link to a device is no `.git` file either, and never read.
+        let zero = dir.join("zero");
+        fs::create_dir_all(&zero).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", zero.join(".git")).unwrap();
+
+        let roots = [
+            fifo_git.clone(),
+            fifo_head.clone(),
+            fifo_common.clone(),
+            fifo_packed.clone(),
+            zero.clone(),
+            fifo_todo.clone(),
+        ];
+        let found = answers(move || {
+            roots
+                .iter()
+                .map(|root| {
+                    (
+                        resolve_git_dirs(root).is_some(),
+                        history_fingerprint(root).is_some(),
+                        read_head_branch(root),
+                        has_no_commit_yet(root),
+                        detect_operation(root),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        for fifo in [
+            fifo_git.join(".git"),
+            fifo_head.join(".git/HEAD"),
+            fifo_common.join(".git/commondir"),
+            fifo_packed.join(".git/packed-refs"),
+            fifo_todo.join(".git/sequencer/todo"),
+        ] {
+            free(&fifo);
+        }
+        let found = found.expect("a read waited on a FIFO");
+        let main = Some("main".to_string());
+        assert_eq!(
+            found,
+            vec![
+                (false, false, None, false, None),
+                (true, false, None, false, None),
+                // An unreadable `commondir` leaves the Git directory as the shared one.
+                (true, true, main.clone(), true, None),
+                // `packed-refs` unreadable: whether the branch has a commit is not known.
+                (true, true, main.clone(), false, None),
+                (false, false, None, false, None),
+                // A todo that is not a regular file is no operation, as one that is not there.
+                (true, true, main, false, None),
+            ]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Asking a nested repository whether it has a commit, for the list of nested repositories at
+    /// each refresh that changed something: three probes when its branch is a loose ref and its
+    /// `.git` folder is told, four when it is not (five before review 2026-11-26, B11: the
+    /// reftable folder was asked first). What is answered stays the same.
+    #[test]
+    fn a_branch_kept_as_a_loose_ref_is_told_in_three_probes() {
+        let dir = area("probes");
+        let with_commit = dir.join("with_commit");
+        git_dir(
+            &with_commit,
+            Some("0123456789012345678901234567890123456789"),
+        );
+        let probes = |f: &dyn Fn() -> bool| {
+            let before = probes_on_this_thread();
+            let answer = f();
+            (answer, probes_on_this_thread() - before)
+        };
+        assert_eq!(probes(&|| has_no_commit_yet(&with_commit)), (false, 4));
+        assert_eq!(
+            probes(&|| has_no_commit_yet_with(&with_commit, Some(true))),
+            (false, 3)
+        );
+
+        // Before the first commit: no loose ref, no `packed-refs`.
+        let unborn = dir.join("unborn");
+        git_dir(&unborn, None);
+        assert!(has_no_commit_yet_with(&unborn, Some(true)));
+        // The branch only in `packed-refs`, as after `git gc`.
+        let packed = dir.join("packed");
+        git_dir(&packed, None);
+        fs::write(
+            packed.join(".git/packed-refs"),
+            "# pack-refs with: peeled fully-peeled sorted\n\
+             0123456789012345678901234567890123456789 refs/heads/main\n",
+        )
+        .unwrap();
+        assert!(!has_no_commit_yet_with(&packed, Some(true)));
+        // Reftable: `HEAD` names `refs/heads/.invalid`, `refs/heads` is a file.
+        let reftable = dir.join("reftable");
+        fs::create_dir_all(reftable.join(".git/refs")).unwrap();
+        fs::create_dir_all(reftable.join(".git/reftable")).unwrap();
+        fs::write(reftable.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        fs::write(
+            reftable.join(".git/refs/heads"),
+            "this repository uses the reftable format\n",
+        )
+        .unwrap();
+        assert!(!has_no_commit_yet_with(&reftable, Some(true)));
+        // A linked worktree: its `.git` a file, the branch in the shared folder.
+        let main = dir.join("main");
+        git_dir(&main, Some("0123456789012345678901234567890123456789"));
+        let linked_git_dir = main.join(".git/worktrees/wt");
+        fs::create_dir_all(&linked_git_dir).unwrap();
+        fs::write(linked_git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(linked_git_dir.join("commondir"), "../..\n").unwrap();
+        let wt = dir.join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", linked_git_dir.display()),
+        )
+        .unwrap();
+        assert!(!has_no_commit_yet_with(&wt, Some(false)));
+        fs::write(linked_git_dir.join("HEAD"), "ref: refs/heads/other\n").unwrap();
+        assert!(has_no_commit_yet_with(&wt, None));
+        let _ = fs::remove_dir_all(dir);
     }
 }
