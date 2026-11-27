@@ -519,6 +519,14 @@ pub(crate) fn kept_repositories(
         }
         let dir = Path::new(root).join(&folder);
         if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+            if let Some(file) = git_would_wait_on(&dir) {
+                return Err(AppError::Refused(format!(
+                    "CtrlGit stopped before git ran: '{}' is not a file but a FIFO or a device, \
+                     which git would wait on for good as it looks at '{folder}' (git status does \
+                     too). Remove it, then try again.",
+                    file.display()
+                )));
+            }
             if !git_keeps_as_a_repository(&dir) {
                 kept.push(KeptRepository {
                     path: folder,
@@ -627,53 +635,158 @@ impl<'r> IgnoredFolders<'r> {
 }
 
 /// Whether `git clean -fd` keeps the folder `dir` that holds a `.git` as a repository: git's
-/// `is_nonbare_repository_dir` (Git 2.55, `setup.c`). A `.git` file whose `gitdir:` names a git
-/// directory, or that can't be read; else a git directory ([`is_git_directory`]).
+/// `is_nonbare_repository_dir` (Git 2.55, `setup.c`), with `read_gitfile_gently` as git reads a
+/// `.git` file: its links followed; a folder (or a link to one) that is a Git directory
+/// ([`git_directory`]); a regular file of at most 1 MiB that starts with `gitdir: ` and names a
+/// Git directory (relative to `dir`, the newlines at its end dropped); and a file git can't open
+/// or read, which it keeps to be safe. Anything else git deletes with the folder: a `.git`
+/// larger than 1 MiB (git does not read it, code review 2026-11-26, merge of wave 1, U2), a FIFO
+/// or a device (never opened to wait on, M5), a link that leads nowhere, a file in another
+/// format. Where git's answer can't be known (the `commondir` of the Git directory named is not
+/// read), not kept: CtrlGit keeps the folder itself, which costs nothing but a note.
 fn git_keeps_as_a_repository(dir: &Path) -> bool {
+    match read_dot_git(dir) {
+        DotGit::Folder(gitdir) | DotGit::Names(gitdir) => git_directory(&gitdir) == Some(true),
+        DotGit::Kept => true,
+        DotGit::NoRepository => false,
+    }
+}
+
+/// What git makes of `<dir>/.git` ([`read_dot_git`]).
+enum DotGit {
+    /// A folder (or a link to one): it is the Git directory, if any.
+    Folder(PathBuf),
+    /// A `.git` file naming this Git directory.
+    Names(PathBuf),
+    /// A file git can't open or read: kept to be safe.
+    Kept,
+    /// Nothing git takes for a repository.
+    NoRepository,
+}
+
+/// `<dir>/.git` as git's `read_gitfile_gently` reads it: `stat` first (links followed; failing,
+/// no repository), a folder is looked at as a Git directory, anything but a regular file (a
+/// FIFO, a device) or a file larger than 1 MiB is no repository, and only a regular file is
+/// opened, never waited on. A folder is never opened: on Windows opening one fails, and a
+/// `.git` folder made unreadable would have been taken for a file git keeps (counter-review of
+/// phase 5b).
+fn read_dot_git(dir: &Path) -> DotGit {
+    use crate::contained::Refusal;
     let dot_git = dir.join(".git");
-    let gitdir = match std::fs::symlink_metadata(&dot_git) {
-        Err(_) => return false,
-        Ok(meta) if meta.is_file() => {
-            let Ok(text) = std::fs::read(&dot_git) else {
-                return true;
-            };
-            let text = String::from_utf8_lossy(&text);
-            let Some(path) = text.strip_prefix("gitdir: ") else {
-                return false;
-            };
-            dir.join(path.trim_end())
-        }
-        Ok(_) => dot_git,
+    let Ok(meta) = std::fs::metadata(&dot_git) else {
+        return DotGit::NoRepository;
     };
-    is_git_directory(&gitdir)
+    if meta.is_dir() {
+        return DotGit::Folder(dot_git);
+    }
+    if !meta.is_file() || meta.len() > crate::git::gitdir::SMALL_FILE_LIMIT {
+        return DotGit::NoRepository;
+    }
+    let text =
+        match crate::contained::read_small_file(&dot_git, crate::git::gitdir::SMALL_FILE_LIMIT) {
+            Ok(text) => text,
+            // Open or read failed (git's `READ_GITFILE_ERR_OPEN_FAILED`, `_READ_FAILED`).
+            Err(Refusal::Unreadable(_)) => return DotGit::Kept,
+            // A folder now, swapped in since the `stat`.
+            Err(Refusal::Folder) => return DotGit::Folder(dot_git),
+            Err(_) => return DotGit::NoRepository,
+        };
+    let Some(path) = text.strip_prefix(b"gitdir: ") else {
+        return DotGit::NoRepository;
+    };
+    let mut end = path.len();
+    while end > 0 && matches!(path[end - 1], b'\n' | b'\r') {
+        end -= 1;
+    }
+    if end == 0 {
+        return DotGit::NoRepository;
+    }
+    #[cfg(unix)]
+    let named = {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(&path[..end]))
+    };
+    #[cfg(not(unix))]
+    let named = match std::str::from_utf8(&path[..end]) {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => return DotGit::NoRepository,
+    };
+    DotGit::Names(dir.join(named))
+}
+
+/// A file of the Git directory of `<dir>/.git` that git opens to tell whether it is one and
+/// would wait on for good: a `HEAD` that is a FIFO or a device (git's `validate_headref` opens
+/// what is not a link), a `commondir` that is (git reads it whole, `get_common_dir_noenv`).
+/// `git clean` asks that of every untracked folder with a `.git`, even one kept out of it with
+/// `-e`, and `git status` too: a discard is refused rather than left waiting (counter-review of
+/// phase 5b). Two `lstat`s at most per folder with a `.git`, nothing opened.
+fn git_would_wait_on(dir: &Path) -> Option<PathBuf> {
+    let gitdir = match read_dot_git(dir) {
+        DotGit::Folder(gitdir) | DotGit::Names(gitdir) => gitdir,
+        DotGit::Kept | DotGit::NoRepository => return None,
+    };
+    let special = |meta: std::fs::Metadata| {
+        let kind = meta.file_type();
+        !kind.is_file() && !kind.is_dir() && !kind.is_symlink()
+    };
+    let head = gitdir.join("HEAD");
+    if std::fs::symlink_metadata(&head).is_ok_and(special) {
+        return Some(head);
+    }
+    let commondir = gitdir.join("commondir");
+    std::fs::metadata(&commondir)
+        .is_ok_and(special)
+        .then_some(commondir)
 }
 
 /// Whether `gitdir` is a Git directory as git's `is_git_directory` sees one: a `HEAD` that is a
-/// `refs/…` link, a `ref: refs/…` or an object id, and `objects` and `refs` in its common
-/// directory (its `commondir`, for a worktree's).
-fn is_git_directory(gitdir: &Path) -> bool {
+/// `refs/…` link, a `ref: refs/…` or an object id (its first 255 bytes, as git's
+/// `validate_headref`), and `objects` and `refs` in its common directory (its `commondir`, for a
+/// worktree's). `None` when that can't be told: a `commondir` there but not read (larger than
+/// 1 MiB, a FIFO: git would read it whole, or wait), so the common directory is not known. No
+/// file is waited on.
+fn git_directory(gitdir: &Path) -> Option<bool> {
+    use std::io::Read;
     let head = gitdir.join("HEAD");
     let head_valid = match std::fs::symlink_metadata(&head) {
         Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&head)
             .is_ok_and(|target| target.to_string_lossy().starts_with("refs/")),
-        Ok(_) => std::fs::read(&head).is_ok_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(255)]).into_owned();
+        Ok(_) => crate::contained::open_regular(&head, true).is_ok_and(|(file, _)| {
+            let mut bytes = Vec::with_capacity(255);
+            if file.take(255).read_to_end(&mut bytes).is_err() {
+                return false;
+            }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
             let symbolic = text
                 .strip_prefix("ref:")
-                .is_some_and(|name| name.trim_start().starts_with("refs/"));
+                // git's `isspace`: space, tab and line breaks only.
+                .is_some_and(|name| {
+                    name.trim_start_matches([' ', '\t', '\n', '\r'])
+                        .starts_with("refs/")
+                });
             let hex = text.chars().take_while(char::is_ascii_hexdigit).count();
             symbolic || hex >= 40
         }),
         Err(_) => false,
     };
     if !head_valid {
-        return false;
+        return Some(false);
     }
-    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(text) => gitdir.join(text.trim_end_matches(['\n', '\r'])),
-        Err(_) => gitdir.to_path_buf(),
+    let commondir = gitdir.join("commondir");
+    let common = if commondir.exists() {
+        let text = crate::git::gitdir::read_small_text(&commondir)?;
+        gitdir.join(text.trim_end_matches(['\n', '\r']))
+    } else {
+        gitdir.to_path_buf()
     };
-    common.join("objects").is_dir() && common.join("refs").is_dir()
+    Some(common.join("objects").is_dir() && common.join("refs").is_dir())
+}
+
+/// Whether `gitdir` is a bare repository (or a Git directory) CtrlGit keeps out of a clean: a Git
+/// directory ([`git_directory`]), or one that may be (its `commondir` not read): kept when in
+/// doubt.
+fn is_git_directory(gitdir: &Path) -> bool {
+    git_directory(gitdir) != Some(false)
 }
 
 /// Whether `dir` is a repository's working tree: it has a `.git` folder or file (a worktree, a
@@ -1032,7 +1145,7 @@ pub(crate) fn in_the_bin(binned: bool) -> String {
 /// Whether `dir` is a linked worktree: its `.git` is a file whose `gitdir:` names a folder in a
 /// repository's `worktrees/`. One read of a file of a few bytes.
 fn is_a_linked_worktree(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join(".git")).is_ok_and(|text| {
+    crate::git::gitdir::read_small_text(&dir.join(".git")).is_some_and(|text| {
         text.strip_prefix("gitdir:").is_some_and(|gitdir| {
             let gitdir = gitdir.trim().replace('\\', "/");
             gitdir
@@ -1207,6 +1320,7 @@ fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> AppResult<bo
     if files.is_empty() {
         return Ok(false);
     }
+    refuse_a_working_tree_elsewhere(root, nothing_done)?;
     let full: Vec<std::path::PathBuf> = files
         .iter()
         .map(|file| Path::new(root).join(file))
@@ -1214,6 +1328,29 @@ fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> AppResult<bo
     crate::trash::move_to_trash(&full)
         .map_err(|error| bin_refused(root, files, nothing_done, &error))?;
     Ok(true)
+}
+
+/// Refuses a move to the bin when git's working tree is not `root`, the folder opened: a
+/// `core.worktree` the user trusted (code review 2026-11-26, C3) has git restore and delete the
+/// files of that other folder, while the bin would take those of `root` (other files, or none)
+/// and leave git's without a copy (merge of wave 1, phase 1's remainder). One `git rev-parse
+/// --show-toplevel`, only when there is something to move; nothing is moved nor discarded.
+fn refuse_a_working_tree_elsewhere(root: &str, nothing_done: &str) -> AppResult<()> {
+    let top = git_exec(root, &["rev-parse", "--show-toplevel"])?;
+    let top = Path::new(top.trim_end_matches(['\n', '\r']));
+    let canonical = |path: &Path| crate::git::discover::canonical_path(path).ok();
+    if canonical(top).is_some() && canonical(top) == canonical(Path::new(root)) {
+        return Ok(());
+    }
+    let bin = crate::trash::bin_name();
+    Err(AppError::Refused(format!(
+        "{nothing_done}: git's working tree for this repository is '{}' (its core.worktree \
+         setting), not the folder opened, and the {bin} would take the files of the folder \
+         opened instead of those git discards there. Open '{}' to discard there, or turn off \
+         Move discarded files to the {bin} in Settings.",
+        top.display(),
+        top.display()
+    )))
 }
 
 /// The error of a bin that refused `files` (paths from `root`): it may have taken some first (a
@@ -1683,4 +1820,82 @@ pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
         root,
         &["stash", "push", "--include-untracked", "-m", message],
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Submodules: `deinit` and the bin of a deleted submodule's clone.
+// ---------------------------------------------------------------------------------------------
+
+/// `git submodule deinit [-f] -- <pathspec>` in `root`, the one place it runs (code review
+/// 2026-11-26, merge of wave 1, U5). git deletes the submodule's working tree with all it holds
+/// (`remove_dir_recursively`, nested repositories too): with `force` its changed, untracked,
+/// ignored and *Assume Unchanged* files; without, it refuses when `git rm -n` would (changed and
+/// untracked files), and still deletes the ignored files and those marked *Assume Unchanged*,
+/// which no status lists. Its history stays in the parent's Git directory (a `.git` folder is
+/// moved there first). What goes is said before: [`deleted_unlisted`] for what a status does not
+/// show.
+///
+/// A submodule nested in it whose `.git` is a folder (added from a repository already there)
+/// holds its history in its working tree, and `deinit -f` deletes it with the rest (git moves
+/// only the submodule's own `.git` folder): `git submodule absorbgitdirs` first moves every one
+/// of them into the Git directory, where git keeps a clone (counter-review of phase 5b). Only
+/// for a submodule checked out; a failure stops before anything is deleted.
+pub(crate) fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
+    let pathspec = format!(":(literal){path}");
+    if Path::new(root).join(path).join(".git").exists() {
+        git_exec(root, &["submodule", "absorbgitdirs", "--", &pathspec])?;
+    }
+    let mut args = vec!["submodule", "deinit"];
+    if force {
+        args.push("-f");
+    }
+    args.extend(["--", &pathspec]);
+    git_exec(root, &args).map(|_| ())
+}
+
+/// What `git submodule deinit -f` of the submodule checked out at `root` deletes that no `git
+/// status` there lists: its ignored files and folders (`git ls-files --others --ignored
+/// --exclude-standard --directory`, a folder counted once), and its files marked *Assume
+/// Unchanged* whose content is not the one the index records ([`assumed_with_changes`]; one
+/// already deleted from the disk loses nothing more). For the confirmation of *Delete
+/// Submodule…* (U5). Two git commands, one more for the *Assume Unchanged* files when there are
+/// some; read on a thread, when the dialog opens.
+pub(crate) fn deleted_unlisted(root: &str) -> AppResult<(usize, usize)> {
+    let ignored = nul_separated(&git_exec(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+    )?)
+    .len();
+    let assumed = assumed_with_changes(root)?
+        .into_iter()
+        .filter(|path| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok())
+        .count();
+    Ok((ignored, assumed))
+}
+
+/// The clone of a deleted submodule (`folder`, in the parent's Git directory) moved to the bin
+/// whole, the one place outside a discard that the bin is handed something (U5). The caller has
+/// checked that `folder` is that submodule's clone and holds no other one
+/// ([`super::submodule::submodule_clone_to_delete`]).
+pub(crate) fn bin_submodule_clone(folder: &Path) -> Result<(), String> {
+    crate::trash::move_to_trash(&[folder.to_path_buf()])
+}
+
+/// `git submodule update --checkout -- <pathspecs>` in `root` (`:(literal)` ones): the
+/// submodules a discard puts back at the commit the index records, the one place it runs (U5).
+/// git's checkout there refuses to overwrite an untracked file or a file marked *Assume
+/// Unchanged* with changes (`would be overwritten`); the callers check first that it costs none
+/// of the submodule's work (`why_a_submodule_stays`, `untracked_in_the_way`). The files git could
+/// not update are said ([`super::partial::submodule_update_step`]).
+pub(crate) fn put_submodules_back(root: &str, pathspecs: &[String]) -> AppResult<String> {
+    let mut args = vec!["submodule", "update", "--checkout", "--"];
+    args.extend(pathspecs.iter().map(String::as_str));
+    super::partial::submodule_update_step(root, &args, None)
 }

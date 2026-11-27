@@ -54,16 +54,22 @@ Tra parentesi, i client che ce l'hanno.
      distruggerebbe ciò che non salva); ci passano tutti i discard di `ops/index.rs`, *Put Back*,
      l'autostash, *Undo Stash Apply*, `ops/restore.rs`. Il divieto è
      `tests/working_tree_rewrites.rs` (un test che legge i sorgenti), il primo test di invarianti
-     `tests/discard_invariants.rs`. **Resta**: `ops/submodule.rs` (`deinit`, il Cestino del clone
-     di *Delete Submodule…*) è in eccezione nel divieto, da spostare nel modulo dopo l'unione con la
-     fase 3; la conferma dei discard legge ancora la lista sullo schermo, non la lettura del modulo
+     `tests/discard_invariants.rs`. **Fatto il 27/11/2026 (fase 5b, unione dell'ondata 1)**: anche
+     `deinit`, il Cestino del clone di *Delete Submodule…* e `submodule update --checkout` sono nel
+     modulo, il divieto li vede e le sue eccezioni hanno un conteggio; il Cestino si rifiuta quando
+     git lavora su un'altra cartella (`core.worktree`); "(in the Trash)" anche nei messaggi di
+     successo solo se vero (`ops::Discarded`). **Resta**: la conferma dei discard legge ancora la
+     lista sullo schermo, non la lettura del modulo
      (la nota dei repository rotti e bare e dei file *assume-unchanged* è solo nel messaggio
      finale); *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che
      fa git, cioè cancella un repository rotto o bare in una cartella non tracciata e sovrascrive
      un file *assume-unchanged* senza salvarlo: da decidere se fermarlo come l'autostash; `reset
-     --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo; i
-     messaggi di successo dell'interfaccia (`app/prompt_modal.rs`, `in_the_bin`) dicono ancora
-     "(in the Trash)" senza sapere se il Cestino ha preso qualcosa.
+     --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo;
+     `git submodule update` senza `--checkout` (le azioni dell'utente, il lato di un conflitto di
+     sottomodulo) nemmeno; *Deinitialize* con *Force* non legge prima cosa perde (un repository
+     incorporato non tracciato nel sottomodulo va con la sua storia, come con git), e l'anteprima
+     di *Discard Submodule Changes* elenca i file di un repository rotto che il guard poi tiene;
+     `git/inproc.rs` legge il `gitdir:` di un annidato con `trim`, git solo senza i fine riga.
   2. **Fiducia a lista bianca**: per un repository non fidato git gira con le chiavi che eseguono
      comandi neutralizzate (`-c` o l'ambiente), invece di elencare quelle pericolose
      (`credential.helper`, `core.worktree`, `pushurl` sono arrivate una alla volta); ogni argomento

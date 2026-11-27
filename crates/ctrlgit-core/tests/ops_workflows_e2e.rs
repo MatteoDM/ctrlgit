@@ -4434,7 +4434,9 @@ fn a_discard_of_a_nested_repository_is_refused_and_says_why() {
         vec!["empty/"],
     ] {
         let paths: Vec<String> = paths.into_iter().map(String::from).collect();
-        for discard in [discard_unstaged_files, discard_files] {
+        let unstaged =
+            |root: &str, paths: &[String]| discard_unstaged_files(root, paths).map(|_| ());
+        for discard in [&unstaged as &dyn Fn(&str, &[String]) -> _, &discard_files] {
             let error = discard(root(&repo), &paths)
                 .expect_err("a nested repository is not discarded")
                 .to_string();

@@ -139,7 +139,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   decides, as in a terminal; **Settings → Submodules & Worktrees → Submodules on Push**, which
   the question links to, sets `push.recurseSubmodules` for the repository or for all of them.
   A submodule that can't be read (its clone is gone) is passed, as git's check passes it, and
-  named *not checked* in the question when another submodule's commit asks it; it no longer makes
+  named *not checked* in the question when another submodule's commit asks it, at any level (one
+  below `lib` no longer stops *Push Submodules First* before `lib`); it no longer makes
   the whole check fail and the push go on unchecked. A check that can't run at all asks too,
   saying why, instead of pushing as if there were no check.
   Without a `.gitmodules` the push costs nothing more.
@@ -274,7 +275,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `alias.credential-<name>` (and `alias.remote-<name>`, `alias.lfs`) is listed too, since git
   runs it when the program of that name is missing. The `core.worktree` git writes for a
   submodule, which leads back to the submodule's folder, is not counted, nor the one a linked
-  worktree leaves out.
+  worktree leaves out; the question says what such a setting does (git works on the files of
+  another folder) instead of calling it a command. A repository whose `commondir` CtrlGit does not
+  read (larger than 1 MB, not UTF-8, a FIFO) is asked about too, its settings and hooks counted as
+  not read, and no git is started for it (one would wait on a FIFO for good); a `.git` file or a
+  `commondir` whose path ends in a space is read as git reads it, keeping the space (the hooks and
+  settings of another folder were looked at).
 - **A dialog acts only on the repository it was opened in.** The folder picked with *Open
   Repository* (`Ctrl+O`, the system's dialog, which leaves the window usable) opened under a
   dialog of CtrlGit when the repository was known, and the dialog then acted on it: *Delete
@@ -366,8 +372,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   window, and one linked to a file outside the repository is not shown (*… leads out of the
   repository*). Save never writes through a link that leads out of the repository since the file
   was opened, and the blame of a link shows its target path, as `git blame` does. A link or a
-  FIFO another program puts in the place of the file while it is being opened (on Linux and
-  macOS, of a folder on its path too) is neither followed nor waited on. On macOS a link that names the repository's
+  FIFO another program puts in the place of the file while it is being opened or saved (on Linux
+  and macOS, of a folder on its path too) is neither followed nor waited on. On macOS a link that names the repository's
   folder with other capitals, or an accented letter written the other way (NFC or NFD), leads
   inside it, as the file system reads it, instead of being refused as *out of the repository*.
 - **The mouse's back button goes back one step a click**: it counted twice, so between the
@@ -416,7 +422,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   added as a submodule (*Add Submodule…* given its path, `nosuch/../nested` too) or staged as an
   embedded repository, had its status read by every later refresh (or `git status`), which runs
   the filters, `core.fsmonitor` and `post-index-change` hook of its own settings with no *Trust
-  This Repository?*. Both now leave such a folder out until you trust it, and say why.
+  This Repository?*. Both now leave such a folder out until you trust it, and say why; a hook of
+  yours it turns back on (`hook.<name>.enabled=true`) counts too.
 - **A worktree with settings of its own is asked about on its own.** The answer to *Trust This
   Repository?* (or a repository found to run nothing) covered all its worktrees, also when one of
   them had its own `config.worktree`, which the question never listed: opening the other ran
@@ -671,9 +678,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository's folder were staged (`git add -A`) and their folder is discarded. *Put Back* of a
   cancelled checkout kept neither: it does now, and says so. A folder whose name is not UTF-8
   holding such a repository, which CtrlGit can't hand to git to keep out, stops the discard before
-  anything is deleted. The search for them no longer goes into ignored folders (a `node_modules/`
+  anything is deleted. A folder whose `.git` file git does not read (larger than 1 MB) or that is
+  a FIFO, whose `.git` folder can't be read, or whose `HEAD` git does not take is kept too: git
+  takes it for a plain folder and `git clean` deletes it. A repository whose `HEAD` or `commondir`
+  is a FIFO stops the discard before git runs, saying which file: git would wait on it for good. The search for
+  them no longer goes into ignored folders (a `node_modules/`
   of 10 000 folders was read at every discard, and a repository in it, which git never touches,
   was named).
+- **The bin never takes the wrong file when git works on another folder.** With a `core.worktree`
+  setting, git restores and deletes the files of that other folder, while *Move discarded files to
+  the Trash* took the file of the same name in the folder opened (or nothing), leaving git's
+  change without a copy. Such a discard is now refused before anything is moved, saying which
+  folder git works on.
+- ***Delete Submodule…* counts everything it deletes.** `git submodule deinit -f` deletes the
+  submodule's ignored files and its files marked *Assume Unchanged* with their changes, which no
+  list shows; the dialog now counts them with the changed and untracked files, in nested
+  submodules too. *Deinitialize Submodule* says that it deletes them even without *Force*. A
+  submodule nested in it whose `.git` is a folder (added from a repository already there) lost
+  its history with the folder, since git moves only the submodule's own: it is now moved into the
+  Git directory first (`git submodule absorbgitdirs`), where git keeps it.
 - **The checkout's autostash never deletes a repository or the changes of an *Assume Unchanged*
   file.** `git stash push --include-untracked` cleans the untracked folders, deleting a broken or
   bare repository in one, and resets the files, overwriting a file marked *Assume Unchanged* whose
@@ -685,8 +708,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   with a staged change too.
 - ***Discard all changes* deletes a file added with `git add -f` that `.gitignore` ignores**, as
   `git reset --hard` does: with the bin off it stayed, and the discard said everything went.
-- **A discard that kept a repository says *Discarded the other changes (in the Trash)* only when
-  the bin took something** (a deleted file put back went nowhere), and when the bin refuses
+- **A discard says *(in the Trash)* only when the bin took something** (a deleted file put back
+  went nowhere), in *Discarded N file(s)*, *Discarded all working tree changes* and *Discarded the
+  other changes* alike. *Discard Submodule Changes…* names a broken or bare repository it kept
+  among the submodule's untracked files, instead of saying the discard went through, and says
+  when its changes went to the bin. When the bin refuses
   halfway the discard names the files it already took (they are in the bin), instead of saying
   that every file is as it was. The bin never takes a file reached through a link that replaced
   one of its folders (the file of another place).

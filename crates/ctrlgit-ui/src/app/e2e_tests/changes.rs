@@ -2452,6 +2452,43 @@ fn e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so() {
     );
 }
 
+/// Code review 2026-11-26, merge of wave 1, U4: a discard that only brings back a deleted file
+/// puts nothing in the bin, and its message said "(in the Trash)" all the same whenever the bin
+/// was on. Now the core says whether the bin took anything, and the message says it only then.
+#[test]
+fn e2e_a_discard_that_binned_nothing_does_not_say_in_the_bin() {
+    run_isolated!(
+        "e2e_a_discard_that_binned_nothing_does_not_say_in_the_bin",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert!(d.app.config.discard_to_trash, "the bin is on by default");
+            fs::remove_file(repo.join("dir/b.txt")).expect("delete b.txt");
+            d.run_until("the deletion to show", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .any(|f| f.path == "dir/b.txt" && f.status == "D")
+                })
+            });
+            d.click_label("Changes");
+            d.context_click_label("b.txt");
+            d.click_label("Discard Changes...");
+            d.click_label("Discard changes");
+            d.run_until("the file to be back", |_| repo.join("dir/b.txt").is_file());
+            d.run_until("the discard's message", |app| {
+                app.status_message
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.starts_with("Discarded"))
+            });
+            let status = d.app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert_eq!(status.as_deref(), Some("Discarded 1 file(s)"));
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        },
+    );
+}
+
 /// A file's menu names the two editors: CtrlGit's own (*Edit in CtrlGit*) and the external one
 /// by its name, disabled with the reason when it isn't found; the repository opens in the
 /// external one from the Repository menu, not from a button of the status bar

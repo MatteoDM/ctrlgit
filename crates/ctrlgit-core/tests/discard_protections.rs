@@ -620,7 +620,7 @@ fn a_discard_of_the_files_of_a_bare_repository_keeps_it() {
         let result = if to_head {
             ctrlgit_core::ops::discard_files(s(&parent), &rows)
         } else {
-            discard_unstaged_files(s(&parent), &rows)
+            discard_unstaged_files(s(&parent), &rows).map(|_| ())
         };
 
         let bare = parent.join("remotes/origin.git");
@@ -777,4 +777,218 @@ fn a_discard_of_a_folder_keeps_the_staged_files_of_a_broken_repository_in_it() {
             "{result:?}"
         );
     }
+}
+
+/// Code review 2026-11-26, merge of wave 1, U2: a folder whose `.git` file is larger than the
+/// 1 MiB git reads of one (`read_gitfile_gently`) is no repository for git, which lists its files
+/// one by one and lets `git clean -fd` delete the folder with them; the guard read the file whole,
+/// found a valid `gitdir:` and left the folder to git. Now it keeps it, and names it.
+fn a_folder_whose_git_file_git_will_not_read(bin: bool) {
+    let area = Area::new(
+        if bin {
+            "large_gitfile_bin"
+        } else {
+            "large_gitfile"
+        },
+        bin,
+    );
+    let parent = area.parent();
+    let other = area.dir.join("other");
+    fs::create_dir_all(&other).unwrap();
+    init(&other);
+    write(&other, "o.txt", "o\n");
+    git(&other, &["add", "o.txt"]);
+    git(&other, &["commit", "-qm", "o"]);
+    let wt = parent.join("wt");
+    fs::create_dir_all(&wt).unwrap();
+    let mut gitfile = format!("gitdir: {}", s(&other.join(".git"))).into_bytes();
+    gitfile.extend(std::iter::repeat_n(b'\n', 1 << 21));
+    fs::write(wt.join(".git"), gitfile).unwrap();
+    write(&parent, "wt/work.txt", "my work\n");
+    // git does not take it for a repository: its files are listed one by one.
+    let listed = git(&parent, &["status", "--porcelain", "-uall"]);
+    assert!(listed.contains("wt/work.txt"), "{listed}");
+
+    let result = discard_all(s(&parent));
+
+    assert!(
+        wt.join("work.txt").is_file() && wt.join(".git").is_file(),
+        "git clean deleted the folder (bin {bin}, work.txt in the bin: {}): {result:?}",
+        anywhere_in_the_bin("work.txt")
+    );
+    assert!(!anywhere_in_the_bin("work.txt"), "it went to the bin");
+    match result {
+        Err(AppError::Refused(message)) => assert!(message.contains("'wt/'"), "{message}"),
+        other => panic!("nothing else to discard, and 'wt/' is named: {other:?}"),
+    }
+}
+
+#[test]
+fn a_folder_whose_git_file_git_will_not_read_is_kept() {
+    a_folder_whose_git_file_git_will_not_read(false);
+}
+
+#[test]
+fn a_folder_whose_git_file_git_will_not_read_is_kept_with_the_bin_on() {
+    a_folder_whose_git_file_git_will_not_read(true);
+}
+
+/// git's other answers about a `.git`, which the guard follows: a `.git` file with a valid
+/// `gitdir:` (a worktree's) is kept by git itself, and so is the folder of a `.git` that is a FIFO
+/// by CtrlGit (git deletes it: it is no repository), never waited on.
+#[cfg(unix)]
+#[test]
+fn a_git_fifo_is_kept_without_waiting_on_it() {
+    let area = Area::new("git_fifo", false);
+    let parent = area.parent();
+    let folder = parent.join("odd");
+    fs::create_dir_all(&folder).unwrap();
+    write(&parent, "odd/work.txt", "my work\n");
+    let c = std::ffi::CString::new(s(&folder.join(".git"))).unwrap();
+    // SAFETY: a valid C string.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    let root = s(&parent).to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(discard_all(&root));
+    });
+    let result = receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the discard waited on the FIFO");
+    assert!(folder.join("work.txt").is_file(), "{result:?}");
+}
+
+/// Code review 2026-11-26, phase 1's remainder (merge of wave 1): with a `core.worktree` the user
+/// trusted, git restores and deletes the files of that other folder, while the bin took the file
+/// of the same name in the folder opened (or nothing) and git's change was lost without a copy.
+/// Now the bin refuses before anything is moved or discarded.
+#[test]
+fn the_bin_refuses_when_git_works_on_another_folder() {
+    let area = Area::new("worktree_elsewhere", true);
+    let parent = area.parent();
+    let elsewhere = area.dir.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    write(&elsewhere, "root.txt", "the change git would discard\n");
+    git(&parent, &["config", "core.worktree", s(&elsewhere)]);
+    let listed = git(&parent, &["status", "--porcelain"]);
+    assert!(listed.contains("root.txt"), "{listed}");
+
+    let result = discard_unstaged_files(s(&parent), &["root.txt".to_string()]);
+
+    assert!(matches!(result, Err(AppError::Refused(_))), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("root.txt")).unwrap(),
+        "the change git would discard\n"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+    assert!(!anywhere_in_the_bin("root.txt"));
+}
+
+/// Counter-review of phase 5b: a nested repository whose `.git` folder can't be read (made
+/// unreadable; on Windows any folder, which a file open always refuses) was taken for a `.git`
+/// file git keeps, while git takes it for no repository and `git clean -fd` deletes the folder.
+#[cfg(unix)]
+#[test]
+fn a_repository_whose_git_folder_cant_be_read_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = Area::new("locked_git_folder", false);
+    let parent = area.parent();
+    let locked = parent.join("tools/locked");
+    fs::create_dir_all(&locked).unwrap();
+    init(&locked);
+    write(&parent, "tools/locked/work.txt", "uncommitted\n");
+    write(&parent, "tools/junk.txt", "junk\n");
+    fs::set_permissions(locked.join(".git"), fs::Permissions::from_mode(0o000)).unwrap();
+    // root reads it all the same: the case is not there.
+    let readable = fs::read_dir(locked.join(".git")).is_ok();
+
+    let result = discard_unstaged_files(s(&parent), &["tools/".to_string()]);
+
+    let kept = locked.join("work.txt").is_file();
+    fs::set_permissions(locked.join(".git"), fs::Permissions::from_mode(0o755)).unwrap();
+    if !readable {
+        assert!(kept, "the folder of the repository went: {result:?}");
+        assert!(!parent.join("tools/junk.txt").exists(), "{result:?}");
+    }
+}
+
+/// Counter-review of phase 5b: git's `validate_headref` skips only spaces, tabs and line breaks
+/// after `ref:`; a `HEAD` of `ref:\x0crefs/heads/main` is no repository for git, which deletes
+/// its folder, history and all. The guard read it with Rust's wider `trim_start` and left it to
+/// git.
+#[test]
+fn a_repository_whose_head_git_does_not_take_is_kept() {
+    let area = Area::new("formfeed_head", false);
+    let parent = area.parent();
+    let nested = parent.join("tools/odd");
+    fs::create_dir_all(&nested).unwrap();
+    init(&nested);
+    write(&nested, "m.txt", "committed\n");
+    git(&nested, &["add", "m.txt"]);
+    git(&nested, &["commit", "-qm", "m"]);
+    fs::write(nested.join(".git/HEAD"), "ref:\x0crefs/heads/main\n").unwrap();
+    write(&parent, "tools/junk.txt", "junk\n");
+    let dry = git(&parent, &["clean", "-nd", "--", "tools/"]);
+    // git deletes the whole folder, the repository with it (it would name `tools/junk.txt`
+    // alone if it kept `tools/odd/`).
+    assert!(
+        dry.lines().any(|line| line == "Would remove tools/"),
+        "{dry}"
+    );
+
+    let result = discard_unstaged_files(s(&parent), &["tools/".to_string()]);
+
+    assert!(
+        nested.join("m.txt").is_file() && nested.join(".git/objects").is_dir(),
+        "{result:?}"
+    );
+    assert!(!parent.join("tools/junk.txt").exists());
+}
+
+/// Counter-review of phase 5b: a `.git` file naming a Git directory whose `commondir` is a FIFO
+/// made `git clean` wait for good, even with the folder kept out of it (`-e`): git looks at every
+/// untracked folder with a `.git`. The discard is refused before git runs.
+#[cfg(unix)]
+#[test]
+fn a_discard_is_refused_where_git_would_wait_on_a_fifo() {
+    let area = Area::new("commondir_fifo", false);
+    let parent = area.parent();
+    let gitdir = area.dir.join("gd");
+    fs::create_dir_all(gitdir.join("refs")).unwrap();
+    fs::create_dir_all(gitdir.join("objects")).unwrap();
+    fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let c = std::ffi::CString::new(s(&gitdir.join("commondir"))).unwrap();
+    // SAFETY: a valid C string.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    write(&parent, "tools/wt/work.txt", "work\n");
+    fs::write(
+        parent.join("tools/wt/.git"),
+        format!("gitdir: {}\n", s(&gitdir)),
+    )
+    .unwrap();
+    write(&parent, "tools/junk.txt", "junk\n");
+    let root = s(&parent).to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(discard_unstaged_files(&root, &["tools/".to_string()]));
+    });
+    let result = receiver.recv_timeout(std::time::Duration::from_secs(60));
+    if result.is_err() {
+        // Let the git waiting on it go.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .open(gitdir.join("commondir"));
+    }
+    let result = result.expect("the discard waited on the FIFO");
+    match result {
+        Err(AppError::Refused(message)) => assert!(message.contains("FIFO"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        parent.join("tools/junk.txt").is_file(),
+        "nothing was discarded"
+    );
 }

@@ -938,25 +938,39 @@ fn the_submodules_own_push_setting_decides_below_it_as_in_git() {
     }
 }
 
-/// A level below that can't be read (the clone of `inner` gone from `.git/modules`) leaves out
-/// that level only: `lib` is still named, so the question is still asked, and *Push Submodules
-/// First* stops before `lib`, saying why.
+/// A submodule below that can't be read (the clone of `inner` gone from `.git/modules`) is
+/// passed and named, as one at the first level is (code review 2026-11-26, A2) and as git's
+/// check passes it: it used to stop *Push Submodules First* before `lib` (merge of wave 1, phase
+/// 3's remainder). `lib` is pushed; `lib/inner` is listed with why, and pushed by nobody.
 #[test]
-fn a_level_below_that_cant_be_read_still_names_the_submodule_above_it() {
+fn a_submodule_below_that_cant_be_read_is_passed_and_named_as_at_the_first_level() {
     let n = Nested::new("below_unreadable");
-    let (_, lib_commit) = n.record_through_both_levels("i2\n");
+    let (inner_commit, lib_commit) = n.record_through_both_levels("i2\n");
     std::fs::write(n.inner().join(".git"), "gitdir: ../../gone\n").unwrap();
     let missing = n.check();
     let paths: Vec<&str> = missing.iter().map(|s| s.path.as_str()).collect();
-    assert_eq!(paths, vec!["lib"]);
-    let error = push_submodules(root(&n.parent), &missing)
-        .expect_err("the level below can't be read")
-        .to_string();
+    assert_eq!(paths, vec!["lib/inner", "lib"], "{missing:?}");
     assert!(
-        is_submodule_push_failure(&error) && error.contains("could not be checked"),
-        "{error}"
+        missing[0].unchecked.is_some() && missing[0].commits.is_empty(),
+        "{missing:?}"
     );
-    assert!(!Nested::published(&n.lib_remote, &lib_commit));
+    assert!(missing[1].unchecked.is_none());
+    // git's own check of `lib` passes it too.
+    let output = run(
+        &n.lib(),
+        &["push", "--dry-run", "--recurse-submodules=check"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let message = push_submodules(root(&n.parent), &missing).expect("push lib");
+
+    assert_eq!(message, "Pushed submodule 'lib' (main)");
+    assert!(Nested::published(&n.lib_remote, &lib_commit));
+    assert!(!Nested::published(&n.inner_remote, &inner_commit));
 }
 
 /// A push refused after the level below went: the error says it was `lib`'s and what was

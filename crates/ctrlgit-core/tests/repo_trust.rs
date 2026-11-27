@@ -643,3 +643,160 @@ fn area3_a_users_hook_turned_on_by_the_repository_is_listed() {
         )]
     );
 }
+
+/// The Git directory of `repo` made a linked one whose `commondir` names `common`, where its
+/// shared parts (and a `post-index-change` hook) now are, `commondir` ending in `newlines`
+/// newlines (git reads it whole and drops them).
+#[cfg(unix)]
+fn shared_parts_moved(repo: &TestRepo, common: &Path, newlines: usize) {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::create_dir_all(common).unwrap();
+    for part in [
+        "objects",
+        "refs",
+        "config",
+        "hooks",
+        "info",
+        "logs",
+        "description",
+    ] {
+        let from = repo.join(".git").join(part);
+        if from.exists() {
+            std::fs::rename(&from, common.join(part)).unwrap();
+        }
+    }
+    let mut content = common.as_os_str().as_bytes().to_vec();
+    content.extend(std::iter::repeat_n(b'\n', newlines));
+    std::fs::write(repo.join(".git/commondir"), content).unwrap();
+    std::fs::create_dir_all(common.join("hooks")).unwrap();
+    write_hook(
+        &common.join("hooks/post-index-change"),
+        "#!/bin/sh\necho ran > \"$GIT_DIR/../ran\"\n",
+    );
+    // git uses the folder it names.
+    let output = common::git()
+        .current_dir(&**repo)
+        .args(["rev-parse", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        Path::new(std::ffi::OsStr::from_bytes(output.stdout.trim_ascii_end()))
+            .canonicalize()
+            .unwrap(),
+        common.canonicalize().unwrap()
+    );
+}
+
+/// Code review 2026-11-26, merge of wave 1, U1: a `commondir` larger than the 1 MiB CtrlGit
+/// reads of it (phase 6) made the trust check look for hooks in the Git directory itself, while
+/// git reads it whole and runs the `post-index-change` of the folder it names on every `git
+/// status`: the repository opened without a question. Now it counts as not read.
+#[cfg(unix)]
+#[test]
+fn a_hook_in_a_common_dir_named_by_a_large_commondir_is_not_taken_for_none() {
+    let repo = repo("large_commondir");
+    shared_parts_moved(&repo, &repo.base.join("common"), (1 << 20) + 16);
+
+    let commands = commands_run_by(repo.to_str().unwrap());
+
+    assert!(
+        commands
+            .iter()
+            .any(|c| c.source == "hooks" && c.command.contains("could not be read")),
+        "the hooks git runs on status are not counted: {commands:?}"
+    );
+}
+
+/// The same with a `commondir` naming a folder whose name is not UTF-8, which git reads as bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hook_in_a_common_dir_not_named_in_utf8_is_not_taken_for_none() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = repo("odd_commondir");
+    let common = repo.base.join(std::ffi::OsStr::from_bytes(b"common-\xff"));
+    shared_parts_moved(&repo, &common, 1);
+
+    let commands = commands_run_by(repo.to_str().unwrap());
+
+    assert!(
+        commands.iter().any(|c| c.source == "hooks"),
+        "the hooks git runs on status are not counted: {commands:?}"
+    );
+}
+
+/// Counter-review of phase 5b: git drops only the line breaks at the end of `commondir`; CtrlGit
+/// trimmed its spaces too, and looked for hooks in another folder than the one git runs them
+/// from (`real ` with a space).
+#[cfg(unix)]
+#[test]
+fn a_commondir_ending_in_a_space_names_the_folder_git_uses() {
+    let repo = repo("commondir_space");
+    let common = repo.join(".git/real ");
+    std::fs::create_dir_all(&common).unwrap();
+    for part in ["objects", "refs", "config", "hooks"] {
+        let from = repo.join(".git").join(part);
+        if from.exists() {
+            std::fs::rename(&from, common.join(part)).unwrap();
+        }
+    }
+    std::fs::create_dir_all(common.join("hooks")).unwrap();
+    std::fs::write(repo.join(".git/commondir"), "real \n").unwrap();
+    write_hook(&common.join("hooks/post-index-change"), "#!/bin/sh\ntrue\n");
+
+    let found = sources(&repo);
+
+    assert!(
+        found.contains(&"hook post-index-change".to_string()),
+        "{found:?}"
+    );
+}
+
+/// The same for a `.git` file whose path ends in a space: git uses `gd `, which runs an
+/// fsmonitor, CtrlGit read `gd`, which runs nothing.
+#[cfg(unix)]
+#[test]
+fn a_git_file_ending_in_a_space_names_the_folder_git_uses() {
+    let repo = repo("gitfile_space");
+    let plain = repo.base.join("gd");
+    let spaced = repo.base.join("gd ");
+    std::fs::rename(repo.join(".git"), &plain).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-r")
+        .arg(&plain)
+        .arg(&spaced)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    git(&spaced, &["config", "core.fsmonitor", "touch never"]);
+    std::fs::write(repo.join(".git"), format!("gitdir: {} \n", plain.display())).unwrap();
+
+    let found = sources(&repo);
+
+    assert!(found.contains(&"core.fsmonitor".to_string()), "{found:?}");
+}
+
+/// Counter-review of phase 5b: with a `commondir` that is a FIFO, the trust check's `git config
+/// --list` waited on it for good (git reads it whole). No git is started then: the settings and
+/// the hooks count as not read.
+#[cfg(unix)]
+#[test]
+fn a_commondir_that_is_a_fifo_is_not_waited_on() {
+    let repo = repo("commondir_fifo");
+    let c = std::ffi::CString::new(repo.join(".git/commondir").to_str().unwrap()).unwrap();
+    // SAFETY: a valid C string.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    let root = repo.to_str().unwrap().to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(sources(Path::new(&root)));
+    });
+    let found = receiver.recv_timeout(std::time::Duration::from_secs(60));
+    if found.is_err() {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join(".git/commondir"));
+    }
+    let found = found.expect("the trust check waited on the FIFO");
+    assert_eq!(found, ["settings", "hooks"]);
+}

@@ -189,14 +189,17 @@ fn discarding_unstaged_rows_names_every_repository_kept_in_a_folder() {
     let deep = nested_repository(&parent, "tools/deep/er", "deep-n2.txt");
     write(&parent, "loose-n2.txt", "loose");
 
-    let message = partly_done(discard_unstaged_files(
-        s(&parent),
-        &[
-            "root.txt".to_string(),
-            "tools/".to_string(),
-            "loose-n2.txt".to_string(),
-        ],
-    ));
+    let message = partly_done(
+        discard_unstaged_files(
+            s(&parent),
+            &[
+                "root.txt".to_string(),
+                "tools/".to_string(),
+                "loose-n2.txt".to_string(),
+            ],
+        )
+        .map(|_| ()),
+    );
 
     assert!(
         message.ends_with(
@@ -228,7 +231,7 @@ fn discard_all_says_which_repositories_stayed() {
     let vendor = nested_repository(&parent, "tools/vendor", "vendor-n3.txt");
     let top = nested_repository(&parent, "top", "top-n3.txt");
 
-    let message = partly_done(discard_all(s(&parent)));
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
 
     assert_eq!(
         message,
@@ -268,7 +271,7 @@ fn discard_all_unstaged_says_which_repositories_stayed() {
         row("?", "tools/vendor/"),
     ];
 
-    let message = partly_done(discard_unstaged_changes(s(&parent), &unstaged));
+    let message = partly_done(discard_unstaged_changes(s(&parent), &unstaged).map(|_| ()));
 
     assert!(
         message.ends_with(
@@ -373,10 +376,10 @@ fn a_discard_that_only_met_a_repository_says_nothing_was_discarded() {
         old_path: None,
     };
     assert_eq!(
-        refused(discard_unstaged_changes(s(&parent), &[row])),
+        refused(discard_unstaged_changes(s(&parent), &[row]).map(|_| ())),
         nothing
     );
-    assert_eq!(refused(discard_all(s(&parent))), nothing);
+    assert_eq!(refused(discard_all(s(&parent)).map(|_| ())), nothing);
     assert_intact(&vendor, "vendor-n8.txt");
 }
 
@@ -453,20 +456,24 @@ fn a_discard_of_only_kept_ones_never_says_the_other_changes_were_discarded() {
     };
 
     let given = ["tools/".to_string(), "sub".to_string()];
-    assert_kept(&said(discard_unstaged_files(s(&parent), &given)));
+    assert_kept(&said(
+        discard_unstaged_files(s(&parent), &given).map(|_| ()),
+    ));
     assert_kept(&said(discard_files(s(&parent), &given)));
     let list = ctrlgit_core::git::parse::parse_status(
         &ctrlgit_core::repo::working_status(s(&parent)).expect("status"),
     );
     let rows: Vec<&str> = list.unstaged.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(rows, ["sub", "tools/vendor/"], "the list's rows");
-    assert_kept(&said(discard_unstaged_changes(s(&parent), &list.unstaged)));
+    assert_kept(&said(
+        discard_unstaged_changes(s(&parent), &list.unstaged).map(|_| ()),
+    ));
 
     // With a file changed besides, it was.
     write(&parent, "root.txt", "changed\n");
     let mut given = given.to_vec();
     given.push("root.txt".to_string());
-    let message = partly_done(discard_unstaged_files(s(&parent), &given));
+    let message = partly_done(discard_unstaged_files(s(&parent), &given).map(|_| ()));
     assert!(
         message.starts_with("Discarded the other changes"),
         "{message}"
@@ -526,7 +533,8 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
     let junk = || write(&parent, "tools/broken_junk.txt", "junk\n");
 
     junk();
-    let message = partly_done(discard_unstaged_files(s(&parent), &["tools/".to_string()]));
+    let message =
+        partly_done(discard_unstaged_files(s(&parent), &["tools/".to_string()]).map(|_| ()));
     assert!(
         message.starts_with("Discarded the other changes"),
         "{message}"
@@ -534,7 +542,7 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
     assert!(!parent.join("tools/broken_junk.txt").exists());
     kept(&message);
     // Nothing else there: nothing was discarded.
-    match discard_unstaged_files(s(&parent), &["tools/".to_string()]) {
+    match discard_unstaged_files(s(&parent), &["tools/".to_string()]).map(|_| ()) {
         Err(AppError::Refused(message)) => {
             assert!(message.starts_with("Nothing was discarded"), "{message}");
             kept(&message);
@@ -551,13 +559,13 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
     let list = ctrlgit_core::git::parse::parse_status(
         &ctrlgit_core::repo::working_status(s(&parent)).expect("status"),
     );
-    let message = partly_done(discard_unstaged_changes(s(&parent), &list.unstaged));
+    let message = partly_done(discard_unstaged_changes(s(&parent), &list.unstaged).map(|_| ()));
     assert!(!parent.join("tools/broken_junk.txt").exists());
     kept(&message);
 
     junk();
     write(&parent, "root.txt", "changed\n");
-    let message = partly_done(discard_all(s(&parent)));
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
     assert!(!parent.join("tools/broken_junk.txt").exists());
     assert_eq!(
         fs::read_to_string(parent.join("root.txt")).unwrap(),
@@ -570,7 +578,7 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
     // went) and its files (none to the bin since phase 2 of the plan of review 2026-11-26). The
     // unstaging is not counted as discarded (roadmap): "Nothing was discarded" names it.
     git(&parent, &["add", "-A"]);
-    let message = match discard_all(s(&parent)) {
+    let message = match discard_all(s(&parent)).map(|_| ()) {
         Err(AppError::PartlyDone(message) | AppError::Refused(message)) => message,
         other => panic!("{other:?}"),
     };

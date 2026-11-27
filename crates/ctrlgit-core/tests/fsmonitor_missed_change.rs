@@ -208,10 +208,10 @@ fn a_discard_with_the_bin_keeps_a_change_the_monitor_missed() {
             ops::discard_files(root, &["a.txt".to_string()])
         }),
         ("discard_unstaged_files", |root| {
-            ops::discard_unstaged_files(root, &["a.txt".to_string()])
+            ops::discard_unstaged_files(root, &["a.txt".to_string()]).map(|_| ())
         }),
         ("discard_unstaged_changes", |root| {
-            ops::discard_unstaged_changes(root, &unstaged_a_change())
+            ops::discard_unstaged_changes(root, &unstaged_a_change()).map(|_| ())
         }),
     ];
     for (name, discard) in discards {

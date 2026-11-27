@@ -128,16 +128,10 @@ fn lexically_normal(path: &str) -> String {
 }
 
 /// Deinitializes a submodule: `git submodule deinit [-f] -- :(literal)<path>`.
+/// git deletes the submodule's files, the ignored ones and those marked *Assume Unchanged* even
+/// without `force` ([`super::working_tree_guard::deinit_submodule`]).
 pub fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
-    let mut args = vec!["submodule", "deinit"];
-    if force {
-        args.push("-f");
-    }
-    args.push("--");
-    let path = literal(path);
-    args.push(&path);
-    git_exec(root, &args)?;
-    Ok(())
+    super::working_tree_guard::deinit_submodule(root, path, force)
 }
 
 /// Synchronizes submodules' remote URL configuration: `git submodule sync [--recursive] [-- <paths>]`.
@@ -686,16 +680,38 @@ fn collect_uncommitted(
     Ok(())
 }
 
+/// What deleting a submodule loses with its folder ([`submodule_uncommitted`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubmoduleWorkLost {
+    /// Its changed tracked files.
+    pub changed: usize,
+    /// Its untracked files, and the repositories of their own in it.
+    pub untracked: usize,
+    /// Its ignored files and folders (a folder counted once), which no list shows.
+    pub ignored: usize,
+    /// Its files marked *Assume Unchanged* with local changes, which no list shows either.
+    pub assumed: usize,
+}
+
+impl SubmoduleWorkLost {
+    /// Whether anything at all is lost.
+    pub fn any(&self) -> bool {
+        self.changed + self.untracked + self.ignored + self.assumed > 0
+    }
+}
+
 /// What deleting the submodule at `path` ([`delete_submodule`], `git submodule deinit -f`)
 /// loses with its folder: its changed tracked files and its untracked files, counted from the
 /// files as the list of changes reads them, whatever `submodule.<name>.ignore` says (the refresh
 /// does not look inside a submodule set to `dirty` or `all`, and the deletion still deletes what
-/// is there). `(0, 0)` for a submodule that is not checked out. Read when the confirmation
-/// opens, on a thread.
-pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<(usize, usize)> {
+/// is there); and what no list shows, which `deinit -f` deletes too: its ignored files and its
+/// files marked *Assume Unchanged* with changes (code review 2026-11-26, merge of wave 1, U5),
+/// in the submodule and in the submodules nested in it. Nothing for a submodule that is not
+/// checked out. Read when the confirmation opens, on a thread.
+pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWorkLost> {
     let sub = Path::new(root).join(path);
     if !sub.join(".git").exists() {
-        return Ok((0, 0));
+        return Ok(SubmoduleWorkLost::default());
     }
     // The files of the submodules nested in it too: the deletion takes their folders with it.
     let mut found = SubmoduleDiscardPreview::default();
@@ -707,10 +723,31 @@ pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<(usize, usize)
         .iter()
         .filter(|repository| !found.changed.contains(repository))
         .count();
-    Ok((
-        found.changed.len(),
-        found.untracked.len() + untracked_repositories,
-    ))
+    let mut lost = SubmoduleWorkLost {
+        changed: found.changed.len(),
+        untracked: found.untracked.len() + untracked_repositories,
+        ..Default::default()
+    };
+    // Every repository checked out in it, its nested submodules with nothing listed too: what
+    // no list shows is in any of them.
+    let mut pending = vec![(sub, 0)];
+    while let Some((repo, depth)) = pending.pop() {
+        let repo_root = repo.to_string_lossy().into_owned();
+        let (ignored, assumed) = super::working_tree_guard::deleted_unlisted(&repo_root)?;
+        lost.ignored += ignored;
+        lost.assumed += assumed;
+        if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH && repo.join(".gitmodules").exists() {
+            for (path, _) in
+                crate::git::parse::declared_submodules(&repo_root, false).unwrap_or_default()
+            {
+                let nested = repo.join(&path);
+                if nested.join(".git").exists() {
+                    pending.push((nested, depth + 1));
+                }
+            }
+        }
+    }
+    Ok(lost)
 }
 
 /// Puts the submodule at `path` back as the parent records it, doing what `shown`, the preview
@@ -730,7 +767,7 @@ pub fn discard_submodule_changes(
     path: &str,
     shown: &SubmoduleDiscardPreview,
     remove_untracked: bool,
-) -> AppResult<()> {
+) -> AppResult<Discarded> {
     let preview = submodule_discard_preview(root, path)?;
     if let Some(refusal) = preview.refusal {
         return Err(AppError::General(refusal));
@@ -795,7 +832,16 @@ pub fn discard_submodule_changes(
             git_message(&error).trim()
         )),
     };
+    // What the guard kept out of each clean (a broken or bare repository among the untracked
+    // files, paths from the parent's root), and whether the bin took anything (code review
+    // 2026-11-26, merge of wave 1, U3).
+    let mut kept_out: Vec<super::working_tree_guard::KeptRepository> = Vec::new();
+    let mut binned = false;
     for (repo_root, restore, untracked) in work {
+        let inside_parent = repo_root
+            .strip_prefix(root)
+            .map(|inside| inside.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.to_string());
         let shown = match repo_root.strip_prefix(&sub) {
             Ok(inside) if !inside.as_os_str().is_empty() => format!(
                 "nested submodule '{path}/{}'",
@@ -806,28 +852,32 @@ pub fn discard_submodule_changes(
         let repo_root = repo_root.to_string_lossy();
         let pathspecs = super::index::untracked_pathspecs(&repo_root, &untracked)
             .map_err(|error| stopped(&discarded_in, error))?;
-        super::index::discard_changes_in(&repo_root, restore, &pathspecs)
+        let discarded = super::index::discard_changes_in(&repo_root, restore, &pathspecs)
             .map_err(|error| stopped(&discarded_in, error))?;
+        binned |= discarded.binned;
+        kept_out.extend(discarded.kept_out.into_iter().map(|kept| {
+            super::working_tree_guard::KeptRepository {
+                path: format!("{inside_parent}/{}", kept.path),
+                ..kept
+            }
+        }));
         discarded_in.push(shown);
     }
     if preview.moves_head() {
-        submodule_update_step(
-            root,
-            &["submodule", "update", "--checkout", "--", &literal(path)],
-            None,
-        )
-        .map_err(|error| match error {
-            // git checked it out but left files: its message says what.
-            AppError::PartlyDone(message) => AppError::PartlyDone(message),
-            error if discarded_in.is_empty() => error,
-            error => AppError::PartlyDone(format!(
-                "Discarded the changes of {}, but its HEAD could not go back to {}, the commit \
+        super::working_tree_guard::put_submodules_back(root, &[literal(path)]).map_err(
+            |error| match error {
+                // git checked it out but left files: its message says what.
+                AppError::PartlyDone(message) => AppError::PartlyDone(message),
+                error if discarded_in.is_empty() => error,
+                error => AppError::PartlyDone(format!(
+                    "Discarded the changes of {}, but its HEAD could not go back to {}, the commit \
                  recorded here: {}",
-                and_list(&discarded_in),
-                preview.target.as_deref().map(short_hash).unwrap_or("?"),
-                git_message(&error).trim()
-            )),
-        })?;
+                    and_list(&discarded_in),
+                    preview.target.as_deref().map(short_hash).unwrap_or("?"),
+                    git_message(&error).trim()
+                )),
+            },
+        )?;
     }
     // What it leaves, said: the nested submodules at another commit, and the repositories of
     // their own the discard was to touch (one its index added; an untracked one when untracked
@@ -846,10 +896,22 @@ pub fn discard_submodule_changes(
     if !left.is_empty() {
         notes.push(kept_repositories_note(path, &left));
     }
+    notes.extend(super::working_tree_guard::kept_repositories_sentence(
+        &kept_out,
+    ));
     if !notes.is_empty() {
-        return Err(AppError::PartlyDone(notes.join(" ")));
+        let done = if discarded_in.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Discarded the changes of {}{}. ",
+                and_list(&discarded_in),
+                super::working_tree_guard::in_the_bin(binned)
+            )
+        };
+        return Err(AppError::PartlyDone(format!("{done}{}", notes.join(" "))));
     }
-    Ok(())
+    Ok(Discarded { binned })
 }
 
 /// Whether the folder `dir` is a repository of its own: it holds a `.git` (a folder, or the
@@ -964,9 +1026,7 @@ pub(crate) fn put_back_discarded_submodules_in(
     let mut update_errors: Vec<(Vec<String>, AppError)> = Vec::new();
     for batch in command_line_batches(&to_update) {
         let pathspecs = literal_pathspecs(batch);
-        let mut args = vec!["submodule", "update", "--checkout", "--"];
-        args.extend(pathspecs.iter().map(String::as_str));
-        if let Err(error) = submodule_update_step(root, &args, None) {
+        if let Err(error) = super::working_tree_guard::put_submodules_back(root, &pathspecs) {
             update_errors.push((batch.to_vec(), error));
         }
     }
@@ -1707,7 +1767,7 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     // Literal: `deinit -f` and `rm -f` of `lib[1]` as a pattern also took `lib1` and its work.
     let pathspec = literal(path);
     if initialized {
-        git_exec(root, &["submodule", "deinit", "-f", "--", &pathspec])?;
+        super::working_tree_guard::deinit_submodule(root, path, true)?;
     }
     git_exec(root, &["rm", "-f", "-q", "--", &pathspec])?;
     // What git leaves of it: `git rm` keeps the section of `.gitmodules` of a name with `]`
@@ -1761,7 +1821,7 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
             dir
         };
         if crate::trash::discards_go_to_trash() {
-            crate::trash::move_to_trash(&[clone]).map_err(|e| {
+            super::working_tree_guard::bin_submodule_clone(&clone).map_err(|e| {
                 AppError::General(format!(
                     "Removed the submodule, but its clone could not be moved to the {}: {e}",
                     crate::trash::bin_name()

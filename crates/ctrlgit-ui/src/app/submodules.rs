@@ -22,6 +22,10 @@ pub struct SubmoduleEditor {
     /// The path typed last looked for on disk, and whether something is there: read once per
     /// text typed, never per frame (code review 2026-11-26, B21).
     pub occupied: Option<(String, bool)>,
+    /// Whether `.gitmodules` has changes not staged, with the list it was read from (its
+    /// address and length): looked for once per refresh, not once per frame (the list of a
+    /// repository with a million changed files costs 3.6 ms to go through).
+    pub gitmodules_seen: Option<((usize, usize), bool)>,
 }
 
 impl SubmoduleEditor {
@@ -37,6 +41,25 @@ impl SubmoduleEditor {
             new_path: sub.path.clone(),
             recursive,
             occupied: None,
+            gitmodules_seen: None,
+        }
+    }
+
+    /// [`gitmodules_unstaged`] of `repo`, read again only when the list is another one (a
+    /// refresh replaces it, staging changes its length).
+    fn gitmodules_unstaged(&mut self, repo: Option<&RepoState>) -> bool {
+        let Some(repo) = repo else {
+            return false;
+        };
+        let list = &repo.working.unstaged;
+        let key = (list.as_ptr() as usize, list.len());
+        match self.gitmodules_seen {
+            Some((seen, unstaged)) if seen == key => unstaged,
+            _ => {
+                let unstaged = gitmodules_unstaged(Some(repo));
+                self.gitmodules_seen = Some((key, unstaged));
+                unstaged
+            }
         }
     }
 
@@ -283,7 +306,7 @@ fn preview_id(path: &str) -> egui::Id {
 }
 
 /// What deleting a submodule loses, read when its dialog opens: changed and untracked files.
-type LostAnswer = Option<Result<(usize, usize), String>>;
+type LostAnswer = Option<Result<ctrlgit_core::ops::SubmoduleWorkLost, String>>;
 
 /// Where a submodule's clone is, read when its *Delete Submodule* dialog opens
 /// (`ops::submodule_clone_to_delete`): the folder as the dialog names it, and whether it is the
@@ -871,7 +894,7 @@ pub(super) fn render_edit_submodule(
     let changed = editor.url_changed() || editor.branch_changed() || editor.path_changed();
     let problem = changed.then(|| editor.problem(repo)).flatten();
     // `git mv` refuses a `.gitmodules` with changes not staged (code review 2026-11-26, B8).
-    let blocked = problem.is_none() && editor.path_changed() && gitmodules_unstaged(repo);
+    let blocked = problem.is_none() && editor.path_changed() && editor.gitmodules_unstaged(repo);
     if let Some(problem) = &problem {
         sentence(ui, problem, warning());
     } else if blocked {
@@ -1210,7 +1233,17 @@ pub(super) fn render_discard_submodule(
                             &shown,
                             remove_untracked,
                         )
-                        .map(|_| format!("Submodule '{path}' is back at its recorded commit"))
+                        .map(|done| {
+                            let bin = if done.binned {
+                                format!(
+                                    "; its changes are in the {}",
+                                    ctrlgit_core::trash::bin_name()
+                                )
+                            } else {
+                                String::new()
+                            };
+                            format!("Submodule '{path}' is back at its recorded commit{bin}")
+                        })
                         .map_err(|e| failed(&format!("Discard in submodule '{path}' failed"), e))
                     },
                 ));
@@ -1218,6 +1251,33 @@ pub(super) fn render_discard_submodule(
             }
         });
     });
+}
+
+/// What deleting a submodule loses, in words: the changed and untracked files the list could
+/// show, then the ignored files and those marked *Assume Unchanged* with changes, which no list
+/// shows and `git submodule deinit -f` deletes too (code review 2026-11-26, merge of wave 1, U5).
+fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
+    let mut parts = Vec::new();
+    if lost.changed > 0 || lost.untracked > 0 {
+        parts.push(format!(
+            "{} changed and {} untracked file(s)",
+            lost.changed, lost.untracked
+        ));
+    }
+    if lost.ignored > 0 {
+        parts.push(format!("{} ignored file(s) or folder(s)", lost.ignored));
+    }
+    if lost.assumed > 0 {
+        parts.push(format!(
+            "{} file(s) marked Assume Unchanged, with their changes",
+            lost.assumed
+        ));
+    }
+    match parts.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Where discarded files go, as the other discards say it.
@@ -1283,13 +1343,14 @@ pub(super) fn render_delete_submodule(
             }
             return;
         }
-        Some(Ok((changes, untracked))) if *changes > 0 || *untracked > 0 => {
+        Some(Ok(lost)) if lost.any() => {
             ui.add_space(4.0);
             sentence(
                 ui,
                 format!(
-                    "{} Its uncommitted work is lost: {changes} changed and {untracked} untracked file(s).",
+                    "{} Its uncommitted work is lost: {}.",
                     Codicon::Warning.glyph(),
+                    work_lost_words(lost)
                 ),
                 warning(),
             );
@@ -1513,6 +1574,26 @@ pub(super) fn render_remove_worktree(
 mod tests {
     use super::*;
     use ctrlgit_core::types::SubmoduleUrlDrift;
+
+    /// What *Delete Submodule…* says is lost names what no list shows too (U5).
+    #[test]
+    fn the_work_a_deleted_submodule_loses_is_said_in_full() {
+        let lost = |changed, untracked, ignored, assumed| {
+            work_lost_words(&ctrlgit_core::ops::SubmoduleWorkLost {
+                changed,
+                untracked,
+                ignored,
+                assumed,
+            })
+        };
+        assert_eq!(lost(1, 2, 0, 0), "1 changed and 2 untracked file(s)");
+        assert_eq!(lost(0, 0, 3, 0), "3 ignored file(s) or folder(s)");
+        assert_eq!(
+            lost(1, 0, 2, 1),
+            "1 changed and 0 untracked file(s), 2 ignored file(s) or folder(s) and 1 file(s) \
+             marked Assume Unchanged, with their changes"
+        );
+    }
 
     fn state(root: &str, subs: &[(&str, &str, Option<SubmoduleUrlDrift>)]) -> RepoState {
         RepoState {
