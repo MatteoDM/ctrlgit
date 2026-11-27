@@ -43,16 +43,18 @@ impl CtrlGitApp {
     }
 
     /// [`Self::read_then`] for a read whose answer asks a question or acts (the plan of a drop,
-    /// of an undo): one at a time. Asked again while it runs (Delete held down, a button
-    /// double-clicked), nothing more is read, and the answer on its way asks once (review
-    /// 2026-11-26, M11).
+    /// of an undo): one at a time in a repository. Asked again while it runs (Delete held down,
+    /// a button double-clicked), nothing more is read, and the answer on its way asks once
+    /// (review 2026-11-26, M11). The same read of a repository left meanwhile, whose answer
+    /// will be dropped, holds nothing back (R12).
     pub(super) fn read_once_then<T: Send + 'static>(
         &mut self,
         name: &'static str,
         read: impl FnOnce(&str) -> T + Send + 'static,
         then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
     ) {
-        if !self.reads_in_flight.insert(name) {
+        let key = (self.repo_root.clone(), name);
+        if !self.reads_in_flight.insert(key.clone()) {
             self.set_status(format!(
                 "Still reading the {name}: it asks once that is done"
             ));
@@ -62,7 +64,7 @@ impl CtrlGitApp {
         self.read_then(name, read, then);
         if self.reads_pending == pending {
             // Not started: nothing is in flight.
-            self.reads_in_flight.remove(name);
+            self.reads_in_flight.remove(&key);
         }
     }
 
@@ -70,7 +72,7 @@ impl CtrlGitApp {
     pub(super) fn apply_read_answers(&mut self) {
         while let Ok((root, name, apply)) = self.read_answers_rx.try_recv() {
             self.reads_pending = self.reads_pending.saturating_sub(1);
-            self.reads_in_flight.remove(name);
+            self.reads_in_flight.remove(&(root.clone(), name));
             if root == self.repo_root {
                 self.apply_answer(apply);
             }

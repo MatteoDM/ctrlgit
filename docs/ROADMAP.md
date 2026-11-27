@@ -102,6 +102,15 @@ Tra parentesi, i client che ce l'hanno.
      parte per il ritorno (si chiude, e la barra di stato lo nomina); i dialoghi aperti assegnando
      `prompt_modal` direttamente sono legati al primo `bind_dialog`, non nel punto in cui si aprono
      (un tipo `OpenDialog` che renda impossibile aprirli senza radice resta da fare).
+     **Fatto anche il 27/11/2026 (fase 9b, R11–R14 del controllo prima della release)**: i menu e
+     le finestre dell'app sono nel modello: il menu del trascinamento di un ramo porta la radice e
+     conta in `dialog_on_top`; `close_what_is_about_the_repository_left` chiude e nomina dialoghi,
+     quel menu, la palette e la sua scelta, *Create Pull Request*, *Search Code*, *Range-Diff*,
+     *Sparse Checkout* e i popup di egui; le letture `read_once_then` sono per repository; la
+     scelta di un selettore va solo al dialogo che l'ha chiesta (radice e numero, anche messo da
+     parte); le domande del repository lasciato sono nominate anche quando nessun altro lo
+     sostituisce subito. **Resta**: ogni finestra nuova va aggiunta a mano a quella funzione (non
+     c'è un tipo comune "finestra con radice" che lo imponga).
   4. **Test di invarianti generati**: repository fatti a caso con annidati, rotti, bare,
      sottomoduli spostati e nascosti, file *assume-unchanged*, ignorati e in stage; ogni discard,
      stash, checkout con autostash e *Put Back*, con il Cestino acceso e spento; l'invariante è che

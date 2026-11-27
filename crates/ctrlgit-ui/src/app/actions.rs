@@ -692,6 +692,8 @@ impl CtrlGitApp {
                     let pos = ctx.pointer_latest_pos().unwrap_or_default();
                     let ancestry = |a: &str, d: &str| self.graph_state.is_ancestor(repo, a, d);
                     let mut menu = drop_menu_for(repo, &ancestry, &source, &target, pos);
+                    // About the repository shown, whatever its state says.
+                    menu.root = self.repo_root.clone();
                     // Settings → Pull requests off: no request of the drop menu goes there.
                     if !self.config.pull_requests_enabled {
                         menu.actions.retain(|action| {

@@ -1642,8 +1642,8 @@ pub(super) fn render_prompt_modal(
     modal: &mut Option<PromptModal>,
     repo_root: &str,
     instance: u64,
-    folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
-    patch_file_pick_tx: &crossbeam_channel::Sender<PathBuf>,
+    // The pickers of its **Browse…** buttons; which one it opened is told back in them.
+    pickers: &mut crate::dialog::DialogPickers,
     run: &mut Option<DialogRun>,
     // The repository shown, for the names a new branch or tag can't take.
     repo: Option<&ctrlgit_core::types::RepoState>,
@@ -3047,7 +3047,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::AddWorktree(form) => match render_add_worktree(ui, form, focus_now, folder_pick_tx) {
+                    PromptModal::AddWorktree(form) => match render_add_worktree(ui, form, focus_now, pickers) {
                         AddWorktreeOutcome::Open => {}
                         AddWorktreeOutcome::Cancel => close = true,
                         AddWorktreeOutcome::Create(request) => {
@@ -4308,8 +4308,7 @@ Commits on your local branches will not be affected."
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or("changes.patch");
-                                crate::dialog::spawn_safe_save_file_dialog(
-                                    patch_file_pick_tx.clone(),
+                                pickers.save_file(
                                     Some(PathBuf::from(repo_root)),
                                     default_name,
                                     "Save Patch File",
@@ -4349,11 +4348,7 @@ Commits on your local branches will not be affected."
                                 *check_result = None;
                             }
                             if ui.button("Browse...").clicked() {
-                                crate::dialog::spawn_safe_file_dialog(
-                                    patch_file_pick_tx.clone(),
-                                    Some(PathBuf::from(repo_root)),
-                                    "Select Patch File",
-                                );
+                                pickers.file(Some(PathBuf::from(repo_root)), "Select Patch File");
                             }
                         });
 
@@ -4473,8 +4468,7 @@ Commits on your local branches will not be affected."
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or(if *format_is_tar_gz { "archive.tar.gz" } else { "archive.zip" });
-                                crate::dialog::spawn_safe_save_file_dialog(
-                                    patch_file_pick_tx.clone(),
+                                pickers.save_file(
                                     Some(PathBuf::from(repo_root)),
                                     default_name,
                                     "Save Archive File",

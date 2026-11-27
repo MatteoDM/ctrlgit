@@ -22,17 +22,17 @@ impl CtrlGitApp {
             || self
                 .answer_under_dialog
                 .as_ref()
-                .is_some_and(|(shown, _)| same(shown))
+                .is_some_and(|(shown, ..)| same(shown))
             || self
                 .pending_modal
                 .iter()
-                .any(|(root, waiting)| *root == self.repo_root && same(waiting))
+                .any(|(root, _, waiting)| *root == self.repo_root && same(waiting))
         {
             return;
         }
         if self.something_on_top(&self.repaint.clone()) {
             self.pending_modal
-                .push_back((self.repo_root.clone(), modal));
+                .push_back((self.repo_root.clone(), 0, modal));
         } else {
             self.show_dialog(modal);
         }
@@ -40,21 +40,50 @@ impl CtrlGitApp {
 
     /// Shows `modal` over the dialog on screen, which waits and comes back as it was once
     /// `modal` is answered (*Quit CtrlGit?* over a question: *Stay* gives the question back,
-    /// review 2026-11-26, B18).
+    /// review 2026-11-26, B18). It keeps its number, which the answer of a picker it opened
+    /// is for (R13).
     pub(super) fn show_dialog_over(&mut self, modal: PromptModal) {
         self.bind_dialog();
         if let (Some(shown), Some(root)) = (self.prompt_modal.take(), self.prompt_modal_root.take())
         {
-            self.pending_modal.push_front((root, shown));
+            self.pending_modal
+                .push_front((root, self.prompt_modal_instance, shown));
         }
         self.show_dialog(modal);
+    }
+
+    /// The dialog numbered `instance` about `root`, on screen or set aside: the one a picker's
+    /// answer is for (review 2026-11-26, R13). `None` once it is closed.
+    pub(super) fn dialog_numbered(
+        &mut self,
+        root: &str,
+        instance: u64,
+    ) -> Option<&mut PromptModal> {
+        self.bind_dialog();
+        if self.prompt_modal_instance == instance && self.prompt_modal_root.as_deref() == Some(root)
+        {
+            return self.prompt_modal.as_mut();
+        }
+        self.pending_modal
+            .iter_mut()
+            .find(|(of, number, _)| *number != 0 && *number == instance && of == root)
+            .map(|(_, _, modal)| modal)
+    }
+
+    /// A file or folder picked for a dialog closed since: not given to another one.
+    pub(super) fn pick_not_used(&mut self, path: &std::path::Path) {
+        self.set_status(format!(
+            "{} was not used: the dialog that asked for it is closed",
+            path.display()
+        ));
     }
 
     /// Puts `modal` on screen as a dialog of its own, about the repository shown.
     fn show_dialog(&mut self, modal: PromptModal) {
         self.prompt_modal = Some(modal);
         self.prompt_modal_root = Some(self.repo_root.clone());
-        self.prompt_modal_instance += 1;
+        self.dialog_numbers += 1;
+        self.prompt_modal_instance = self.dialog_numbers;
     }
 
     /// Ties the dialog on screen to the repository it is about. A dialog is opened in many
@@ -66,24 +95,38 @@ impl CtrlGitApp {
             (None, _) => self.prompt_modal_root = None,
             (Some(_), None) => {
                 self.prompt_modal_root = Some(self.repo_root.clone());
-                self.prompt_modal_instance += 1;
+                self.dialog_numbers += 1;
+                self.prompt_modal_instance = self.dialog_numbers;
             }
             (Some(_), Some(_)) => {}
         }
     }
 
     /// Each frame: a dialog waiting for the one on screen to close, if it is about the
-    /// repository shown. One about another repository is dropped (a switch drops them too).
+    /// repository shown. One set aside comes back with its number. One about another repository
+    /// is dropped and named (a switch drops them first, and names them).
     pub(super) fn show_pending_modal(&mut self, ctx: &egui::Context) {
         self.bind_dialog();
         if self.pending_modal.is_empty() || self.something_on_top(ctx) {
             return;
         }
-        while let Some((root, modal)) = self.pending_modal.pop_front() {
-            if root == self.repo_root {
-                self.show_dialog(modal);
-                return;
+        while let Some((root, instance, modal)) = self.pending_modal.pop_front() {
+            if root != self.repo_root {
+                self.set_status(format!(
+                    "Closed '{}' unanswered: about {}",
+                    dialog_title(&modal),
+                    repo_display_name(&root)
+                ));
+                continue;
             }
+            if instance == 0 {
+                self.show_dialog(modal);
+            } else {
+                self.prompt_modal = Some(modal);
+                self.prompt_modal_root = Some(root);
+                self.prompt_modal_instance = instance;
+            }
+            return;
         }
     }
 
@@ -94,22 +137,31 @@ impl CtrlGitApp {
     /// review 2026-11-26, M11).
     pub(super) fn apply_answer(&mut self, answer: impl FnOnce(&mut Self)) {
         self.bind_dialog();
-        let shown = self
-            .prompt_modal
-            .take()
-            .map(|modal| (modal, self.prompt_modal_root.take()));
+        let shown = self.prompt_modal.take().map(|modal| {
+            (
+                modal,
+                self.prompt_modal_root.take(),
+                self.prompt_modal_instance,
+            )
+        });
         let outer = std::mem::replace(&mut self.answer_under_dialog, shown);
         answer(self);
         let shown = std::mem::replace(&mut self.answer_under_dialog, outer);
         // An answer that switched repository closed what was shown with it.
-        let (shown, shown_root) = match shown {
-            Some((modal, root)) if root.as_ref().is_none_or(|root| *root == self.repo_root) => {
-                (Some(modal), root)
+        let (shown, shown_root, shown_instance) = match shown {
+            Some((modal, root, instance))
+                if root.as_ref().is_none_or(|root| *root == self.repo_root) =>
+            {
+                (Some(modal), root, Some(instance))
             }
-            _ => (None, None),
+            _ => (None, None, None),
         };
         let opened = std::mem::replace(&mut self.prompt_modal, shown);
         let opened_root = std::mem::replace(&mut self.prompt_modal_root, shown_root);
+        // Back with its own number, whatever the answer showed meanwhile.
+        if let Some(instance) = shown_instance {
+            self.prompt_modal_instance = instance;
+        }
         self.bind_dialog();
         if let Some(modal) = opened
             && opened_root.is_none_or(|root| root == self.repo_root)
@@ -118,11 +170,13 @@ impl CtrlGitApp {
         }
     }
 
-    /// A dialog (*File in Use* and the other questions of a git command too), the palette or a
-    /// window is over the main view: the keys of the views under it do nothing.
+    /// A dialog (*File in Use* and the other questions of a git command too), the palette, a
+    /// window or a menu of the app (the drop menu of a branch) is over the main view: the keys
+    /// of the views under it do nothing, and what would show another repository waits.
     pub(super) fn dialog_on_top(&self) -> bool {
         self.prompt_modal.is_some()
             || self.answer_under_dialog.is_some()
+            || self.branch_drop_menu.is_some()
             || self.askpass_dialog.is_some()
             || self.command_palette.is_open
             || self.clone_repo_modal.is_open
@@ -592,19 +646,25 @@ impl CtrlGitApp {
         if !popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             // The Escape that closes a dialog (or leaves Settings) closes only that: the views
             // drawn after these lines (the rebase editor, a diff) never see it.
-            let closes_a_dialog = self.command_palette.is_open
+            let closes_a_dialog = self.branch_drop_menu.is_some()
+                || self.command_palette.is_open
                 || self.large_repo.sparse_window.is_some()
                 || (self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning)
                 || self.prompt_modal.is_some()
                 || self.active_tab == AppTab::Settings;
-            if closes_a_dialog
-                && self.create_pr.is_none()
-                && self.code_search.is_none()
-                && self.range_diff.is_none()
+            // The drop menu takes its Esc alone, also over a window that closes on its own Esc.
+            if self.branch_drop_menu.is_some()
+                || (closes_a_dialog
+                    && self.create_pr.is_none()
+                    && self.code_search.is_none()
+                    && self.range_diff.is_none())
             {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
-            if self.command_palette.is_open {
+            if self.branch_drop_menu.is_some() {
+                // The menu over everything else: it closes alone.
+                self.branch_drop_menu = None;
+            } else if self.command_palette.is_open {
                 self.command_palette.close();
             } else if self.large_repo.sparse_window.is_some() {
                 self.large_repo.sparse_window = None;

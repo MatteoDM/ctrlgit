@@ -3,7 +3,6 @@
 //! `<repo>.worktrees/<branch>` (`ctrlgit.worktrees.folder`), as VS Code places them — then the
 //! submodules of the new worktree, cloned recursively so it is ready to build.
 
-use crate::dialog::spawn_safe_folder_dialog_with_title;
 use crate::theme::*;
 use ctrlgit_core::ops::{default_worktree_path, worktree_folder_name};
 use egui::vec2;
@@ -158,12 +157,12 @@ pub enum AddWorktreeOutcome {
     Create(AddWorktreeRequest),
 }
 
-/// Draws the dialog's body. `folder_pick_tx` receives the folder chosen with **Browse…**.
+/// Draws the dialog's body. `pickers` opens the folder picker of **Browse…**.
 pub fn render_add_worktree(
     ui: &mut egui::Ui,
     form: &mut AddWorktreeForm,
     focus_now: bool,
-    folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
+    pickers: &mut crate::dialog::DialogPickers,
 ) -> AddWorktreeOutcome {
     let mut outcome = AddWorktreeOutcome::Open;
     // Every row as wide as the first: the title bar takes the width of the widest.
@@ -250,11 +249,7 @@ pub fn render_add_worktree(
                         .parent()
                         .and_then(|p| p.ancestors().find(|a| a.is_dir()))
                         .map(Path::to_path_buf);
-                    spawn_safe_folder_dialog_with_title(
-                        folder_pick_tx.clone(),
-                        start,
-                        "Select Worktree Location",
-                    );
+                    pickers.folder(start, "Select Worktree Location");
                 }
             });
             ui.end_row();

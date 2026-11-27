@@ -169,6 +169,8 @@ impl DropAction {
 /// The drop menu, open at `pos` until an action is chosen or it is dismissed.
 #[derive(Clone, Debug)]
 pub struct BranchDropMenu {
+    /// The repository it was opened in, the only one its actions run on.
+    pub root: String,
     pub source: String,
     pub target: String,
     pub current: Option<String>,
@@ -749,6 +751,7 @@ pub fn drop_menu_for(
     pos: Pos2,
 ) -> BranchDropMenu {
     let mut menu = BranchDropMenu {
+        root: repo.root.clone(),
         source: source.name.clone(),
         target: target.to_string(),
         current: repo.branch.clone(),

@@ -90,6 +90,7 @@ impl CtrlGitApp {
     }
 
     pub(super) fn remove_repository_confirmed(&mut self, path: String) {
+        let mut closed = None;
         if let Some(index) = self.open_repo_tabs.iter().position(|tab| *tab == path) {
             if self.open_repo_tabs.len() > 1 {
                 self.close_repo_tab_confirmed(index);
@@ -101,6 +102,8 @@ impl CtrlGitApp {
                 ctrlgit_core::git::inproc::forget_repository(&path);
                 self.repo_views.remove(&path);
                 if self.repo_root == path {
+                    // Said with the removal: no read follows to say it later.
+                    closed = self.close_what_is_about_the_repository_left("");
                     self.repo_root.clear();
                     self.repo_state = None;
                 }
@@ -109,10 +112,14 @@ impl CtrlGitApp {
         self.config.remove_repo(&path);
         self.remember_open_tabs();
         let _ = ctrlgit_core::config::save_config(&self.config);
-        self.set_status(format!(
+        let removed = format!(
             "Removed {} from CtrlGit (the folder stays on disk)",
             repo_display_name(&path)
-        ));
+        );
+        self.set_status(match closed {
+            Some(closed) => format!("{removed}. {closed}"),
+            None => removed,
+        });
     }
 
     pub fn close_repo_tab_confirmed(&mut self, index: usize) {
@@ -139,8 +146,13 @@ impl CtrlGitApp {
             self.open_repository_now(next_path);
             // The next tab waits for its trust check (a tab restored at startup, not looked at
             // yet): the closed repository leaves the screen meanwhile, and is never cached
-            // again by the switch.
+            // again by the switch. What asked about it closes and is named first (review
+            // 2026-11-26, R14: the questions waiting were dropped without a word).
             if self.repo_root == removed {
+                // Said now: no read follows until the next repository is trusted.
+                if let Some(closed) = self.close_what_is_about_the_repository_left("") {
+                    self.set_status(closed);
+                }
                 self.repo_root.clear();
                 self.repo_state = None;
             }
@@ -561,6 +573,119 @@ impl CtrlGitApp {
             .collect();
     }
 
+    /// The repository shown leaves the screen for `next` (empty when none follows yet): what
+    /// is about it closes, and the status bar names what asked something. Every dialog is about
+    /// the repository it was opened in: one of the repository left closes, whatever it is, and
+    /// so do the ones waiting behind it (review 2026-11-26, A3: only four kinds closed, and
+    /// *Delete Submodule…* read in one repository deleted the submodule of the next). So do the
+    /// app's own menus and windows that act on it (R11): the drop menu of a branch, the
+    /// palette and its pick, *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse
+    /// Checkout*, the pickers of the Settings page that fill its repository's fields, and egui's
+    /// menus. Each also refuses to act on another repository by itself. Returns the sentence
+    /// naming them, for the caller to say.
+    pub(super) fn close_what_is_about_the_repository_left(&mut self, next: &str) -> Option<String> {
+        self.bind_dialog();
+        let left = self.repo_root.clone();
+        let mut names: Vec<String> = Vec::new();
+        // What goes on after the close (a request already sent), said after the names.
+        let mut after: Vec<String> = Vec::new();
+        if self
+            .prompt_modal_root
+            .as_ref()
+            .is_some_and(|root| root != next)
+            && let Some(modal) = self.prompt_modal.take()
+        {
+            self.prompt_modal_root = None;
+            names.push(format!("'{}'", dialog_title(&modal)));
+        }
+        self.pending_modal.retain(|(root, _, modal)| {
+            let kept = root == next;
+            if !kept {
+                names.push(format!("'{}'", dialog_title(modal)));
+            }
+            kept
+        });
+        if let Some(menu) = self.branch_drop_menu.take_if(|menu| menu.root != next) {
+            names.push(format!("the menu '{}' → '{}'", menu.source, menu.target));
+        }
+        if self.command_palette.is_open {
+            // Its lists (the files, a pick's branches) are the repository left's.
+            if self.command_palette.mode == PaletteMode::Pick {
+                names.push(format!("'{}'", self.command_palette.pick_title));
+            }
+            self.command_palette.close();
+        }
+        self.take_file_path = None;
+        self.upstream_of = None;
+        if let Some(window) = self.create_pr.as_ref().filter(|window| window.root != next) {
+            window
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let title = format!("Create {}", window.item_name());
+            let item = window.item_name().to_lowercase();
+            use crate::modals::create_pull_request::CreatePrPhase;
+            match &window.phase {
+                CreatePrPhase::Done(_) => {}
+                CreatePrPhase::Editing => names.push(format!("'{title}'")),
+                // Not unanswered: what was sent may still be done (review 2026-11-26, phase
+                // 9b's counter-review).
+                CreatePrPhase::Creating => after.push(format!(
+                    "{title} was closed while its request was on its way: the server may still \
+                     create the {item}, so look for it there"
+                )),
+                CreatePrPhase::Publishing => after.push(format!(
+                    "{title} was closed: the push of '{}' goes on, but no {item} will be created",
+                    window.head.label()
+                )),
+            }
+            self.close_create_pr_keeping_text();
+        }
+        if self
+            .code_search
+            .as_ref()
+            .is_some_and(|search| search.root != next)
+        {
+            self.close_code_search(&self.repaint.clone());
+            names.push("'Search Code'".to_string());
+        }
+        if self
+            .range_diff
+            .take_if(|range| range.root != next)
+            .is_some()
+        {
+            names.push("'Range-Diff'".to_string());
+        }
+        if self
+            .large_repo
+            .sparse_window
+            .take_if(|window| window.root != next)
+            .is_some()
+        {
+            names.push("'Sparse Checkout'".to_string());
+        }
+        // A file picked on the Settings page for the fields of the repository left (its
+        // commit template, its signing key) would fill them once the next one's are shown, and
+        // *Apply … to Current Repository* would write it there.
+        if self.settings_state.commit_template_pick.take().is_some() {
+            names.push("the commit template being picked".to_string());
+        }
+        if self.settings_state.signing_key_pick.take().is_some() {
+            names.push("the signing key being picked".to_string());
+        }
+        // A menu of egui (a row's context menu) is drawn from the repository left.
+        egui::Popup::close_all(&self.repaint.clone());
+        let mut said = Vec::new();
+        if !names.is_empty() {
+            said.push(format!(
+                "Closed {} unanswered: about {}",
+                names.join(", "),
+                repo_display_name(&left)
+            ));
+        }
+        said.extend(after);
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
     pub(super) fn open_repository_now(&mut self, path: String) {
         // Another repository asked for since: the one still being looked at won't open later,
         // unasked, when its answer comes.
@@ -690,35 +815,8 @@ impl CtrlGitApp {
         let mut commit_limit = initial_limit;
         let mut selection = (HashSet::new(), None);
         if path != self.repo_root {
-            // Every dialog is about the repository it was opened in: one of the repository
-            // left closes, whatever it is, and so do the ones waiting behind it (review
-            // 2026-11-26, A3: only four kinds closed, and *Delete Submodule…* read in one
-            // repository deleted the submodule of the next).
-            self.bind_dialog();
-            let mut titles: Vec<&'static str> = Vec::new();
-            if self
-                .prompt_modal_root
-                .as_ref()
-                .is_some_and(|root| *root != path)
-                && let Some(modal) = self.prompt_modal.take()
-            {
-                self.prompt_modal_root = None;
-                titles.push(dialog_title(&modal));
-            }
-            self.pending_modal.retain(|(root, modal)| {
-                let kept = *root == path;
-                if !kept && *root == self.repo_root {
-                    titles.push(dialog_title(modal));
-                }
-                kept
-            });
-            if !titles.is_empty() {
-                let names: Vec<String> = titles.iter().map(|t| format!("'{t}'")).collect();
-                let closed = format!(
-                    "Closed {} unanswered: about {}",
-                    names.join(", "),
-                    repo_display_name(&self.repo_root)
-                );
+            if let Some(closed) = self.close_what_is_about_the_repository_left(&path) {
+                // Said again once the next repository is read, instead of "Repository refreshed".
                 self.status_after_refresh
                     .get_or_insert_with(|| closed.clone());
                 self.set_status(closed);
