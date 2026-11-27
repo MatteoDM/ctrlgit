@@ -187,8 +187,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   else* and offer *Pull* first, which brought the old version back (merged next to the new one,
   or replacing it). CtrlGit now looks at the commits only the remote has — fetching that branch
   first, the one the push really updates (a fork's `pushRemote`, a `remote.<name>.push` refspec
-  included), from where the push goes (a remote's `pushurl`: read from a mirror behind it, the
-  same commits were offered again and again, the lease refused each time) — and when all of them are yours and were part of your branch here (its
+  included), from where the push goes (a remote's `pushurl`, given to git as it is and never read as
+  an option: read from a mirror behind it, the same commits were offered again and again, the
+  lease refused each time) — and when all of them are yours and were part of your branch here (its
   reflog), **Replace the Remote Branch** lists them and offers **Force Push (with lease)** first,
   leased on the commit it lists, **Compare…** (range-diff of the two versions) and *Pull* last.
   Commits never in your branch but all with your email (another computer of yours, a branch
@@ -249,6 +250,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is shown) do the same as the eye.
 
 ### Fixed
+- **Trust This Repository? lists a credential helper that runs a command, a working tree set
+  elsewhere and a URL that reads as an option.** A repository's own settings could, with no
+  question when it opened: run a shell command through a `credential.helper` written as a name
+  with something after it (`x; touch file`: git runs a helper's line with the shell, as soon as a
+  server asks for a password, the background fetch included); send git's working tree out of the
+  folder opened with `core.worktree` (a checkout then wrote the branch's files there, a login
+  script into your home folder, and *Discard all* deleted files there); or give a remote URL or a
+  URL rewrite (`remote.<name>.url`, `pushurl`, `url.<base>.insteadOf`, `pushInsteadOf`) that
+  starts, once its spaces are gone, with `-`. Each is now listed, with its key and value (and for
+  `core.worktree` the folder it leads to). Only a helper that is a plain name (`manager`,
+  `osxkeychain`, `store`, `cache --timeout=<seconds>`) is not: `store --file=…` and
+  `cache --socket=…` keep your credentials in a file the repository chose; the repository's own
+  `alias.credential-<name>` (and `alias.remote-<name>`, `alias.lfs`) is listed too, since git
+  runs it when the program of that name is missing. The `core.worktree` git writes for a
+  submodule, which leads back to the submodule's folder, is not counted, nor the one a linked
+  worktree leaves out.
 - **An embedded repository at another commit is listed among the changes.** A repository recorded
   in this one with no `.gitmodules` entry (`git add <folder>`, or *Stage as Embedded
   Repository*) whose own HEAD moved to another commit was missing from the unstaged list, while
@@ -348,7 +365,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   worktrees have such settings (so, once the main worktree or a linked one is sparse, a linked
   worktree of a trusted repository that runs commands asks once more).
   Hooks set in the settings (`hook.<name>.command`, Git 2.54 and later) are listed too, and so is
-  a repository's own `hook.<name>.event` that sets off a command of your global settings. A
+  a repository's own `hook.<name>.event` that sets off a command of your global settings, or its
+  `hook.<name>.enabled=true` (with Git 2.56 also `hook.<event>.enabled=true`) that turns back on
+  a hook your global or system settings turn off. A
   repository git skips (its folders not readable, owned by another user, an unknown extension) is
   read as it is, or said not read, instead of being taken as running nothing.
 - **Delete Submodule… deletes only that submodule's own clone.** With *Also delete its clone*,

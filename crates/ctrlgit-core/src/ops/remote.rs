@@ -1052,6 +1052,9 @@ pub fn fetch_push_target(root: &str, branch: &str) -> AppResult<()> {
             "--no-write-fetch-head",
             "--quiet",
             "--no-recurse-submodules",
+            // The URL is the repository's to choose: never read as an option (code review
+            // 2026-11-26, C1).
+            "--end-of-options",
             &source,
             &refspec,
         ],
@@ -1075,7 +1078,9 @@ fn other_push_url(
     if !has_push_url && !rewritten {
         return Ok(None);
     }
-    let first = |output: String| output.lines().next().unwrap_or_default().trim().to_string();
+    // Only the line's end taken off: a URL may start with a space, and `" --upload-pack=…"`
+    // trimmed would be an option (code review 2026-11-26, C1).
+    let first = |output: String| output.lines().next().unwrap_or_default().to_string();
     let push = first(git_exec(
         root,
         &["remote", "get-url", "--push", "--", remote],

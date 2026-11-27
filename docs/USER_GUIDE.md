@@ -582,8 +582,10 @@ So a repository downloaded as an archive, or copied from someone else, could run
 being opened.
 
 When a repository has such settings in its `.git/config` (or the files it includes, or a
-worktree's `config.worktree`), hooks set there (`hook.<name>.command`, or a `hook.<name>.event`
-there that sets off a command of your global settings on its events) or hooks in
+worktree's `config.worktree`), hooks set there (`hook.<name>.command`, a `hook.<name>.event`
+there that sets off a command of your global settings on its events, or a
+`hook.<name>.enabled=true` there — or, with Git 2.56, `hook.<event>.enabled=true` — that turns
+back on a hook your global or system settings turn off) or hooks in
 `.git/hooks` — its own, or those of a submodule checked out in it, at any depth (shown as
 `submodule <path>: …`), since git runs inside a submodule too — CtrlGit lists them in
 **Trust This Repository?** before reading anything of it:
@@ -591,10 +593,20 @@ there that sets off a command of your global settings on its events) or hooks in
 it closed and the repository you had open stays. Ordinary repositories open directly, and so do
 the Git LFS filters and hooks as `git lfs install` writes them, hooks identical to those of your
 own `init.templateDir`, files of `.git/hooks` that are not named after a hook (Git never runs
-a `pre-commit.bak`), and credential helpers named without `!` or a path. Settings that only
-take effect when you act are listed too: a `diff.tool` or `merge.tool` that names a file instead
-of a tool (Git runs that file), and a remote a push goes to (`remote.pushDefault`,
-`branch.<name>.pushRemote`) named like an option. CtrlGit refuses both when you act anyway. Your global and
+a `pre-commit.bak`), and credential helpers that are a plain name (`manager`, `osxkeychain`,
+`store`, `cache --timeout=<seconds>`; Git runs any other helper's line with the shell, and
+`store --file=…` or `cache --socket=…` keep your credentials in a file the repository chose;
+the repository's own `alias.credential-<name>`, `alias.remote-<name>` or `alias.lfs` counts too,
+since Git runs that alias when the program of that name is missing).
+Settings that only take effect when you act are listed too: a `diff.tool` or `merge.tool` that
+names a file instead of a tool (Git runs that file), a remote a push goes to
+(`remote.pushDefault`, `branch.<name>.pushRemote`) named like an option, and a remote URL or URL
+rewrite (`remote.<name>.url`, `pushurl`, `url.<base>.insteadOf`, `pushInsteadOf`) that starts
+with `-` once its spaces are gone. CtrlGit refuses the first two when you act anyway. A
+`core.worktree` that takes Git's working tree out of the folder you opened is listed too, with the
+folder it leads to: Git would check files out and discard them there, while CtrlGit shows the folder
+opened (the one Git writes for a submodule leads back to the submodule's folder and does not
+count). Your global and
 system settings are yours and never count. *Settings → Git & Identity → Trusted Repositories*
 lists the trusted ones; **Forget** asks again next time (`ctrlgit.security.trustedRepositories`).
 A repository inside the one open that is not a submodule (a folder with its own `.git`) is a
