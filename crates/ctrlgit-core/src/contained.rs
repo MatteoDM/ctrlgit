@@ -136,20 +136,187 @@ pub fn read_regular_file_within(
 
 /// The regular file `path` leads to inside `root` ([`regular_file_within`]), opened for a read
 /// that keeps its own limit (a scan in pieces), with the metadata of the file opened.
+///
+/// The walk looks at each part of the path, then the file is opened by its path: a process that
+/// puts a link or a FIFO in the place of a part in between is never followed nor waited on. The
+/// last part is opened without following a link (`O_NOFOLLOW`; on Windows the link itself,
+/// `FILE_FLAG_OPEN_REPARSE_POINT`, then refused as not a regular file) and without waiting for a
+/// FIFO's writer (`O_NONBLOCK`, taken off once the file is known to be a regular one); on Unix a
+/// folder of the path swapped for a link is told by the file opened not being the one the walk
+/// found (its device and inode), and nothing of it is read. Such a swap is taken for an editor's
+/// save (a new file renamed in place) and the walk made once more; a second one is refused.
 pub fn open_regular_file_within(
     root: &str,
     path: &str,
 ) -> Result<(std::fs::File, std::fs::Metadata), Refusal> {
-    let full = regular_file_within(root, path)?;
-    let file = std::fs::File::open(&full).map_err(missing_or)?;
-    // The file opened, not a link put in its place since.
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let (full, walked) = metadata_within(root, path)?;
+        match open_walked(&full, &walked) {
+            Ok(Some(opened)) => return Ok(opened),
+            Ok(None) => {}
+            // What the walk found is gone, or a link or a folder now (a checkout that put a link
+            // in its place): the walk, made again, says what it is now.
+            Err(Refusal::NotRegular | Refusal::Folder | Refusal::Missing) if attempts == 1 => {
+                continue;
+            }
+            Err(refusal) => return Err(refusal),
+        }
+        if attempts == 2 {
+            return Err(Refusal::Unreadable(
+                "it changed while it was opened".to_string(),
+            ));
+        }
+    }
+}
+
+/// Opens `full`, the file the walk found (`walked`, its `lstat`), never following a link put in
+/// its place nor waiting on a FIFO; `None` when the file opened is another one (a folder of the
+/// path swapped for a link, or a new file renamed in place).
+fn open_walked(
+    full: &Path,
+    walked: &std::fs::Metadata,
+) -> Result<Option<(std::fs::File, std::fs::Metadata)>, Refusal> {
+    let (file, meta) = open_regular(full, false)?;
+    Ok(same_file(walked, &meta).then_some((file, meta)))
+}
+
+/// The bytes of `path`, a small file git keeps (a `.git` file, `commondir`, `HEAD`, a `config`),
+/// at most `max_bytes`, read as git reads a `.git` file (`read_gitfile_gently`): only when it is
+/// a regular file, its links followed. A FIFO, a device or a socket is opened without waiting for
+/// anyone and refused before anything is read ([`Refusal::NotRegular`]), and a file larger than
+/// `max_bytes` is refused ([`Refusal::TooLarge`]) without reading more than that: a `.git` that
+/// is a FIFO waited forever for a writer, and a link to `/dev/zero` would have been read until
+/// memory ran out (review 2026-11-26, M5). One open and one `fstat`, as `fs::read` makes.
+pub(crate) fn read_small_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Refusal> {
+    let (file, meta) = open_regular(path, true)?;
+    if meta.len() > max_bytes {
+        return Err(Refusal::TooLarge(meta.len()));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| Refusal::Unreadable(error.to_string()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(Refusal::TooLarge(bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
+/// Opens `path` for reading without ever waiting on it, and its metadata from the file opened
+/// (`fstat`), when it is a regular file. On Unix `O_NONBLOCK`, so a FIFO opens at once instead of
+/// waiting for a writer, and `O_NOCTTY`; without `follow`, `O_NOFOLLOW`, so a link as the last
+/// part fails to open. On Windows, without `follow`, the link itself is opened
+/// (`FILE_FLAG_OPEN_REPARSE_POINT`), which is not a regular file. `O_NONBLOCK` is taken off the
+/// file before it is returned: a regular file reads the same with it, but whoever reads it next
+/// expects a file that blocks.
+pub(crate) fn open_regular(
+    path: &Path,
+    follow: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), Refusal> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let nofollow = if follow { 0 } else { libc::O_NOFOLLOW };
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | nofollow);
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|error| {
+        // A link met with `O_NOFOLLOW`.
+        #[cfg(unix)]
+        if !follow && error.raw_os_error() == Some(libc::ELOOP) {
+            return Refusal::NotRegular;
+        }
+        missing_or(error)
+    })?;
     let meta = file
         .metadata()
         .map_err(|error| Refusal::Unreadable(error.to_string()))?;
+    if meta.is_dir() {
+        return Err(Refusal::Folder);
+    }
     if !meta.is_file() {
         return Err(Refusal::NotRegular);
     }
+    // A reparse point that is not a link (a OneDrive file, a deduplicated one) is read through
+    // its file system filter, which the flag above bypasses: opened once more as any file (one
+    // open more, for these files only), and refused unless it is the same file (its volume and
+    // file index), the first one kept open meanwhile.
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            let first = windows_file_id(&file);
+            let (again, meta) = open_regular(path, true)?;
+            if first.is_none() || first != windows_file_id(&again) {
+                return Err(Refusal::Unreadable(
+                    "it changed while it was opened".to_string(),
+                ));
+            }
+            return Ok((again, meta));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = file.as_raw_fd();
+        // SAFETY: `fd` is the open file descriptor `file` owns, for as long as these calls run.
+        let blocking = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags != -1 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) != -1
+        };
+        if !blocking {
+            return Err(Refusal::Unreadable(
+                std::io::Error::last_os_error().to_string(),
+            ));
+        }
+    }
     Ok((file, meta))
+}
+
+/// The volume and file index of an open file on Windows (`GetFileInformationByHandle`).
+#[cfg(windows)]
+fn windows_file_id(file: &std::fs::File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: a plain C struct, all zeros a valid value.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle `file` owns, open for the call; `info` is writable.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    (ok != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+/// Whether the file opened (`opened`) is the one the walk found (`walked`): on Unix the same
+/// device and inode. On Windows the standard library gives no file id from a path's metadata:
+/// the last part is opened without following a link, but a folder on the way swapped for a link
+/// between the walk and the open is followed (a residual of review 2026-11-26, B15).
+fn same_file(walked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        walked.dev() == opened.dev() && walked.ino() == opened.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (walked, opened);
+        true
+    }
 }
 
 /// The names the repository's folder goes by, for the absolute targets of its links: as written,
@@ -223,9 +390,125 @@ impl<'a> RootNames<'a> {
         windows_names::inside(target, &spellings)
     }
 
-    #[cfg(not(windows))]
+    /// macOS's file system (APFS, as HFS+ before it) compares names without regard to letter
+    /// case by default, and to how a letter with an accent is written (`é` as one character, NFC,
+    /// or as `e` and the accent, NFD): a target that names the folder so is inside it too (review
+    /// 2026-11-26, B16). On a volume formatted case-sensitive such a target may be another
+    /// folder: what follows it is looked for from the folder as the walk goes, so it leads inside
+    /// all the same, never out.
+    #[cfg(target_os = "macos")]
+    fn inside_by_other_names(&mut self, target: &Path) -> Option<PathBuf> {
+        let canonical = self.canonical.as_ref().and_then(Option::as_deref);
+        folded_names::inside(target, &[Some(self.root), canonical])
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn inside_by_other_names(&mut self, _target: &Path) -> Option<PathBuf> {
         None
+    }
+}
+
+/// The names of a folder compared as macOS compares them ([`RootNames::inside_by_other_names`]).
+/// Built on every system for its tests, used on macOS only.
+#[cfg(any(target_os = "macos", test))]
+mod folded_names {
+    use std::ffi::OsStr;
+    use std::path::{Component, Path, PathBuf};
+
+    /// What follows one of `folders` (absolute) in the absolute `target`, each name compared by
+    /// [`fold`]. A `..` on the way never matches: the target is then not inside by these names.
+    pub(super) fn inside(target: &Path, folders: &[Option<&Path>]) -> Option<PathBuf> {
+        if !target.has_root() {
+            return None;
+        }
+        folders.iter().flatten().find_map(|folder| {
+            if !folder.has_root() {
+                return None;
+            }
+            let mut components = target
+                .components()
+                .filter(|c| !matches!(c, Component::CurDir));
+            for part in folder
+                .components()
+                .filter(|c| !matches!(c, Component::CurDir))
+            {
+                match (part, components.next()?) {
+                    (Component::RootDir, Component::RootDir) => {}
+                    (Component::Normal(a), Component::Normal(b)) if fold(a) == fold(b) => {}
+                    _ => return None,
+                }
+            }
+            Some(components.map(Component::as_os_str).collect())
+        })
+    }
+
+    /// A name as it is compared: its letters with an accent composed (NFC, as git's
+    /// `core.precomposeUnicode`), then each character in capitals when that is one character
+    /// (`ß` stays `ß`), as `contained`'s Windows names are. Two names equal here and not on the
+    /// disk only make a link taken for one inside the folder, never out of it.
+    pub(super) fn fold(name: &OsStr) -> String {
+        gix::utils::str::precompose(name.to_string_lossy())
+            .chars()
+            .map(|c| {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(one), None) => one,
+                    _ => c,
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_folder_is_named_in_any_letter_case_and_either_unicode_form() {
+            // `é` composed (NFC) in the folder, decomposed (NFD) in one target.
+            let folder = Path::new("/Users/matteo/Progetti/Caff\u{e9}/repo");
+            let canonical = Some(Path::new(
+                "/System/Volumes/Data/Users/matteo/Caff\u{e9}/repo",
+            ));
+            for (target, rest) in [
+                ("/users/MATTEO/progetti/CAFF\u{c9}/Repo/x.png", "x.png"),
+                (
+                    "/Users/matteo/Progetti/Caffe\u{301}/repo/img/x.png",
+                    "img/x.png",
+                ),
+                ("/USERS/matteo/./progetti/caffe\u{301}/REPO/x.png", "x.png"),
+                (
+                    "/system/volumes/data/users/matteo/caff\u{e9}/repo/x.png",
+                    "x.png",
+                ),
+                (
+                    "/Users/matteo/Progetti/Caff\u{e9}/repo/../x.png",
+                    "../x.png",
+                ),
+            ] {
+                assert_eq!(
+                    inside(Path::new(target), &[Some(folder), canonical]),
+                    Some(PathBuf::from(rest)),
+                    "{target}"
+                );
+            }
+            for target in [
+                "/Users/matteo/Progetti/Caffe/repo/x.png",
+                "/Users/matteo/Progetti/Caff\u{e9}/repos/x.png",
+                "/Users/matteo/Progetti/Caff\u{e9}",
+                "/Users/matteo/x/../Progetti/Caff\u{e9}/repo/x.png",
+                "Users/matteo/Progetti/Caff\u{e9}/repo/x.png",
+                "/Users/matteo/Progetti/Stra\u{df}e/repo/x.png",
+            ] {
+                assert_eq!(
+                    inside(Path::new(target), &[Some(folder), canonical]),
+                    None,
+                    "{target}"
+                );
+            }
+            // `ß` is not `SS`, as in the Windows names.
+            assert_ne!(fold(OsStr::new("stra\u{df}e")), fold(OsStr::new("STRASSE")));
+        }
     }
 }
 
@@ -724,6 +1007,170 @@ mod tests {
                 "{path}"
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Between the walk and the open, a process puts a link, a FIFO or a folder link in the place
+    /// of a part of the path (review 2026-11-26, B15): the file opened is never one out of the
+    /// repository, and a FIFO is not waited on. Each swap is made between the two steps of
+    /// [`open_regular_file_within`]: the walk, then [`open_walked`].
+    #[cfg(unix)]
+    #[test]
+    fn a_part_swapped_after_the_walk_is_neither_followed_nor_waited_on() {
+        use std::os::unix::fs::symlink;
+        let dir = area("swap");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::fs::write(dir.join("outside/a.png"), b"secret").unwrap();
+        let root = repo.to_str().unwrap().to_string();
+        let walk = || {
+            std::fs::write(repo.join("assets/a.png"), b"png").unwrap();
+            metadata_within(&root, "assets/a.png").unwrap()
+        };
+        let read = |opened: Result<Option<(std::fs::File, std::fs::Metadata)>, Refusal>| {
+            opened.map(|opened| {
+                opened.map(|(mut file, _)| {
+                    let mut bytes = Vec::new();
+                    file.read_to_end(&mut bytes).unwrap();
+                    bytes
+                })
+            })
+        };
+
+        // Nothing swapped: the file walked to.
+        let (full, walked) = walk();
+        assert_eq!(read(open_walked(&full, &walked)), Ok(Some(b"png".to_vec())));
+
+        // The file itself swapped for a link out.
+        let (full, walked) = walk();
+        std::fs::remove_file(&full).unwrap();
+        symlink(dir.join("outside/a.png"), &full).unwrap();
+        assert_eq!(read(open_walked(&full, &walked)), Err(Refusal::NotRegular));
+        std::fs::remove_file(&full).unwrap();
+
+        // A folder of the path swapped for a link out: another file is opened, and not read.
+        let (full, walked) = walk();
+        std::fs::rename(repo.join("assets"), repo.join("assets.old")).unwrap();
+        symlink(dir.join("outside"), repo.join("assets")).unwrap();
+        assert_eq!(read(open_walked(&full, &walked)), Ok(None));
+        std::fs::remove_file(repo.join("assets")).unwrap();
+        std::fs::rename(repo.join("assets.old"), repo.join("assets")).unwrap();
+
+        // The file swapped for a FIFO: opened without waiting for a writer, and refused.
+        let (full, walked) = walk();
+        std::fs::remove_file(&full).unwrap();
+        let c_path = std::ffi::CString::new(full.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fifo = full.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_walked(&fifo, &walked).map(|opened| opened.is_some()));
+        });
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(20));
+        {
+            // Lets an open left waiting go, whatever happened.
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&full);
+        }
+        assert_eq!(
+            answer.expect("the open waited on the FIFO"),
+            Err(Refusal::NotRegular)
+        );
+        std::fs::remove_file(&full).unwrap();
+
+        // The file now a link inside (a checkout put one in its place): the walk made again
+        // follows it, instead of refusing the link the open met.
+        std::fs::write(repo.join("brand.png"), b"brand").unwrap();
+        let (full, walked) = walk();
+        std::fs::remove_file(&full).unwrap();
+        symlink("../brand.png", &full).unwrap();
+        assert_eq!(read(open_walked(&full, &walked)), Err(Refusal::NotRegular));
+        let (mut file, _) = open_regular_file_within(&root, "assets/a.png").unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"brand");
+        std::fs::remove_file(&full).unwrap();
+
+        // The file returned reads as one that blocks (`O_NONBLOCK` taken off).
+        walk();
+        let (file, _) = open_regular_file_within(&root, "assets/a.png").unwrap();
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor `file` owns.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On macOS (APFS, case-insensitive by default) an absolute link that names the repository's
+    /// folder with other capitals, or with its accented letter decomposed (NFD), leads inside it
+    /// (review 2026-11-26, B16); one to a folder beside it still does not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_naming_the_folder_as_macos_does_is_inside() {
+        use std::os::unix::fs::symlink;
+        let dir = area("macos-names");
+        let repo = dir.join("caff\u{e9}");
+        std::fs::create_dir_all(repo.join("brand")).unwrap();
+        std::fs::write(repo.join("brand/logo.png"), b"logo").unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(dir.join("other/logo.png"), b"secret").unwrap();
+        let written = repo.join("brand/logo.png").to_str().unwrap().to_string();
+        let upper = written.to_uppercase();
+        let decomposed = written.replace('\u{e9}', "e\u{301}");
+        std::fs::create_dir_all(repo.join("assets")).unwrap();
+        symlink(&upper, repo.join("assets/upper.png")).unwrap();
+        symlink(&decomposed, repo.join("assets/nfd.png")).unwrap();
+        symlink(dir.join("other/logo.png"), repo.join("assets/out.png")).unwrap();
+        let root = repo.to_str().unwrap();
+        for inside in ["assets/upper.png", "assets/nfd.png"] {
+            assert_eq!(
+                read_regular_file_within(root, inside, 100).as_deref(),
+                Ok(&b"logo"[..]),
+                "{inside}"
+            );
+        }
+        assert_eq!(
+            read_regular_file_within(root, "assets/out.png", 100),
+            Err(Refusal::Outside)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A small file git keeps is read only when it is a regular file, and within its limit
+    /// ([`read_small_file`], review 2026-11-26, M5).
+    #[cfg(unix)]
+    #[test]
+    fn a_small_file_is_read_only_when_regular_and_within_its_limit() {
+        let dir = area("small");
+        std::fs::write(dir.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+        std::os::unix::fs::symlink("HEAD", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        assert_eq!(
+            read_small_file(&dir.join("HEAD"), 100).as_deref(),
+            Ok(&b"ref: refs/heads/main\n"[..])
+        );
+        // Its links followed, as git's `stat`.
+        assert!(read_small_file(&dir.join("link"), 100).is_ok());
+        assert_eq!(
+            read_small_file(&dir.join("HEAD"), 4),
+            Err(Refusal::TooLarge(21))
+        );
+        assert_eq!(
+            read_small_file(&dir.join("zero"), 100),
+            Err(Refusal::NotRegular)
+        );
+        assert_eq!(
+            read_small_file(&dir.join("repo"), 100),
+            Err(Refusal::Folder)
+        );
+        assert_eq!(
+            read_small_file(&dir.join("none"), 100),
+            Err(Refusal::Missing)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

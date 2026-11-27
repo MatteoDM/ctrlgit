@@ -147,7 +147,13 @@ fn refresh(
         let hidden = hidden_submodules(&state.submodules);
         let next = RefreshCursor {
             history,
-            status: working_digest(root_path, &status, &state.working, &hidden),
+            status: working_digest(
+                root_path,
+                &status,
+                &state.working,
+                &hidden,
+                &submodule_paths,
+            ),
             submodules: submodule_digest(root_path, &submodule_paths, &state.working, &hidden),
             hidden_submodules: hidden,
             operation: state.operation.clone(),
@@ -204,7 +210,13 @@ fn refresh(
     let hidden = &previous.hidden_submodules;
     let mut next = RefreshCursor {
         history,
-        status: working_digest(root_path, &status_out, &working, hidden),
+        status: working_digest(
+            root_path,
+            &status_out,
+            &working,
+            hidden,
+            &previous.submodule_paths,
+        ),
         submodules: submodule_digest(root_path, &previous.submodule_paths, &working, hidden),
         hidden_submodules: hidden.clone(),
         operation: operation.clone(),
@@ -234,10 +246,18 @@ fn refresh(
             );
             next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
             let hidden = hidden_submodules(&submodules);
-            if hidden != next.hidden_submodules {
-                // What `ignore = all` hides changed (`.gitmodules` edited): the files hashed
-                // as a full refresh would, or the next tick takes the change for another one.
-                next.status = working_digest(root_path, &status_out, &working, &hidden);
+            if hidden != next.hidden_submodules || next.submodule_paths != previous.submodule_paths
+            {
+                // What `ignore = all` hides, or which submodules are declared, changed
+                // (`.gitmodules` edited): the files hashed as a full refresh would, or the next
+                // tick takes the change for another one.
+                next.status = working_digest(
+                    root_path,
+                    &status_out,
+                    &working,
+                    &hidden,
+                    &next.submodule_paths,
+                );
             }
             next.hidden_submodules = hidden;
             next.submodules = submodule_digest(
@@ -280,8 +300,15 @@ fn refresh(
 
 /// Fingerprints `git status` output plus the size and mtime of every changed file and of the
 /// index, so editing an already-modified file or re-staging it still counts as a change, and
-/// whether git's view was found out of date.
-fn working_digest(root: &Path, status_out: &str, working: &WorkingState, hidden: &[String]) -> u64 {
+/// whether git's view was found out of date. `declared` are the submodules `submodule_digest`
+/// fingerprints with the same cursor: their history is not read twice.
+fn working_digest(
+    root: &Path,
+    status_out: &str,
+    working: &WorkingState,
+    hidden: &[String],
+    declared: &[String],
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     status_out.hash(&mut hasher);
@@ -305,11 +332,15 @@ fn working_digest(root: &Path, status_out: &str, working: &WorkingState, hidden:
         meta.as_ref()
             .map(crate::git::gitdir::stamp_of)
             .hash(&mut hasher);
-        // A changed row that is a folder is a gitlink (a submodule, an embedded repository) at
+        // A changed row that is a folder is a gitlink (an embedded repository, a submodule) at
         // another commit: a commit or checkout in it changes neither the line nor the folder,
-        // so its history is hashed too, as `submodule_digest` does for the declared ones.
-        // Only for such rows: the metadata was read anyway.
-        if file.status != "?" && meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+        // so its history is hashed too. Only for such rows (the metadata was read anyway), and
+        // not for a declared submodule: `submodule_digest` hashes its history in the same
+        // cursor, which a refresh compares whole (review 2026-11-26, B11: read twice a tick).
+        if file.status != "?"
+            && meta.as_ref().is_some_and(std::fs::Metadata::is_dir)
+            && !declared.contains(&file.path)
+        {
             crate::git::gitdir::history_fingerprint(&root.join(&file.path)).hash(&mut hasher);
         }
     }
@@ -385,19 +416,24 @@ fn list_work_inside_submodules<'a>(
 /// folder, on the refresh's thread, only when the status changed; for each one found, a few
 /// more say whether it has a commit yet ([`crate::git::gitdir::has_no_commit_yet`]).
 fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
-    working.nested_repositories = working
+    // With whether each `.git` is a folder (not a link to one), which the commit check reuses.
+    let nested: Vec<(String, bool)> = working
         .unstaged
         .iter()
         .filter(|file| file.status == "?" && file.path.ends_with('/'))
-        .filter(|file| std::fs::symlink_metadata(root.join(&file.path).join(".git")).is_ok())
-        .map(|file| file.path.clone())
+        .filter_map(|file| {
+            let meta = std::fs::symlink_metadata(root.join(&file.path).join(".git")).ok()?;
+            Some((file.path.clone(), meta.is_dir()))
+        })
         .collect();
-    working.nested_without_commit = working
-        .nested_repositories
+    working.nested_without_commit = nested
         .iter()
-        .filter(|path| crate::git::gitdir::has_no_commit_yet(&root.join(path)))
-        .cloned()
+        .filter(|(path, is_dir)| {
+            crate::git::gitdir::has_no_commit_yet_with(&root.join(path), is_dir.then_some(true))
+        })
+        .map(|(path, _)| path.clone())
         .collect();
+    working.nested_repositories = nested.into_iter().map(|(path, _)| path).collect();
 }
 
 /// Fingerprints `.gitmodules`, each submodule's own history and its status entries in the
@@ -2579,5 +2615,61 @@ fn read_diff_sides_raw_bytes(
             let new_bytes = read_file_raw_bytes(root, None, new_path).ok();
             (old_bytes, new_bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gitlink row at another commit: its history is hashed once a tick, by `submodule_digest`
+    /// for a declared submodule and by `working_digest` for an embedded repository, never by
+    /// both (review 2026-11-26, B11). A commit inside either is still noticed.
+    #[test]
+    fn a_moved_submodules_history_is_read_once_a_tick() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_repo_digest_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let git_dir = |root: &Path, commit: &str| {
+            std::fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+            std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(root.join(".git/refs/heads/main"), format!("{commit}\n")).unwrap();
+        };
+        git_dir(&dir, "1111111111111111111111111111111111111111");
+        git_dir(&dir.join("lib"), "2222222222222222222222222222222222222222");
+        let working = WorkingState {
+            unstaged: vec![FileChange {
+                status: "M".to_string(),
+                path: "lib".to_string(),
+                old_path: None,
+            }],
+            ..WorkingState::default()
+        };
+        let declared = vec!["lib".to_string()];
+        let probes = |declared: &[String]| {
+            let before = crate::git::gitdir::probes_on_this_thread();
+            let digest = working_digest(&dir, " M lib", &working, &[], declared);
+            (digest, crate::git::gitdir::probes_on_this_thread() - before)
+        };
+        let (_, declared_probes) = probes(&declared);
+        let (embedded, embedded_probes) = probes(&[]);
+        // The parent's `.git` for its index; an embedded repository's too.
+        assert_eq!(declared_probes, 2);
+        assert_eq!(embedded_probes, 4);
+
+        let (declared_digest, _) = probes(&declared);
+        let submodules = submodule_digest(&dir, &declared, &working, &[]);
+        std::fs::write(
+            dir.join("lib/.git/refs/heads/main"),
+            "3333333333333333333333333333333333333333\n\n",
+        )
+        .unwrap();
+        assert_ne!(probes(&[]).0, embedded, "an embedded one's commit");
+        assert_eq!(probes(&declared).0, declared_digest);
+        assert_ne!(
+            submodule_digest(&dir, &declared, &working, &[]),
+            submodules,
+            "a declared one's commit"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
