@@ -226,6 +226,11 @@ pub struct UnpushedSubmodule {
     pub branch: Option<String>,
     /// Where that branch pushes, as `git push` there would choose.
     pub remote: Option<String>,
+    /// Why the submodule could not be checked (its repository can't be read, as when its clone
+    /// is gone): it is listed with no commits, so that the question names it, and passed as
+    /// `git push --recurse-submodules=check` passes it (code review 2026-11-26, A2).
+    #[serde(default)]
+    pub unchecked: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

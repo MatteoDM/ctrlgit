@@ -19,6 +19,9 @@ pub struct SubmoduleEditor {
     pub new_path: String,
     /// Updates go into nested submodules (`ctrlgit.submodules.recurse`).
     pub recursive: bool,
+    /// The path typed last looked for on disk, and whether something is there: read once per
+    /// text typed, never per frame (code review 2026-11-26, B21).
+    pub occupied: Option<(String, bool)>,
 }
 
 impl SubmoduleEditor {
@@ -33,7 +36,41 @@ impl SubmoduleEditor {
             branch,
             new_path: sub.path.clone(),
             recursive,
+            occupied: None,
         }
+    }
+
+    /// Looks on disk for what is at the path typed, when it changed since the last look: a
+    /// move there would be refused by the job, after the dialog closed.
+    fn look_at_path(&mut self, root: &str) {
+        let path = normalized_path(&self.new_path);
+        if !self.path_changed() || path.is_empty() || self.typed_outside() {
+            return;
+        }
+        if self
+            .occupied
+            .as_ref()
+            .is_some_and(|(looked, _)| *looked == path)
+        {
+            return;
+        }
+        let there = std::fs::symlink_metadata(std::path::Path::new(root).join(&path)).is_ok();
+        self.occupied = Some((path, there));
+    }
+
+    /// Whether the path typed leads outside the repository: absolute (`/abs`, `C:\x`, `\\host`)
+    /// before any `/` is trimmed, or through `..`.
+    fn typed_outside(&self) -> bool {
+        let typed = self.new_path.trim();
+        // `C:lib` on Windows (relative to that drive's folder); a name with `:` elsewhere.
+        let drive = cfg!(windows)
+            && typed.len() >= 2
+            && typed.as_bytes()[0].is_ascii_alphabetic()
+            && typed.as_bytes()[1] == b':';
+        std::path::Path::new(typed).is_absolute()
+            || typed.starts_with(['/', '\\'])
+            || drive
+            || normalized_path(typed).split('/').any(|part| part == "..")
     }
 
     fn url_changed(&self) -> bool {
@@ -57,13 +94,21 @@ impl SubmoduleEditor {
         if path.is_empty() {
             return Some("The path can't be empty".into());
         }
-        if std::path::Path::new(&path).is_absolute() || path.split('/').any(|part| part == "..") {
+        if self.typed_outside() {
             return Some("The path must be inside the repository".into());
         }
         if self.path_changed()
             && repo.is_some_and(|repo| repo.submodules.iter().any(|s| s.path == path))
         {
             return Some(format!("Another submodule is at '{path}'"));
+        }
+        if self.path_changed()
+            && self
+                .occupied
+                .as_ref()
+                .is_some_and(|(looked, there)| *looked == path && *there)
+        {
+            return Some(format!("'{path}' already exists"));
         }
         if let Some(problem) = ctrlgit_core::ops::ref_name_problem(self.new_branch.trim())
             .filter(|_| !self.new_branch.trim().is_empty())
@@ -93,6 +138,15 @@ impl SubmoduleEditor {
             } else {
                 from.clone()
             };
+            // "Submodule 'deps/lib' moved to 'third/lib', URL set", or "Submodule 'x': URL set"
+            // (code review 2026-11-26, B22: the new path was named twice).
+            let said = |done: &[String]| match done.split_first() {
+                Some((first, rest)) if moved => {
+                    let rest: String = rest.iter().map(|step| format!(", {step}")).collect();
+                    format!("Submodule '{from}' {first}{rest}")
+                }
+                _ => format!("Submodule '{at}': {}", done.join(", ")),
+            };
             if let Some(url) = &url {
                 ctrlgit_core::ops::set_submodule_url(root, &at, url).map_err(|e| {
                     format!(
@@ -115,10 +169,7 @@ impl SubmoduleEditor {
                     None => "following its remote's default branch".into(),
                 });
             }
-            Ok(format!(
-                "Submodule '{at}': {}. Commit .gitmodules to share it",
-                done.join(", ")
-            ))
+            Ok(format!("{}. Commit .gitmodules to share it", said(&done)))
         })
     }
 }
@@ -174,6 +225,47 @@ fn normalized_path(path: &str) -> String {
     path.trim().replace('\\', "/").trim_matches('/').to_string()
 }
 
+/// Whether the list shows `.gitmodules` with changes not staged: `git mv` and `git rm` of a
+/// submodule refuse then. In memory, from the last refresh.
+fn gitmodules_unstaged(repo: Option<&RepoState>) -> bool {
+    repo.is_some_and(|repo| {
+        repo.working
+            .unstaged
+            .iter()
+            .any(|file| file.path == ".gitmodules")
+    })
+}
+
+/// What a dialog says when `.gitmodules` has changes not staged and what it is about to do
+/// needs them staged (`what`: "git rm refuses to delete a submodule"), with *Stage .gitmodules*
+/// beside it. Returns whether that was clicked; the job is set in `run`.
+fn gitmodules_note(ui: &mut egui::Ui, what: &str, run: &mut Option<DialogRun>) -> bool {
+    let mut staged = false;
+    ui.add_space(4.0);
+    sentence(
+        ui,
+        format!(
+            "{} .gitmodules has changes that are not staged, and {what} then: stage them first \
+             (or discard them).",
+            Codicon::Warning.glyph()
+        ),
+        warning(),
+    );
+    if ui
+        .button("Stage .gitmodules")
+        .on_hover_text("git add -- .gitmodules: its changes are committed with the submodule's")
+        .clicked()
+    {
+        *run = DialogRun::job(queue("Staging .gitmodules", None, |root| {
+            ctrlgit_core::ops::stage_files(root, &[".gitmodules".to_string()])
+                .map(|()| "Staged .gitmodules".to_string())
+                .map_err(|e| format!("Could not stage .gitmodules: {e}"))
+        }));
+        staged = true;
+    }
+    staged
+}
+
 /// *Discard Submodule Changes*: what goes, read when it opens.
 #[derive(Debug, Clone)]
 pub struct SubmoduleDiscardForm {
@@ -194,9 +286,10 @@ fn preview_id(path: &str) -> egui::Id {
 type LostAnswer = Option<Result<(usize, usize), String>>;
 
 /// Where a submodule's clone is, read when its *Delete Submodule* dialog opens
-/// (`ops::submodule_clone_dir`): `Ok(None)` when it has none, an error when it cannot be
-/// deleted safely.
-type CloneAnswer = Option<Result<Option<String>, String>>;
+/// (`ops::submodule_clone_to_delete`): the folder as the dialog names it, and whether it is the
+/// `.git` folder inside the submodule that the deletion moves there; `Ok(None)` when it has none,
+/// an error when it cannot be deleted safely.
+type CloneAnswer = Option<Result<Option<(String, bool)>, String>>;
 
 /// Where what deleting `path` loses waits for its dialog.
 fn lost_id(path: &str) -> egui::Id {
@@ -215,6 +308,10 @@ pub struct SubmoduleDeleteForm {
     /// The folder of its clone, read with `lost`: `None` while it is read.
     pub clone: CloneAnswer,
     pub remove_clone: bool,
+    /// `.gitmodules` has changes not staged, as the list showed it when the dialog opened: `git
+    /// rm` refuses then, so it is said before the click, with *Stage .gitmodules* (code review
+    /// 2026-11-26, B8).
+    pub gitmodules_unstaged: bool,
 }
 
 /// *Remove Worktree*, with its branch and that branch on its remote.
@@ -290,6 +387,7 @@ impl CtrlGitApp {
             return;
         };
         let (path, name) = (sub.path.clone(), sub.name.clone());
+        let gitmodules_unstaged = gitmodules_unstaged(self.repo_state.as_ref());
         let id = lost_id(&path);
         self.repaint
             .data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(id));
@@ -300,6 +398,7 @@ impl CtrlGitApp {
                 lost: None,
                 clone: None,
                 remove_clone: false,
+                gitmodules_unstaged,
             },
         )));
         self.read_then(
@@ -309,8 +408,10 @@ impl CtrlGitApp {
                     .map_err(|e| e.to_string());
                 // The clone of this working tree, as the deletion finds it (in a linked
                 // worktree under its own Git directory), named as it is.
-                let clone = ctrlgit_core::ops::submodule_clone_dir(root, &name)
-                    .map(|dir| dir.map(|dir| shown_clone_dir(root, &dir)))
+                let clone = ctrlgit_core::ops::submodule_clone_to_delete(root, &path, &name)
+                    .map(|clone| {
+                        clone.map(|clone| (shown_clone_dir(root, &clone.dir), clone.moved_there))
+                    })
                     .map_err(|e| e.to_string());
                 (lost, clone)
             },
@@ -764,10 +865,17 @@ pub(super) fn render_edit_submodule(
         "e.g. main",
     );
     field(ui, "Path", &mut editor.new_path, "e.g. deps/lib");
+    if let Some(repo) = repo {
+        editor.look_at_path(&repo.root);
+    }
     let changed = editor.url_changed() || editor.branch_changed() || editor.path_changed();
     let problem = changed.then(|| editor.problem(repo)).flatten();
+    // `git mv` refuses a `.gitmodules` with changes not staged (code review 2026-11-26, B8).
+    let blocked = problem.is_none() && editor.path_changed() && gitmodules_unstaged(repo);
     if let Some(problem) = &problem {
         sentence(ui, problem, warning());
+    } else if blocked {
+        gitmodules_note(ui, "git mv refuses to move a submodule", run);
     } else if changed {
         sentence(
             ui,
@@ -776,10 +884,17 @@ pub(super) fn render_edit_submodule(
         );
     }
     ui.horizontal(|ui| {
-        let save = ui.add_enabled(
-            changed && problem.is_none(),
-            solid_button("Save Changes", Tone::Accent),
-        );
+        let save = ui
+            .add_enabled(
+                changed && problem.is_none() && !blocked,
+                solid_button("Save Changes", Tone::Accent),
+            )
+            .on_disabled_hover_text(if blocked {
+                "Stage .gitmodules first: git mv refuses to move a submodule while it has changes \
+                 that are not staged"
+            } else {
+                "Change a field first, or put right what is said above"
+            });
         if save.clicked() {
             *run = DialogRun::job(editor.save_job());
             *close = true;
@@ -991,6 +1106,40 @@ pub(super) fn render_discard_submodule(
             ),
         ));
         listed(ui, &preview.untracked);
+        if preview.moves_head() && !preview.in_the_way.is_empty() {
+            match preview.untracked_in_the_way(&path, form.remove_untracked) {
+                Some(why) => sentence(ui, why, warning()),
+                None => {
+                    let names: Vec<String> = preview
+                        .in_the_way
+                        .iter()
+                        .take(3)
+                        .map(|file| format!("'{file}'"))
+                        .collect();
+                    let more = preview.in_the_way.len() - names.len();
+                    let more = if more > 0 {
+                        format!(" and {more} more")
+                    } else {
+                        String::new()
+                    };
+                    let is = if preview.in_the_way.len() == 1 {
+                        "is"
+                    } else {
+                        "are"
+                    };
+                    sentence(
+                        ui,
+                        format!(
+                            "{}{more} {is} where the commit recorded here has files: git's \
+                             checkout does not overwrite untracked files, so the HEAD goes back \
+                             only with them deleted.",
+                            names.join(", ")
+                        ),
+                        text_muted(),
+                    );
+                }
+            }
+        }
     }
     if preview.moves_head() {
         let from = preview.head.as_deref().map(short_hash).unwrap_or("?");
@@ -1038,8 +1187,13 @@ pub(super) fn render_discard_submodule(
             *close = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let in_the_way = preview.untracked_in_the_way(&path, form.remove_untracked);
             if ui
-                .add(solid_button("Discard Submodule Changes", Tone::Danger))
+                .add_enabled(
+                    in_the_way.is_none(),
+                    solid_button("Discard Submodule Changes", Tone::Danger),
+                )
+                .on_disabled_hover_text(in_the_way.unwrap_or_default())
                 .clicked()
             {
                 let remove_untracked = form.remove_untracked;
@@ -1155,7 +1309,7 @@ pub(super) fn render_delete_submodule(
     }
     ui.add_space(6.0);
     match &form.clone {
-        Some(Ok(Some(dir))) => {
+        Some(Ok(Some((dir, false)))) => {
             sentence(
                 ui,
                 format!(
@@ -1166,6 +1320,21 @@ pub(super) fn render_delete_submodule(
             ui.add(crate::toggles::CheckBox::new(
                 &mut form.remove_clone,
                 "Also delete its clone (commits found only there are lost)",
+            ));
+        }
+        // Its `.git` is a folder inside it: `deinit -f` moves it to the Git directory first
+        // (code review 2026-11-26, B6).
+        Some(Ok(Some((dir, true)))) => {
+            sentence(
+                ui,
+                format!(
+                    "Its history is in the .git folder inside it: git moves it to {dir} as it deletes the submodule, and keeps it there as a clone, so checking out an older commit brings the submodule back."
+                ),
+                text_secondary(),
+            );
+            ui.add(crate::toggles::CheckBox::new(
+                &mut form.remove_clone,
+                "Also delete its history (commits found only there are lost)",
             ));
         }
         None => {
@@ -1194,6 +1363,10 @@ pub(super) fn render_delete_submodule(
             );
         }
     }
+    if form.gitmodules_unstaged && gitmodules_note(ui, "git rm refuses to delete a submodule", run)
+    {
+        form.gitmodules_unstaged = false;
+    }
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if safe_choice(ui, "Cancel", focus_now) {
@@ -1201,7 +1374,14 @@ pub(super) fn render_delete_submodule(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add(solid_button("Delete Submodule", Tone::Danger))
+                .add_enabled(
+                    !form.gitmodules_unstaged,
+                    solid_button("Delete Submodule", Tone::Danger),
+                )
+                .on_disabled_hover_text(
+                    "Stage .gitmodules first: git rm refuses to delete a submodule while it has \
+                     changes that are not staged",
+                )
                 .clicked()
             {
                 let (path, name, remove_clone) =

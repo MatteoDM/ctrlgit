@@ -2994,3 +2994,351 @@ fn sync_url_with_file_urls_lets_the_update_fetch_from_the_new_place() {
         only_new
     );
 }
+
+/// Code review 2026-11-26, A1: two submodules whose names nest (`a` and `a/b`, as a history that
+/// removed `a/b` and added `a` leaves them; here declared side by side at `x` and `y`), only `a/b`
+/// checked out, its clone at `.git/modules/a/b`. `a` has no clone of its own, but
+/// `.git/modules/a` is a folder (it holds `b`): *Delete Submodule…* of `x` offered to delete "its
+/// clone" and deleted `.git/modules/a`, the clone of `a/b` with its commits inside.
+#[test]
+fn deleting_the_clone_of_a_submodule_never_deletes_another_submodules_clone() {
+    let area = TestArea::new("nested_names");
+    let lib = area.repo("lib");
+    commit_file(&lib, "f.txt", "v1\n", "lib v1");
+    let lib_head = head(&lib);
+    let parent = area.repo("parent");
+    commit_file(&parent, "root.txt", "root\n", "root");
+    std::fs::write(
+        parent.join(".gitmodules"),
+        format!(
+            "[submodule \"a/b\"]\n\tpath = y\n\turl = {0}\n[submodule \"a\"]\n\tpath = x\n\turl = {0}\n",
+            root(&lib)
+        ),
+    )
+    .unwrap();
+    for path in ["x", "y"] {
+        git(
+            &parent,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{lib_head},{path}"),
+            ],
+        );
+    }
+    git(&parent, &["add", ".gitmodules"]);
+    git(&parent, &["commit", "-qm", "two submodules"]);
+    git(&parent, &["submodule", "update", "--init", "-q", "--", "y"]);
+    let y = parent.join("y");
+    configure(&y);
+    commit_file(&y, "f.txt", "mine\n", "only in the clone of a/b");
+    assert!(parent.join(".git/modules/a/b/HEAD").is_file());
+
+    // `a` has no clone: `.git/modules/a` is no Git directory, only the folder above `a/b`'s.
+    assert_eq!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "a").expect("read"),
+        None
+    );
+    delete_submodule(root(&parent), "x", "a", true).expect("delete 'a', which has no clone");
+    assert!(
+        parent.join(".git/modules/a/b/HEAD").is_file(),
+        "the clone of submodule 'a/b' was deleted with 'a'"
+    );
+    // A name whose clone would be inside another's (`a/b/modules/c`, inside the clone of `a/b`):
+    // refused, as git's validate_submodule_git_dir refuses it.
+    std::fs::create_dir_all(parent.join(".git/modules/a/b/modules/c/objects")).unwrap();
+    std::fs::create_dir_all(parent.join(".git/modules/a/b/modules/c/refs")).unwrap();
+    std::fs::write(
+        parent.join(".git/modules/a/b/modules/c/HEAD"),
+        "ref: refs/heads/main\n",
+    )
+    .unwrap();
+    assert!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "a/b/modules/c").is_err(),
+        "a clone inside the clone of another submodule"
+    );
+    // And the clone of `a/b` holds that of another known name: refused too.
+    git(
+        &parent,
+        &["config", "submodule.a/b/modules/c.url", root(&lib)],
+    );
+    assert!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "a/b").is_err(),
+        "the clone of a/b holds the one git keeps for 'a/b/modules/c'"
+    );
+    // A clone whose name nobody knows any more, two levels inside another's folder.
+    let fake_git_dir = |dir: &Path| {
+        std::fs::create_dir_all(dir.join("objects")).unwrap();
+        std::fs::create_dir_all(dir.join("refs")).unwrap();
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    };
+    fake_git_dir(&parent.join(".git/modules/z"));
+    assert!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "z")
+            .expect("a clone of its own")
+            .is_some()
+    );
+    fake_git_dir(&parent.join(".git/modules/z/x/y"));
+    assert!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "z").is_err(),
+        "the clone of z holds another Git directory deeper inside"
+    );
+}
+
+/// Code review 2026-11-26, B9: with `extensions.submodulePathConfig` a submodule with no
+/// `submodule.<name>.gitdir` (never initialized, or after `git submodule deinit`, which takes the
+/// setting out and keeps the clone) was said to have a clone "git does not know either", and the
+/// clone kept by the deinit could not be deleted; git sets the setting again on the next `update
+/// --init` and finds that clone (`modules/lib%2fa`).
+#[test]
+fn a_deinitialized_submodule_with_clone_paths_still_has_its_clone() {
+    let area = TestArea::new("clone_paths_deinit");
+    let Some(parent) = parent_with_clone_paths(&area) else {
+        return;
+    };
+    let clone = parent.join(".git/modules/lib%2fa");
+    git(&parent, &["submodule", "deinit", "-q", "-f", "--", "lib/a"]);
+    assert!(clone.is_dir(), "git keeps the clone");
+    let found = ctrlgit_core::ops::submodule_clone_dir(root(&parent), "lib/a");
+    assert!(
+        matches!(&found, Ok(Some(dir)) if dir.canonicalize().unwrap() == clone.canonicalize().unwrap()),
+        "the clone git keeps and finds again is not offered: {found:?}"
+    );
+    // git finds that one again.
+    git(&parent, &["submodule", "update", "--init", "-q"]);
+    assert_eq!(
+        git(&parent, &["config", "--get", "submodule.lib/a.gitdir"]).trim(),
+        ".git/modules/lib%2fa"
+    );
+    git(&parent, &["submodule", "deinit", "-q", "-f", "--", "lib/a"]);
+    // A name never initialized: no clone, and nothing to warn about.
+    assert_eq!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "never/there").expect("read"),
+        None
+    );
+    delete_submodule(root(&parent), "lib/a", "lib/a", true).expect("delete with its clone");
+    assert!(!clone.exists(), "the clone stays");
+
+    // A name git does not encode although it has a `/`: what follows its last `modules/` has
+    // none (`c/modules/d` keeps `.git/modules/c/modules/d`, counter-review).
+    let lib = area.0.join("lib");
+    git(
+        &parent,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            "--name",
+            "c/modules/d",
+            root(&lib),
+            "cd",
+        ],
+    );
+    let kept = parent.join(".git/modules/c/modules/d");
+    assert!(kept.join("HEAD").is_file(), "git puts it there");
+    git(&parent, &["submodule", "deinit", "-q", "-f", "--", "cd"]);
+    assert_eq!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "c/modules/d")
+            .expect("read")
+            .map(|dir| dir.canonicalize().unwrap()),
+        Some(kept.canonicalize().unwrap())
+    );
+
+    // A `.git` folder inside a submodule whose `gitdir` is not set: git's deinit refuses to
+    // move it, so nothing is said to go anywhere.
+    git(&parent, &["clone", "-q", root(&lib), "inner"]);
+    git(&parent, &["submodule", "add", "-q", root(&lib), "inner"]);
+    git(&parent, &["config", "--unset", "submodule.inner.gitdir"]);
+    let refused = ctrlgit_core::ops::submodule_clone_to_delete(root(&parent), "inner", "inner")
+        .expect_err("git refuses the deinit");
+    assert!(refused.to_string().contains("gitdir"), "{refused}");
+}
+
+/// Code review 2026-11-26, B10: the settings of a submodule were kept while another worktree
+/// had it checked out, looked for at the same path only: a branch that moved it (*Move
+/// Submodule* keeps its name), checked out in a linked worktree, deleted it there (not checked
+/// out) and took the settings of the main checkout's submodule, at its old path, out of the
+/// shared `.git/config`.
+#[test]
+fn deleting_a_moved_submodule_in_a_worktree_keeps_the_main_checkouts_settings() {
+    let f = Fixture::new("moved_in_worktree");
+    git(&f.parent, &["checkout", "-q", "-b", "feature"]);
+    std::fs::create_dir_all(f.parent.join("third")).unwrap();
+    git(&f.parent, &["mv", "deps/lib", "third/lib"]);
+    git(&f.parent, &["commit", "-qm", "moved"]);
+    git(&f.parent, &["checkout", "-q", "main"]);
+    if f.parent.join("third").exists() {
+        std::fs::remove_dir_all(f.parent.join("third")).unwrap();
+    }
+    git(&f.parent, &["submodule", "update", "-q"]);
+    assert!(f.sub().join(".git").exists());
+    let wt = f.area.0.join("wt");
+    git(&f.parent, &["worktree", "add", "-q", root(&wt), "feature"]);
+    let url_before = git(&f.parent, &["config", "--get", "submodule.deps/lib.url"]);
+
+    delete_submodule(root(&wt), "third/lib", "deps/lib", false).expect("delete");
+
+    let url_after = common::git()
+        .args(["config", "--get", "submodule.deps/lib.url"])
+        .current_dir(&f.parent)
+        .output()
+        .expect("start git");
+    assert_eq!(
+        String::from_utf8_lossy(&url_after.stdout),
+        url_before,
+        "the main checkout's submodule lost its settings"
+    );
+}
+
+/// Code review 2026-11-26, B6: a submodule whose `.git` is a folder inside it (one added from a
+/// repository already there): `git submodule deinit -f` moves that folder to
+/// `.git/modules/<name>` (absorbgitdirs), with the whole history. *Also delete its clone* deletes
+/// it there; without it git keeps it, as for any clone.
+#[test]
+fn deleting_a_submodule_with_its_git_folder_inside_keeps_its_history_in_the_git_directory() {
+    let area = TestArea::new("delete_unabsorbed");
+    let origin = area.repo("origin");
+    commit_file(&origin, "a.txt", "a\n", "a");
+    for (name, remove_clone) in [("kept", false), ("deleted", true)] {
+        let parent = area.repo(&format!("parent_{name}"));
+        commit_file(&parent, "p.txt", "p\n", "p");
+        git(&parent, &["clone", "-q", root(&origin), "nested"]);
+        let nested = parent.join("nested");
+        configure(&nested);
+        commit_file(&nested, "b.txt", "b\n", "only here");
+        git(
+            &parent,
+            &["submodule", "add", "-q", root(&origin), "nested"],
+        );
+        git(&parent, &["commit", "-qm", "add nested"]);
+        assert!(nested.join(".git").is_dir());
+
+        delete_submodule(root(&parent), "nested", "nested", remove_clone).expect("delete");
+        let history = parent.join(".git/modules/nested");
+        assert_eq!(
+            history.join("HEAD").is_file(),
+            !remove_clone,
+            "{name}: the history git moved to {}",
+            history.display()
+        );
+        assert!(!nested.exists() || std::fs::read_dir(&nested).unwrap().next().is_none());
+    }
+}
+
+/// Code review 2026-11-26, B6: what the dialog reads for a submodule whose `.git` is a folder
+/// inside it: the folder `deinit -f` moves it to, said as such; refused when that folder is
+/// there already (git's deinit then refuses, and nothing is deleted).
+#[test]
+fn the_history_of_a_git_folder_inside_a_submodule_is_said_where_it_goes() {
+    let area = TestArea::new("absorbed_read");
+    let origin = area.repo("origin");
+    commit_file(&origin, "a.txt", "a\n", "a");
+    let parent = area.repo("parent");
+    commit_file(&parent, "p.txt", "p\n", "p");
+    git(&parent, &["clone", "-q", root(&origin), "nested"]);
+    git(
+        &parent,
+        &["submodule", "add", "-q", root(&origin), "nested"],
+    );
+    git(&parent, &["commit", "-qm", "add nested"]);
+    // What `submodule_clone_dir` reads: no clone yet.
+    assert_eq!(
+        ctrlgit_core::ops::submodule_clone_dir(root(&parent), "nested").expect("read"),
+        None
+    );
+    let read = ctrlgit_core::ops::submodule_clone_to_delete(root(&parent), "nested", "nested")
+        .expect("read")
+        .expect("its history goes there");
+    assert!(read.moved_there);
+    assert!(read.dir.ends_with(".git/modules/nested"), "{read:?}");
+    std::fs::create_dir_all(parent.join(".git/modules/nested")).unwrap();
+    std::fs::write(parent.join(".git/modules/nested/old"), "old\n").unwrap();
+    let refused = ctrlgit_core::ops::submodule_clone_to_delete(root(&parent), "nested", "nested")
+        .expect_err("the folder is there already");
+    assert!(refused.to_string().contains("there already"), "{refused}");
+}
+
+/// Code review 2026-11-26, M9: an untracked file where the recorded commit has a file. Kept,
+/// the discard is refused before a file is touched; deleted, the HEAD goes back. An error after
+/// files were discarded says what was done.
+#[test]
+fn a_discard_with_an_untracked_file_in_the_way_does_all_or_nothing() {
+    let f = Fixture::new("untracked_in_the_way");
+    commit_file(&f.source, "extra.txt", "theirs\n", "extra");
+    let sub = f.sub();
+    git(&sub, &["fetch", "-q", "origin"]);
+    git(&sub, &["checkout", "-q", "origin/main"]);
+    let recorded = head(&sub);
+    git(&f.parent, &["add", "deps/lib"]);
+    git(&f.parent, &["commit", "-qm", "lib with extra"]);
+    git(&sub, &["checkout", "-q", &f.first]);
+    std::fs::write(sub.join("lib.txt"), "my edit\n").unwrap();
+    std::fs::write(sub.join("extra.txt"), "mine\n").unwrap();
+    std::fs::write(sub.join("other.txt"), "not in the way\n").unwrap();
+
+    let shown = submodule_discard_preview(root(&f.parent), "deps/lib").expect("preview");
+    assert_eq!(shown.in_the_way, vec!["extra.txt".to_string()]);
+    assert!(
+        shown
+            .untracked_in_the_way("deps/lib", false)
+            .is_some_and(|why| why.contains("'extra.txt'"))
+    );
+    assert_eq!(shown.untracked_in_the_way("deps/lib", true), None);
+    let refused =
+        discard_submodule_changes(root(&f.parent), "deps/lib", &shown, false).expect_err("refused");
+    assert!(
+        refused.to_string().starts_with("Nothing was discarded"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
+        "my edit\n"
+    );
+    discard_submodule_changes(root(&f.parent), "deps/lib", &shown, true).expect("discard");
+    assert_eq!(head(&sub), recorded);
+    assert_eq!(
+        std::fs::read_to_string(sub.join("extra.txt")).unwrap(),
+        "theirs\n"
+    );
+
+    // The recorded commit gone from the submodule's clone and from its URL: the update fails
+    // after the changed file was discarded, and says so.
+    commit_file(&f.source, "later.txt", "later\n", "later");
+    git(&sub, &["fetch", "-q", "origin"]);
+    git(&sub, &["checkout", "-q", "origin/main"]);
+    git(&f.parent, &["add", "deps/lib"]);
+    git(&f.parent, &["commit", "-qm", "lib later"]);
+    git(&sub, &["checkout", "-q", &f.first]);
+    git(&sub, &["reset", "-q", "--hard", &f.first]);
+    git(
+        &sub,
+        &["remote", "set-url", "origin", "/nonexistent/lib.git"],
+    );
+    git(
+        &f.parent,
+        &["config", "submodule.deps/lib.url", "/nonexistent/lib.git"],
+    );
+    git(&sub, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    git(&sub, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&sub, &["gc", "-q", "--prune=now"]);
+    std::fs::write(sub.join("lib.txt"), "edit again\n").unwrap();
+    // An untracked file beside it: what is in the way of a commit not fetched yet is not known
+    // before the update fetches it, and the preview is read all the same (counter-review).
+    std::fs::write(sub.join("loose.txt"), "mine\n").unwrap();
+    let shown = submodule_discard_preview(root(&f.parent), "deps/lib")
+        .expect("a preview with the recorded commit not fetched");
+    assert!(shown.in_the_way.is_empty(), "{shown:?}");
+    let error = discard_submodule_changes(root(&f.parent), "deps/lib", &shown, false)
+        .expect_err("the update fails");
+    assert!(
+        matches!(&error, ctrlgit_core::AppError::PartlyDone(message)
+            if message.starts_with("Discarded the changes of submodule 'deps/lib', but its HEAD could not go back")),
+        "{error:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
+        "v1\n"
+    );
+    assert!(sub.join("loose.txt").is_file(), "kept, as asked");
+}

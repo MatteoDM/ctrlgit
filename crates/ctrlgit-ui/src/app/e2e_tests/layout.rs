@@ -935,6 +935,7 @@ fn e2e_the_submodule_push_question_with_many_submodules_fits_the_narrowest_windo
                     commits: vec!["0123456789abcdef0123456789abcdef01234567".into()],
                     branch: Some("main".into()),
                     remote: Some("origin".into()),
+                    unchecked: None,
                 })
                 .collect();
             let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();

@@ -190,10 +190,18 @@ fn short(commit: &str) -> &str {
     &commit[..commit.len().min(7)]
 }
 
-/// "Nothing was pushed: commit abc1234 of submodule 'deps/lib' is on none of its remotes".
+/// "Nothing was pushed: commit abc1234 of submodule 'deps/lib' is on none of its remotes"; the
+/// submodules that could not be checked are left out, and a check that could not run at all
+/// ([`check_failed`]) is said as such.
 fn not_pushed_sentence(missing: &[UnpushedSubmodule]) -> String {
+    if let Some(why) = whole_check_failed(missing) {
+        return format!(
+            "Nothing was pushed: the submodules could not be checked before the push ({why})"
+        );
+    }
     let named: Vec<String> = missing
         .iter()
+        .filter(|s| s.unchecked.is_none())
         .map(|s| {
             let commit = s.commits.first().map(|c| short(c)).unwrap_or_default();
             format!("{commit} of submodule '{}'", s.path)
@@ -205,9 +213,30 @@ fn not_pushed_sentence(missing: &[UnpushedSubmodule]) -> String {
     )
 }
 
+/// The question's one entry when the whole check could not run: no path, and why.
+fn check_failed(why: String) -> UnpushedSubmodule {
+    UnpushedSubmodule {
+        path: String::new(),
+        commits: Vec::new(),
+        branch: None,
+        remote: None,
+        unchecked: Some(why),
+    }
+}
+
+/// Why the whole check could not run, when `missing` is [`check_failed`]'s.
+fn whole_check_failed(missing: &[UnpushedSubmodule]) -> Option<&str> {
+    match missing {
+        [only] if only.path.is_empty() => only.unchecked.as_deref(),
+        _ => None,
+    }
+}
+
 /// What the check and the submodules' push do before the parent is pushed, on the push's
-/// thread. `Ok` lets the push go on (with what was pushed first, if anything); a check that
-/// fails lets it go on too, as without the check: git's own push is the authority.
+/// thread. `Ok` lets the push go on (with what was pushed first, if anything). A submodule that
+/// can't be read is passed, as git's check passes it, and named in the question when another one
+/// asks it; a check that can't run at all asks too, never pushing as if there were no check (code
+/// review 2026-11-26, A2).
 fn before_push(
     root: &str,
     request: &PushRequest,
@@ -217,24 +246,34 @@ fn before_push(
         return Ok(None);
     }
     let (branch, remote) = request.branch_and_remote();
+    // *Push Anyway* and *Push Submodules First* push what was asked about: a push of the branch
+    // checked out goes on only from this branch (code review of 2026-11-25, B24).
+    let on_branch = || {
+        request
+            .pushes_head()
+            .then(|| ctrlgit_core::ops::current_branch_name(root))
+            .flatten()
+    };
     let missing = match ctrlgit_core::ops::unpushed_submodules(root, branch, remote) {
         Ok(missing) => missing,
         Err(error) => {
             log::warn!("checking the submodules before a push failed: {error}");
-            return Ok(None);
+            let why = error
+                .to_string()
+                .trim_start_matches("Git error: ")
+                .trim()
+                .to_string();
+            if first == SubmodulesFirst::Check {
+                return Err(question(request, &[check_failed(why)], on_branch()));
+            }
+            return Err(not_pushed_sentence(&[check_failed(why)]));
         }
     };
-    if missing.is_empty() {
+    if missing.iter().all(|s| s.unchecked.is_some()) {
         return Ok(None);
     }
     if first == SubmodulesFirst::Check {
-        // *Push Anyway* and *Push Submodules First* push what was asked about: a push of the
-        // branch checked out goes on only from this branch (code review of 2026-11-25, B24).
-        let on_branch = request
-            .pushes_head()
-            .then(|| ctrlgit_core::ops::current_branch_name(root))
-            .flatten();
-        return Err(question(request, &missing, on_branch));
+        return Err(question(request, &missing, on_branch()));
     }
     // A failure says it was the submodule's (`is_submodule_push_failure`): never the parent's
     // *Push Rejected*, *Where to Push?* or LFS locks.
@@ -243,7 +282,7 @@ fn before_push(
     // What the submodules' push left missing (a hook that accepted nothing, a branch moved
     // meanwhile) is still missing: the parent is not pushed.
     if let Ok(still) = ctrlgit_core::ops::unpushed_submodules(root, branch, remote)
-        && !still.is_empty()
+        && still.iter().any(|s| s.unchecked.is_none())
     {
         return Err(format!(
             "{pushed}, but {}",
@@ -525,21 +564,56 @@ pub(super) fn render_question(
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         *close = true;
     }
-    let pushable = submodules
-        .iter()
-        .all(|s| s.branch.is_some() && s.remote.is_some());
+    let whole_check_failed = whole_check_failed(submodules);
+    let checked = || submodules.iter().filter(|s| s.unchecked.is_none());
+    let pushable =
+        checked().next().is_some() && checked().all(|s| s.branch.is_some() && s.remote.is_some());
     // Many submodules (or a large font) make the list taller than the window: it scrolls, and
     // the choices below it stay on screen.
     super::prompt_modal::dialog_body(ui, "submodule-push", |ui| {
-        ui.label(
-            egui::RichText::new(
-                "The commits you are pushing record submodule commits that are on none of the submodule's remotes: whoever clones or pulls them can't check those submodules out.",
+        let intro = match whole_check_failed {
+            Some(why) => format!(
+                "The submodules could not be checked before this push ({why}): CtrlGit can't \
+                 tell whether the commits you are pushing record submodule commits that are on \
+                 none of the submodule's remotes. Nothing was pushed."
+            ),
+            None => "The commits you are pushing record submodule commits that are on none of \
+                     the submodule's remotes: whoever clones or pulls them can't check those \
+                     submodules out."
+                .to_string(),
+        };
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(intro)
+                    .font(font_body())
+                    .color(text_bright()),
             )
-            .font(font_body())
-            .color(text_bright()),
+            .wrap(),
         );
         ui.add_space(8.0);
-        for submodule in submodules {
+        for submodule in submodules.iter().filter(|_| whole_check_failed.is_none()) {
+            if let Some(why) = &submodule.unchecked {
+                ui.label(
+                    egui::RichText::new(format!("{}: not checked", submodule.path))
+                        .font(font_body())
+                        .strong()
+                        .color(warning()),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Its repository could not be read ({why}), so its commits were not \
+                             checked; git's own check passes it too. Push Submodules First \
+                             leaves it."
+                        ))
+                        .font(font_small())
+                        .color(text_muted()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+                continue;
+            }
             let commit = submodule
                 .commits
                 .first()
@@ -616,9 +690,11 @@ pub(super) fn render_question(
                 .on_hover_text(
                     "Push each submodule's branch to its remote, the deepest first, then push here, like git push --recurse-submodules=on-demand (which looks below a submodule only when its own configuration says so)",
                 )
-                .on_disabled_hover_text(
-                    "A submodule has no single branch holding its commit, or no remote to push it to: push it from the submodule",
-                );
+                .on_disabled_hover_text(if whole_check_failed.is_some() {
+                    "The submodules could not be checked: there is nothing known to push first"
+                } else {
+                    "A submodule has no single branch holding its commit, or no remote to push it to: push it from the submodule"
+                });
             if first.clicked() {
                 *run = Some(DialogRun::Push {
                     root: Some(root.to_string()),
@@ -668,6 +744,7 @@ mod tests {
             commits: vec!["0123456789abcdef".into()],
             branch: Some("main".into()),
             remote: Some("origin".into()),
+            unchecked: None,
         }];
         let error = question(&request, &missing, Some("main".into()));
         assert!(is_question(&error));
@@ -691,6 +768,7 @@ mod tests {
             commits: vec!["0123456789abcdef".into()],
             branch: Some("main".into()),
             remote: Some("origin".into()),
+            unchecked: None,
         };
         let listed = [
             at("lib/inner/deep"),
@@ -705,6 +783,39 @@ mod tests {
             recorded_by(&listed, "library"),
             None,
             "not a folder of 'lib'"
+        );
+    }
+
+    /// Code review 2026-11-26, A2: a submodule that could not be checked is left out of the
+    /// sentence; a check that could not run at all says so.
+    #[test]
+    fn the_sentence_leaves_out_what_was_not_checked_and_says_a_check_that_failed() {
+        let missing = vec![
+            UnpushedSubmodule {
+                path: "deps/lib".into(),
+                commits: vec!["0123456789abcdef".into()],
+                branch: Some("main".into()),
+                remote: Some("origin".into()),
+                unchecked: None,
+            },
+            UnpushedSubmodule {
+                path: "deps/gone".into(),
+                commits: Vec::new(),
+                branch: None,
+                remote: None,
+                unchecked: Some("not a git repository".into()),
+            },
+        ];
+        assert_eq!(
+            not_pushed_sentence(&missing),
+            "Nothing was pushed: commit 0123456 of submodule 'deps/lib' is on no remote of the submodule"
+        );
+        assert_eq!(whole_check_failed(&missing), None);
+        let failed = [check_failed("git log failed".into())];
+        assert_eq!(whole_check_failed(&failed), Some("git log failed"));
+        assert_eq!(
+            not_pushed_sentence(&failed),
+            "Nothing was pushed: the submodules could not be checked before the push (git log failed)"
         );
     }
 }
