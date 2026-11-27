@@ -963,3 +963,105 @@ fn a_patch_on_a_file_already_in_conflict_is_not_said_applied() {
     assert_eq!(repo.read("q.txt"), q_before, "nothing applied");
     assert_eq!(repo.git(&["ls-files", "-u", "--", "q.txt"]), "");
 }
+
+/// Code review 2026-11-26, M6 and its counter-review: a patch whose changes are already there
+/// is said to have nothing to apply, checked where the patch would be applied. In the working
+/// tree only (not staged), *Stage changes into index* still has something to do and a patch
+/// applied as a commit too (HEAD lacks it); committed, as a commit it is skipped only by the
+/// 3-way fallback (`git am` without it stops on it, said before it runs).
+#[test]
+fn a_patch_already_applied_is_said_so_where_it_would_be_applied() {
+    let repo = Repo::new("already_there");
+    repo.write("f.txt", &lines(&[(7, "seven")]));
+    repo.commit_all("change seven");
+    let file = Outside(outside(&repo, "seven.patch"));
+    export_commit_patch(repo.root(), "HEAD", &file.0).unwrap();
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let staged = PatchApply {
+        index: true,
+        ..dialog_default()
+    };
+    let as_commit = PatchApply {
+        as_commit: true,
+        ..dialog_default()
+    };
+
+    // In the working tree only.
+    repo.write("f.txt", &lines(&[(7, "seven")]));
+    let said = check_patch(repo.root(), &file.0, dialog_default()).expect("nothing to apply");
+    assert!(said.starts_with("Nothing to apply"), "{said}");
+    let said = apply_patch(repo.root(), &file.0, true, false).expect("said");
+    assert!(said.starts_with("Nothing was applied from "), "{said}");
+    // ` M f.txt`, trimmed: changed, not staged.
+    assert_eq!(repo.status(), "M f.txt", "nothing changed");
+    for how in [staged, as_commit] {
+        if let Ok(said) = check_patch(repo.root(), &file.0, how) {
+            assert!(!said.starts_with("Nothing to"), "{said}");
+        }
+    }
+    let said = apply_patch(repo.root(), &file.0, false, true).unwrap_or_else(|e| e.to_string());
+    assert!(!said.starts_with("Nothing was applied"), "{said}");
+
+    // Committed: in every mode, but as a commit without the 3-way fallback git am would stop.
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.write("f.txt", &lines(&[(7, "seven")]));
+    repo.commit_all("change seven again");
+    for how in [dialog_default(), staged, as_commit] {
+        let said = check_patch(repo.root(), &file.0, how).expect("nothing to do");
+        assert!(said.starts_with("Nothing to"), "{said}");
+    }
+    let refused = check_patch(
+        repo.root(),
+        &file.0,
+        PatchApply {
+            three_way: false,
+            ..as_commit
+        },
+    )
+    .expect_err("git am stops on it without the fallback");
+    assert!(
+        refused.to_string().contains("without the 3-way fallback"),
+        "{refused}"
+    );
+    repo.assert_clean();
+}
+
+/// Second counter-review of code review 2026-11-26, M6: a mailbox of two patches on the same
+/// line, both in the branch. The whole series applies in reverse, but `git am --3way` merges
+/// each patch on its own: the first conflicts with what the second made, and git stops with
+/// the am in progress. The check never says there is nothing to commit; with one patch, it does
+/// (and git am skips it).
+#[test]
+fn a_series_already_in_the_branch_is_not_said_to_commit_nothing_when_git_am_would_stop() {
+    let repo = Repo::new("series_there");
+    repo.write("f.txt", &lines(&[(7, "seven")]));
+    repo.commit_all("seven");
+    repo.write("f.txt", &lines(&[(7, "SEVEN")]));
+    repo.commit_all("SEVEN");
+    let both = Outside(outside(&repo, "series"));
+    fs::create_dir_all(&both.0).unwrap();
+    repo.git(&["format-patch", "-q", "-2", "-o", both.0.to_str().unwrap()]);
+    let mut names: Vec<PathBuf> = fs::read_dir(&both.0)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    names.sort();
+    let mbox: String = names
+        .iter()
+        .map(|name| fs::read_to_string(name).unwrap())
+        .collect();
+    let series = Outside(outside(&repo, "series.mbox"));
+    fs::write(&series.0, mbox).unwrap();
+    let as_commit = PatchApply {
+        as_commit: true,
+        ..dialog_default()
+    };
+
+    let said = check_patch(repo.root(), &series.0, as_commit).unwrap_or_else(|e| e.to_string());
+    assert!(!said.starts_with("Nothing to commit"), "{said}");
+    let said = check_patch(repo.root(), &names[1], as_commit).expect("the last one alone");
+    assert!(said.starts_with("Nothing to commit"), "{said}");
+    let _ = fs::remove_dir_all(&both.0);
+    repo.assert_clean();
+}

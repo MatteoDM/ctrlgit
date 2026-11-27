@@ -917,6 +917,31 @@ fn refuse_staged_changes_for_am(root: &str) -> AppResult<()> {
     )))
 }
 
+/// Where a patch is checked as already applied: the files of the working tree, those and the
+/// index (*Stage changes into index*), or the index alone, which is HEAD for a patch applied as
+/// a commit (staged changes are refused before `git am`).
+#[derive(Clone, Copy)]
+enum AppliedIn {
+    WorkingTree,
+    WorkingTreeAndIndex,
+    Index,
+}
+
+/// Whether `patch`'s changes are all already where it would be applied: it applies in reverse
+/// there (`git apply --reverse --check`, with `--index` or `--cached` as the apply works), as
+/// `git am --3way` finds a patch already applied. One git command, only after the patch did not
+/// apply as it is.
+fn already_applied_in(root: &str, patch: &str, place: AppliedIn) -> bool {
+    let mut args = vec!["apply", "--reverse", "--check"];
+    match place {
+        AppliedIn::WorkingTree => {}
+        AppliedIn::WorkingTreeAndIndex => args.push("--index"),
+        AppliedIn::Index => args.push("--cached"),
+    }
+    args.push(patch);
+    git_exec(root, &args).is_ok()
+}
+
 /// What a 3-way application that leaves conflicts writes.
 fn left_conflicts(said: &str) -> bool {
     said.contains("with conflicts")
@@ -957,6 +982,46 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
         Ok(_) => return Ok("The patch applies cleanly.".to_string()),
         Err(error) => error,
     };
+    let place = if how.as_commit {
+        AppliedIn::Index
+    } else if how.index {
+        AppliedIn::WorkingTreeAndIndex
+    } else {
+        AppliedIn::WorkingTree
+    };
+    if already_applied_in(root, &patch_str, place) {
+        if how.as_commit {
+            if !how.three_way {
+                return Err(AppError::GitError(format!(
+                    "{direct}\nThe branch already has the patch's changes (it applies in \
+                     reverse): git am stops on it without the 3-way fallback, which skips it."
+                )));
+            }
+            // `git am --3way` skips each patch whose own 3-way merge comes out as the branch
+            // (`am_patch`): not one whose versions the repository lacks, nor a series whose
+            // first patch conflicts with what the later ones made (counter-review of M6). Said
+            // only when that merge goes through; else as below.
+            if matches!(
+                crate::git::exec::git_exec_with_stderr(
+                    root,
+                    &["apply", "--check", "--3way", "--cached", &patch_str],
+                ),
+                Ok((stdout, stderr)) if !left_conflicts(&stdout) && !left_conflicts(&stderr)
+            ) {
+                return Ok(
+                    "Nothing to commit: the branch already has the patch's changes (it applies \
+                     in reverse; git am skips it)."
+                        .to_string(),
+                );
+            }
+        } else {
+            return Ok(
+                "Nothing to apply: the files already have the patch's changes (it applies in \
+                 reverse)."
+                    .to_string(),
+            );
+        }
+    }
     if !how.three_way {
         return Err(direct);
     }
@@ -1016,6 +1081,20 @@ pub fn apply_patch(
         Ok((stdout, stderr)) => return Ok(patch_outcome(&stdout, &stderr, done)),
         Err(error) => error,
     };
+    // `--3way` would say "Applied patch to 'x' cleanly." and change nothing (code review
+    // 2026-11-26, M6).
+    let place = if index {
+        AppliedIn::WorkingTreeAndIndex
+    } else {
+        AppliedIn::WorkingTree
+    };
+    if already_applied_in(root, &patch_str, place) {
+        return Ok(format!(
+            "Nothing was applied from {}: the files already have its changes (it applies in \
+             reverse)",
+            patch.display()
+        ));
+    }
     if !three_way {
         return Err(direct);
     }

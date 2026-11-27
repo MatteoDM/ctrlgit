@@ -1297,3 +1297,112 @@ fn e2e_a_stash_apply_resolved_is_no_longer_undone() {
         assert!(d.app.undoable_stash_apply().is_none());
     });
 }
+
+/// Code review 2026-11-26, B17: a checkout through the autostash whose changes conflict on the
+/// branch, with an older stash of the same message in the list (an earlier autostash never
+/// dropped). The status names the new one by its id, and *Undo Stash Apply* takes back that one,
+/// but the sidebar listed the two with the same words, in the row and in its tooltip: the row of
+/// each shows the short id of its commit when another has its title.
+#[test]
+fn flowb_an_autostash_with_the_message_of_another_stash_is_told_apart() {
+    run_isolated!(
+        "flowb_an_autostash_with_the_message_of_another_stash_is_told_apart",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "other"]);
+            fs::write(repo.join("a.txt"), "one\nTWO on other\n").unwrap();
+            git(&repo, &["commit", "-qam", "other's a"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            let message = "CtrlGit autostash before checking out 'other'";
+            fs::write(repo.join("older.txt"), "older\n").unwrap();
+            git(&repo, &["stash", "push", "-q", "-u", "-m", message]);
+            let older = git_stdout(&repo, &["rev-parse", "--short", "stash@{0}"])
+                .trim()
+                .to_string();
+            fs::write(repo.join("a.txt"), "one\ntwo mine\n").unwrap();
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            d.run_until("the repository", super::hooks::idle);
+            d.app.checkout_branch("other");
+            d.run_until("the checkout", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("other")
+                    && !status_text(app).is_empty()
+            });
+            d.settle_until_still();
+            let status = status_text(&d.app);
+            let autostash = git_stdout(&repo, &["rev-parse", "--short", "stash@{0}"])
+                .trim()
+                .to_string();
+            assert!(
+                status.contains(&format!("'{message}' ({autostash})")),
+                "named by its id: {status}"
+            );
+            assert!(has_unmerged_files(&repo));
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 2);
+            // The undo takes back the autostash, not the older one, and keeps both.
+            d.click_label("Undo Stash Apply…");
+            d.run_until("the question", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::UndoStashApplyConfirm(_))
+                )
+            });
+            let Some(PromptModal::UndoStashApplyConfirm(plan)) = &d.app.prompt_modal else {
+                unreachable!()
+            };
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "stash@{0}"]).trim(),
+                plan.stash,
+                "the autostash, not the older one"
+            );
+            d.settle_until_still();
+            d.click_label("Undo Apply");
+            d.run_until("the undo", jobs_and_their_refresh_done);
+            assert!(!has_unmerged_files(&repo));
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 2);
+            d.settle_until_still();
+
+            let rows: Vec<Rect> = d
+                .widgets
+                .iter()
+                .filter(|w| w.label.starts_with("Stash stash@"))
+                .map(|w| w.rect)
+                .collect();
+            assert_eq!(
+                rows.len(),
+                2,
+                "both stashes listed: {:?}",
+                d.visible_labels()
+            );
+            let row_texts = |row: Rect| -> Vec<String> {
+                d.texts
+                    .iter()
+                    .filter(|t| row.contains(t.center))
+                    .map(|t| t.text.clone())
+                    .collect()
+            };
+            let (first, second) = (row_texts(rows[0]), row_texts(rows[1]));
+            assert!(
+                first.iter().any(|text| text == &autostash),
+                "the new autostash's row shows no id ({autostash}): {first:?}"
+            );
+            assert!(
+                second.iter().any(|text| text == &older),
+                "the older one's row shows no id ({older}): {second:?}"
+            );
+            // And the tooltip of a row.
+            hover(&mut d, rows[0].center());
+            // egui shows a tooltip once the pointer rests for half a second.
+            for _ in 0..45 {
+                d.step(Vec::new());
+            }
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|t| t.text.starts_with(&format!("stash@{{0}} ({autostash}): "))),
+                "the tooltip names the stash's id"
+            );
+        }
+    );
+}

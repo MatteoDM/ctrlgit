@@ -867,11 +867,19 @@ impl CtrlGitApp {
     /// git reports that as a failure (or with rerere's "Recorded preimage" first), but it is the
     /// expected stop before resolving them. `None` when `error` is something else. `conflicts`
     /// are the files left in conflict, read on the thread that ran git (`None`: unknown).
+    ///
+    /// CtrlGit's own words about an autostash kept ("… kept in the stash '<message>' (<id>)",
+    /// [`ctrlgit_core::ops::AutostashName::named_in`]) are said as they are: the checkout or Put
+    /// Back is done, no operation is in progress to continue or abort, and the id of the stash
+    /// is what tells it from another with the same message (code review 2026-11-26, M7).
     pub(super) fn conflict_stop_message(
         &self,
         error: &str,
         conflicts: Option<&[String]>,
     ) -> Option<String> {
+        if ctrlgit_core::ops::AutostashName::named_in(error).is_some() {
+            return None;
+        }
         let lower = error.to_lowercase();
         // git refusing to start because files are still in conflict is not a new stop: said as
         // what it is, not as "Stopped on N files" of an operation that never began.

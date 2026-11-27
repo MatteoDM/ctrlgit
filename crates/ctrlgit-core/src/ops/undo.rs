@@ -180,7 +180,11 @@ const REWRITTEN_DURING_REBASE: &str = "rewritten during rebase";
 /// [`REWRITTEN_DURING_REBASE`] on the rebase's), and Undo and Redo move them back the same way
 /// (code review of 2026-11-25, B2). A branch moved since, or checked out in another worktree,
 /// stays where it is. A handful of git commands: the candidates are only the branches between
-/// the merge base and `after`.
+/// the merge base and `after`. A drop of the root commit rewrites the history from its root,
+/// which then has no merge base with the one before: the candidates are the branches `before`
+/// does not hold, which `--update-refs` may also have left on the empty commit git starts a
+/// rewritten root from, outside `after` (code review 2026-11-26, B5). Those of an unrelated
+/// history (`gh-pages`) are among them, and fail the reflog check.
 fn branches_moved_along(
     root: &str,
     before: &str,
@@ -188,25 +192,25 @@ fn branches_moved_along(
     moved_by: &[&str],
     when: i64,
 ) -> AppResult<Vec<(String, String, String)>> {
-    let Ok(base) = git_exec(root, &["merge-base", before, after]) else {
-        return Ok(Vec::new());
-    };
-    let base = base.trim();
+    // Exit 1, with nothing said, for two histories with no commit in common.
+    let base = git_exec(root, &["merge-base", before, after])
+        .ok()
+        .map(|base| base.trim().to_string());
     let current = git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
         .map(|name| name.trim().to_string())
         .unwrap_or_default();
-    let listed = git_exec(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)",
-            "--contains",
-            base,
-            "--merged",
-            after,
-            "refs/heads",
-        ],
-    )?;
+    let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
+    match &base {
+        Some(base) => args.extend(["--contains", base.as_str(), "--merged", after]),
+        None => args.extend(["--no-merged", before]),
+    }
+    args.push("refs/heads");
+    let listed = match git_exec(root, &args) {
+        Ok(listed) => listed,
+        Err(error) if base.is_some() => return Err(error),
+        // `before` or `after` not a commit: nothing to take along.
+        Err(_) => return Ok(Vec::new()),
+    };
     let candidates: Vec<(&str, &str)> = listed
         .lines()
         .filter_map(|line| line.split_once('\0'))

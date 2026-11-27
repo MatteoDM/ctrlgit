@@ -1017,15 +1017,20 @@ fn git_command(
     if command != Some("config") {
         ignore_fsmonitor(&mut cmd);
     }
+    let mut without_hooks = false;
     if command.is_some_and(|command| {
         (hooks_skipped_on_this_thread() && command != "config")
             || (skip_hooks_when_replaying() && replays_commits(command))
-    }) && let Some(off) = no_hooks_config_in(repo_path)
+    }) && let Some(off) = no_hooks_config()
     {
         for setting in off {
             cmd.arg("-c").arg(setting);
         }
+        without_hooks = true;
     }
+    // A command built by hand to run without hooks ([`no_hooks_args`]).
+    let without_hooks =
+        without_hooks || (command != Some("config") && has_no_hooks_folder(str_args));
     if command == Some("push") && only_as_on_demand_on_this_thread() {
         cmd.arg("-c").arg("push.recurseSubmodules=on-demand");
     }
@@ -1056,6 +1061,12 @@ fn git_command(
     crate::ssh::apply(&mut cmd, ssh_may_ask);
     english_messages(&mut cmd);
     cmd.envs(envs.iter().copied());
+    // After `envs`: their own `GIT_CONFIG_COUNT` entries stay, these follow.
+    if without_hooks {
+        for name in config_hooks_off_by_name(repo_path, command) {
+            crate::askpass::add_config_entry(&mut cmd, &format!("hook.{name}.enabled"), "false");
+        }
+    }
 
     // Disable optional locks on read-only inspection commands to avoid contention, unless the
     // caller asks for them (*Refresh Git's View*: a `git status` that writes the index).
@@ -1537,8 +1548,9 @@ fn starts_a_rebase(args: &[&str]) -> bool {
 /// folder somewhere no hook is ([`no_hooks_dir`]), and each event off (`hook.<event>.enabled`),
 /// which also turns off the hooks set in the settings (`hook.<name>.command`), which a hooks
 /// folder alone leaves running (checked with Git 2.55 and 2.56; 2.54 lacks this switch per
-/// event: [`config_hooks_off_by_name`]). A git without the keys ignores them. `None` when
-/// no such folder can be made.
+/// event: [`config_hooks_off_by_name`], which every git started with this hooks folder gets in
+/// its environment). A git without the keys ignores them. `None` when no such folder can be
+/// made.
 pub fn no_hooks_config() -> Option<Vec<String>> {
     let dir = no_hooks_dir()?;
     let mut settings = vec![format!("core.hooksPath={}", dir.display())];
@@ -1550,69 +1562,168 @@ pub fn no_hooks_config() -> Option<Vec<String>> {
     Some(settings)
 }
 
-/// [`no_hooks_config`] for a git run in `repo_path`: with Git 2.54 also each hook set in the
-/// settings there switched off by its name ([`config_hooks_off_by_name`]).
-pub fn no_hooks_config_in(repo_path: &Path) -> Option<Vec<String>> {
-    let mut settings = no_hooks_config()?;
-    settings.extend(config_hooks_off_by_name(repo_path));
-    Some(settings)
+/// Whether `args` hold the `-c core.hooksPath=` of [`no_hooks_config`]: a command built by hand
+/// to run without hooks ([`no_hooks_args`]).
+fn has_no_hooks_folder(args: &[&str]) -> bool {
+    let Some(Some(dir)) = NO_HOOKS_DIR.get() else {
+        return false;
+    };
+    let setting = format!("core.hooksPath={}", dir.display());
+    args.windows(2)
+        .any(|pair| pair[0] == "-c" && pair[1] == setting)
 }
 
 /// Git 2.54 has the hooks set in the settings (`hook.<name>.command` run on each
 /// `hook.<name>.event`) but reads `hook.<x>.enabled=false` as the switch of the hook *named*
 /// `x` only; 2.55 made it the switch of the event `x` too (`hook.c`). So with 2.54 such a hook
 /// kept running in *Continue without hooks* and the retries without hooks (checked with Git
-/// 2.54.0, 2.55.0 and 2.56.0: plan after review 2026-11-25, phase 7). With 2.54 each one the
-/// settings read in `repo_path` name gets `hook.<name>.enabled=false`: one `git config
-/// --get-regexp`, only for a command run without hooks, kept for the commands of the same
+/// 2.54.0, 2.55.0 and 2.56.0: plan after review 2026-11-25, phase 7). With 2.54 each name the
+/// settings read in `repo_path` give gets `hook.<name>.enabled=false`, in the environment
+/// (`GIT_CONFIG_KEY_<n>`): a `-c` is split at its first `=`, and a hook's name may hold one
+/// (`[hook "a=b"]`, review 2026-11-26, M2). For a `command` that may go into the submodules
+/// (any push, which `push.recurseSubmodules` sends into them; `submodule update`; a fetch or
+/// pull, which fetches them; any command with `submodule.recurse` on), the names of the
+/// submodules checked out under `repo_path` are read too, at every level (not those of a
+/// submodule not checked out, whose clone a fetch may still enter): git passes the environment (and the `-c`)
+/// on to the git it runs in a submodule, whose own settings may set hooks (M3). One `git config
+/// --get-regexp` for the repository, and for such a command one per submodule and one per
+/// `.gitmodules`, only for a command run without hooks, kept for the commands of the same
 /// repository that follow on this thread within 10 s (a retry runs several); none with any
 /// other version (the version is read once per executable).
-fn config_hooks_off_by_name(repo_path: &Path) -> Vec<String> {
+fn config_hooks_off_by_name(repo_path: &Path, command: Option<&str>) -> Vec<String> {
+    /// What was read for a repository: its names, whether `submodule.recurse` is on, and its
+    /// submodules' names once a command needed them.
+    struct Read {
+        path: PathBuf,
+        at: Instant,
+        names: Vec<String>,
+        recurse: bool,
+        submodules: Option<Vec<String>>,
+    }
     thread_local! {
-        static READ: std::cell::RefCell<Option<(PathBuf, Instant, Vec<String>)>> =
-            const { std::cell::RefCell::new(None) };
+        static READ: std::cell::RefCell<Option<Read>> = const { std::cell::RefCell::new(None) };
     }
     let root = repo_path.to_string_lossy();
     if !crate::ops::git_version(&root).is_some_and(|(major, minor, _)| (major, minor) == (2, 54)) {
         return Vec::new();
     }
     let kept = READ.with(|read| {
-        read.borrow()
-            .as_ref()
-            .filter(|(path, at, _)| path == repo_path && at.elapsed() < Duration::from_secs(10))
-            .map(|(_, _, settings)| settings.clone())
+        read.borrow_mut()
+            .take()
+            .filter(|read| read.path == repo_path && read.at.elapsed() < Duration::from_secs(10))
     });
-    if let Some(settings) = kept {
-        return settings;
+    let mut read = kept.unwrap_or_else(|| {
+        let (names, recurse) = config_hook_settings_in(repo_path);
+        Read {
+            path: repo_path.to_path_buf(),
+            at: Instant::now(),
+            names,
+            recurse,
+            submodules: None,
+        }
+    });
+    let descends = read.recurse || matches!(command, Some("push" | "submodule" | "fetch" | "pull"));
+    if descends && read.submodules.is_none() {
+        let mut names = Vec::new();
+        submodule_hook_names(repo_path, 1, &mut names);
+        read.submodules = Some(names);
     }
-    // Exit 1 when none is set.
-    let listing = git_exec(
-        repo_path,
-        &["config", "-z", "--get-regexp", r"^hook\..*\.event$"],
-    )
-    .unwrap_or_default();
-    // `hook.<name>.event\n<value>\0`: the section and the key in lower case, the name as set.
-    let mut names: Vec<&str> = listing
-        .split('\0')
-        .filter_map(|entry| entry.split('\n').next())
-        .filter_map(|key| key.strip_prefix("hook.")?.strip_suffix(".event"))
-        .collect();
+    let mut names = read.names.clone();
+    if descends {
+        names.extend(read.submodules.iter().flatten().cloned());
+    }
     names.sort_unstable();
     names.dedup();
-    let settings: Vec<String> = names
-        .into_iter()
-        .map(|name| format!("hook.{name}.enabled=false"))
-        .collect();
-    READ.with(|read| {
-        *read.borrow_mut() = Some((repo_path.to_path_buf(), Instant::now(), settings.clone()))
-    });
-    settings
+    READ.with(|kept| *kept.borrow_mut() = Some(read));
+    names
 }
 
-/// [`no_hooks_config_in`] as `git` arguments (`-c <setting>` each), for a command built by hand
-/// to run in `repo_path`.
-pub fn no_hooks_args(repo_path: &str) -> crate::error::AppResult<Vec<String>> {
-    let settings = no_hooks_config_in(Path::new(repo_path)).ok_or_else(|| {
+/// How deep [`submodule_hook_names`] goes into submodules of submodules.
+const SUBMODULE_LEVELS: usize = 8;
+
+/// The names of the hooks the settings read in `repo` set (`hook.<name>.event`), and whether
+/// they turn `submodule.recurse` on (read as git reads a boolean). Only `git config`, which
+/// never runs a hook and never comes back here.
+fn config_hook_settings_in(repo: &Path) -> (Vec<String>, bool) {
+    // Exit 1 when none is set.
+    let listing = git_exec(
+        repo,
+        &[
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^(hook\..*\.event|submodule\.recurse)$",
+        ],
+    )
+    .unwrap_or_default();
+    let mut names = Vec::new();
+    let mut recurse = false;
+    // `<key>\n<value>\0`, or `<key>\0` for a key set without a value (true): the section and
+    // the key in lower case, a hook's name as set.
+    for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = match entry.split_once('\n') {
+            Some((key, value)) => (key, Some(value)),
+            None => (entry, None),
+        };
+        if key == "submodule.recurse" {
+            recurse = value.is_none_or(|value| {
+                let value = value.trim().to_ascii_lowercase();
+                matches!(value.as_str(), "true" | "yes" | "on")
+                    || value.parse::<i64>().is_ok_and(|number| number != 0)
+            });
+        } else if let Some(name) = key
+            .strip_prefix("hook.")
+            .and_then(|key| key.strip_suffix(".event"))
+        {
+            names.push(name.to_string());
+        }
+    }
+    (names, recurse)
+}
+
+/// Adds to `names` those of the hooks set in each submodule checked out under `repo` (one with
+/// a `.git` in its folder: git starts nothing in the others), and in theirs, down to
+/// [`SUBMODULE_LEVELS`].
+fn submodule_hook_names(repo: &Path, level: usize, names: &mut Vec<String>) {
+    if level > SUBMODULE_LEVELS || !repo.join(".gitmodules").is_file() {
+        return;
+    }
+    let paths = git_exec(
+        repo,
+        &[
+            "config",
+            "-z",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+        ],
+    )
+    .unwrap_or_default();
+    for path in paths
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .map(|(_, path)| path)
+        .filter(|path| {
+            !path.is_empty()
+                && Path::new(path)
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        })
+    {
+        let submodule = repo.join(path);
+        if submodule.join(".git").exists() {
+            names.extend(config_hook_settings_in(&submodule).0);
+            submodule_hook_names(&submodule, level + 1, names);
+        }
+    }
+}
+
+/// [`no_hooks_config`] as `git` arguments (`-c <setting>` each), for a command built by hand
+/// (`repo_path` is not read: the git started with them gets, in its environment, the switches
+/// by name of Git 2.54 for the repository it runs in, [`config_hooks_off_by_name`]).
+pub fn no_hooks_args(_repo_path: &str) -> crate::error::AppResult<Vec<String>> {
+    let settings = no_hooks_config().ok_or_else(|| {
         crate::error::AppError::GitError("Could not create an empty hooks folder.".to_string())
     })?;
     Ok(settings

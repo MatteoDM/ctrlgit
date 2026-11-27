@@ -1378,3 +1378,59 @@ fn undo_stash_apply_puts_back_a_file_the_stash_replaced_with_a_folder() {
     assert_eq!(status(root), "");
     assert_eq!(std::fs::read_to_string(root.join("f")).unwrap(), "f\n");
 }
+
+/// `main` with `a.txt` of eight lines; `target` with its first line changed and a `new.txt`
+/// of its own; checked out on `main`, where the user changed the last line of `a.txt` and has
+/// an untracked `new.txt`, which `target` tracks.
+fn repo_whose_target_tracks_an_untracked_file() -> TestRepo {
+    let repo = initialized_repo();
+    let root = repo.path();
+    git(root, &["checkout", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["checkout", "-q", "-b", "target"]);
+    std::fs::write(root.join("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+    std::fs::write(root.join("new.txt"), "the branch's\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "target"]);
+    git(root, &["checkout", "-q", "main"]);
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\neight (mine)\n").unwrap();
+    std::fs::write(root.join("new.txt"), "mine\n").unwrap();
+    repo
+}
+
+/// Code review 2026-11-26, M4: a checkout with autostash whose untracked file is tracked on the
+/// branch checked out. git applies the changes to tracked files back, then refuses the
+/// untracked one ("already exists, no checkout"); the note said the changes "could not be
+/// applied again and are kept in the stash", while the change to `a.txt` was back in the
+/// working tree (applying the stash as told then fails on it). It says what came back.
+#[test]
+fn area3_a_checkout_with_autostash_says_the_tracked_changes_came_back() {
+    use ctrlgit_core::ops::{checkout, checkout_with_autostash};
+    let repo = repo_whose_target_tracks_an_untracked_file();
+    let root = repo.path().to_str().unwrap();
+    let (_, note) =
+        checkout_with_autostash(root, "target", || checkout(root, "target")).expect("checked out");
+    let note = note.expect("a note");
+    let a = std::fs::read_to_string(repo.path().join("a.txt")).unwrap();
+    assert_eq!(a, "one\n2\n3\n4\n5\n6\n7\neight (mine)\n", "merged: {note}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("new.txt")).unwrap(),
+        "the branch's\n"
+    );
+    assert!(
+        !note.contains("could not be applied again"),
+        "said not applied while the change to a.txt was: {note}"
+    );
+    assert!(
+        note.contains("to tracked files were applied again, but not your untracked files")
+            && note.contains("kept in the stash 'CtrlGit autostash before checking out 'target''"),
+        "{note}"
+    );
+    assert_eq!(
+        git(repo.path(), &["stash", "list"]).lines().count(),
+        1,
+        "kept"
+    );
+}

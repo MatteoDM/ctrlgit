@@ -553,6 +553,46 @@ fn undo_of_a_drop_puts_a_stacked_branch_back_too() {
     assert_eq!(repo.git(&["rev-parse", "stacked"]), two);
 }
 
+/// Code review 2026-11-26, B5: the drop of the root commit rewrites the history from its root,
+/// and moves a branch stacked on the commits replayed as any drop. Undo looked for such
+/// branches from the merge base of the two tips, which two histories with no commit in common
+/// lack: it said "Undid the drop" and left 'stacked' on the rewritten commits. A branch on the
+/// root commit ('old') is moved by the drop too (`--update-refs` leaves it on the empty commit
+/// git starts the rewritten root from): Undo puts it back, Redo leaves it there.
+#[test]
+fn undo_of_a_drop_of_the_root_commit_puts_the_stacked_branch_back_too() {
+    let repo = TestRepo::new(&["one", "two"]);
+    let root = repo.hash("root");
+    let one = repo.hash("one");
+    repo.git(&["branch", "stacked", &one]);
+    repo.git(&["branch", "old", &root]);
+
+    drop_commits(repo.root(), std::slice::from_ref(&root)).expect("drop the root commit");
+    assert_eq!(repo.subjects(), "two one");
+    let moved = repo.git(&["rev-parse", "stacked"]);
+    assert_ne!(moved, one, "moved by the drop, as --update-refs does");
+
+    let message = undo(repo.root()).expect("undo the drop");
+    assert_eq!(repo.subjects(), "two one root");
+    assert_eq!(
+        repo.git(&["rev-parse", "stacked"]),
+        one,
+        "after '{message}', 'stacked' is still on the rewritten history: {}",
+        repo.git(&["log", "--format=%s", "stacked"])
+            .replace('\n', " ")
+    );
+    assert!(
+        message.ends_with(", and 'old' and 'stacked' with it"),
+        "{message}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "old"]), root);
+
+    let message = redo(repo.root()).expect("redo");
+    assert_eq!(message, "Redid the drop, and 'stacked' with it");
+    assert_eq!(repo.git(&["rev-parse", "stacked"]), moved);
+    assert_eq!(repo.git(&["rev-parse", "old"]), root);
+}
+
 /// The reset form of the drop (nothing after the commits): a branch on a dropped commit went
 /// to the base; Undo puts it back, Redo takes it to the base again.
 #[test]

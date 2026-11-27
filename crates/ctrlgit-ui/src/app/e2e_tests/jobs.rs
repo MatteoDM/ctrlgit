@@ -557,3 +557,68 @@ fn e2e_finish_after_a_cancelled_autostash_checkout_brings_the_users_changes() {
         }
     );
 }
+
+/// Code review 2026-11-26, M7: a checkout with the autostash cancelled, whose stash conflicts
+/// on `slow` (the user changed the line `slow` changes), then *Finish Checking Out*: the
+/// checkout is done and the stash kept, and the status said so with its id until the generic
+/// conflict stop replaced it with "Stopped on 1 conflicted file: … then continue, or abort",
+/// with no operation in progress and the stash no longer named. Said as it is; *Undo Stash
+/// Apply* takes the stash back.
+#[test]
+fn flowb_finish_after_a_cancel_whose_autostash_conflicts_is_undone() {
+    run_isolated!(
+        "flowb_finish_after_a_cancel_whose_autostash_conflicts_is_undone",
+        |area| {
+            let repo = slow_branch_over_the_users_change(area);
+            fs::write(repo.join("a.txt"), "one\ntwo\nmine\n").unwrap();
+            let mut d = Driver::open(&repo);
+            cancel_a_slow_checkout(&mut d, &repo);
+            assert_eq!(d.dialog_title().as_deref(), Some("Checkout Cancelled"));
+            d.click_label("Finish Checking Out 'slow'");
+            d.run_until("the checkout finished", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("slow")
+            });
+            d.settle_until_still();
+            let status = status_text(&d.app);
+            assert!(has_unmerged_files(&repo), "{status}");
+            assert_eq!(stash_count(&repo), 1);
+            let named = git_stdout(&repo, &["rev-parse", "--short", "stash@{0}"])
+                .trim()
+                .to_string();
+            assert!(
+                status.contains(&format!("({named})")) && !status.contains("continue, or abort"),
+                "the stash keeping the user's changes is not named, and an operation to \
+                 continue or abort is said: {status}"
+            );
+            assert!(d.app.undoable_stash_apply().is_some(), "undo offered");
+            d.click_label("Undo Stash Apply…");
+            d.run_until("the question", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::UndoStashApplyConfirm(_))
+                )
+            });
+            d.settle_until_still();
+            d.click_label("Undo Apply");
+            d.run_until("the undo", jobs_and_their_refresh_done);
+            assert!(!has_unmerged_files(&repo), "{}", status_text(&d.app));
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "one\ntwo\nslow\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee\n",
+                "the user's other change taken back too, in the stash"
+            );
+            assert_eq!(stash_count(&repo), 1);
+            assert_eq!(
+                (0..SLOW_FILES)
+                    .filter(|i| repo.join(format!("many/f{i:02}.txt")).is_file())
+                    .count(),
+                SLOW_FILES
+            );
+        }
+    );
+}

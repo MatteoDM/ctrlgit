@@ -42,8 +42,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in Rebase Editor…* to open the editor with them already set to *Drop*. A merge among them or
   after them is refused with the reason (a flat rebase would flatten it and could change its
   files): revert them instead. **Undo** puts the dropped commits back, and the branches stacked
-  on them that the drop moved, and Redo drops them again, also after a drop stopped and then
-  continued or skipped to its end. Nothing is dropped if the
+  on them that the drop moved (the drop of the root commit's too), and Redo drops them again,
+  also after a drop stopped and then continued or skipped to its end. Nothing is dropped if the
   branch moved or another one was checked out while the question was open; while files are in
   conflict (a stash applied in conflict, with no operation in progress) it is refused before the
   question, and the palette doesn't offer it. Its hooks are said as
@@ -620,7 +620,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   done), saying so, or saying why it stays in the stash. The autostash is named with the id git
   gave it (`'CtrlGit autostash before checking out …' (1a2b3c4)`) and found by it: an older stash
   with the same message is never applied in its place, and two stashes named by *Finish* are told
-  apart.
+  apart. When the stash conflicts, what they say stays as it is (the checkout done, the stash kept
+  with its id), never *Stopped on 1 conflicted file … then continue, or abort*; and when only its
+  untracked files are refused (a file of that name is on the branch), they say your changes to
+  tracked files came back, also on a branch that changed the same file.
 - **Apply Patch with the 3-way fallback no longer says "applied with conflicts" when git applied
   nothing.** git prints "Applied patch to '…' with conflicts" while it checks each file, then
   gives up when another file has unstaged changes: CtrlGit now says it was not applied (and what
@@ -647,7 +650,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   hooks set in the settings (`hook.<name>.command` of Git 2.54 and later) ran anyway, as only the
   hooks folder was moved aside. With Git 2.54, which reads `hook.<x>.enabled` only as the switch
   of the hook named `x` (2.55 made it the event's too), each hook named in the settings is turned
-  off by its name (checked with Git 2.54, 2.55 and 2.56).
+  off by its name (checked with Git 2.54, 2.55 and 2.56), passed in the environment so that a
+  name holding `=` (`[hook "a=b"]`) is taken whole, and with the names set in the submodules
+  checked out too, for a command that goes into them (a push with `push.recurseSubmodules`, a
+  `submodule update`, a fetch or pull, any command with `submodule.recurse` on).
 - **A key pressed in a dialog or a menu reaches nothing behind it.** *Stay (Esc)* of *Leave This
   Repository?* also closed the interactive rebase editor behind it, and its plan was lost; so
   did Esc on a row's open action list, and the editor's letters, arrows and `Delete` acted
@@ -727,6 +733,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The error of a discard is never taken for a stop on conflicts.** A discard refused for a
   folder named `conflict-dir/` while a merge had a file in conflict said *Stopped on 1 conflicted
   file* and opened the conflict; Stage, Unstage and Discard say their own words.
+- ***Apply Patch* and *Test Patch Cleanliness* of a patch the files already have say there is
+  nothing to apply.** With the 3-way fallback (on by default) git exits 0 and writes "Applied
+  patch to '…' cleanly." while it changes nothing, and the status bar said the patch was applied
+  and staged; the check said it applies with a 3-way merge. When a patch does not apply as it is
+  but applies in reverse where it would be applied (`git apply --reverse --check`, with `--index`
+  for *Stage changes into index* and `--cached` for *Apply as Commit*), both say its changes are
+  already there.
+- **A checkout with autostash says your changes to tracked files came back** when only an
+  untracked file of the stash is refused (the branch checked out has a file of that name): it
+  said they could not be applied again and were kept in the stash, while they were back in the
+  files, so applying the stash as told failed on them.
+- **Two stashes with the same message are told apart in the sidebar** (an autostash left in the
+  list and a new one): each row shows the short id of its commit, which the status bar names it
+  by, and every stash's tooltip shows it.
 - ***Apply as Commit* of a patch the branch already has says nothing was committed.** git's 3-way
   fallback skips it and exits 0 (*No changes -- Patch already applied.*); the status bar said
   *Applying: …* as if it had been committed. A mailbox of several patches says how many were
