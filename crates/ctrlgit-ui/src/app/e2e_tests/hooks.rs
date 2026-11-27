@@ -2539,3 +2539,70 @@ fn e2e_a_checkout_while_the_hook_runs_leaves_nothing_to_retry() {
         }
     );
 }
+
+/// A hook's note with a retry has it in the palette too, as *Git: Retry Without …* in the
+/// note's words; *Continue Without Hooks*, with nothing in progress, points there (review
+/// 2026-11-26, B7: the palette said only "No merge, rebase… in progress").
+#[test]
+fn e2e_a_hooks_retry_is_in_the_palette() {
+    run_isolated!("e2e_a_hooks_retry_is_in_the_palette", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+        git(&repo, &["checkout", "-q", "-b", "topic", "HEAD~1"]);
+        fs::write(repo.join("t.txt"), "t\n").expect("write t.txt");
+        git(&repo, &["add", "t.txt"]);
+        git(&repo, &["commit", "-qm", "topic work"]);
+        hook(
+            &repo,
+            "pre-rebase",
+            "echo 'never rebase a published branch' >&2\nexit 1",
+        );
+        fs::write(repo.join("notes.txt"), "notes\n").expect("write notes.txt");
+        let mut d = open(&repo);
+        d.settle();
+        assert_eq!(
+            PaletteCommand::RetryWithoutHooks.unavailable(&d.app.palette_context()),
+            Some("No action stopped by a hook to run again")
+        );
+        d.app.handle_branch_action(
+            &d.ctx.clone(),
+            BranchAction::RebaseCurrentOnto("main".into()),
+        );
+        d.run_until("the rebase to be refused", |app| {
+            idle(app) && app.hook_notice.is_some()
+        });
+        d.settle();
+        let context = d.app.palette_context();
+        assert_eq!(
+            PaletteCommand::RetryWithoutHooks.unavailable(&context),
+            None
+        );
+        assert_eq!(
+            PaletteCommand::RetryWithoutHooks.title_in(&context),
+            "Git: Retry Without pre-rebase"
+        );
+        assert!(
+            PaletteCommand::ContinueWithoutHooks
+                .unavailable(&context)
+                .is_some_and(|why| why.contains("Git: Retry Without Hooks")),
+            "{:?}",
+            PaletteCommand::ContinueWithoutHooks.unavailable(&context)
+        );
+        // While a Git command runs, it waits, said before it is chosen.
+        d.app
+            .git_actions
+            .insert(d.app.repo_root.clone(), "Fetch".into());
+        assert_eq!(
+            PaletteCommand::RetryWithoutHooks.unavailable(&d.app.palette_context()),
+            Some("A Git operation is already running")
+        );
+        d.app.git_actions.clear();
+        d.app
+            .execute_palette_command(PaletteCommand::RetryWithoutHooks);
+        d.run_until("the rebase", |app| idle(app) && app.hook_notice.is_none());
+        assert_eq!(
+            git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(),
+            "second"
+        );
+    });
+}

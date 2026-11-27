@@ -18,6 +18,9 @@ pub(super) struct RevisionRead {
     pub from: Option<PreviewPlace>,
     /// The row of the change list marked once it shows (Previous / Next File).
     pub mark: Option<FileChange>,
+    /// The row of the change list selected when the read started: another one clicked since
+    /// shows its diff, which the answer does not replace (review 2026-11-26, B14).
+    pub selected: Option<String>,
     pub answer: crossbeam_channel::Receiver<Result<Vec<u8>, String>>,
 }
 
@@ -144,6 +147,11 @@ impl CtrlGitApp {
                     anchor,
                     from,
                     mark: None,
+                    selected: self
+                        .inspector_state
+                        .selected_file
+                        .as_ref()
+                        .map(|file| file.path.clone()),
                     answer,
                 });
             }
@@ -184,6 +192,18 @@ impl CtrlGitApp {
                     .selected_file
                     .as_ref()
                     .is_none_or(|selected| selected.path != mark.path))
+        {
+            return;
+        }
+        // A link followed, then another row clicked while its file was read: the click wins
+        // too (review 2026-11-26, B14).
+        if read.mark.is_none()
+            && self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .map(|file| &file.path)
+                != read.selected.as_ref()
         {
             return;
         }

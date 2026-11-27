@@ -5,8 +5,12 @@
 
 use super::CtrlGitApp;
 
-/// The repository a read was made in, and what to do with its answer.
-pub(super) type ReadAnswer = (String, Box<dyn FnOnce(&mut CtrlGitApp) + Send>);
+/// The repository a read was made in, its name, and what to do with its answer.
+pub(super) type ReadAnswer = (
+    String,
+    &'static str,
+    Box<dyn FnOnce(&mut CtrlGitApp) + Send>,
+);
 
 impl CtrlGitApp {
     /// Runs `read` with the repository's root on a thread, then `then` with its answer on the
@@ -29,7 +33,7 @@ impl CtrlGitApp {
                         app.set_status(format!("Could not read the {name}: the read stopped"))
                     }),
                 };
-                let _ = tx.send((root, apply));
+                let _ = tx.send((root, name, apply));
                 repaint.request_repaint();
             });
         match spawned {
@@ -38,10 +42,35 @@ impl CtrlGitApp {
         }
     }
 
+    /// [`Self::read_then`] for a read whose answer asks a question or acts (the plan of a drop,
+    /// of an undo): one at a time. Asked again while it runs (Delete held down, a button
+    /// double-clicked), nothing more is read, and the answer on its way asks once (review
+    /// 2026-11-26, M11).
+    pub(super) fn read_once_then<T: Send + 'static>(
+        &mut self,
+        name: &'static str,
+        read: impl FnOnce(&str) -> T + Send + 'static,
+        then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
+    ) {
+        if !self.reads_in_flight.insert(name) {
+            self.set_status(format!(
+                "Still reading the {name}: it asks once that is done"
+            ));
+            return;
+        }
+        let pending = self.reads_pending;
+        self.read_then(name, read, then);
+        if self.reads_pending == pending {
+            // Not started: nothing is in flight.
+            self.reads_in_flight.remove(name);
+        }
+    }
+
     /// Applies the answers that came in since the last frame.
     pub(super) fn apply_read_answers(&mut self) {
-        while let Ok((root, apply)) = self.read_answers_rx.try_recv() {
+        while let Ok((root, name, apply)) = self.read_answers_rx.try_recv() {
             self.reads_pending = self.reads_pending.saturating_sub(1);
+            self.reads_in_flight.remove(name);
             if root == self.repo_root {
                 self.apply_answer(apply);
             }

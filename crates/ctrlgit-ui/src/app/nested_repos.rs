@@ -420,16 +420,18 @@ pub(crate) fn render_nested_repository(
 /// in its panel and its row's menu; `None` when they are not.
 pub(crate) fn blocked_reason(repository: &NestedRepository) -> Option<&'static str> {
     if !repository.commands.is_empty() {
-        Some(
-            "Its own settings run commands: open it and trust it first, or reading this \
-             repository would run them",
-        )
+        Some(RUNS_COMMANDS)
     } else if repository.head.is_none() {
         Some(NO_COMMIT_YET)
     } else {
         None
     }
 }
+
+/// Why a nested repository whose own settings run commands is neither embedded nor added as a
+/// submodule until it is trusted.
+pub(crate) const RUNS_COMMANDS: &str = "Its own settings run commands: open it and trust it first, or reading this \
+     repository would run them";
 
 /// Why a nested repository with no commit can be neither staged nor added as a submodule.
 pub(crate) const NO_COMMIT_YET: &str = crate::inspector::NESTED_NO_COMMIT_YET;

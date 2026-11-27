@@ -6,6 +6,8 @@ use super::*;
 impl CtrlGitApp {
     /// The body of `eframe::App::logic`.
     pub(super) fn run_logic(&mut self, ctx: &egui::Context) {
+        // A dialog opened since the last frame is tied to the repository it was opened in.
+        self.bind_dialog();
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         self.handle_close_request(ctx, close_requested);
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
@@ -624,7 +626,7 @@ impl CtrlGitApp {
             for modal in self
                 .prompt_modal
                 .iter_mut()
-                .chain(self.pending_modal.iter_mut())
+                .chain(self.pending_modal.iter_mut().map(|(_, modal)| modal))
             {
                 if let PromptModal::RewordCommit { hash, impact, .. } = modal
                     && *hash == asked
@@ -1089,8 +1091,24 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
+        // The system's folder dialog is not modal: a folder picked while a dialog of CtrlGit is
+        // open waits for it to close, as that dialog answers for the repository shown (review
+        // 2026-11-26, A3); the last one picked wins.
+        if self.picked_folder_waiting.is_some()
+            && !self.something_on_top(ctx)
+            && let Some(path) = self.picked_folder_waiting.take()
+        {
+            self.open_picked_folder(&path);
+        }
         while let Ok(path) = self.folder_pick_rx.try_recv() {
-            if path.is_dir() {
+            if path.is_dir() && self.something_on_top(ctx) {
+                self.set_status(format!(
+                    "{} opens once the dialog is closed",
+                    path.display()
+                ));
+                self.picked_folder_waiting = Some(path);
+            } else if path.is_dir() {
+                self.picked_folder_waiting = None;
                 self.open_picked_folder(&path);
             } else if path.is_file() {
                 if let Ok(rel) = path.strip_prefix(&self.repo_root) {
@@ -1103,7 +1121,19 @@ impl CtrlGitApp {
         }
 
         while let Ok(path) = self.clone_dest_pick_rx.try_recv() {
-            if let Some(PromptModal::AddWorktree(form)) = self.prompt_modal.as_mut() {
+            // The dialog that asked, on screen or set aside under another one (*Quit CtrlGit?*).
+            let root = self.repo_root.clone();
+            let asking = self
+                .prompt_modal
+                .iter_mut()
+                .chain(
+                    self.pending_modal
+                        .iter_mut()
+                        .filter(|(of, _)| *of == root)
+                        .map(|(_, modal)| modal),
+                )
+                .find(|modal| matches!(modal, PromptModal::AddWorktree(_)));
+            if let Some(PromptModal::AddWorktree(form)) = asking {
                 if path.is_dir() {
                     form.picked_folder(&path);
                 }
@@ -1153,7 +1183,26 @@ impl CtrlGitApp {
 
         while let Ok(path) = self.patch_file_pick_rx.try_recv() {
             let path_str = path.to_string_lossy().to_string();
-            match &mut self.prompt_modal {
+            // The dialog that asked, on screen or set aside under another one (*Quit CtrlGit?*).
+            let root = self.repo_root.clone();
+            let asking = self
+                .prompt_modal
+                .iter_mut()
+                .chain(
+                    self.pending_modal
+                        .iter_mut()
+                        .filter(|(of, _)| *of == root)
+                        .map(|(_, modal)| modal),
+                )
+                .find(|modal| {
+                    matches!(
+                        modal,
+                        PromptModal::ExportPatch { .. }
+                            | PromptModal::ApplyPatch { .. }
+                            | PromptModal::ExportArchive { .. }
+                    )
+                });
+            match asking {
                 Some(PromptModal::ExportPatch { output_path, .. }) => {
                     *output_path = path_str;
                 }

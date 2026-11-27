@@ -2042,3 +2042,93 @@ fn e2e_turning_the_ai_off_stops_a_conflict_resolution_under_way() {
         }
     );
 }
+
+/// Makes the repository open look like a submodule of a parent (an empty repository), so the
+/// back keys would open that parent.
+fn fake_parent_of(d: &mut Driver, area: &Path) -> String {
+    let parent = area.join("parent-repo");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    let parent = canonical_path(&parent)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    d.app.repo_state.as_mut().unwrap().parent_repo = Some(ctrlgit_core::types::RepoInfo {
+        root: parent.clone(),
+        name: "parent-repo".into(),
+    });
+    parent
+}
+
+fn drop_focus(d: &mut Driver) {
+    if let Some(id) = d.ctx.memory(|m| m.focused()) {
+        d.ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+}
+
+/// In a submodule (a parent to go back to), the merge tool open on a conflict: the mouse's back
+/// button and Alt+← close the merge tool first, as they close a diff, and go to the parent
+/// only from there; with picks not saved they close nothing and say how to keep or drop them
+/// (review 2026-11-26, B13: they went straight to the parent, the merge tool open).
+#[test]
+fn e2e_the_back_keys_close_a_submodules_merge_tool_before_going_to_the_parent() {
+    run_isolated!(
+        "e2e_the_back_keys_close_a_submodules_merge_tool_before_going_to_the_parent",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            let root = d.app.repo_root.clone();
+            fake_parent_of(&mut d, area);
+            let back: [&dyn Fn(&mut Driver); 2] = [
+                &|d: &mut Driver| {
+                    let at = d.viewport.to_pos2() * 0.5;
+                    d.click_with(at, PointerButton::Extra1);
+                },
+                &|d: &mut Driver| d.key(Key::ArrowLeft, Modifiers::ALT),
+            ];
+            for (which, press) in ["the back button", "Alt+←"].into_iter().zip(back) {
+                d.click_label("C conflict.txt");
+                assert!(d.app.inspector_state.conflict_editor.is_some(), "{which}");
+                d.settle_until_still();
+                // Picks not saved: nothing closes, nothing is left.
+                d.click_label("Take all of A");
+                d.settle();
+                drop_focus(&mut d);
+                press(&mut d);
+                d.settle_until_still();
+                assert_eq!(d.app.repo_root, root, "{which}: left with picks not saved");
+                assert!(
+                    d.app.inspector_state.conflict_editor.is_some(),
+                    "{which}: the merge tool with picks not saved stays"
+                );
+                assert!(
+                    status_text(&d.app).contains("are not saved"),
+                    "{which}: {}",
+                    status_text(&d.app)
+                );
+                // Nothing picked: it closes, and the repository stays.
+                d.app.inspector_state.conflict_editor = None;
+                d.app.inspector_state.selected_file = None;
+                d.settle();
+                d.click_label("C conflict.txt");
+                d.settle_until_still();
+                drop_focus(&mut d);
+                press(&mut d);
+                for _ in 0..10 {
+                    d.settle();
+                }
+                d.settle_until_still();
+                assert_eq!(
+                    d.app.repo_root, root,
+                    "{which} left the submodule with its merge tool open"
+                );
+                assert!(
+                    d.app.inspector_state.conflict_editor.is_none(),
+                    "{which}: the merge tool closes first"
+                );
+            }
+        }
+    );
+}

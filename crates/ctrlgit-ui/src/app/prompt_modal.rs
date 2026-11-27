@@ -301,6 +301,10 @@ pub enum PromptModal {
         /// Of `repositories`, those with no commit yet, which git refuses to stage (read before
         /// the question): left out, and said.
         without_commit: Vec<String>,
+        /// Of `repositories`, those whose own settings run commands and are not trusted (read
+        /// before the question, as the Stage reads them): never embedded, so the choice that
+        /// would is off for them, with why (review 2026-11-26, B20).
+        untrusted: Vec<String>,
     },
     /// Send the open conflicts of a file to the AI? `send` is what goes, to whom.
     ResolveWithAi {
@@ -600,6 +604,11 @@ pub(super) fn destructive_note(
     action: &DestructiveAction,
     repo: Option<&ctrlgit_core::types::RepoState>,
 ) -> Option<String> {
+    // A discard that will be refused does nothing else: the other notes would promise what
+    // does not happen (review 2026-11-26, B24).
+    if let Some(refused) = refused_discard_note(action) {
+        return Some(refused);
+    }
     let notes: Vec<String> = [
         repositories_note(action),
         submodules_note(action, repo),
@@ -658,8 +667,12 @@ fn submodules_note(
     if moved.is_empty() {
         return None;
     }
+    // `changes` is `None` when the submodule's working tree is not read (`ignore = dirty`):
+    // not read is not clean, and the question says what happens either way (review
+    // 2026-11-26, B19).
+    let (unread, read): (Vec<_>, Vec<_>) = moved.into_iter().partition(|s| s.changes.is_none());
     let (staying, going): (Vec<_>, Vec<_>) =
-        moved.into_iter().partition(|s| s.changes.unwrap_or(0) > 0);
+        read.into_iter().partition(|s| s.changes.unwrap_or(0) > 0);
     let quoted = |list: &[&ctrlgit_core::types::Submodule]| {
         listed_names(
             &list
@@ -688,6 +701,22 @@ fn submodules_note(
             more => format!(
                 "Submodules {} go back to the commits this repository records{bin}; one with \
                  commits on no branch stays where it is, and the status bar says so.",
+                quoted(more)
+            ),
+        });
+    }
+    if !unread.is_empty() {
+        sentences.push(match unread.as_slice() {
+            [one] => format!(
+                "Submodule '{}' goes back to the commit this repository records unless it has \
+                 uncommitted changes, which its settings keep from the list: then it stays at its \
+                 commit, and the status bar says so.",
+                one.path
+            ),
+            more => format!(
+                "Submodules {} go back to the commits this repository records unless they have \
+                 uncommitted changes, which their settings keep from the list: then they stay at \
+                 their commits, and the status bar says so.",
                 quoted(more)
             ),
         });
@@ -753,6 +782,33 @@ fn work_inside_note(
             listed_names(more)
         ),
     })
+}
+
+/// The nested repositories a Stage would not embed because their own settings run commands.
+fn untrusted_nested_note(untrusted: &[String]) -> String {
+    let names: Vec<String> = untrusted.iter().map(|r| format!("'{r}'")).collect();
+    let (has, it) = if names.len() == 1 {
+        ("has", "it")
+    } else {
+        ("have", "them")
+    };
+    format!(
+        "{} {has} settings of {its} own that run commands: CtrlGit does not embed {it} until \
+         you open {it} and trust {it}, or this repository's status would run them.",
+        listed_names(&names),
+        its = if names.len() == 1 { "its" } else { "their" },
+    )
+}
+
+/// The note of a discard of files that names a Git repository of its own: it will be refused,
+/// so it is the only note ([`repositories_note`]).
+fn refused_discard_note(action: &DestructiveAction) -> Option<String> {
+    match action {
+        DestructiveAction::DiscardFiles(paths) if paths.iter().any(|path| path.ends_with('/')) => {
+            repositories_note(action)
+        }
+        _ => None,
+    }
 }
 
 /// What a discard of files will not do, from the list as it was on the click (no git): a folder
@@ -1407,10 +1463,161 @@ fn stay_in_field(ui: &egui::Ui, field: &egui::Response, valid: bool) {
     }
 }
 
+/// The title of the dialog `m`: its window's, and the name the status gives it.
+pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
+    match m {
+        PromptModal::DestructiveConfirm { action } => match action {
+            DestructiveAction::DiscardFiles(_) => "Discard Changes",
+            DestructiveAction::DiscardUnstaged(_) => "Discard All Unstaged Changes",
+            DestructiveAction::DiscardAll { .. } => "Discard All Changes",
+            DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
+            DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",
+            DestructiveAction::HardReset { .. } => "Hard Reset",
+            DestructiveAction::DropStash { .. } => "Drop Stash",
+            DestructiveAction::DropStashes { .. } => "Drop Stashes",
+            DestructiveAction::ClearStashes => "Clear All Stashes",
+            DestructiveAction::DeleteBranches { .. } => "Delete Branches",
+            DestructiveAction::DeleteTags { names } if names.len() == 1 => "Delete Tag",
+            DestructiveAction::DeleteTags { .. } => "Delete Tags",
+            DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
+                "Delete Remote Branch"
+            }
+            DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
+            DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
+            DestructiveAction::RestoreFile { .. } => "Restore File",
+            DestructiveAction::RestoreFiles { .. } => "Restore Files",
+        },
+        PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
+        PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",
+        PromptModal::CreateSquashCommit { .. } => "Create Squash Commit",
+        PromptModal::LfsLocks { .. } => "Git LFS Locks",
+        PromptModal::ExportPatch { .. } => "Export Patch",
+        PromptModal::ApplyPatch { .. } => "Apply Patch from File",
+        PromptModal::ExportArchive { .. } => "Export Archive",
+        PromptModal::PullRequests { provider, .. } => match provider {
+            ctrlgit_core::ForgeProvider::GitLab => "GitLab Merge Requests",
+            ctrlgit_core::ForgeProvider::GitHub => "GitHub Pull Requests",
+            ctrlgit_core::ForgeProvider::AzureDevOps => "Azure DevOps Pull Requests",
+            ctrlgit_core::ForgeProvider::Bitbucket => "Bitbucket Pull Requests",
+            ctrlgit_core::ForgeProvider::BitbucketDataCenter => {
+                "Bitbucket Data Center Pull Requests"
+            }
+            ctrlgit_core::ForgeProvider::None => "Pull Requests",
+        },
+        PromptModal::AddSubmodule { .. } => "Add Submodule",
+        PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
+        PromptModal::EditSubmodule(_) => "Edit Submodule",
+        PromptModal::DiscardSubmodule(_) => "Discard Submodule Changes",
+        PromptModal::DeleteSubmodule(_) => "Delete Submodule",
+        PromptModal::CheckoutCancelled(_) => "Checkout Cancelled",
+        PromptModal::RemoveWorktree(_) => "Remove Worktree",
+        PromptModal::CreateBranch { .. } => "Create Branch",
+        PromptModal::CreateTag { .. } => "Create Tag",
+        PromptModal::TagDetail(_) => "Tag Details",
+        PromptModal::AddRemote { .. } => "Add Remote",
+        PromptModal::EditRemoteUrl { .. } => "Edit Remote URL",
+        PromptModal::RenameRemote { .. } => "Rename Remote",
+        PromptModal::RemoveRemoteConfirm { .. } => "Remove Remote",
+        PromptModal::RenameBranch { .. } => "Rename Branch",
+        PromptModal::RewordCommit { .. } => "Reword Commit",
+        PromptModal::DropCommits(plan) if plan.dropped.len() == 1 => "Drop Commit",
+        PromptModal::DropCommits(_) => "Drop Commits",
+        PromptModal::AddWorktree(_) => "Add Worktree",
+        PromptModal::LockWorktree { .. } => "Lock Worktree",
+        PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
+        PromptModal::PushRejected { .. } => "Push Rejected",
+        PromptModal::ReplaceRemote { .. } => "Replace the Remote Branch",
+        PromptModal::SubmodulesNotPushed { .. } => "Submodule Commits Not Pushed",
+        PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0 => {
+            "Branch Has Diverged"
+        }
+        PromptModal::ResetLocalToRemote { .. } => "Reset Local Branch",
+        PromptModal::PushTo {
+            upstream: Some(_), ..
+        } => "Where to Push?",
+        PromptModal::PushTo { .. } => "Push To",
+        PromptModal::PullFrom { .. } => "Pull From",
+        PromptModal::AbortOperationConfirm { dropping: true, .. } => "Abort Drop",
+        PromptModal::AbortOperationConfirm { operation, .. } => match operation.as_str() {
+            "rebase" => "Abort Rebase",
+            "cherry-pick" => "Abort Cherry-pick",
+            "revert" => "Abort Revert",
+            "am" => "Abort Patch",
+            _ => "Abort Merge",
+        },
+        PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
+        PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
+        PromptModal::UndoStashApplyConfirm(_) => "Undo Stash Apply",
+        PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
+        PromptModal::StageNestedRepositories { repositories, .. } => {
+            if repositories.len() == 1 {
+                "Stage a Git Repository"
+            } else {
+                "Stage Git Repositories"
+            }
+        }
+        PromptModal::ResolveWithAi { .. } => "Resolve with AI",
+        PromptModal::SendCommitToAi { .. } => "AI Commit Message",
+        PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
+        PromptModal::SaveOverChangedFile { .. } => "File Changed on Disk",
+        PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
+        PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
+        PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
+        PromptModal::TrustRepository { .. } => "Trust This Repository?",
+        PromptModal::StashSave { .. } => "Stash Changes",
+        PromptModal::BranchFromStash { .. } => "Branch from Stash",
+        PromptModal::DeleteBranchConfirm { unmerged, .. } => {
+            if *unmerged {
+                "Confirm Force Delete Branch"
+            } else {
+                "Delete Branch"
+            }
+        }
+        PromptModal::DeleteRemoteBranchConfirm { .. } => "Confirm Delete Remote Branch",
+        PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
+        PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
+        PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
+        PromptModal::CleanUpBranches(_) => "Clean Up Branches",
+        PromptModal::ConflictPreview(_) => "Conflict Preview",
+        PromptModal::LeaveConfirm {
+            target: LeaveTarget::Quit,
+            ..
+        } => "Quit CtrlGit?",
+        PromptModal::LeaveConfirm {
+            target: LeaveTarget::CloseTab(_),
+            ..
+        } => "Close Repository Tab?",
+        PromptModal::LeaveConfirm {
+            target: LeaveTarget::RemoveRepository(_),
+            ..
+        } => "Remove Repository from CtrlGit?",
+        PromptModal::LeaveConfirm { .. } => "Leave This Repository?",
+    }
+}
+
+/// What a dialog needs around what it says, in points: its title bar, margins and row of
+/// buttons, with room left above and below it in the window.
+const DIALOG_CHROME_HEIGHT: f32 = 150.0;
+
+/// Whether the dialog `m` is still waiting for what it reads on a thread before it shows its
+/// answer and the buttons that go with it: the keyboard focus goes to its safe button again
+/// once the answer is there, as the "Reading…" line's Cancel is gone (review 2026-11-26, M8).
+fn waiting_for_its_read(m: &PromptModal) -> bool {
+    match m {
+        PromptModal::DiscardSubmodule(form) => form.preview.is_none(),
+        PromptModal::DeleteSubmodule(form) => form.lost.is_none(),
+        _ => false,
+    }
+}
+
+/// Draws the dialog on screen. `repo_root` is the repository it is about (the one it was
+/// opened in, which its buttons act on) and `instance` its number ([`CtrlGitApp::bind_dialog`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_prompt_modal(
     ctx: &egui::Context,
     modal: &mut Option<PromptModal>,
     repo_root: &str,
+    instance: u64,
     folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     patch_file_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     run: &mut Option<DialogRun>,
@@ -1424,144 +1631,21 @@ pub(super) fn render_prompt_modal(
     // A dialog that hands over to another one (Push Rejected → Confirm Force Push).
     let mut next_modal: Option<PromptModal> = None;
 
-    // Text fields take focus once, when a modal opens, not on every frame.
+    // Text fields and safe buttons take focus once, when a dialog opens, not on every frame:
+    // once per dialog (the same question asked again is another one, review 2026-11-26, M11),
+    // per title (a dialog that hands over to another), and again once its read is there (M8).
+    type Shown = (u64, &'static str, bool);
     let focus_key = egui::Id::unique("prompt_modal_focused_title");
     if modal.is_none() {
-        ctx.data_mut(|d| d.remove_temp::<&'static str>(focus_key));
+        ctx.data_mut(|d| d.remove_temp::<Shown>(focus_key));
     }
 
     if let Some(m) = modal.as_mut() {
-        let title = match m {
-            PromptModal::DestructiveConfirm { action } => match action {
-                DestructiveAction::DiscardFiles(_) => "Discard Changes",
-                DestructiveAction::DiscardUnstaged(_) => "Discard All Unstaged Changes",
-                DestructiveAction::DiscardAll { .. } => "Discard All Changes",
-                DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
-                DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",
-                DestructiveAction::HardReset { .. } => "Hard Reset",
-                DestructiveAction::DropStash { .. } => "Drop Stash",
-                DestructiveAction::DropStashes { .. } => "Drop Stashes",
-                DestructiveAction::ClearStashes => "Clear All Stashes",
-                DestructiveAction::DeleteBranches { .. } => "Delete Branches",
-                DestructiveAction::DeleteTags { names } if names.len() == 1 => "Delete Tag",
-                DestructiveAction::DeleteTags { .. } => "Delete Tags",
-                DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
-                    "Delete Remote Branch"
-                }
-                DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
-                DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
-                DestructiveAction::RestoreFile { .. } => "Restore File",
-                DestructiveAction::RestoreFiles { .. } => "Restore Files",
-            },
-            PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
-            PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",
-            PromptModal::CreateSquashCommit { .. } => "Create Squash Commit",
-            PromptModal::LfsLocks { .. } => "Git LFS Locks",
-            PromptModal::ExportPatch { .. } => "Export Patch",
-            PromptModal::ApplyPatch { .. } => "Apply Patch from File",
-            PromptModal::ExportArchive { .. } => "Export Archive",
-            PromptModal::PullRequests { provider, .. } => match provider {
-                ctrlgit_core::ForgeProvider::GitLab => "GitLab Merge Requests",
-                ctrlgit_core::ForgeProvider::GitHub => "GitHub Pull Requests",
-                ctrlgit_core::ForgeProvider::AzureDevOps => "Azure DevOps Pull Requests",
-                ctrlgit_core::ForgeProvider::Bitbucket => "Bitbucket Pull Requests",
-                ctrlgit_core::ForgeProvider::BitbucketDataCenter => {
-                    "Bitbucket Data Center Pull Requests"
-                }
-                ctrlgit_core::ForgeProvider::None => "Pull Requests",
-            },
-            PromptModal::AddSubmodule { .. } => "Add Submodule",
-            PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
-            PromptModal::EditSubmodule(_) => "Edit Submodule",
-            PromptModal::DiscardSubmodule(_) => "Discard Submodule Changes",
-            PromptModal::DeleteSubmodule(_) => "Delete Submodule",
-            PromptModal::CheckoutCancelled(_) => "Checkout Cancelled",
-            PromptModal::RemoveWorktree(_) => "Remove Worktree",
-            PromptModal::CreateBranch { .. } => "Create Branch",
-            PromptModal::CreateTag { .. } => "Create Tag",
-            PromptModal::TagDetail(_) => "Tag Details",
-            PromptModal::AddRemote { .. } => "Add Remote",
-            PromptModal::EditRemoteUrl { .. } => "Edit Remote URL",
-            PromptModal::RenameRemote { .. } => "Rename Remote",
-            PromptModal::RemoveRemoteConfirm { .. } => "Remove Remote",
-            PromptModal::RenameBranch { .. } => "Rename Branch",
-            PromptModal::RewordCommit { .. } => "Reword Commit",
-            PromptModal::DropCommits(plan) if plan.dropped.len() == 1 => "Drop Commit",
-            PromptModal::DropCommits(_) => "Drop Commits",
-            PromptModal::AddWorktree(_) => "Add Worktree",
-            PromptModal::LockWorktree { .. } => "Lock Worktree",
-            PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
-            PromptModal::PushRejected { .. } => "Push Rejected",
-            PromptModal::ReplaceRemote { .. } => "Replace the Remote Branch",
-            PromptModal::SubmodulesNotPushed { .. } => "Submodule Commits Not Pushed",
-            PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0 => {
-                "Branch Has Diverged"
-            }
-            PromptModal::ResetLocalToRemote { .. } => "Reset Local Branch",
-            PromptModal::PushTo {
-                upstream: Some(_), ..
-            } => "Where to Push?",
-            PromptModal::PushTo { .. } => "Push To",
-            PromptModal::PullFrom { .. } => "Pull From",
-            PromptModal::AbortOperationConfirm { dropping: true, .. } => "Abort Drop",
-            PromptModal::AbortOperationConfirm { operation, .. } => match operation.as_str() {
-                "rebase" => "Abort Rebase",
-                "cherry-pick" => "Abort Cherry-pick",
-                "revert" => "Abort Revert",
-                "am" => "Abort Patch",
-                _ => "Abort Merge",
-            },
-            PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
-            PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
-            PromptModal::UndoStashApplyConfirm(_) => "Undo Stash Apply",
-            PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
-            PromptModal::StageNestedRepositories { repositories, .. } => {
-                if repositories.len() == 1 {
-                    "Stage a Git Repository"
-                } else {
-                    "Stage Git Repositories"
-                }
-            }
-            PromptModal::ResolveWithAi { .. } => "Resolve with AI",
-            PromptModal::SendCommitToAi { .. } => "AI Commit Message",
-            PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
-            PromptModal::SaveOverChangedFile { .. } => "File Changed on Disk",
-            PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
-            PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
-            PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
-            PromptModal::TrustRepository { .. } => "Trust This Repository?",
-            PromptModal::StashSave { .. } => "Stash Changes",
-            PromptModal::BranchFromStash { .. } => "Branch from Stash",
-            PromptModal::DeleteBranchConfirm { unmerged, .. } => {
-                if *unmerged {
-                    "Confirm Force Delete Branch"
-                } else {
-                    "Delete Branch"
-                }
-            }
-            PromptModal::DeleteRemoteBranchConfirm { .. } => "Confirm Delete Remote Branch",
-            PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
-            PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
-            PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
-            PromptModal::CleanUpBranches(_) => "Clean Up Branches",
-            PromptModal::ConflictPreview(_) => "Conflict Preview",
-            PromptModal::LeaveConfirm {
-                target: LeaveTarget::Quit,
-                ..
-            } => "Quit CtrlGit?",
-            PromptModal::LeaveConfirm {
-                target: LeaveTarget::CloseTab(_),
-                ..
-            } => "Close Repository Tab?",
-            PromptModal::LeaveConfirm {
-                target: LeaveTarget::RemoveRepository(_),
-                ..
-            } => "Remove Repository from CtrlGit?",
-            PromptModal::LeaveConfirm { .. } => "Leave This Repository?",
-        };
-        let focus_now = ctx.data(|d| d.get_temp::<&'static str>(focus_key)) != Some(title);
+        let title = dialog_title(m);
+        let shown: Shown = (instance, title, waiting_for_its_read(m));
+        let focus_now = ctx.data(|d| d.get_temp::<Shown>(focus_key)) != Some(shown);
         if focus_now {
-            ctx.data_mut(|d| d.insert_temp(focus_key, title));
+            ctx.data_mut(|d| d.insert_temp(focus_key, shown));
         }
 
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
@@ -1617,11 +1701,19 @@ pub(super) fn render_prompt_modal(
                 match m {
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
-                        ui.label(egui::RichText::new(question).color(text_secondary()));
-                        if let Some(note) = destructive_note(action, repo) {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new(note).color(warning()));
-                        }
+                        // The question and its notes scroll, the buttons stay: with every note
+                        // the dialog went past the smallest window (review 2026-11-26, M10).
+                        let room = (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT).max(80.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(room)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(question).color(text_secondary()));
+                                if let Some(note) = destructive_note(action, repo) {
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(note).color(warning()));
+                                }
+                            });
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel", focus_now) {
@@ -1984,10 +2076,18 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::StageNestedRepositories { paths, repositories, others, without_commit } => {
-                        // Every repository with no commit: git would stage none of them, so the
-                        // ways that stage or add them are off, with why.
-                        let none_stageable = repositories.iter().all(|r| without_commit.contains(r));
+                    PromptModal::StageNestedRepositories { paths, repositories, others, without_commit, untrusted } => {
+                        // Every repository with no commit, or whose own settings run commands:
+                        // none of them would be embedded, so the ways that stage or add them are
+                        // off, with why.
+                        let none_stageable = repositories
+                            .iter()
+                            .all(|r| without_commit.contains(r) || untrusted.contains(r));
+                        let blocked = if repositories.iter().any(|r| untrusted.contains(r)) {
+                            super::nested_repos::RUNS_COMMANDS
+                        } else {
+                            super::nested_repos::NO_COMMIT_YET
+                        };
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(super::nested_repos::stage_nested_question(repositories))
@@ -2012,6 +2112,16 @@ pub(super) fn render_prompt_modal(
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(super::nested_repos::without_commit_note(without_commit, none_stageable))
+                                        .color(warning()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if !untrusted.is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(untrusted_nested_note(untrusted))
                                         .color(warning()),
                                 )
                                 .wrap(),
@@ -2043,7 +2153,7 @@ pub(super) fn render_prompt_modal(
                                 };
                                 if ui
                                     .add_enabled(!none_stageable, solid_button(embed, Tone::Warning))
-                                    .on_disabled_hover_text(super::nested_repos::NO_COMMIT_YET)
+                                    .on_disabled_hover_text(blocked)
                                     .clicked()
                                 {
                                     *run = Some(stage(ctrlgit_core::ops::NestedStaging::Embed));
@@ -2063,7 +2173,7 @@ pub(super) fn render_prompt_modal(
                                             !none_stageable,
                                             egui::Button::new(format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph())),
                                         )
-                                        .on_disabled_hover_text(super::nested_repos::NO_COMMIT_YET)
+                                        .on_disabled_hover_text(blocked)
                                         .clicked()
                                     {
                                         *run = Some(DialogRun::AddNestedAsSubmodule(one.clone()));

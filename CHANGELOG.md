@@ -29,6 +29,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the index too (it is not in `HEAD` either), and the folders the stash created go once they are
   empty, as `git reset --merge` leaves them. Offered while those conflicts are there and `HEAD`
   has not moved, and only when none of the stash's files had changes of yours before the apply.
+  Clicked twice, it asks once.
 - **Drop commits from the graph, one or several at once.** *Drop Commit…* / *Drop N Commits…*
   in a commit's menu, `Delete` (`⌫` on macOS) with commits selected in the graph, or the
   palette's *Git: Drop Selected Commits…* removes them from the branch checked out, even when
@@ -93,7 +94,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   say discreetly which hooks run there; a checkout whose `post-checkout` hook failed gets a note
   saying the checkout is done. The palette has **Git: Continue Rebase Without Hooks**, named for
   the operation in progress (*Drop*, *Cherry-pick*, …; a merge is *Git: Commit and Merge Without
-  Hooks*, as its panel's button), and **Git: Open Hooks Folder** (`.husky` for husky). What a
+  Hooks*, as its panel's button), **Git: Open Hooks Folder** (`.husky` for husky), and the
+  note's retry named as its button (**Git: Retry Without pre-rebase**, *Git: Retry Without Any
+  Hooks*, *Git: Push Without Hooks*, …), to which *Continue Without Hooks* points when nothing
+  is in progress. What a
   hook stopped stays with its repository: after another repository's tab, the panel still says
   *Stopped by a Hook* (*Dismiss* hides only the note), each repository keeps its own note above
   the graph, and a commit refused while another repository is shown keeps its message, its note
@@ -148,7 +152,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   says so before git would refuse it: its panel, its row's menu and the question of a Stage show
   *Add as Submodule…* and *Stage as Embedded Repository* off, with why (the menu from the first
   frame it opens: the refresh finds it has no commit from its files, and its panel's read says when
-  one was made since). Its state is read only once it is known to run nothing of its own: one whose
+  one was made since); so does the question of a Stage for one whose own settings run commands
+  and that you have not trusted, which the Stage would leave out. Its state is read only once it is known to run nothing of its own: one whose
   read would run commands of its settings (filters, `core.fsmonitor`, a `post-index-change` hook;
   other hooks, which a read never runs, do not count), checked on a thread once per repository, and
   not trusted, shows its branch, commit and remote, names the commands and offers *Open Repository*,
@@ -266,6 +271,45 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   runs it when the program of that name is missing. The `core.worktree` git writes for a
   submodule, which leads back to the submodule's folder, is not counted, nor the one a linked
   worktree leaves out.
+- **A dialog acts only on the repository it was opened in.** The folder picked with *Open
+  Repository* (`Ctrl+O`, the system's dialog, which leaves the window usable) opened under a
+  dialog of CtrlGit when the repository was known, and the dialog then acted on it: *Delete
+  Submodule…* read in one clone deleted the submodule of the other one, with the work inside.
+  The folder now waits for the dialog to be answered or cancelled, as does a repository a job
+  opens (a submodule cloned to open it) and the answer of *Trust This Repository?*; a dialog
+  still open when another repository is shown closes, whatever its kind (four kinds did), and the
+  status bar names it, and those waiting behind it, and its buttons never run on another
+  repository.
+- **A question read in the background is asked once.** `Delete` pressed twice on a commit (or
+  held), or *Undo Stash Apply…* double-clicked, asked again after the first question was
+  answered, for what was already done or cancelled: the check "answer the dialog open first"
+  never saw the dialog. A second read waits for the first, the same question is not asked twice,
+  and a discard read before runs only when no dialog opened meanwhile. Each dialog has its safe
+  button focused when it opens, also the same question asked again.
+- ***Stay* on *Quit CtrlGit?* gives back the dialog that was open**, as it was (with what was typed
+  or ticked, and the answer of a *Test Patch* or a folder picked meanwhile); so do *Stay* on
+  *Close Repository Tab?* and *Leave This Repository?*.
+- **`Enter` cancels *Discard Submodule Changes…* and *Delete Submodule…* once they are read**: the
+  focus stayed on the Cancel of their "Reading…" line, which goes, and `Enter` and `Space` did
+  nothing.
+- **The question of a discard fits a small window.** With every note (a repository inside, a
+  submodule at another commit, one with work inside, many files) it went past the window's top
+  and bottom; its text now scrolls, its buttons in view.
+- **The questions of a discard promise only what it does.** One that will be refused (it names a
+  repository of its own) says only that, not also that a submodule goes back; a submodule set to
+  `ignore = dirty`, whose work inside is not read, goes back *unless it has uncommitted changes*,
+  as the question now says (it stayed, with its work, after a promise that it would go back).
+- **The back keys close a submodule's merge tool first.** In a submodule, the mouse's back button
+  and `Alt+←` went to the parent repository with the merge tool open; they now close the merge
+  tool, as they close a diff, and with picks not saved they close nothing and the status bar says
+  how to keep or drop them.
+- **A row clicked while a link's file is read keeps its diff.** A link followed in a commit's
+  Markdown preview, then another file of the commit clicked before the linked file was read:
+  the file view opened over the diff clicked.
+- **The menu of a gitlink's row offers no file actions.** An embedded repository or a submodule
+  at another commit offered *Quick Stash File* (which failed: "did not create a stash"), *Edit in
+  CtrlGit*, *Edit File* and the others of a file, which did nothing; they are off, and the menu
+  opens it as the repository it is.
 - **An embedded repository at another commit is listed among the changes.** A repository recorded
   in this one with no `.gitmodules` entry (`git add <folder>`, or *Stage as Embedded
   Repository*) whose own HEAD moved to another commit was missing from the unstaged list, while

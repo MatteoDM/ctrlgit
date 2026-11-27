@@ -109,6 +109,11 @@ pub struct PaletteContext {
     pub stash_apply_undoable: bool,
     /// The repository has hooks git runs (`RepoState::hooks`).
     pub has_hooks: bool,
+    /// The label of what the note of a hook that stopped an action offers to run again without
+    /// it ("Retry without any hooks"), when it offers that (`CtrlGitApp::hook_retry_offered`).
+    pub hook_retry: Option<&'static str>,
+    /// A Git command of the repository is running: the retry waits for it.
+    pub git_busy: bool,
     pub bisecting: bool,
     pub redo_available: bool,
     pub repo_tabs: usize,
@@ -238,6 +243,8 @@ pub enum PaletteCommand {
     ClearStashes,
     ContinueOperation,
     ContinueWithoutHooks,
+    /// The note of a hook that stopped an action: its *Retry without …* button.
+    RetryWithoutHooks,
     SkipCommit,
     AbortOperation,
     UndoStashApply,
@@ -412,6 +419,7 @@ impl PaletteCommand {
         PaletteCommand::CopyCommitLink,
         PaletteCommand::ContinueOperation,
         PaletteCommand::ContinueWithoutHooks,
+        PaletteCommand::RetryWithoutHooks,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
         PaletteCommand::UndoStashApply,
@@ -553,6 +561,19 @@ impl PaletteCommand {
     /// [`Self::title`], naming the operation in progress for the commands that finish, skip or
     /// abort it ("Git: Continue Drop", "Git: Abort Rebase…"): what is listed is what runs.
     pub fn title_in(&self, context: &PaletteContext) -> std::borrow::Cow<'static, str> {
+        // What the hook's note offers, in its words (review 2026-11-26, B7).
+        if *self == PaletteCommand::RetryWithoutHooks {
+            return match context.hook_retry {
+                Some("Force push without hooks") => "Git: Force Push Without Hooks",
+                Some("Push without hooks") => "Git: Push Without Hooks",
+                Some("Push tag without hooks") => "Git: Push Tag Without Hooks",
+                Some("Push tags without hooks") => "Git: Push Tags Without Hooks",
+                Some("Retry without pre-rebase") => "Git: Retry Without pre-rebase",
+                Some("Retry without any hooks") => "Git: Retry Without Any Hooks",
+                _ => self.title(),
+            }
+            .into();
+        }
         let operation = match context.operation.as_deref() {
             Some("rebase") if context.dropping => "Drop",
             Some("rebase") => "Rebase",
@@ -630,6 +651,7 @@ impl PaletteCommand {
                 "Git: Continue Merge / Rebase / Cherry-pick / Revert"
             }
             PaletteCommand::ContinueWithoutHooks => "Git: Continue Without Hooks",
+            PaletteCommand::RetryWithoutHooks => "Git: Retry Without Hooks",
             PaletteCommand::OpenHooksFolder => "Git: Open Hooks Folder",
             PaletteCommand::SkipCommit => "Git: Skip the Commit the Operation Stopped At…",
             PaletteCommand::AbortOperation => "Git: Abort Merge / Rebase / Cherry-pick / Revert…",
@@ -967,9 +989,17 @@ impl PaletteCommand {
                 Some("No branch to delete but the current one")
             }
             DeleteBranch if c.local_branches < 2 => Some("No branch to delete but the current one"),
+            // A hook stopped an action with nothing in progress: the way on is to run it again.
+            ContinueWithoutHooks if !in_operation && c.hook_retry.is_some() => Some(
+                "Nothing in progress to continue: Git: Retry Without Hooks runs again what the hook stopped",
+            ),
             ContinueOperation | ContinueWithoutHooks | AbortOperation if !in_operation => {
                 Some("No merge, rebase, cherry-pick or revert in progress")
             }
+            RetryWithoutHooks if c.hook_retry.is_none() => {
+                Some("No action stopped by a hook to run again")
+            }
+            RetryWithoutHooks if c.git_busy => Some("A Git operation is already running"),
             ContinueOperation | ContinueWithoutHooks if c.has_conflicts => {
                 Some("Resolve the conflicts first, then mark them resolved")
             }
@@ -1140,6 +1170,7 @@ impl PaletteCommand {
             MergeIntoCurrent | RerereRun | ContinueOperation | ContinueWithoutHooks => {
                 Codicon::GitMerge
             }
+            RetryWithoutHooks => Codicon::Refresh,
             OpenHooksFolder => Codicon::FolderOpen,
             RebaseCurrentOnto => Codicon::GitCommit,
             SetUpstream | UnsetUpstream => Codicon::Cloud,
@@ -1983,6 +2014,8 @@ mod tests {
             has_conflicts: false,
             stash_apply_undoable: false,
             has_hooks: true,
+            hook_retry: Some("Retry without any hooks"),
+            git_busy: false,
             bisecting: false,
             redo_available: true,
             repo_tabs: 2,

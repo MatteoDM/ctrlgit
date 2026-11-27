@@ -797,11 +797,11 @@ impl CtrlGitApp {
         if self.undoable_stash_apply().is_none() {
             return;
         }
-        self.read_then(
+        self.read_once_then(
             "stash apply",
             ctrlgit_core::ops::stash_apply_undo_plan,
             |app, plan| match plan {
-                Ok(plan) if app.prompt_modal.is_none() => {
+                Ok(plan) if !app.dialog_open() => {
                     app.prompt_modal = Some(PromptModal::UndoStashApplyConfirm(Box::new(plan)));
                 }
                 Ok(_) => app.set_status(

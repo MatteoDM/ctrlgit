@@ -102,15 +102,32 @@ impl CtrlGitApp {
         others: bool,
     ) {
         let asked = repositories.clone();
-        self.read_then(
+        // Which of them would not be embedded for the commands their own settings run, read as
+        // the Stage reads it: the question offers nothing the Stage would refuse (review
+        // 2026-11-26, B20).
+        let trust = self.nested_trust();
+        self.read_once_then(
             "nested repositories",
-            move |root| ctrlgit_core::ops::repositories_without_commit(root, &asked),
-            move |app, without_commit| {
+            move |root| {
+                let without_commit = ctrlgit_core::ops::repositories_without_commit(root, &asked);
+                let untrusted: Vec<String> = asked
+                    .iter()
+                    .filter(|path| !without_commit.contains(path))
+                    .filter(|path| {
+                        let dir = std::path::Path::new(root).join(path.trim_end_matches('/'));
+                        !trust.commands_of(&dir.to_string_lossy()).1.is_empty()
+                    })
+                    .cloned()
+                    .collect();
+                (without_commit, untrusted)
+            },
+            move |app, (without_commit, untrusted)| {
                 app.offer_modal(PromptModal::StageNestedRepositories {
                     paths,
                     repositories,
                     others,
                     without_commit,
+                    untrusted,
                 })
             },
         );
