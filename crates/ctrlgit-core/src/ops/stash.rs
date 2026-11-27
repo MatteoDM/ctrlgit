@@ -861,22 +861,15 @@ pub fn undo_stash_apply_asked(
 
 fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApplyUndone> {
     let going: Vec<String> = plan.restored.iter().chain(&plan.removed).cloned().collect();
-    super::restore::trash_before_restoring(root, &going, "Nothing was undone")?;
-    // `restore` with `--no-recurse-submodules`, as every discard: with `submodule.recurse=true`
-    // a checkout would force a submodule back to the commit recorded and lose the work inside.
-    if !plan.restored.is_empty() {
-        git_exec_paths(
-            root,
-            &[
-                "restore",
-                super::index::NO_RECURSE_SUBMODULES,
-                "--source=HEAD",
-                "--staged",
-                "--worktree",
-            ],
-            &literal_pathspecs(&plan.restored),
-        )?;
-    }
+    super::working_tree_guard::bin_uncommitted(root, &going, "Nothing was undone")?;
+    // Through the guard, as every discard: `--no-recurse-submodules` (with
+    // `submodule.recurse=true` a checkout would force a submodule back to the commit recorded and
+    // lose the work inside), each file given exactly.
+    let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.restore(
+        super::working_tree_guard::Restore::From("HEAD"),
+        &literal_pathspecs(&plan.restored),
+    )?;
     if !plan.unindexed.is_empty() {
         git_exec_paths(
             root,
@@ -884,14 +877,11 @@ fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApply
             &literal_pathspecs(&plan.unindexed),
         )?;
     }
-    if !plan.removed.is_empty() {
-        // `-x`: one ignored since goes too.
-        git_exec_paths(
-            root,
-            &["clean", "-f", "-x", "-q"],
-            &literal_pathspecs(&plan.removed),
-        )?;
-    }
+    // `-x`: one ignored since goes too. Files only, never a folder.
+    guard.clean(
+        super::working_tree_guard::Clean::FilesEvenIgnored,
+        &literal_pathspecs(&plan.removed),
+    )?;
     // The folders the stash created, left empty: they go, as `git reset --merge` takes them.
     // One with anything in it (a file kept, one of the user's) stays; and one reached through
     // a link (a folder above it replaced with one since) is never touched: it is not the

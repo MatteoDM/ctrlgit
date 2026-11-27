@@ -306,10 +306,13 @@ pub fn checkout_with_autostash<T>(
     // The stash git made, by its commit, once it is made: what is popped and named, never
     // another with the same message (code review 2026-11-25, A8).
     let made = || tip().filter(|now| !now.is_empty() && Some(now) != before.as_ref());
-    if let Err(e) = git_exec(
-        root,
-        &["stash", "push", "--include-untracked", "-m", &message],
-    ) {
+    // What the stash would destroy without saving it (a broken or bare repository in an
+    // untracked folder, a file marked Assume Unchanged with local changes): the autostash does
+    // not run, and the checkout's refusal stands, with why (code review 2026-11-26, C5).
+    if let Some(why) = super::working_tree_guard::autostash_refusal(root)? {
+        return Err(AppError::Refused(format!("{refused}\n{why}")));
+    }
+    if let Err(e) = super::working_tree_guard::autostash_push(root, &message) {
         // Saved, but the files could not be cleaned: the changes are in both places, and
         // applying the stash now would collide with them.
         if let Some(id) = made() {

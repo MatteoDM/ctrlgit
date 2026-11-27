@@ -78,7 +78,7 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         let autostash = autostash_before(root, stash.as_ref())?;
         let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
-        let kept = kept_sentence(&done.kept, &target);
+        let kept = kept_sentence(&done, &target);
         let with_kept = |message: String| match &kept {
             Some(kept) => format!("{message}. {kept}"),
             None => message,
@@ -127,10 +127,15 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
 
 /// What Put Back left as it was, said: the files that are not what `target` has, so git did
 /// not write them as they are (a change saved after the list was read, or the file git was
-/// writing when it was stopped). `None` when there is none.
-fn kept_sentence(kept: &[String], target: &str) -> Option<String> {
-    let first = kept.first()?;
-    Some(match kept.len() {
+/// writing when it was stopped), and the repositories in the folders put back that `git clean`
+/// would have deleted (`PutBack::repositories_note`). `None` when there is none.
+fn kept_sentence(done: &ctrlgit_core::ops::PutBack, target: &str) -> Option<String> {
+    let repositories = done.repositories_note.clone();
+    let Some(first) = done.kept.first() else {
+        return repositories;
+    };
+    let kept = &done.kept;
+    let files = match kept.len() {
         1 => format!(
             "'{first}' was left as it is: it is not the version of '{target}', so it may be a \
              change of yours (Discard puts it back, to the bin)"
@@ -139,6 +144,10 @@ fn kept_sentence(kept: &[String], target: &str) -> Option<String> {
             "{n} files were left as they are ('{first}'…): they are not the version of \
              '{target}', so they may be changes of yours (Discard puts them back, to the bin)"
         ),
+    };
+    Some(match repositories {
+        Some(repositories) => format!("{files}. {repositories}"),
+        None => files,
     })
 }
 
@@ -157,7 +166,7 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
             .map_err(|e| format!("Could not put the files back: {e}"))?;
         // A file of the user's left as it is goes with the checkout, as any change does, or
         // stops it: git says which.
-        let kept = kept_sentence(&put_back.kept, &target);
+        let kept = kept_sentence(&put_back, &target);
         let run = || checkout(root, &target);
         let done = if autostash {
             checkout_with_autostash(root, &target, run).map(|(message, note)| match note {

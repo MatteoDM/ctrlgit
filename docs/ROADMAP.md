@@ -46,6 +46,24 @@ Tra parentesi, i client che ce l'hanno.
      il messaggio finale vengono dalla stessa lettura. `clippy.toml` (`disallowed-methods`, o un
      test che cerca le chiamate) vieta quei comandi fuori dal modulo, così una strada nuova non lo
      salta. Prima della release, come fase 2 del piano della review del 26/11.
+     **Fatto il 27/11/2026 (fase 2)**: il modulo è `ops/working_tree_guard.rs` (un `Guard` per
+     azione: repository rotti e bare tenuti fuori da `clean` e dal Cestino e nominati, la visita
+     senza le cartelle ignorate, i file *assume-unchanged* esclusi da `restore`/`checkout` di una
+     cartella o di `.`, `--no-recurse-submodules`, il Cestino che nomina ciò che ha preso,
+     "(in the Trash)" solo se vero; l'autostash rifiutato con il motivo quando lo stash
+     distruggerebbe ciò che non salva); ci passano tutti i discard di `ops/index.rs`, *Put Back*,
+     l'autostash, *Undo Stash Apply*, `ops/restore.rs`. Il divieto è
+     `tests/working_tree_rewrites.rs` (un test che legge i sorgenti), il primo test di invarianti
+     `tests/discard_invariants.rs`. **Resta**: `ops/submodule.rs` (`deinit`, il Cestino del clone
+     di *Delete Submodule…*) è in eccezione nel divieto, da spostare nel modulo dopo l'unione con la
+     fase 3; la conferma dei discard legge ancora la lista sullo schermo, non la lettura del modulo
+     (la nota dei repository rotti e bare e dei file *assume-unchanged* è solo nel messaggio
+     finale); *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che
+     fa git, cioè cancella un repository rotto o bare in una cartella non tracciata e sovrascrive
+     un file *assume-unchanged* senza salvarlo: da decidere se fermarlo come l'autostash; `reset
+     --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo; i
+     messaggi di successo dell'interfaccia (`app/prompt_modal.rs`, `in_the_bin`) dicono ancora
+     "(in the Trash)" senza sapere se il Cestino ha preso qualcosa.
   2. **Fiducia a lista bianca**: per un repository non fidato git gira con le chiavi che eseguono
      comandi neutralizzate (`-c` o l'ambiente), invece di elencare quelle pericolose
      (`credential.helper`, `core.worktree`, `pushurl` sono arrivate una alla volta); ogni argomento
@@ -173,10 +191,10 @@ corretti in `e0bbb40`):
   il dialogo *File in Use* (e ogni domanda askpass) resta aperto per un git che non c'è più e copre
   *Checkout Cancelled*.
 - [ ] **Un repository rotto sotto una cartella dal nome non UTF-8 si perde con il discard**
-  (Linux e macOS; `ops/index.rs`, `broken_repositories`): la visita salta le cartelle il cui nome
-  non è UTF-8, quindi `u/<0xff>/broken/` non riceve il suo `-e` e `git clean -fd -- u/` lo
-  cancella con gli oggetti (riprodotto con git dalla contro-revisione dell'unione del 26/11/2026;
-  così anche prima).
+  (Linux e macOS; `ops/working_tree_guard.rs`, `kept_repositories`): la visita salta le cartelle
+  il cui nome non è UTF-8, quindi `u/<0xff>/broken/` non riceve il suo `-e` e `git clean -fd --
+  u/` lo cancella con gli oggetti (riprodotto con git dalla contro-revisione dell'unione del
+  26/11/2026; così anche prima).
 - [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
   `--allow-empty`): il `checkout -- .` di `discard_changes_in` fallisce con "pathspec '.' did not
   match any file(s) known to git" e il discard si ferma prima del `clean`, senza cancellare i file
@@ -186,8 +204,9 @@ corretti in `e0bbb40`):
   raggiungono (unione della fase 7 con la passata Windows, 26/11/2026), ma un solo percorso, o
   *Discard all* su `.`, con circa 800 repository rotti supera ancora la riga di comando di Windows
   (os error 206) dopo che `restore`/`reset` hanno già lavorato. Da misurare anche il costo di
-  `broken_repositories` su Windows con l'antivirus: un `read_dir` per ogni cartella non tracciata a
-  ogni discard che pulisce (contro-revisione dell'unione).
+  `kept_repositories` (`ops/working_tree_guard.rs`) su Windows con l'antivirus: un `read_dir` per
+  ogni cartella non tracciata e non ignorata a ogni discard che pulisce (contro-revisione
+  dell'unione; dal 27/11 le cartelle ignorate non si visitano più).
 - [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
   `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
   submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
@@ -221,8 +240,8 @@ Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
   fase 7, 26/11/2026): con i file di una cartella dal `.git` rotto in stage (`git add -A`), il
   `reset` li toglie dall'indice e il `clean` tiene la cartella con il suo `.git` (corretto), ma
   quel togliere non conta come scartato (la lista di `reset` non lo dice): il messaggio può dire
-  "Nothing was discarded"; con il Cestino acceso quei file vanno nel Cestino (recuperabili).
-  Contarlo chiederebbe l'indice di prima letto per intero.
+  "Nothing was discarded". Contarlo chiederebbe l'indice di prima letto per intero. (Dal 27/11,
+  fase 2 della review del 26/11, quei file non vanno più nel Cestino.)
 Sicurezza e flusso:
 - [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
   conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il

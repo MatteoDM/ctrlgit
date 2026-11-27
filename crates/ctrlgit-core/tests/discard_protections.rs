@@ -1,0 +1,780 @@
+//! What every discard, *Put Back* and the checkout's autostash keep, now that they all go
+//! through one guard (`ops/working_tree_guard.rs`): the regression tests of code review
+//! 2026-11-26, C4, C5, C6, M1, B1, B2, B3 and B4, red on the code before it. Each test sets the
+//! bin on or off itself; the bin's switch is a global, so the tests of this binary take one lock
+//! and run one at a time.
+
+mod common;
+
+use ctrlgit_core::AppError;
+use ctrlgit_core::ops::{
+    discard_all, discard_unstaged_changes, discard_unstaged_files, put_back_half_done,
+    set_assume_unchanged,
+};
+use ctrlgit_core::types::FileChange;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A folder for one test, the bin on or off, the lock held until it is dropped.
+struct Area {
+    dir: PathBuf,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Area {
+    fn new(name: &str, bin: bool) -> Self {
+        let lock = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_protections_{name}_{}_{nanos}_{}",
+            std::process::id(),
+            NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create the area");
+        Self {
+            dir: ctrlgit_core::git::discover::canonical_path(&dir).expect("canonical path"),
+            _lock: lock,
+        }
+    }
+
+    /// A repository with `root.txt` committed.
+    fn parent(&self) -> PathBuf {
+        let repo = self.dir.join("parent");
+        fs::create_dir_all(&repo).expect("create the repository");
+        init(&repo);
+        write(&repo, "root.txt", "root\n");
+        git(&repo, &["add", "root.txt"]);
+        git(&repo, &["commit", "-qm", "root"]);
+        repo
+    }
+}
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        ctrlgit_core::trash::set_discard_to_trash(false);
+        let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+    }
+}
+
+fn init(repo: &Path) {
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.name", "CtrlGit Tests"]);
+    git(repo, &["config", "user.email", "tests@example.invalid"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
+    git(repo, &["config", "commit.gpgsign", "false"]);
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = common::git()
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn write(root: &Path, path: &str, content: &str) {
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().expect("parent")).expect("create folders");
+    fs::write(file, content).expect("write file");
+}
+
+fn s(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 path")
+}
+
+fn row(status: &str, path: &str) -> FileChange {
+    FileChange {
+        status: status.to_string(),
+        path: path.to_string(),
+        old_path: None,
+    }
+}
+
+/// Whether anything named `name` is in the tests' bin, at any depth.
+fn anywhere_in_the_bin(name: &str) -> bool {
+    let mut pending = vec![ctrlgit_core::trash::stand_in_folder()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if file == name || file.split_once('-').is_some_and(|(_, rest)| rest == name) {
+                return true;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
+    }
+    false
+}
+
+/// A folder holding a `.git` that git does not open: no `HEAD`.
+fn broken_repository(parent: &Path, path: &str) {
+    let dir = parent.join(path);
+    fs::create_dir_all(dir.join(".git/objects/aa")).expect("create the .git");
+    fs::create_dir_all(dir.join(".git/refs/heads")).expect("create refs");
+    fs::write(dir.join(".git/objects/aa/object"), "object").expect("write an object");
+}
+
+fn broken_intact(parent: &Path, path: &str) -> bool {
+    parent.join(path).join(".git/objects/aa/object").is_file()
+}
+
+/// `local.cfg` committed, marked *Assume Unchanged*, then changed: `git status` lists nothing.
+fn assumed_with_changes(parent: &Path) {
+    write(parent, "local.cfg", "committed\n");
+    git(parent, &["add", "local.cfg"]);
+    git(parent, &["commit", "-qm", "cfg"]);
+    set_assume_unchanged(s(parent), &["local.cfg".to_string()], true).expect("assume unchanged");
+    write(parent, "local.cfg", "my local settings\n");
+}
+
+/// The checkout of `other` that git refuses for `f.txt`, through the autostash.
+fn checkout_with_autostash(parent: &Path) -> Result<((), Option<String>), AppError> {
+    let root = s(parent).to_string();
+    ctrlgit_core::ops::checkout_with_autostash(s(parent), "other", || {
+        let out = common::git()
+            .args(["checkout", "-q", "other"])
+            .current_dir(&root)
+            .output()
+            .map_err(|e| AppError::General(e.to_string()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(AppError::GitError(
+                String::from_utf8_lossy(&out.stderr).to_string(),
+            ))
+        }
+    })
+}
+
+/// A branch `other` that changes `f.txt`, and `f.txt` changed here: git refuses the checkout.
+fn checkout_refused_for_a_change(parent: &Path) {
+    write(parent, "f.txt", "base\n");
+    git(parent, &["add", "f.txt"]);
+    git(parent, &["commit", "-qm", "f"]);
+    git(parent, &["checkout", "-q", "-b", "other"]);
+    write(parent, "f.txt", "other\n");
+    git(parent, &["commit", "-qam", "other"]);
+    git(parent, &["checkout", "-q", "main"]);
+    write(parent, "f.txt", "mine\n");
+}
+
+fn head_branch(parent: &Path) -> String {
+    git(parent, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string()
+}
+
+// --- C4: Assume Unchanged ---------------------------------------------------------------------
+
+#[test]
+fn discard_all_unstaged_keeps_the_changes_of_an_assume_unchanged_file() {
+    let area = Area::new("assume_unstaged", true);
+    let parent = area.parent();
+    assumed_with_changes(&parent);
+    write(&parent, "root.txt", "changed\n");
+    assert_eq!(
+        git(&parent, &["status", "--porcelain"]).trim(),
+        "M root.txt"
+    );
+
+    let result = discard_unstaged_changes(s(&parent), &[row("M", "root.txt")]);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(parent.join("local.cfg")).unwrap(),
+        "my local settings\n",
+        "the assume-unchanged file was overwritten"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+}
+
+#[test]
+fn discard_all_keeps_the_changes_of_an_assume_unchanged_file() {
+    let area = Area::new("assume_all", false);
+    let parent = area.parent();
+    assumed_with_changes(&parent);
+    write(&parent, "root.txt", "changed\n");
+
+    let result = discard_all(s(&parent));
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(parent.join("local.cfg")).unwrap(),
+        "my local settings\n",
+        "the assume-unchanged file was overwritten"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+}
+
+/// A discard of a folder: the assume-unchanged file in it stays, the other files go back.
+#[test]
+fn discard_of_a_folder_keeps_the_assume_unchanged_file_in_it() {
+    let area = Area::new("assume_folder", false);
+    let parent = area.parent();
+    write(&parent, "conf/local.cfg", "committed\n");
+    write(&parent, "conf/other.cfg", "committed\n");
+    git(&parent, &["add", "conf"]);
+    git(&parent, &["commit", "-qm", "conf"]);
+    set_assume_unchanged(s(&parent), &["conf/local.cfg".to_string()], true).unwrap();
+    write(&parent, "conf/local.cfg", "mine\n");
+    write(&parent, "conf/other.cfg", "changed\n");
+
+    discard_unstaged_files(s(&parent), &["conf".to_string()]).expect("discarded");
+    assert_eq!(
+        fs::read_to_string(parent.join("conf/local.cfg")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("conf/other.cfg")).unwrap(),
+        "committed\n"
+    );
+    ctrlgit_core::ops::discard_files(s(&parent), &["conf/".to_string()]).expect("discarded");
+    assert_eq!(
+        fs::read_to_string(parent.join("conf/local.cfg")).unwrap(),
+        "mine\n"
+    );
+}
+
+// --- C5: the checkout's autostash ---------------------------------------------------------------
+
+#[test]
+fn the_autostash_keeps_a_broken_repository_in_an_untracked_folder() {
+    let area = Area::new("autostash_broken", false);
+    let parent = area.parent();
+    checkout_refused_for_a_change(&parent);
+    broken_repository(&parent, "vendor/copy");
+    write(&parent, "vendor/notes.txt", "notes\n");
+
+    let result = checkout_with_autostash(&parent);
+
+    assert!(
+        broken_intact(&parent, "vendor/copy"),
+        "the autostash deleted the broken repository: {result:?}"
+    );
+    let Err(AppError::Refused(message)) = &result else {
+        panic!("not refused: {result:?}");
+    };
+    assert!(message.contains("'vendor/copy/'"), "{message}");
+    // Nothing moved: the change and the untracked file are where they were.
+    assert_eq!(head_branch(&parent), "main");
+    assert_eq!(fs::read_to_string(parent.join("f.txt")).unwrap(), "mine\n");
+    assert!(parent.join("vendor/notes.txt").is_file());
+    assert_eq!(git(&parent, &["stash", "list"]), "");
+}
+
+#[test]
+fn the_autostash_keeps_a_bare_repository_in_an_untracked_folder() {
+    let area = Area::new("autostash_bare", false);
+    let parent = area.parent();
+    checkout_refused_for_a_change(&parent);
+    fs::create_dir_all(parent.join("remotes")).unwrap();
+    git(
+        &parent.join("remotes"),
+        &["init", "-q", "--bare", "origin.git"],
+    );
+
+    let result = checkout_with_autostash(&parent);
+
+    assert!(
+        parent.join("remotes/origin.git/HEAD").is_file(),
+        "the autostash deleted the bare repository: {result:?}"
+    );
+    assert!(matches!(&result, Err(AppError::Refused(m)) if m.contains("'remotes/origin.git/'")));
+}
+
+/// `git stash push` resets the tree with `reset --hard`, which overwrites a file marked Assume
+/// Unchanged, and its diff never saved that file's changes: they would be gone after the pop.
+#[test]
+fn the_autostash_keeps_the_changes_of_an_assume_unchanged_file() {
+    let area = Area::new("autostash_assumed", false);
+    let parent = area.parent();
+    assumed_with_changes(&parent);
+    checkout_refused_for_a_change(&parent);
+
+    let result = checkout_with_autostash(&parent);
+
+    assert_eq!(
+        fs::read_to_string(parent.join("local.cfg")).unwrap(),
+        "my local settings\n",
+        "the autostash lost the assume-unchanged file's changes: {result:?}"
+    );
+    assert!(
+        matches!(&result, Err(AppError::Refused(m)) if m.contains("'local.cfg'")),
+        "{result:?}"
+    );
+}
+
+/// The autostash still runs as before when nothing stands in its way: an assume-unchanged file
+/// as committed does not refuse it, and an untracked folder goes and comes back.
+#[test]
+fn the_autostash_still_runs_with_an_unchanged_assume_unchanged_file() {
+    let area = Area::new("autostash_runs", false);
+    let parent = area.parent();
+    write(&parent, "local.cfg", "committed\n");
+    git(&parent, &["add", "local.cfg"]);
+    git(&parent, &["commit", "-qm", "cfg"]);
+    set_assume_unchanged(s(&parent), &["local.cfg".to_string()], true).unwrap();
+    checkout_refused_for_a_change(&parent);
+    write(&parent, "tools/new.txt", "new\n");
+
+    let result = checkout_with_autostash(&parent);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(head_branch(&parent), "other");
+    assert!(parent.join("tools/new.txt").is_file());
+}
+
+// --- C6: Put Back -----------------------------------------------------------------------------
+
+#[test]
+fn put_back_keeps_a_broken_repository_in_a_folder_the_checkout_created_and_names_it() {
+    let area = Area::new("put_back_broken", true);
+    let repo = area.parent();
+    git(&repo, &["checkout", "-q", "-b", "target"]);
+    write(&repo, "new/a.txt", "a\n");
+    git(&repo, &["add", "new/a.txt"]);
+    git(&repo, &["commit", "-qm", "adds new/"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    broken_repository(&repo, "new/copy");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    // As the cancelled checkout left it: `new/a.txt` written, HEAD still on main.
+    write(&repo, "new/a.txt", "a\n");
+
+    let done = put_back_half_done(s(&repo), "target", &["new/".to_string()]).expect("put back");
+
+    assert!(
+        broken_intact(&repo, "new/copy"),
+        "Put Back deleted the broken repository ({done:?})"
+    );
+    assert!(
+        !repo.join("new/a.txt").exists(),
+        "the checkout's file stayed"
+    );
+    assert_eq!(done.repositories, vec!["new/copy/".to_string()]);
+    let note = done.repositories_note.expect("named");
+    assert!(note.contains("'new/copy/' stayed"), "{note}");
+}
+
+// --- M1: a bare repository --------------------------------------------------------------------
+
+#[test]
+fn discard_all_keeps_a_bare_repository_in_an_untracked_folder_and_names_it() {
+    for bin in [false, true] {
+        let area = Area::new("bare", bin);
+        let parent = area.parent();
+        fs::create_dir_all(parent.join("remotes")).unwrap();
+        git(
+            &parent.join("remotes"),
+            &["init", "-q", "--bare", "origin.git"],
+        );
+        git(&parent, &["push", "-q", "remotes/origin.git", "main"]);
+        write(&parent, "remotes/notes.txt", "notes\n");
+
+        let result = discard_all(s(&parent));
+
+        assert!(
+            parent.join("remotes/origin.git/HEAD").is_file(),
+            "the bare repository went (bin {bin}): {result:?}"
+        );
+        assert!(!anywhere_in_the_bin("HEAD"), "a file of it went to the bin");
+        assert!(!parent.join("remotes/notes.txt").exists());
+        let Err(AppError::PartlyDone(message)) = &result else {
+            panic!("not said: {result:?}");
+        };
+        assert!(
+            message.contains("'remotes/origin.git/' stayed: it is a bare Git repository"),
+            "{message}"
+        );
+    }
+}
+
+/// A bare repository given itself (its folder selected in the list): nothing is discarded, and
+/// it is named.
+#[test]
+fn a_discard_of_a_bare_repository_itself_discards_nothing() {
+    let area = Area::new("bare_itself", true);
+    let parent = area.parent();
+    git(&parent, &["init", "-q", "--bare", "origin.git"]);
+
+    let result = discard_unstaged_files(s(&parent), &["origin.git/".to_string()]);
+
+    assert!(parent.join("origin.git/HEAD").is_file(), "{result:?}");
+    assert!(
+        matches!(&result, Err(AppError::Refused(m)) if m.starts_with("Nothing was discarded") && m.contains("'origin.git/'")),
+        "{result:?}"
+    );
+}
+
+// --- B1: a bin that refuses halfway -----------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn a_bin_refusing_halfway_says_which_files_it_took() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = Area::new("bin_halfway", true);
+    let parent = area.parent();
+    write(&parent, "a-first.txt", "mine");
+    write(&parent, "ro/b-second.txt", "mine too");
+    fs::set_permissions(parent.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = discard_unstaged_files(
+        s(&parent),
+        &["a-first.txt".to_string(), "ro/b-second.txt".to_string()],
+    );
+    fs::set_permissions(parent.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let message = format!("{result:?}");
+    assert!(result.is_err(), "{message}");
+    // Root ignores the folder's permissions: then the bin took both, and nothing is said.
+    if !parent.join("a-first.txt").exists() && parent.join("ro/b-second.txt").exists() {
+        assert!(message.contains("took 'a-first.txt'"), "{message}");
+        assert!(!message.contains("every file is as it was"), "{message}");
+    }
+    assert!(parent.join("ro/b-second.txt").exists(), "{message}");
+}
+
+// --- B2: no walk into the ignored folders -----------------------------------------------------
+
+#[test]
+fn the_walk_for_repositories_skips_the_ignored_folders() {
+    let area = Area::new("walk_ignored", false);
+    let parent = area.parent();
+    write(&parent, ".gitignore", "node_modules/\n");
+    git(&parent, &["add", ".gitignore"]);
+    git(&parent, &["commit", "-qm", "ignore"]);
+    for a in 0..20 {
+        fs::create_dir_all(parent.join(format!("app/node_modules/p{a}/d"))).unwrap();
+    }
+    write(&parent, "app/main.js", "main");
+    // A broken repository in the ignored folder, which git clean never reaches.
+    broken_repository(&parent, "app/node_modules/p0/d/gitdep");
+    write(&parent, "root.txt", "changed\n");
+
+    for inproc in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(inproc);
+        write(&parent, "app/main.js", "main");
+        let result =
+            discard_unstaged_changes(s(&parent), &[row("M", "root.txt"), row("?", "app/main.js")]);
+        ctrlgit_core::git::inproc::set_enabled(true);
+        assert!(!parent.join("app/main.js").exists());
+        assert!(broken_intact(&parent, "app/node_modules/p0/d/gitdep"));
+        assert!(
+            result.is_ok(),
+            "names a folder git clean never reaches (in process: {inproc}): {result:?}"
+        );
+    }
+}
+
+// --- B3: "(in the Trash)" only when it is true ------------------------------------------------
+
+#[test]
+fn partly_done_says_in_the_bin_only_when_something_went_there() {
+    let area = Area::new("bin_wording", true);
+    let parent = area.parent();
+    fs::remove_file(parent.join("root.txt")).unwrap();
+    let nested = parent.join("u/n");
+    fs::create_dir_all(&nested).unwrap();
+    init(&nested);
+    write(&nested, "x", "x");
+    git(&nested, &["add", "x"]);
+    git(&nested, &["commit", "-qm", "x"]);
+
+    let result = discard_unstaged_files(s(&parent), &["root.txt".to_string(), "u/".to_string()]);
+
+    assert!(parent.join("root.txt").is_file());
+    let message = format!("{result:?}");
+    assert!(
+        message.contains("Discarded the other changes, but 'u/n/' stayed"),
+        "{message}"
+    );
+    // And with a file that does go to the bin, it says so.
+    write(&parent, "u/loose.txt", "loose");
+    let result = discard_unstaged_files(s(&parent), &["u/".to_string()]);
+    let message = format!("{result:?}");
+    assert!(
+        message.contains(&format!(
+            "Discarded the other changes (in the {}), but 'u/n/' stayed",
+            ctrlgit_core::trash::bin_name()
+        )),
+        "{message}"
+    );
+}
+
+// --- B4: a staged ignored file ----------------------------------------------------------------
+
+/// A file added with `git add -f` that `.gitignore` ignores goes with Discard all, as `git reset
+/// --hard` deletes it, with the bin on (to the bin) and off.
+#[test]
+fn discard_all_deletes_a_staged_ignored_file_as_reset_hard_does() {
+    for bin in [false, true] {
+        let area = Area::new("staged_ignored", bin);
+        let parent = area.parent();
+        write(&parent, ".gitignore", "*.env\n");
+        git(&parent, &["add", ".gitignore"]);
+        git(&parent, &["commit", "-qm", "ignore"]);
+        write(&parent, "secret-b4.env", "secret");
+        write(&parent, "kept-b4.env", "ignored, never staged");
+        git(&parent, &["add", "-f", "secret-b4.env"]);
+
+        let result = discard_all(s(&parent));
+
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            !parent.join("secret-b4.env").exists(),
+            "the staged ignored file stayed (bin {bin})"
+        );
+        assert_eq!(anywhere_in_the_bin("secret-b4.env"), bin);
+        assert!(parent.join("kept-b4.env").is_file(), "an ignored file went");
+        assert_eq!(git(&parent, &["status", "--porcelain"]), "");
+    }
+}
+
+/// The files of a broken repository's folder staged with `git add -A` (which takes them, not its
+/// `.git`): *Discard all changes* unstages them and keeps the folder whole, none of its files in
+/// the bin nor deleted by the clean of the added files (B4's `clean -f -x`).
+#[test]
+fn discard_all_keeps_the_staged_files_of_a_broken_repository() {
+    for bin in [false, true] {
+        let area = Area::new("broken_staged", bin);
+        let parent = area.parent();
+        broken_repository(&parent, "half");
+        write(&parent, "half/work.txt", "work of its own");
+        git(&parent, &["add", "-A"]);
+        assert_eq!(
+            git(&parent, &["diff", "--cached", "--name-only"]).trim(),
+            "half/work.txt"
+        );
+
+        let result = discard_all(s(&parent));
+
+        assert!(broken_intact(&parent, "half"), "bin {bin}: {result:?}");
+        assert!(
+            parent.join("half/work.txt").is_file(),
+            "bin {bin}: {result:?}"
+        );
+        assert!(!anywhere_in_the_bin("work.txt"), "bin {bin}");
+        assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
+        assert!(format!("{result:?}").contains("'half/'"), "{result:?}");
+    }
+}
+
+// --- Found by the counter-review of phase 2 ---------------------------------------------------
+
+/// The rows of `git status -uall`: an untracked folder's files one by one, a bare repository's too.
+fn untracked_rows(parent: &Path) -> Vec<String> {
+    git(
+        parent,
+        &["status", "--porcelain", "-z", "--untracked-files=all"],
+    )
+    .split('\0')
+    .filter_map(|entry| entry.strip_prefix("?? "))
+    .map(str::to_string)
+    .collect()
+}
+
+/// A bare repository's files given one by one, as the list shows them with
+/// `status.showUntrackedFiles=all`: none goes, with any discard of files, the bin on or off.
+#[test]
+fn a_discard_of_the_files_of_a_bare_repository_keeps_it() {
+    for (bin, to_head) in [(false, false), (false, true), (true, false), (true, true)] {
+        let area = Area::new("bare_files", bin);
+        let parent = area.parent();
+        fs::create_dir_all(parent.join("remotes")).unwrap();
+        git(
+            &parent.join("remotes"),
+            &["init", "-q", "--bare", "origin.git"],
+        );
+        git(&parent, &["push", "-q", "remotes/origin.git", "main"]);
+        write(&parent, "remotes/notes.txt", "notes\n");
+        let rows = untracked_rows(&parent);
+        assert!(
+            rows.iter().any(|row| row == "remotes/origin.git/HEAD"),
+            "{rows:?}"
+        );
+
+        let result = if to_head {
+            ctrlgit_core::ops::discard_files(s(&parent), &rows)
+        } else {
+            discard_unstaged_files(s(&parent), &rows)
+        };
+
+        let bare = parent.join("remotes/origin.git");
+        assert!(
+            common::git()
+                .args(["--git-dir", s(&bare), "rev-parse", "--verify", "-q", "main"])
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "the bare repository lost its history (bin {bin}, to HEAD {to_head}): {result:?}"
+        );
+        assert!(!anywhere_in_the_bin("HEAD"), "bin {bin}");
+        assert!(!parent.join("remotes/notes.txt").exists(), "{result:?}");
+        assert!(
+            format!("{result:?}").contains("'remotes/origin.git/'"),
+            "not named: {result:?}"
+        );
+    }
+}
+
+/// `git reset HEAD` rewrites the index entry of a file with a staged change, and the Assume
+/// Unchanged mark goes with it: the files to leave out are read before it.
+#[test]
+fn discard_all_keeps_an_assume_unchanged_file_with_a_staged_change() {
+    let area = Area::new("assume_staged", false);
+    let parent = area.parent();
+    write(&parent, "local.cfg", "committed\n");
+    git(&parent, &["add", "local.cfg"]);
+    git(&parent, &["commit", "-qm", "cfg"]);
+    write(&parent, "local.cfg", "staged\n");
+    git(&parent, &["add", "local.cfg"]);
+    set_assume_unchanged(s(&parent), &["local.cfg".to_string()], true).unwrap();
+    write(&parent, "local.cfg", "my local settings\n");
+
+    let result = discard_all(s(&parent));
+
+    assert_eq!(
+        fs::read_to_string(parent.join("local.cfg")).unwrap(),
+        "my local settings\n",
+        "{result:?}"
+    );
+}
+
+/// A file marked Assume Unchanged whose name `hash-object --stdin-paths` can't read as written
+/// counts as changed: the autostash is refused rather than losing its changes.
+#[cfg(unix)]
+#[test]
+fn the_autostash_is_refused_for_an_assume_unchanged_file_with_an_odd_name() {
+    for name in ["\"q.cfg", "a\nb.cfg"] {
+        let area = Area::new("autostash_odd_name", false);
+        let parent = area.parent();
+        write(&parent, name, "committed\n");
+        git(&parent, &["add", "--", name]);
+        git(&parent, &["commit", "-qm", "odd"]);
+        set_assume_unchanged(s(&parent), &[name.to_string()], true).unwrap();
+        write(&parent, name, "my local settings\n");
+        checkout_refused_for_a_change(&parent);
+
+        let result = checkout_with_autostash(&parent);
+
+        assert_eq!(
+            fs::read_to_string(parent.join(name)).unwrap(),
+            "my local settings\n",
+            "{name:?}: {result:?}"
+        );
+        assert!(matches!(result, Err(AppError::Refused(_))), "{result:?}");
+    }
+}
+
+/// A broken repository under a folder whose name is not UTF-8, which CtrlGit can't hand to git
+/// as an exclude: the discard and the autostash stop before deleting it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_broken_repository_under_a_folder_not_utf8_is_never_deleted() {
+    use std::os::unix::ffi::OsStrExt;
+    let area = Area::new("not_utf8", false);
+    let parent = area.parent();
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    let deep = parent.join("u").join(odd);
+    broken_repository(&deep, "broken");
+    broken_repository(&parent.join(odd), "broken2");
+    write(&parent, "u/plain.txt", "plain");
+    write(&parent, "root.txt", "changed\n");
+
+    let all = discard_all(s(&parent));
+    assert!(broken_intact(&deep, "broken"), "{all:?}");
+    assert!(broken_intact(&parent.join(odd), "broken2"), "{all:?}");
+    assert!(
+        matches!(&all, Err(AppError::Refused(m)) if m.contains("UTF-8")),
+        "{all:?}"
+    );
+
+    let files = discard_unstaged_files(s(&parent), &["u/".to_string()]);
+    assert!(broken_intact(&deep, "broken"), "{files:?}");
+    assert!(parent.join("u/plain.txt").exists(), "{files:?}");
+
+    checkout_refused_for_a_change(&parent);
+    let autostash = checkout_with_autostash(&parent);
+    assert!(broken_intact(&deep, "broken"), "{autostash:?}");
+    assert_eq!(head_branch(&parent), "main");
+}
+
+/// A folder of a path replaced by a link to another place: the bin never takes that place's
+/// file (git refuses a path beyond a link).
+#[cfg(unix)]
+#[test]
+fn the_bin_never_follows_a_link_in_the_middle_of_a_path() {
+    let area = Area::new("bin_link", true);
+    let parent = area.parent();
+    write(&parent, "a/b", "committed\n");
+    git(&parent, &["add", "a/b"]);
+    git(&parent, &["commit", "-qm", "a/b"]);
+    let outside = area.dir.join("outside");
+    write(&outside, "b", "not the repository's\n");
+    fs::remove_dir_all(parent.join("a")).unwrap();
+    std::os::unix::fs::symlink(&outside, parent.join("a")).unwrap();
+
+    let result = ctrlgit_core::ops::restore_file_from(s(&parent), "HEAD", "a/b", false);
+
+    assert!(outside.join("b").is_file(), "{result:?}");
+    assert!(!anywhere_in_the_bin("b"), "{result:?}");
+}
+
+/// A tracked folder with the files of a broken repository in it staged (`git add -A`): Discard
+/// of the folder back to `HEAD` keeps them, as *Discard all changes* does, and names it.
+#[test]
+fn a_discard_of_a_folder_keeps_the_staged_files_of_a_broken_repository_in_it() {
+    for bin in [false, true] {
+        let area = Area::new("broken_in_folder", bin);
+        let parent = area.parent();
+        write(&parent, "vendor/README", "readme\n");
+        git(&parent, &["add", "vendor"]);
+        git(&parent, &["commit", "-qm", "vendor"]);
+        broken_repository(&parent, "vendor/broken");
+        write(&parent, "vendor/broken/a.txt", "work of its own");
+        write(&parent, "vendor/README", "changed\n");
+        git(&parent, &["add", "-A", "vendor"]);
+
+        let result = ctrlgit_core::ops::discard_files(s(&parent), &["vendor".to_string()]);
+
+        assert!(
+            parent.join("vendor/broken/a.txt").is_file(),
+            "bin {bin}: {result:?}"
+        );
+        assert!(broken_intact(&parent, "vendor/broken"));
+        assert!(!anywhere_in_the_bin("a.txt"), "bin {bin}");
+        assert_eq!(
+            fs::read_to_string(parent.join("vendor/README")).unwrap(),
+            "readme\n"
+        );
+        assert!(
+            format!("{result:?}").contains("'vendor/broken/'"),
+            "{result:?}"
+        );
+    }
+}

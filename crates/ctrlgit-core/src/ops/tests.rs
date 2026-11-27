@@ -1330,10 +1330,12 @@ fn untracked_files_of_a_whole_untracked_folder_go_as_the_folder() {
         ]
     );
     super::index::discard_changes_in(root, true, &pathspecs).expect("discarded");
+    // The files of the broken repository stay with it: CtrlGit keeps a repository whole, its
+    // `.git` and its files (phase 2 of the plan of review 2026-11-26).
     assert_eq!(
         setup_git(&tmp, &["status", "--porcelain", "--untracked-files=all"]),
-        "?? build/new.o\n",
-        "the added files and every untracked one given are gone"
+        "?? build/new.o\n?? half/more.txt\n?? half/work.txt\n",
+        "the added files and every untracked one given are gone, but the broken repository's"
     );
     assert!(tmp.join("src/main.c").exists());
     assert!(!tmp.join("forced.log").exists() && tmp.join("other.log").exists());

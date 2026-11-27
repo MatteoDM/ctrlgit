@@ -41,6 +41,7 @@ mod submodule_push;
 mod tag;
 mod tools;
 mod undo;
+mod working_tree_guard;
 mod worktree;
 
 pub use branch::*;
