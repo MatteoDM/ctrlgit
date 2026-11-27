@@ -558,11 +558,36 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   branch, are cut with "…" at the window's edge instead of without a mark, and at a large font
   the menu scrolls, so *Delete Branch* and the entries after it can be reached.
 
-- **A discard never deletes a repository git cannot open.** A folder with a `.git` but no valid
-  `HEAD` (a half-copied clone, a damaged repository) deeper in an untracked folder is no
-  repository for git, and `git clean -fd` deleted it with all its history (with the bin on, only
-  its files outside `.git` went there). Every discard now keeps it out of the clean, as git keeps a
-  repository, and names it, as it names the repositories it keeps.
+- **A discard never deletes a repository git cannot open, nor a bare one.** A folder with a `.git`
+  but no valid `HEAD` (a half-copied clone, a damaged repository, a worktree whose record was
+  pruned) deeper in an untracked folder is no repository for git, and `git clean -fd` deleted it
+  with all its history (with the bin on, only its files outside `.git` went there); so it did a
+  bare repository (`git init --bare`, a local remote such as `remotes/origin.git/`). Every discard
+  now keeps both out of the clean and the bin, as git keeps a repository, and names them, as it
+  names the repositories it keeps, also when the list shows a bare repository's files one by one
+  (`status.showUntrackedFiles=all`) and they are discarded as rows, and when the files of a broken
+  repository's folder were staged (`git add -A`) and their folder is discarded. *Put Back* of a
+  cancelled checkout kept neither: it does now, and says so. A folder whose name is not UTF-8
+  holding such a repository, which CtrlGit can't hand to git to keep out, stops the discard before
+  anything is deleted. The search for them no longer goes into ignored folders (a `node_modules/`
+  of 10 000 folders was read at every discard, and a repository in it, which git never touches,
+  was named).
+- **The checkout's autostash never deletes a repository or the changes of an *Assume Unchanged*
+  file.** `git stash push --include-untracked` cleans the untracked folders, deleting a broken or
+  bare repository in one, and resets the files, overwriting a file marked *Assume Unchanged* whose
+  changes it never saved: after the checkout both were gone. The autostash is now not made in
+  those cases, and the checkout stays refused with the reason and what to do.
+- **A file marked *Assume Unchanged* keeps its local changes through *Discard all* and *Discard all
+  changes*.** `git restore -- .` and `git checkout -- .` overwrote it, while no list showed it nor
+  did the bin take it. Every discard of a folder or of everything now leaves such a file out, one
+  with a staged change too.
+- ***Discard all changes* deletes a file added with `git add -f` that `.gitignore` ignores**, as
+  `git reset --hard` does: with the bin off it stayed, and the discard said everything went.
+- **A discard that kept a repository says *Discarded the other changes (in the Trash)* only when
+  the bin took something** (a deleted file put back went nowhere), and when the bin refuses
+  halfway the discard names the files it already took (they are in the bin), instead of saying
+  that every file is as it was. The bin never takes a file reached through a link that replaced
+  one of its folders (the file of another place).
 - **A discard says *Nothing was discarded* only when nothing was, and *Discarded the other
   changes* only when something was.** A submodule with changes only inside it (at its recorded
   commit) counted as a file discarded next to a submodule kept for its work or an embedded

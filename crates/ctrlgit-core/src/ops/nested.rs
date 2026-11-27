@@ -461,11 +461,13 @@ impl EmbeddedLeft {
 /// outcome so far, from `put_back_discarded_submodules` given the count of the other paths, so
 /// its `Refused` means nothing else was discarded; `anything_else` says whether the discard
 /// changed anything besides them (an embedded repository given counts as nothing). `Refused`
-/// ("Nothing was discarded") when it did not, else `PartlyDone`.
+/// ("Nothing was discarded") when it did not, else `PartlyDone`, "(in the Trash)" only when the
+/// bin took something (`binned`).
 pub(crate) fn say_embedded_left(
     found: EmbeddedLeft,
     anything_else: bool,
     previous: AppResult<()>,
+    binned: bool,
 ) -> AppResult<()> {
     let EmbeddedLeft { left, .. } = found;
     if left.is_empty() {
@@ -503,19 +505,10 @@ pub(crate) fn say_embedded_left(
         Err(other) => other,
         Ok(()) if anything_else => AppError::PartlyDone(format!(
             "Discarded the other changes{}, but {sentence}.",
-            bin()
+            super::working_tree_guard::in_the_bin(binned)
         )),
         Ok(()) => AppError::Refused(format!("Nothing was discarded: {sentence}.")),
     })
-}
-
-/// ` (in the Trash)` when discards go to the bin.
-fn bin() -> String {
-    if crate::trash::discards_go_to_trash() {
-        format!(" (in the {})", crate::trash::bin_name())
-    } else {
-        String::new()
-    }
 }
 
 /// `'a'`, `'a' and 'b'`, `'a', 'b' and 'c'`.

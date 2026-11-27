@@ -565,11 +565,15 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
     );
     kept(&message);
 
-    // Its files staged (`git add -A` takes them, never its `.git`): *Discard all changes* sends
-    // the staged files to the bin with the other changes, then keeps the folder and its `.git`
-    // out of the clean (counter-review of phase 7: the `.git` went).
+    // Its files staged (`git add -A` takes them, never its `.git`): *Discard all changes*
+    // unstages them and keeps the folder whole, its `.git` (counter-review of phase 7: the `.git`
+    // went) and its files (none to the bin since phase 2 of the plan of review 2026-11-26). The
+    // unstaging is not counted as discarded (roadmap): "Nothing was discarded" names it.
     git(&parent, &["add", "-A"]);
-    let message = partly_done(discard_all(s(&parent)));
-    assert!(message.contains("'tools/broken/' stayed"), "{message}");
-    assert!(object.is_file(), "the commit went: {message}");
+    let message = match discard_all(s(&parent)) {
+        Err(AppError::PartlyDone(message) | AppError::Refused(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    kept(&message);
+    assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
 }
