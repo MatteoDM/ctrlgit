@@ -171,6 +171,73 @@ pub fn open_regular_file_within(
     }
 }
 
+/// [`open_regular_file_within`] for writing (the editor's *Save*): the file the walk found, never
+/// a link put in its place since nor a file outside reached through a folder swapped for a link
+/// (on Unix), and never a FIFO, which would block the thread until someone reads it (code review
+/// 2026-11-26, merge of wave 1, phase 6's remainder). Opened without truncating it: the caller
+/// truncates once it holds the file (`set_len(0)`). On Windows the last part is opened without
+/// following a link, as for reading.
+pub fn open_regular_file_within_to_write(root: &str, path: &str) -> Result<std::fs::File, Refusal> {
+    let (full, walked) = metadata_within(root, path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO with no reader fails at once (`ENXIO`) instead of waiting for one.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&full).map_err(|error| {
+        #[cfg(unix)]
+        if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) {
+            return Refusal::NotRegular;
+        }
+        missing_or(error)
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|error| Refusal::Unreadable(error.to_string()))?;
+    if meta.is_dir() {
+        return Err(Refusal::Folder);
+    }
+    if !meta.is_file() {
+        return Err(Refusal::NotRegular);
+    }
+    if !same_file(&walked, &meta) {
+        return Err(Refusal::Unreadable(
+            "it changed while it was opened".to_string(),
+        ));
+    }
+    // A reparse point that is not a link (a OneDrive file): written through its file system
+    // filter, opened again as any file and kept only when it is the same file.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            let first = windows_file_id(&file);
+            let again = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&full)
+                .map_err(missing_or)?;
+            if first.is_none() || first != windows_file_id(&again) {
+                return Err(Refusal::Unreadable(
+                    "it changed while it was opened".to_string(),
+                ));
+            }
+            return Ok(again);
+        }
+    }
+    Ok(file)
+}
+
 /// Opens `full`, the file the walk found (`walked`, its `lstat`), never following a link put in
 /// its place nor waiting on a FIFO; `None` when the file opened is another one (a folder of the
 /// path swapped for a link, or a new file renamed in place).

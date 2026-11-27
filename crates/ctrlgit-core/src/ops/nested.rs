@@ -115,14 +115,19 @@ fn source_runs_on_status(base: &Path, source: &str, command: &str) -> bool {
         return true;
     }
     // A hook set in the settings (`hook.<name>.command`, or a command of the user's that its
-    // `hook.<name>.event` sets off): its event is not looked at, any counts (one for
-    // `post-index-change` runs on `git status`).
-    if source.starts_with("hook.") && (source.ends_with(".command") || source.ends_with(".event")) {
+    // `hook.<name>.event` sets off, or that `hook.<name>.enabled` / `hook.<event>.enabled` turns
+    // on again): its event is not looked at, any counts (one for `post-index-change` runs on
+    // `git status`).
+    if source.starts_with("hook.")
+        && [".command", ".event", ".enabled"]
+            .iter()
+            .any(|field| source.ends_with(field))
+    {
         return true;
     }
     match source.as_str() {
-        // Not read: not safe.
-        "settings" | "submodule" => true,
+        // Not read: not safe (`hooks`: a `commondir` not read, so the hooks folder unknown).
+        "settings" | "submodule" | "hooks" => true,
         "core.fsmonitor" => true,
         "core.hookspath" => {
             let hooks = crate::ssh::expand_home(command.trim());
@@ -636,6 +641,10 @@ mod tests {
             ("submodule lib: hook.evil.command", "x", true),
             ("hook.Lint.event", "the user's command", true),
             ("submodule lib: hook.lint.event", "x", true),
+            ("hook.lint.enabled", "the user's command", true),
+            ("hook.post-index-change.enabled", "the user's command", true),
+            ("submodule lib: hook.Lint.enabled", "x", true),
+            ("hooks", "(could not be read)", true),
             ("settings", "(could not be read)", true),
             ("submodule", "lib (its settings could not be read)", true),
             ("submodule lib: filter.evil.clean", "x", true),

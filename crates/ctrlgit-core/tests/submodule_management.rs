@@ -12,7 +12,7 @@ use ctrlgit_core::git::parse::{
     SubmoduleLook, detect_submodules, read_submodules, submodule_worktree_status,
 };
 use ctrlgit_core::ops::{
-    delete_submodule, discard_all, discard_files, discard_submodule_changes,
+    SubmoduleWorkLost, delete_submodule, discard_all, discard_files, discard_submodule_changes,
     discard_unstaged_changes, discard_unstaged_files, move_submodule, remove_worktree_and_branch,
     set_submodule_branch, set_submodule_url, submodule_discard_preview, submodule_uncommitted,
     update_submodule_from_remote, update_submodules, worktree_add,
@@ -2354,7 +2354,10 @@ fn deleting_a_submodule_counts_the_untracked_files_its_own_setting_hides() {
     std::fs::write(sub.join("notes.txt"), "mine\n").unwrap();
     assert_eq!(
         submodule_uncommitted(root(&parent), "sub").unwrap(),
-        (0, 1),
+        SubmoduleWorkLost {
+            untracked: 1,
+            ..Default::default()
+        },
         "the confirmation does not say notes.txt is lost"
     );
     let preview = submodule_discard_preview(root(&parent), "sub").unwrap();
@@ -2730,7 +2733,10 @@ fn an_untracked_repository_inside_a_submodule_is_said_to_stay() {
 
     assert_eq!(
         submodule_uncommitted(root(&parent), "sub").unwrap(),
-        (0, 2),
+        SubmoduleWorkLost {
+            untracked: 2,
+            ..Default::default()
+        },
         "the deletion loses both"
     );
     let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
@@ -3341,4 +3347,136 @@ fn a_discard_with_an_untracked_file_in_the_way_does_all_or_nothing() {
         "v1\n"
     );
     assert!(sub.join("loose.txt").is_file(), "kept, as asked");
+}
+
+/// Code review 2026-11-26, merge of wave 1, U3: the guard of phase 2 kept a broken repository
+/// among the submodule's untracked files out of the clean (`DiscardedIn.kept_out`), and Discard
+/// Submodule Changes dropped that answer and said the discard went through. Now it names it.
+#[test]
+fn discard_submodule_changes_names_a_broken_repository_the_guard_kept() {
+    let f = Fixture::new("broken_in_sub");
+    let sub = f.sub();
+    let broken = sub.join("junk");
+    std::fs::create_dir_all(broken.join(".git/objects/aa")).unwrap();
+    std::fs::create_dir_all(broken.join(".git/refs/heads")).unwrap();
+    std::fs::write(broken.join(".git/objects/aa/object"), "object").unwrap();
+    std::fs::write(broken.join("work.txt"), "work\n").unwrap();
+    std::fs::write(sub.join("scratch.txt"), "scratch\n").unwrap();
+    let shown = submodule_discard_preview(root(&f.parent), "deps/lib").unwrap();
+    assert_eq!(
+        shown.untracked,
+        vec!["junk/work.txt".to_string(), "scratch.txt".to_string()],
+        "{shown:?}"
+    );
+
+    let result = discard_submodule_changes(root(&f.parent), "deps/lib", &shown, true);
+
+    assert!(
+        broken.join("work.txt").is_file(),
+        "the guard did not keep it"
+    );
+    assert!(!sub.join("scratch.txt").exists(), "the rest is discarded");
+    match result {
+        Err(ctrlgit_core::AppError::PartlyDone(message)) => assert!(
+            message.contains("'deps/lib/junk/' stayed") && message.contains("cannot open"),
+            "{message}"
+        ),
+        other => panic!("the discard said it went through: {other:?}"),
+    }
+}
+
+/// Code review 2026-11-26, merge of wave 1, U5: `git submodule deinit -f` deletes the
+/// submodule's ignored files and its files marked *Assume Unchanged* with their changes, which no
+/// status lists; the confirmation of *Delete Submodule…* counts them, in a nested submodule too.
+#[test]
+fn deleting_a_submodule_counts_its_ignored_and_assume_unchanged_files() {
+    let area = TestArea::new("delete_unlisted");
+    let parent = parent_with_nested(&area);
+    let mid = parent.join("mid");
+    let exclude = git(&mid, &["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = mid.join(exclude.trim());
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    std::fs::write(&exclude, "build/\n*.log\n").unwrap();
+    std::fs::create_dir_all(mid.join("build")).unwrap();
+    std::fs::write(mid.join("build/out.bin"), "out").unwrap();
+    std::fs::write(mid.join("run.log"), "log").unwrap();
+    configure(&mid);
+    git(&mid, &["update-index", "--assume-unchanged", "m.txt"]);
+    std::fs::write(mid.join("m.txt"), "my local change\n").unwrap();
+    let inner = mid.join("inner");
+    configure(&inner);
+    git(&inner, &["update-index", "--assume-unchanged", "i.txt"]);
+    std::fs::write(inner.join("i.txt"), "mine too\n").unwrap();
+    // No list shows any of it.
+    assert_eq!(git(&mid, &["status", "--porcelain"]), "");
+
+    let lost = submodule_uncommitted(root(&parent), "mid").unwrap();
+
+    assert_eq!(
+        lost,
+        SubmoduleWorkLost {
+            changed: 0,
+            untracked: 0,
+            ignored: 2,
+            assumed: 2,
+        }
+    );
+    assert!(lost.any());
+    // What git does: `deinit -f` deletes them.
+    delete_submodule(root(&parent), "mid", "mid", false).expect("delete");
+    assert!(!mid.join("run.log").exists() && !mid.join("m.txt").exists());
+}
+
+/// Counter-review of phase 5b: `git submodule deinit -f` moves only the submodule's own `.git`
+/// folder into the Git directory; a submodule nested in it whose `.git` is a folder (added from a
+/// repository already there) lost its history with the working tree, and nothing said it would.
+/// `git submodule absorbgitdirs` first keeps it, for *Delete Submodule…* and *Deinitialize*.
+#[test]
+fn deleting_a_submodule_keeps_the_history_of_a_nested_one_with_its_git_folder_inside() {
+    for delete in [true, false] {
+        let area = TestArea::new(if delete {
+            "nested_git_delete"
+        } else {
+            "nested_git_deinit"
+        });
+        let lib = area.repo("lib");
+        commit_file(&lib, "l.txt", "l\n", "lib");
+        let parent = area.repo("parent");
+        commit_file(&parent, "root.txt", "root\n", "root");
+        git(&parent, &["submodule", "add", "-q", root(&lib), "lib"]);
+        git(&parent, &["commit", "-qm", "lib"]);
+        let sub = parent.join("lib");
+        configure(&sub);
+        let inner = sub.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        git(&inner, &["init", "-q", "-b", "main"]);
+        configure(&inner);
+        commit_file(&inner, "precious.txt", "only here\n", "the only copy");
+        let commit = head(&inner);
+        git(&sub, &["submodule", "add", "-q", "./inner", "inner"]);
+        git(&sub, &["commit", "-qm", "inner"]);
+        git(&parent, &["add", "lib"]);
+        git(&parent, &["commit", "-qm", "lib with inner"]);
+        assert!(inner.join(".git").is_dir());
+
+        if delete {
+            delete_submodule(root(&parent), "lib", "lib", false).expect("delete");
+        } else {
+            ctrlgit_core::ops::deinit_submodule(root(&parent), "lib", true).expect("deinit");
+        }
+
+        let clone = parent.join(".git/modules/lib/modules/inner");
+        // Its `core.worktree` names the folder deleted: read as a Git directory alone.
+        let found = common::git()
+            .arg(format!("--git-dir={}", clone.display()))
+            .arg(format!("--work-tree={}", parent.display()))
+            .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+            .current_dir(&parent)
+            .output()
+            .map(|output| output.status.success());
+        assert!(
+            matches!(found, Ok(true)),
+            "the nested submodule's only commit is gone (delete {delete})"
+        );
+    }
 }

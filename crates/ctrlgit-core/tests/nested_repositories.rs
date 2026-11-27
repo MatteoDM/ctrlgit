@@ -990,7 +990,7 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
     };
 
     // Alone: refused, nothing done.
-    let alone = message(discard_unstaged_files(root(&parent), &["emb".to_string()]));
+    let alone = message(discard_unstaged_files(root(&parent), &["emb".to_string()]).map(|_| ()));
     assert!(
         alone.starts_with(&format!(
             "Nothing was discarded: 'emb' is an embedded repository (a folder recorded at a \
@@ -1009,10 +1009,10 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
     );
 
     // With a file: the file goes, the repository stays and is named.
-    let with_file = message(discard_unstaged_files(
-        root(&parent),
-        &["a.txt".to_string(), "emb".to_string()],
-    ));
+    let with_file = message(
+        discard_unstaged_files(root(&parent), &["a.txt".to_string(), "emb".to_string()])
+            .map(|_| ()),
+    );
     assert!(
         with_file.starts_with("Discarded the other changes")
             && with_file.contains(", but 'emb' is an embedded repository"),
@@ -1026,7 +1026,7 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
     let list = ctrlgit_core::git::parse::parse_status(
         &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
     );
-    let all = message(discard_unstaged_changes(root(&parent), &list.unstaged));
+    let all = message(discard_unstaged_changes(root(&parent), &list.unstaged).map(|_| ()));
     assert!(
         all.starts_with("Discarded the other changes") && all.contains(", but 'emb' is an"),
         "{all}"
@@ -1049,14 +1049,14 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
     // The graph's Discard all changes: `git reset` lists the repository among what it unstaged,
     // which is nothing discarded (plan after review 2026-11-25, phase 7), unless its commit was
     // staged: the reset takes that back.
-    let everything = message(ctrlgit_core::ops::discard_all(root(&parent)));
+    let everything = message(ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()));
     assert!(
         everything.starts_with("Nothing was discarded: 'emb'"),
         "{everything}"
     );
     assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
     git(&parent, &["add", "emb"]);
-    let everything = message(ctrlgit_core::ops::discard_all(root(&parent)));
+    let everything = message(ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()));
     assert!(
         everything.starts_with("Discarded the other changes") && everything.contains(", but 'emb'"),
         "{everything}"
@@ -1088,13 +1088,13 @@ fn a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is() {
     git(&sub, &["config", "user.email", "sub@example.invalid"]);
     commit_file(&sub, "lib.txt", "two\n");
     fs::write(sub.join("lib.txt"), "work\n").unwrap();
-    let both = message(discard_unstaged_files(
-        root(&parent),
-        &["sub".to_string(), "emb".to_string()],
-    ));
+    let both = message(
+        discard_unstaged_files(root(&parent), &["sub".to_string(), "emb".to_string()]).map(|_| ()),
+    );
     assert!(
         matches!(
-            discard_unstaged_files(root(&parent), &["sub".to_string(), "emb".to_string()]),
+            discard_unstaged_files(root(&parent), &["sub".to_string(), "emb".to_string()])
+                .map(|_| ()),
             Err(AppError::Refused(_))
         ) && both.contains("'sub'")
             && both.contains("'emb' is an embedded repository"),
@@ -1137,10 +1137,10 @@ fn a_discard_names_both_a_repository_kept_in_a_folder_and_an_embedded_one() {
     let vendor_repo = area.repo("parent/tools/vendor");
     commit_file(&vendor_repo, "v.txt", "vendor\n");
     fs::write(parent.join("tools/readme.txt"), "tools\n").unwrap();
-    let (kind, text) = said(discard_unstaged_files(
-        root(&parent),
-        &["tools".to_string(), "emb".to_string()],
-    ));
+    let (kind, text) = said(
+        discard_unstaged_files(root(&parent), &["tools".to_string(), "emb".to_string()])
+            .map(|_| ()),
+    );
     assert_eq!(kind, "partly done", "{text}");
     assert!(
         text.starts_with("Discarded the other changes")
@@ -1153,10 +1153,10 @@ fn a_discard_names_both_a_repository_kept_in_a_folder_and_an_embedded_one() {
     assert_eq!(git(&emb, &["rev-parse", "HEAD"]), other);
 
     // Nothing else there: nothing was discarded, and both are named.
-    let (kind, text) = said(discard_unstaged_files(
-        root(&parent),
-        &["tools".to_string(), "emb".to_string()],
-    ));
+    let (kind, text) = said(
+        discard_unstaged_files(root(&parent), &["tools".to_string(), "emb".to_string()])
+            .map(|_| ()),
+    );
     assert_eq!(kind, "refused", "{text}");
     assert!(
         text.starts_with(&format!("Nothing was discarded: {embedded}"))
@@ -1170,7 +1170,7 @@ fn a_discard_names_both_a_repository_kept_in_a_folder_and_an_embedded_one() {
     );
     let listed: Vec<&str> = list.unstaged.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(listed, ["emb", "tools/vendor/"]);
-    let (kind, text) = said(discard_unstaged_changes(root(&parent), &list.unstaged));
+    let (kind, text) = said(discard_unstaged_changes(root(&parent), &list.unstaged).map(|_| ()));
     assert_eq!(kind, "refused", "{text}");
     assert!(
         text.starts_with(&format!("Nothing was discarded: {embedded}"))
@@ -1182,7 +1182,7 @@ fn a_discard_names_both_a_repository_kept_in_a_folder_and_an_embedded_one() {
     let list = ctrlgit_core::git::parse::parse_status(
         &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
     );
-    let (kind, text) = said(discard_unstaged_changes(root(&parent), &list.unstaged));
+    let (kind, text) = said(discard_unstaged_changes(root(&parent), &list.unstaged).map(|_| ()));
     assert_eq!(kind, "partly done", "{text}");
     assert!(
         text.starts_with("Discarded the other changes")
@@ -1251,8 +1251,10 @@ fn a_discard_says_nothing_was_discarded_only_when_nothing_was() {
     };
     let given = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
 
-    let discards: [fn(&str, &[String]) -> Result<(), AppError>; 2] =
-        [discard_unstaged_files, discard_files];
+    let discards: [fn(&str, &[String]) -> Result<(), AppError>; 2] = [
+        |root, paths| discard_unstaged_files(root, paths).map(|_| ()),
+        discard_files,
+    ];
     for discard in discards {
         // The submodule changed inside only, with the embedded repository.
         let (kind, text) = said(discard(root(&parent), &given(&["dirty", "emb"])));
@@ -1293,7 +1295,7 @@ fn a_discard_says_nothing_was_discarded_only_when_nothing_was() {
             old_path: None,
         })
         .collect();
-    let (kind, text) = said(discard_unstaged_changes(root(&parent), &rows));
+    let (kind, text) = said(discard_unstaged_changes(root(&parent), &rows).map(|_| ()));
     assert_eq!(kind, "refused", "{text}");
     assert!(
         text.contains("'sub'") && text.contains("'emb'") && !text.contains("Discarded"),
@@ -1302,7 +1304,7 @@ fn a_discard_says_nothing_was_discarded_only_when_nothing_was() {
     untouched();
 
     // The graph's Discard all changes: the same.
-    let (kind, text) = said(ctrlgit_core::ops::discard_all(root(&parent)));
+    let (kind, text) = said(ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()));
     assert_eq!(kind, "refused", "{text}");
     assert!(
         text.contains("'sub'") && text.contains("'emb'") && !text.contains("Discarded"),
@@ -1311,7 +1313,7 @@ fn a_discard_says_nothing_was_discarded_only_when_nothing_was() {
     untouched();
     // With a file changed besides: it went, and so said.
     fs::write(parent.join("a.txt"), "changed\n").unwrap();
-    let (kind, text) = said(ctrlgit_core::ops::discard_all(root(&parent)));
+    let (kind, text) = said(ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()));
     assert_eq!(kind, "partly done", "{text}");
     assert!(text.starts_with("Discarded the other changes"), "{text}");
     assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "one\n");
@@ -1347,17 +1349,14 @@ fn a_broken_repository_stays_with_its_objects_without_the_bin() {
         assert!(!parent.join("tools/junk.txt").exists(), "{message}");
     };
     fs::write(parent.join("tools/junk.txt"), "junk\n").unwrap();
-    check(discard_unstaged_files(
-        root(&parent),
-        &["tools/".to_string()],
-    ));
+    check(discard_unstaged_files(root(&parent), &["tools/".to_string()]).map(|_| ()));
     fs::write(parent.join("tools/junk.txt"), "junk\n").unwrap();
-    check(ctrlgit_core::ops::discard_all(root(&parent)));
+    check(ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()));
     fs::write(parent.join("tools/junk.txt"), "junk\n").unwrap();
     let list = ctrlgit_core::git::parse::parse_status(
         &ctrlgit_core::repo::working_status(root(&parent)).unwrap(),
     );
-    check(discard_unstaged_changes(root(&parent), &list.unstaged));
+    check(discard_unstaged_changes(root(&parent), &list.unstaged).map(|_| ()));
 }
 
 /// Counter-review of phase 7 of the plan after review 2026-11-25: a gitlink is nothing
@@ -1400,17 +1399,14 @@ fn a_gitlink_restored_or_unstaged_is_something_discarded() {
 
     // The deleted submodule folder comes back; the kept one stays.
     fs::remove_dir_all(parent.join("gone")).unwrap();
-    let text = partly(discard_unstaged_files(
-        root(&parent),
-        &given(&["gone", "kept"]),
-    ));
+    let text = partly(discard_unstaged_files(root(&parent), &given(&["gone", "kept"])).map(|_| ()));
     assert!(
         text.starts_with("Discarded the other changes, but"),
         "{text}"
     );
     assert!(parent.join("gone").is_dir());
     fs::remove_dir_all(parent.join("gone")).unwrap();
-    let text = partly(ctrlgit_core::ops::discard_all(root(&parent)));
+    let text = partly(ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()));
     assert!(
         text.starts_with("Discarded the other changes, but"),
         "{text}"
@@ -1440,7 +1436,7 @@ fn a_gitlink_restored_or_unstaged_is_something_discarded() {
         .join(&commit[2..]);
     git(&parent, &["add", "-A", "top"]);
     // Its files leaving the index are not counted (`git reset` does not list them: roadmap).
-    let text = match ctrlgit_core::ops::discard_all(root(&parent)) {
+    let text = match ctrlgit_core::ops::discard_all(root(&parent)).map(|_| ()) {
         Err(AppError::PartlyDone(text) | AppError::Refused(text)) => text,
         other => panic!("{other:?}"),
     };

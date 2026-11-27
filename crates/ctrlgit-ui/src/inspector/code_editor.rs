@@ -413,13 +413,24 @@ impl CodeEditor {
     /// while it leads to a file inside the repository: a link put in the file's place since it
     /// was read, leading out, is refused (the file outside is never written).
     pub fn save(&mut self, root: &str) -> Result<(), String> {
-        use ctrlgit_core::contained::{Refusal, metadata_within, regular_file_within};
-        let refused = |refusal: Refusal| {
-            let why = refusal.describe(&format!("'{}'", self.path));
-            format!("{why}: not saved.")
+        use ctrlgit_core::contained::{
+            Refusal, metadata_within, open_regular_file_within_to_write,
         };
-        let full = match regular_file_within(root, &self.path) {
-            Ok(full) => full,
+        use std::io::Write;
+        let refused = |refusal: Refusal| match refusal {
+            // The open for writing failed (read-only, in use): a save that failed, not a read.
+            Refusal::Unreadable(error) => format!("Could not save '{}': {error}", self.path),
+            refusal => {
+                let why = refusal.describe(&format!("'{}'", self.path));
+                format!("{why}: not saved.")
+            }
+        };
+        let could_not = |e: std::io::Error| format!("Could not save '{}': {e}", self.path);
+        // Opened once, as the walk found it, and written through that handle: a link or a FIFO
+        // put in its place between a check and the write is never followed nor waited on (code
+        // review 2026-11-26, merge of wave 1).
+        let mut file = match open_regular_file_within_to_write(root, &self.path) {
+            Ok(file) => file,
             Err(Refusal::Missing) => {
                 // Not there: written where the path says, in a folder that is inside the
                 // repository, and never through a link to a file that is not there (Windows
@@ -436,7 +447,12 @@ impl CodeEditor {
                     .and_then(Path::to_str)
                     .unwrap_or("");
                 match metadata_within(root, folder) {
-                    Err(Refusal::Folder) => full,
+                    // A new file only: anything put there since (a link) is refused.
+                    Err(Refusal::Folder) => std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&full)
+                        .map_err(could_not)?,
                     Ok(_) => return Err(refused(Refusal::NotRegular)),
                     Err(refusal) => return Err(refused(refusal)),
                 }
@@ -444,8 +460,9 @@ impl CodeEditor {
             Err(refusal) => return Err(refused(refusal)),
         };
         let contents = self.contents();
-        std::fs::write(&full, &contents)
-            .map_err(|e| format!("Could not save '{}': {e}", self.path))?;
+        file.set_len(0).map_err(could_not)?;
+        file.write_all(contents.as_bytes()).map_err(could_not)?;
+        drop(file);
         if self.endings.is_some() {
             let body = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
             self.endings = Some(line_endings(body));
@@ -1434,6 +1451,72 @@ mod tests {
         assert_eq!(lf.contents(), "a\nb");
         let crlf = CodeEditor::from_text("c.txt", "a\r\nb\r\n");
         assert_eq!(crlf.contents(), "a\r\nb\r\n");
+    }
+
+    /// Code review 2026-11-26, merge of wave 1: Save writes through the file it opened, checked
+    /// as the walk found it, instead of `fs::write` on a path checked before: a shorter text
+    /// leaves nothing of the old one, a new file is created only where nothing is, a link out
+    /// and a FIFO are refused without writing or waiting, and a file that can't be opened for
+    /// writing says the save failed.
+    #[test]
+    fn save_writes_through_the_file_it_opened() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_editor_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo/sub")).unwrap();
+        let repo = dir.join("repo");
+        let root = repo.to_str().unwrap();
+        std::fs::write(repo.join("a.txt"), "a long first version\n").unwrap();
+        let mut editor = CodeEditor::open(root, "a.txt").unwrap();
+        editor.text = "short\n".to_string();
+        editor.save(root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "short\n"
+        );
+
+        let mut new = CodeEditor::from_text("sub/new.txt", "");
+        new.text = "new\n".to_string();
+        new.save(root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("sub/new.txt")).unwrap(),
+            "new\n"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(dir.join("outside.txt"), "outside\n").unwrap();
+            std::os::unix::fs::symlink(dir.join("outside.txt"), repo.join("out.txt")).unwrap();
+            let mut out = CodeEditor::from_text("out.txt", "");
+            out.text = "x\n".to_string();
+            assert!(out.save(root).is_err());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("outside.txt")).unwrap(),
+                "outside\n"
+            );
+
+            let fifo = std::ffi::CString::new(repo.join("pipe").to_str().unwrap()).unwrap();
+            // SAFETY: a valid C string.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+            let mut pipe = CodeEditor::from_text("pipe", "");
+            pipe.text = "x\n".to_string();
+            let said = pipe.save(root).expect_err("a FIFO is no file to save");
+            assert!(said.contains("not a regular file"), "{said}");
+
+            std::fs::set_permissions(repo.join("a.txt"), std::fs::Permissions::from_mode(0o444))
+                .unwrap();
+            // root can write a read-only file: only checked when the open is refused.
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(repo.join("a.txt"))
+                .is_err()
+            {
+                editor.text = "again\n".to_string();
+                let said = editor.save(root).expect_err("read-only");
+                assert!(said.starts_with("Could not save 'a.txt'"), "{said}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Review 2026-11-18, A5: a file changed on disk since the editor read it is known before a

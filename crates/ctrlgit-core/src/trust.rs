@@ -100,10 +100,27 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
     // readable, as an archive can leave them), and would skip it when its owner is another user
     // (`safe.directory`), listing settings that are not its own.
     // Without Windows' `\\?\` prefix, which git may not take.
-    let git_dir = crate::git::gitdir::resolve_git_dirs(dir).map(|dirs| {
+    let dirs = crate::git::gitdir::resolve_git_dirs(dir);
+    // A `commondir` there but not read (over 1 MiB, not UTF-8, a FIFO): the settings and hooks
+    // git uses are in the folder it names, which is not known, and every git started here reads
+    // it, waiting for good on a FIFO. Not read is not safe, and no git runs (U1, and the
+    // counter-review of phase 5b).
+    if dirs.as_ref().is_some_and(|d| {
+        d.common_dir == d.git_dir && crate::git::gitdir::common_dir_unread(&d.git_dir)
+    }) {
+        let unread = "(could not be read: its commondir file is not one CtrlGit reads)";
+        for source in ["settings", "hooks"] {
+            found.push(RepoCommand {
+                source: named(source.to_string()),
+                command: unread.to_string(),
+            });
+        }
+        return;
+    }
+    let git_dir = dirs.as_ref().map(|dirs| {
         format!(
             "--git-dir={}",
-            crate::git::discover::simplify_verbatim_path(dirs.git_dir).display()
+            crate::git::discover::simplify_verbatim_path(dirs.git_dir.clone()).display()
         )
     });
     let mut args: Vec<&str> = git_dir.iter().map(String::as_str).collect();
@@ -152,7 +169,7 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
     let hooks_path_set = entries
         .iter()
         .any(|e| e.key.eq_ignore_ascii_case("core.hookspath") && !e.value.trim().is_empty());
-    if !hooks_path_set && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(dir) {
+    if !hooks_path_set && let Some(dirs) = dirs {
         let template_hooks = entries
             .iter()
             .rev()

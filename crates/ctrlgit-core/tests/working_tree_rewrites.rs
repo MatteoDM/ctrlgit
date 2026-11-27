@@ -3,9 +3,9 @@
 //! files marked *Assume Unchanged*, ignored files) out of each of them (code review 2026-11-26,
 //! section 12, step 1 of the restructuring). This test reads the sources of `ctrlgit-core` and
 //! fails when one of those commands is written anywhere else, so that a new action can't skip
-//! the guard: `clean`, `restore`, `checkout … -- <paths>`, `stash push`, `submodule deinit` as
-//! the arguments of a git command line (an array literal), and a call of
-//! `trash::move_to_trash`. `clippy.toml`'s `disallowed-methods` can't see the strings handed to
+//! the guard: `clean`, `restore`, `checkout … -- <paths>`, `stash push`, `submodule deinit`,
+//! `submodule update --checkout` as the arguments of a git command line (an array literal), and
+//! a call of `trash::move_to_trash`. `clippy.toml`'s `disallowed-methods` can't see the strings handed to
 //! `git_exec`, hence a test.
 //!
 //! The exceptions are listed with their reasons ([`EXCEPTIONS`]): each names its file, a piece
@@ -45,20 +45,6 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
         r#"&["checkout", side, "--", &literal_path]"#,
         1,
         "Use Ours / Use Theirs of one file in conflict, which the user chose",
-    ),
-    (
-        "ops/submodule.rs",
-        r#""deinit""#,
-        usize::MAX,
-        "Delete Submodule… and Deinitialize: phase 3 of the plan of code review 2026-11-26 \
-         changes ops/submodule.rs; the director moves these into the guard after the merge",
-    ),
-    (
-        "ops/submodule.rs",
-        "move_to_trash",
-        usize::MAX,
-        "the clone of a deleted submodule (Delete Submodule… with Also delete its clone): phase \
-         3, moved into the guard after the merge as the line above",
     ),
 ];
 
@@ -155,6 +141,7 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
         "\"checkout\"",
         "\"stash\"",
         "\"deinit\"",
+        "\"--checkout\"",
     ] {
         for (at, _) in text.match_indices(word) {
             let Some(array) = enclosing_array(&text, at) else {
@@ -165,6 +152,9 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
                 "\"stash\"" => text[at + word.len()..]
                     .trim_start_matches([',', ' ', '\n'])
                     .starts_with("\"push\""),
+                // `git submodule update --checkout`: each submodule's working tree checked out
+                // again (`git checkout --checkout` is no git option).
+                "\"--checkout\"" => array.contains("\"update\""),
                 // A checkout of paths (`--` in its arguments, or handed to a helper that adds
                 // it); a checkout of a branch is git's own check.
                 "\"checkout\"" => {
@@ -247,8 +237,8 @@ fn only_the_guard_throws_away_or_rewrites_the_working_tree() {
             *used > 0,
             "the exception for {piece} in {file} allows nothing any more: remove it"
         );
-        assert!(
-            *lines == usize::MAX || used == lines,
+        assert_eq!(
+            used, lines,
             "{used} lines of {file} hold {piece}, the exception allows {lines}"
         );
     }
@@ -276,6 +266,18 @@ fn the_scan_tells_a_rewrite_from_other_uses_of_the_same_words() {
     );
     assert_eq!(found(r#"git_exec(root, &["stash", "push", "-u"])?;"#), 1);
     assert_eq!(found("crate::trash::move_to_trash(&paths)?;"), 1);
+    assert_eq!(
+        found(r#"git_exec(root, &["submodule", "deinit", "-f", "--", p])?;"#),
+        1
+    );
+    assert_eq!(
+        found(r#"let mut args = vec!["submodule", "update", "--checkout", "--"];"#),
+        1
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["submodule", "update", "--init"])?;"#),
+        0
+    );
     assert_eq!(found(r#"git_exec(root, &["checkout", branch])?;"#), 0);
     assert_eq!(found(r#"git_exec(root, &["stash", "pop", stash])?;"#), 0);
     assert_eq!(found(r#"("filter", true, "clean" | "smudge") => true,"#), 0);

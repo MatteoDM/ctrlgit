@@ -80,8 +80,11 @@ const DEEPEST_LEVEL: usize = 16;
 /// [`unpushed_at`] of `repo`, which is `depth` levels down at `prefix` (`""`, or its path from
 /// the repository checked and a `/`), each submodule found preceded by what its own branch would
 /// push without ([`looks_below`]). A submodule with no branch or remote to push is not looked
-/// into: *Push Submodules First* refuses it anyway. A level below that can't be read is left
-/// out, never the submodule found above it ([`push_submodules`] reads it again and stops there).
+/// into: *Push Submodules First* refuses it anyway. A submodule below that can't be read is
+/// listed with why ([`UnpushedSubmodule::unchecked`]) and passed, as at the first level and as
+/// git's check passes it (code review 2026-11-26, merge of wave 1, phase 3's remainder); a level
+/// below whose check fails otherwise is left out, never the submodule found above it
+/// ([`push_submodules`] reads it again and stops there).
 fn unpushed_here_and_below(
     repo: &str,
     prefix: &str,
@@ -106,11 +109,6 @@ fn unpushed_here_and_below(
                 depth + 1,
                 &mut found_below,
             ) {
-                // A level below with a submodule that can't be read is left out as one that
-                // can't be read at all: `push_submodules` reads it again and stops there.
-                Ok(()) if found_below.iter().any(|s| s.unchecked.is_some()) => {
-                    log::warn!("a submodule below '{below}' could not be checked before a push")
-                }
                 Ok(()) => out.append(&mut found_below),
                 Err(error) => {
                     log::warn!("checking the submodules of '{below}' before a push failed: {error}")
@@ -218,9 +216,9 @@ fn opens(folder: &Path) -> bool {
 /// checks them (where its configuration leaves it to CtrlGit, [`looks_below`]), and pushed first
 /// when their commits are missing, down to the last level: no submodule commit is published while
 /// a commit it records is on none of its remotes. [`unpushed_submodules`] lists those levels
-/// already (deepest first), so this finds nothing more unless something changed since; a level
-/// below that can't be read stops the push there. An error after some submodules were pushed
-/// names them.
+/// already (deepest first), so this finds nothing more unless something changed since; one below
+/// that can't be read is passed, as at the first level, and a level below whose check fails
+/// otherwise stops the push there. An error after some submodules were pushed names them.
 pub fn push_submodules(root: &str, submodules: &[UnpushedSubmodule]) -> AppResult<String> {
     let mut pushed = Vec::new();
     let said = |pushed: &[(String, String)]| {
@@ -302,17 +300,9 @@ fn push_each(
             let mut below = Vec::new();
             crate::git::inproc::config_checked_once(|| {
                 let prefix = format!("{}/", submodule.path);
-                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)?;
-                // Below a submodule to push, one that can't be read stops it: nothing it records
-                // is published unchecked.
-                match below.iter().find(|s| s.unchecked.is_some()) {
-                    Some(unreadable) => Err(AppError::General(format!(
-                        "'{}': {}",
-                        unreadable.path,
-                        unreadable.unchecked.as_deref().unwrap_or_default()
-                    ))),
-                    None => Ok(()),
-                }
+                // One below that can't be read is passed, as at the first level ([`push_each`]
+                // leaves it out); a check that fails otherwise stops the push.
+                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)
             })
             .map_err(|error| {
                 AppError::Refused(format!(

@@ -369,7 +369,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let root = parent.to_str().unwrap();
             let before = snapshot(&parent);
             let listed: Vec<String> = status(&parent).into_iter().map(|(_, _, p)| p).collect();
-            let result = ctrlgit_core::ops::discard_all(root);
+            let result = ctrlgit_core::ops::discard_all(root).map(|_| ());
             let action = format!("Discard all ({on})");
             nothing_else_lost(&action, &before, &parent, &listed);
             names_what_stayed(&action, &result);
@@ -387,7 +387,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let list = status(&parent);
             let unstaged = rows(&list, true);
             let given: Vec<String> = unstaged.iter().map(|row| row.path.clone()).collect();
-            let result = ctrlgit_core::ops::discard_unstaged_changes(root, &unstaged);
+            let result = ctrlgit_core::ops::discard_unstaged_changes(root, &unstaged).map(|_| ());
             let action = format!("Discard All Unstaged ({on})");
             nothing_else_lost(&action, &before, &parent, &given);
             names_what_stayed(&action, &result);
@@ -415,7 +415,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let result = if to_head {
                 ctrlgit_core::ops::discard_files(root, &given)
             } else {
-                ctrlgit_core::ops::discard_unstaged_files(root, &given)
+                ctrlgit_core::ops::discard_unstaged_files(root, &given).map(|_| ())
             };
             let action = format!(
                 "Discard {} ({on})",

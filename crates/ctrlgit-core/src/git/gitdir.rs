@@ -46,6 +46,12 @@ pub(crate) fn read_small_text(path: &Path) -> Option<String> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
+/// `text` without the line breaks at its end (`\n`, `\r`), as git drops them from a `.git` file
+/// and from `commondir`: spaces stay, git keeps them in the path.
+fn git_line(text: &str) -> &str {
+    text.trim_end_matches(['\n', '\r'])
+}
+
 /// Resolves `<root>/.git`, following a `gitdir:` file (linked worktrees, submodules) and a
 /// `commondir` file. Returns `None` when `root` is not the top of a working tree. A `.git` that is
 /// neither a folder nor a regular file (a FIFO, a device) is no repository, as for git.
@@ -62,7 +68,10 @@ fn resolve_git_dirs_with(root: &Path, dot_git_is_dir: Option<bool>) -> Option<Gi
         dot_git
     } else {
         let content = probe(|| read_small_text(&dot_git))?;
-        let target = PathBuf::from(content.trim().strip_prefix("gitdir:")?.trim());
+        // As git reads it (`read_gitfile_gently`): `gitdir: ` then the path, only the line
+        // breaks at its end dropped. A space git keeps is part of the path: trimmed, the path
+        // named another (harmless) Git folder than git's (counter-review of phase 5b).
+        let target = PathBuf::from(git_line(content.strip_prefix("gitdir: ")?));
         let target = if target.is_relative() {
             root.join(target)
         } else {
@@ -73,7 +82,8 @@ fn resolve_git_dirs_with(root: &Path, dot_git_is_dir: Option<bool>) -> Option<Gi
 
     let common_dir = match probe(|| read_small_text(&git_dir.join("commondir"))) {
         Some(content) => {
-            let common = PathBuf::from(content.trim());
+            // As git reads it (`get_common_dir_noenv`): only the line breaks at its end dropped.
+            let common = PathBuf::from(git_line(&content));
             let common = if common.is_relative() {
                 git_dir.join(common)
             } else {
@@ -88,6 +98,19 @@ fn resolve_git_dirs_with(root: &Path, dot_git_is_dir: Option<bool>) -> Option<Gi
         git_dir,
         common_dir,
     })
+}
+
+/// Whether `<git_dir>/commondir` is there but [`resolve_git_dirs`] did not read it (larger than
+/// [`SMALL_FILE_LIMIT`], not UTF-8, not a regular file), and so took `git_dir` for the common
+/// directory, which git does not: git reads `commondir` whole whatever its size
+/// (`get_common_dir_noenv`, `strbuf_read_file`) and uses the folder it names, its hooks and its
+/// settings included. A reader that decides from the common directory what git runs (the trust
+/// check) counts this as not read, so not safe (code review 2026-11-26, merge of wave 1, U1). One
+/// `stat` (git's `file_exists`, links followed), and a FIFO is never opened; a second look only
+/// when the file is there.
+pub fn common_dir_unread(git_dir: &Path) -> bool {
+    let commondir = git_dir.join("commondir");
+    probe(|| commondir.exists()) && probe(|| read_small_text(&commondir)).is_none()
 }
 
 /// Hashes everything that changes when history or refs change: `HEAD`, every loose ref,

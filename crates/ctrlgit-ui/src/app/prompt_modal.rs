@@ -1147,12 +1147,36 @@ fn undo_stash_apply_done(undone: &ctrlgit_core::ops::StashApplyUndone) -> String
     said
 }
 
-/// " (in the Recycle Bin)" after a discard of files that went there.
-fn in_the_bin() -> String {
-    if ctrlgit_core::trash::discards_go_to_trash() {
-        format!(" (in the {})", ctrlgit_core::trash::bin_name())
+/// The first sentence of the trust question for the repository `name`, from what its `commands`
+/// are: commands its settings or hooks run, a `core.worktree` that takes git's working tree to
+/// another folder (no command, but git checks files out and discards them there: code review
+/// 2026-11-26, C3, and the merge of wave 1), or both.
+fn trust_question(name: &str, commands: &[ctrlgit_core::trust::RepoCommand]) -> String {
+    let elsewhere = |command: &ctrlgit_core::trust::RepoCommand| {
+        command
+            .source
+            .rsplit(": ")
+            .next()
+            .is_some_and(|key| key.eq_ignore_ascii_case("core.worktree"))
+    };
+    let moved = commands.iter().filter(|c| elsewhere(c)).count();
+    if moved > 0 && moved == commands.len() {
+        format!(
+            "The settings of '{name}' itself make Git work on the files of another folder: it \
+             checks the branch's files out there and a discard deletes files there, while \
+             CtrlGit shows this one:"
+        )
+    } else if moved > 0 {
+        format!(
+            "The settings or hooks of '{name}' itself run these commands, or make Git work on \
+             the files of another folder, and Git does so while CtrlGit only reads the \
+             repository (when it opens, on every refresh) or changes its files:"
+        )
     } else {
-        String::new()
+        format!(
+            "The settings or hooks of '{name}' itself run these commands, and Git runs them \
+             while CtrlGit only reads the repository (when it opens, on every refresh):"
+        )
     }
 }
 
@@ -1194,21 +1218,21 @@ pub(super) fn run_destructive(
 ) -> Result<String, String> {
     Ok(match action {
         DestructiveAction::DiscardFiles(paths) => match discard_unstaged_files(repo_root, paths) {
-            Ok(()) => format!("Discarded {} file(s){}", paths.len(), in_the_bin()),
+            Ok(done) => format!("Discarded {} file(s){}", paths.len(), done.in_the_bin()),
             Err(e) => return Err(discard_error("Discard failed", e)),
         },
         DestructiveAction::DiscardUnstaged(files) => {
             match ctrlgit_core::ops::discard_unstaged_changes(repo_root, files) {
-                Ok(()) => format!(
+                Ok(done) => format!(
                     "Discarded the unstaged changes of {} file(s){}",
                     files.len(),
-                    in_the_bin()
+                    done.in_the_bin()
                 ),
                 Err(e) => return Err(discard_error("Discard failed", e)),
             }
         }
         DestructiveAction::DiscardAll { .. } => match discard_all(repo_root) {
-            Ok(()) => format!("Discarded all working tree changes{}", in_the_bin()),
+            Ok(done) => format!("Discarded all working tree changes{}", done.in_the_bin()),
             Err(e) => return Err(discard_error("Discard all failed", e)),
         },
         DestructiveAction::HardReset { hash } => match reset(repo_root, hash, "hard") {
@@ -1783,9 +1807,7 @@ pub(super) fn render_prompt_modal(
                             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "The settings or hooks of '{name}' itself run these commands, and Git runs them while CtrlGit only reads the repository (when it opens, on every refresh):"
-                                ))
+                                egui::RichText::new(trust_question(&name, commands))
                                 .color(text_primary()),
                             )
                             .wrap(),
@@ -3985,7 +4007,7 @@ Commits on your local branches will not be affected."
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!(
-                                    "Deinitialize submodule '{}'?\n\nThis unbinds the submodule from the working tree and removes its checked-out files from disk. The repository's registration in .gitmodules and history in .git/modules remain intact.",
+                                    "Deinitialize submodule '{}'?\n\nThis unbinds the submodule from the working tree and removes its checked-out files from disk, its ignored files and the files marked Assume Unchanged in it too, even without Force (git does not count them as changes). The repository's registration in .gitmodules and history in .git/modules remain intact.",
                                     path
                                 ))
                                 .color(text_secondary())
@@ -4884,6 +4906,46 @@ Commits on your local branches will not be affected."
     }
 
     status_update
+}
+
+#[cfg(test)]
+mod trust_question_tests {
+    use super::trust_question;
+    use ctrlgit_core::trust::RepoCommand;
+
+    fn command(source: &str) -> RepoCommand {
+        RepoCommand {
+            source: source.to_string(),
+            command: "x".to_string(),
+        }
+    }
+
+    /// A `core.worktree` runs no command: the question says what it does instead (code review
+    /// 2026-11-26, phase 1's remainder).
+    #[test]
+    fn the_trust_question_says_what_a_working_tree_elsewhere_does() {
+        let only = trust_question("repo", &[command("core.worktree")]);
+        assert!(
+            only.contains("work on the files of another folder"),
+            "{only}"
+        );
+        assert!(!only.contains("run these commands"), "{only}");
+        let in_sub = trust_question("repo", &[command("submodule lib: core.worktree")]);
+        assert!(!in_sub.contains("run these commands"), "{in_sub}");
+        let both = trust_question(
+            "repo",
+            &[command("core.worktree"), command("core.fsmonitor")],
+        );
+        assert!(
+            both.contains("run these commands") && both.contains("another folder"),
+            "{both}"
+        );
+        let none = trust_question("repo", &[command("core.fsmonitor")]);
+        assert!(
+            none.contains("run these commands") && !none.contains("another folder"),
+            "{none}"
+        );
+    }
 }
 
 #[cfg(test)]

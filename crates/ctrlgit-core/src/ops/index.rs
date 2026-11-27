@@ -831,6 +831,22 @@ fn refuse_nested_repositories(root: &str, selected: usize, untracked: &[String])
     )))
 }
 
+/// What a discard that went through did, for its message: whether the bin took anything, so that
+/// "(in the Trash)" is said only then (code review 2026-11-26, B3, and merge of wave 1, U4). A
+/// discard that went through only in part says it in its [`AppError::PartlyDone`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Discarded {
+    /// Whether the bin took any file of this discard.
+    pub binned: bool,
+}
+
+impl Discarded {
+    /// ` (in the Trash)` when the bin took something, else nothing.
+    pub fn in_the_bin(self) -> String {
+        super::working_tree_guard::in_the_bin(self.binned)
+    }
+}
+
 /// Throws away the unstaged changes to `paths`, as Discard does in the list of unstaged files:
 /// tracked files go back to their staged version (`git restore --worktree`, the index is left
 /// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
@@ -838,9 +854,9 @@ fn refuse_nested_repositories(root: &str, selected: usize, untracked: &[String])
 /// goes back to the commit the index records, unless that would cost its own work
 /// (`put_back_discarded_submodules_in`, which says why it stayed). Repositories nested in the
 /// folders given are kept and named, as in [`discard_files`].
-pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
+pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<Discarded> {
     if paths.is_empty() {
-        return Ok(());
+        return Ok(Discarded::default());
     }
     let split = split_tracked(root, paths, false)?;
     refuse_nested_repositories(root, paths.len(), &split.untracked)?;
@@ -865,11 +881,13 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     let discarded_else = split.plain_tracked() > 0 || folders_changed || binned || removed;
     let (put_back, anything_else) =
         super::submodule::put_back_discarded_submodules_in(root, paths, discarded_else, binned);
-    guard.say(
-        super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
-        &kept,
-        anything_else,
-    )
+    guard
+        .say(
+            super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
+            &kept,
+            anything_else,
+        )
+        .map(|()| Discarded { binned })
 }
 
 /// Throws away every change of `unstaged`, the list of unstaged files — *Discard all* there —
@@ -887,7 +905,7 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
 pub fn discard_unstaged_changes(
     root: &str,
     unstaged: &[crate::types::FileChange],
-) -> AppResult<()> {
+) -> AppResult<Discarded> {
     let whole_tree = [".".to_string()];
     let cleans = unstaged.iter().any(|f| f.status == "?");
     let mut guard = Guard::new(root);
@@ -963,11 +981,13 @@ pub fn discard_unstaged_changes(
         });
     let (put_back, anything_else) =
         super::submodule::put_back_discarded_submodules_in(root, &tracked, discarded_else, binned);
-    guard.say(
-        super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
-        &kept,
-        anything_else,
-    )
+    guard
+        .say(
+            super::nested::say_embedded_left(embedded, anything_else, put_back, binned),
+            &kept,
+            anything_else,
+        )
+        .map(|()| Discarded { binned })
 }
 
 pub(super) fn nul_separated(output: &str) -> Vec<String> {
@@ -983,7 +1003,7 @@ pub(super) fn nul_separated(output: &str) -> Vec<String> {
 /// `HEAD` records (`put_back_discarded_submodules_in`). The repositories nested in untracked
 /// folders stay, as `git clean -fd` keeps them, and so does an embedded repository at another
 /// commit (`nested::say_embedded_left`): the error says which ([`AppError::PartlyDone`]).
-pub fn discard_all(root: &str) -> AppResult<()> {
+pub fn discard_all(root: &str) -> AppResult<Discarded> {
     let everything = [".".to_string()];
     let discarded = discard_changes_in(root, true, &everything)?;
     let embedded = super::nested::embedded_left(root, &everything);
@@ -993,11 +1013,15 @@ pub fn discard_all(root: &str) -> AppResult<()> {
         discarded.anything_else,
         discarded.binned,
     );
-    discarded.say(
-        root,
-        super::nested::say_embedded_left(embedded, anything_else, put_back, discarded.binned),
-        anything_else,
-    )
+    discarded
+        .say(
+            root,
+            super::nested::say_embedded_left(embedded, anything_else, put_back, discarded.binned),
+            anything_else,
+        )
+        .map(|()| Discarded {
+            binned: discarded.binned,
+        })
 }
 
 /// Commits with `message` as typed, with extended options for --signoff and GPG / SSH signing.
