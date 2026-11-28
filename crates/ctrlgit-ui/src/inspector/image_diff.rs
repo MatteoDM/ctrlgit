@@ -9,8 +9,8 @@ use crate::theme::{
 };
 use ctrlgit_core::hex_diff::format_byte_size;
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Rect, Sense, Stroke, TextureHandle, TextureOptions,
-    Ui, pos2, vec2,
+    Align2, Color32, ColorImage, CornerRadius, CursorIcon, PointerButton, Rect, Response, Sense,
+    Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
 /// Returns whether a given path is an image file supported by visual image diffing.
@@ -495,6 +495,11 @@ pub struct ImageDiffState {
     pub onion_opacity: f32,
     /// Whether the images scale to fit the available viewport or render at 100% 1:1 scale.
     pub fit_to_view: bool,
+    /// How far the images shown at 1:1 are moved from the center of the view, by dragging
+    /// them: within [`pan_limit`], zero when they fit. The two sides move together.
+    pub pan: Vec2,
+    /// What the drag in progress moves, decided when it starts.
+    drag: DragOf,
     /// Cache key to avoid re-decoding unmodified images across frames.
     pub current_key: Option<String>,
     pub old_image: Option<Result<ImageEntry, String>>,
@@ -510,6 +515,8 @@ impl Default for ImageDiffState {
             swipe_position: 0.5,
             onion_opacity: 0.5,
             fit_to_view: true,
+            pan: Vec2::ZERO,
+            drag: DragOf::Nothing,
             current_key: None,
             old_image: None,
             new_image: None,
@@ -525,6 +532,7 @@ impl ImageDiffState {
         self.old_image = None;
         self.new_image = None;
         self.pending = None;
+        self.pan = Vec2::ZERO;
     }
 
     /// Whether the images shown, or being read, have a key that starts this way.
@@ -606,6 +614,7 @@ impl ImageDiffState {
         }
 
         self.pending = None;
+        self.pan = Vec2::ZERO;
         self.old_image = upload(ctx, "image_diff_before", decode_side(old_bytes, is_svg));
         self.new_image = upload(ctx, "image_diff_after", decode_side(new_bytes, is_svg));
         self.current_key = Some(key);
@@ -727,6 +736,56 @@ impl ImageDiffState {
         );
 
         let painter = ui.painter().with_clip_rect(viewport_rect);
+
+        // At 1:1 an image larger than the view is moved by dragging it; in Swipe a drag that
+        // starts on the divider moves the divider, as one anywhere does when nothing can move.
+        // Decided while the images load too: a drag started then moves nothing until it ends.
+        let bounds = match self.mode {
+            ImageDiffMode::TwoUp => vec2(viewport_rect.width() / 2.0 - 1.0, viewport_rect.height()),
+            ImageDiffMode::Swipe | ImageDiffMode::OnionSkin => viewport_rect.size(),
+        };
+        let limit = if self.fit_to_view {
+            Vec2::ZERO
+        } else {
+            pan_limit(bounds, self.largest_image())
+        };
+        let swipe = self.mode == ImageDiffMode::Swipe;
+        let divider_x = viewport_rect.left() + viewport_rect.width() * self.swipe_position;
+        let on_divider =
+            |pos: Option<egui::Pos2>| pos.is_some_and(|p| (p.x - divider_x).abs() <= SWIPE_REACH);
+        if response.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            self.drag = if self.is_loading() {
+                DragOf::Nothing
+            } else if swipe && (limit == Vec2::ZERO || on_divider(origin)) {
+                DragOf::Divider
+            } else {
+                DragOf::Images
+            };
+        }
+        // A click puts the divider where it lands, unless the images can move: then a press
+        // that barely moves is the start of moving them, and only the divider's own place takes
+        // it. Nothing moves while the images load.
+        let click_on_divider = response.clicked()
+            && (limit == Vec2::ZERO || on_divider(response.interact_pointer_pos()));
+        if swipe
+            && !self.is_loading()
+            && (click_on_divider || (response.dragged() && self.drag == DragOf::Divider))
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let clamped_x = pos.x.clamp(viewport_rect.left(), viewport_rect.right());
+            self.swipe_position =
+                ((clamped_x - viewport_rect.left()) / viewport_rect.width()).clamp(0.0, 1.0);
+        }
+        let divider_cursor = swipe
+            && limit != Vec2::ZERO
+            && (self.drag == DragOf::Divider && response.dragged()
+                || !response.dragged() && on_divider(response.hover_pos()));
+        self.pan_with(ui, &response, limit, self.drag == DragOf::Images);
+        if divider_cursor {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+
         if self.is_loading() {
             painter.text(
                 viewport_rect.center(),
@@ -736,16 +795,6 @@ impl ImageDiffState {
                 text_dim(),
             );
             return;
-        }
-
-        // Handle swipe dragging interaction before borrowing images
-        if self.mode == ImageDiffMode::Swipe
-            && (response.dragged() || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let clamped_x = pos.x.clamp(viewport_rect.left(), viewport_rect.right());
-            self.swipe_position =
-                ((clamped_x - viewport_rect.left()) / viewport_rect.width()).clamp(0.0, 1.0);
         }
 
         // Transparent Checkerboard Background
@@ -766,9 +815,14 @@ impl ImageDiffState {
                     side_of(&self.old_image, NO_OLD_IMAGE),
                     side_of(&self.new_image, NO_NEW_IMAGE),
                 );
-                let fit_to_view = self.fit_to_view;
+                let (fit_to_view, pan) = (self.fit_to_view, self.pan);
+                // Both move together, each no further than its own edge: a smaller image
+                // stops first, and never leaves its half.
                 paint_two_up(&painter, viewport_rect, old, new, &|bounds, image| {
-                    fit_aspect_ratio(bounds, image.width as f32, image.height as f32, fit_to_view)
+                    let size = vec2(image.width as f32, image.height as f32);
+                    let own = pan_limit(bounds.size(), size);
+                    fit_aspect_ratio(bounds, size.x, size.y, fit_to_view)
+                        .translate(pan.clamp(-own, own))
                 });
             }
             ImageDiffMode::Swipe => {
@@ -837,13 +891,52 @@ impl ImageDiffState {
         }
     }
 
+    /// The size of the larger of the two images, each way.
+    fn largest_image(&self) -> Vec2 {
+        [&self.old_image, &self.new_image]
+            .into_iter()
+            .filter_map(|side| side.as_ref().and_then(|s| s.as_ref().ok()))
+            .fold(Vec2::ZERO, |size, image| {
+                size.max(vec2(image.width as f32, image.height as f32))
+            })
+    }
+
+    /// Moves the images by what the primary or middle button drags on the view (`moving`: the
+    /// drag is the images'), never further than `limit` from the center, and shows a hand where
+    /// they can be moved. Called on every frame: the view may have changed size, or the images,
+    /// since the last move, and a limit of zero (Fit, or an image that fits) puts them back in
+    /// the center.
+    fn pan_with(&mut self, ui: &Ui, response: &Response, limit: Vec2, moving: bool) {
+        let can_move = limit != Vec2::ZERO;
+        let dragging = can_move
+            && moving
+            && (response.dragged_by(PointerButton::Primary)
+                || response.dragged_by(PointerButton::Middle));
+        if dragging {
+            // egui says a press is a drag once the pointer has gone a few points from it: the
+            // first frame of a drag takes all the way from the press, or the image lags behind.
+            let since_press =
+                || ui.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
+            self.pan += if response.drag_started() {
+                since_press().unwrap_or_else(|| response.drag_delta())
+            } else {
+                response.drag_delta()
+            };
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if can_move && response.hovered() && !response.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        self.pan = self.pan.clamp(-limit, limit);
+    }
+
     /// Toggles between fitting the images to the view and showing them at 1:1 pixel scale.
     fn fit_toggle(&mut self, ui: &mut Ui) {
         let fit_label = if self.fit_to_view { "Fit" } else { "1:1" };
         let fit_tooltip = if self.fit_to_view {
             "Scaling images to fit viewport (click for 1:1 pixel scale)"
         } else {
-            "Showing 1:1 pixel size (click to fit to window)"
+            "Showing 1:1 pixel size: drag an image larger than the view to move it \
+             (click to fit to window)"
         };
         if ui
             .button(egui::RichText::new(fit_label).font(font_small()))
@@ -886,10 +979,18 @@ impl ImageDiffState {
         ui.add_space(4.0);
         ui.separator();
 
-        let (viewport_rect, _) =
-            ui.allocate_exact_size(ui.available_size().max(vec2(100.0, 100.0)), Sense::hover());
+        // Not `Sense::drag()`, which is focusable too: Tab would stop on the image, and with it
+        // focused the app takes Alt+← for typing.
+        let (viewport_rect, response) =
+            ui.allocate_exact_size(ui.available_size().max(vec2(100.0, 100.0)), Sense::DRAG);
         let painter = ui.painter().with_clip_rect(viewport_rect);
         let center = viewport_rect.center();
+        let limit = if self.fit_to_view {
+            Vec2::ZERO
+        } else {
+            pan_limit(viewport_rect.size(), self.largest_image())
+        };
+        self.pan_with(ui, &response, limit, true);
         if self.is_loading() {
             painter.text(
                 center,
@@ -914,7 +1015,8 @@ impl ImageDiffState {
                     image.width as f32,
                     image.height as f32,
                     self.fit_to_view,
-                );
+                )
+                .translate(self.pan);
                 let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 painter.image(image.texture.id(), target, uv, Color32::WHITE);
             }
@@ -939,6 +1041,24 @@ impl ImageDiffState {
         }
     }
 
+    /// Where Swipe and Onion Skin draw `image` in `rect`: both images on the same center and at
+    /// the same scale, the one that fits the larger of the two each way (1 at 1:1), each its own
+    /// shape. Drawn in one box, an image of another size than the other was stretched to it.
+    /// At 1:1 the smaller one is a whole number of pixels from the larger one's corner: on half
+    /// a pixel it would be drawn blurred.
+    fn overlaid(&self, rect: Rect, image: &ImageEntry) -> Rect {
+        let both = self.largest_image().max(vec2(1.0, 1.0));
+        let frame = fit_aspect_ratio(rect, both.x, both.y, self.fit_to_view).translate(self.pan);
+        let size = vec2(image.width as f32, image.height as f32) * (frame.width() / both.x);
+        let offset = (frame.size() - size) / 2.0;
+        let offset = if self.fit_to_view {
+            offset
+        } else {
+            offset.floor()
+        };
+        Rect::from_min_size(frame.min + offset, size)
+    }
+
     fn render_swipe(
         &self,
         painter: &egui::Painter,
@@ -946,14 +1066,6 @@ impl ImageDiffState {
         old_img: Option<&ImageEntry>,
         new_img: Option<&ImageEntry>,
     ) {
-        let (max_w, max_h) = match (old_img, new_img) {
-            (Some(o), Some(n)) => (o.width.max(n.width) as f32, o.height.max(n.height) as f32),
-            (Some(o), None) => (o.width as f32, o.height as f32),
-            (None, Some(n)) => (n.width as f32, n.height as f32),
-            (None, None) => (100.0, 100.0),
-        };
-
-        let target_rect = fit_aspect_ratio(rect, max_w, max_h, self.fit_to_view);
         let divider_x = rect.left() + rect.width() * self.swipe_position;
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
@@ -961,14 +1073,16 @@ impl ImageDiffState {
         if let Some(old) = old_img {
             let left_clip = Rect::from_min_max(rect.min, pos2(divider_x, rect.bottom()));
             let clipped_painter = painter.with_clip_rect(left_clip);
-            clipped_painter.image(old.texture.id(), target_rect, uv, Color32::WHITE);
+            let at = self.overlaid(rect, old);
+            clipped_painter.image(old.texture.id(), at, uv, Color32::WHITE);
         }
 
         // 2. Draw New Image clipped to the right of the divider
         if let Some(new) = new_img {
             let right_clip = Rect::from_min_max(pos2(divider_x, rect.top()), rect.max);
             let clipped_painter = painter.with_clip_rect(right_clip);
-            clipped_painter.image(new.texture.id(), target_rect, uv, Color32::WHITE);
+            let at = self.overlaid(rect, new);
+            clipped_painter.image(new.texture.id(), at, uv, Color32::WHITE);
         }
 
         // 3. Draw vertical divider line
@@ -1028,14 +1142,6 @@ impl ImageDiffState {
         old_img: Option<&ImageEntry>,
         new_img: Option<&ImageEntry>,
     ) {
-        let (max_w, max_h) = match (old_img, new_img) {
-            (Some(o), Some(n)) => (o.width.max(n.width) as f32, o.height.max(n.height) as f32),
-            (Some(o), None) => (o.width as f32, o.height as f32),
-            (None, Some(n)) => (n.width as f32, n.height as f32),
-            (None, None) => (100.0, 100.0),
-        };
-
-        let target_rect = fit_aspect_ratio(rect, max_w, max_h, self.fit_to_view);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
         let alpha = self.onion_opacity.clamp(0.0, 1.0);
@@ -1045,7 +1151,7 @@ impl ImageDiffState {
         if let Some(old) = old_img {
             painter.image(
                 old.texture.id(),
-                target_rect,
+                self.overlaid(rect, old),
                 uv,
                 Color32::from_white_alpha(old_alpha),
             );
@@ -1054,7 +1160,7 @@ impl ImageDiffState {
         if let Some(new) = new_img {
             painter.image(
                 new.texture.id(),
-                target_rect,
+                self.overlaid(rect, new),
                 uv,
                 Color32::from_white_alpha(new_alpha),
             );
@@ -1105,7 +1211,14 @@ fn paint_two_up(
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let paint_side = |bounds: Rect, side: Result<&ImageEntry, &str>, color: Color32| match side {
         Ok(image) => {
-            painter.image(image.texture.id(), place(bounds, image), uv, Color32::WHITE);
+            // An image larger than its half, at 1:1, stays in it.
+            let clip = bounds.intersect(painter.clip_rect());
+            painter.with_clip_rect(clip).image(
+                image.texture.id(),
+                place(bounds, image),
+                uv,
+                Color32::WHITE,
+            );
         }
         Err(text) => {
             let galley = painter.layout(
@@ -1154,6 +1267,25 @@ fn paint_two_up(
         font_small(),
         Color32::WHITE,
     );
+}
+
+/// What a drag on the image diff moves: the Swipe divider, the images, or nothing (a drag that
+/// started while the images were loading, until it ends).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragOf {
+    Nothing,
+    Divider,
+    Images,
+}
+
+/// How far either side of the swipe divider a drag takes the divider rather than the images:
+/// the handle's radius.
+const SWIPE_REACH: f32 = 16.0;
+
+/// How far an image of `content` size, centered in `bounds`, may be moved each way: until its
+/// edge reaches the view's. Nothing along a side that fits.
+fn pan_limit(bounds: Vec2, content: Vec2) -> Vec2 {
+    ((content - bounds) / 2.0).max(Vec2::ZERO)
 }
 
 /// Paints an alternating checkerboard pattern to visualize transparency clearly.
@@ -1512,6 +1644,983 @@ mod tests {
             side.as_ref().unwrap().as_ref().unwrap().width
         };
         assert_eq!((width(&state.old_image), width(&state.new_image)), (30, 40));
+    }
+
+    #[test]
+    fn pan_limit_lets_an_image_move_until_its_edge_reaches_the_view() {
+        let limit = pan_limit(vec2(400.0, 300.0), vec2(1000.0, 200.0));
+        assert_eq!(limit, vec2(300.0, 0.0), "no move along the side that fits");
+        assert_eq!(pan_limit(vec2(400.0, 300.0), vec2(10.0, 10.0)), Vec2::ZERO);
+    }
+
+    /// The window the tests draw in, unless one says otherwise.
+    const WINDOW: Vec2 = vec2(800.0, 600.0);
+
+    /// What a frame drew, and the pointer it asked for.
+    struct Drawn {
+        shapes: Vec<egui::epaint::ClippedShape>,
+        cursor: CursorIcon,
+    }
+
+    impl Drawn {
+        /// The view the images are drawn in: what its checkerboard is clipped to.
+        fn view(&self) -> Rect {
+            self.shapes
+                .iter()
+                .find(|s| {
+                    matches!(&s.shape, egui::Shape::Rect(r)
+                        if r.fill == Color32::from_gray(26) && r.rect.width() <= 16.0)
+                })
+                .expect("the checkerboard is drawn")
+                .clip_rect
+        }
+
+        /// Where the image of `side` was drawn, what it was clipped to, and its tint.
+        fn image(&self, side: &Option<Result<ImageEntry, String>>) -> (Rect, Rect, Color32) {
+            let id = side.as_ref().unwrap().as_ref().unwrap().texture.id();
+            let found: Vec<_> = self
+                .shapes
+                .iter()
+                .filter(|s| s.shape.texture_id() == id)
+                .collect();
+            assert_eq!(found.len(), 1, "the image is drawn once");
+            let egui::Shape::Mesh(mesh) = &found[0].shape else {
+                panic!("an image is drawn as a mesh");
+            };
+            (
+                mesh.calc_bounds(),
+                found[0].clip_rect,
+                mesh.vertices[0].color,
+            )
+        }
+
+        /// Where everything but these images was drawn, and what each was clipped to.
+        fn others(&self, images: &[egui::TextureId]) -> Vec<(Rect, Rect)> {
+            self.shapes
+                .iter()
+                .filter(|s| !images.contains(&s.shape.texture_id()))
+                .map(|s| (s.shape.visual_bounding_rect(), s.clip_rect))
+                .collect()
+        }
+
+        /// The text drawn.
+        fn texts(&self) -> Vec<String> {
+            self.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// How many images (meshes with a texture of their own) were drawn.
+        fn image_count(&self) -> usize {
+            self.shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Mesh(_)))
+                .filter(|s| s.shape.texture_id() != egui::TextureId::default())
+                .count()
+        }
+    }
+
+    /// One frame of `state` in a window of `size`, given these events: the image diff, or the
+    /// one image of a file for a key that starts with `file`.
+    fn frame_in(
+        ctx: &egui::Context,
+        state: &mut ImageDiffState,
+        events: Vec<egui::Event>,
+        size: Vec2,
+    ) -> Drawn {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            if state.is_for_prefix("file") {
+                state.render_single(ui);
+            } else {
+                state.render(ui, "big.svg");
+            }
+        });
+        output.textures_delta.clear();
+        Drawn {
+            shapes: output.shapes,
+            cursor: output.platform_output.cursor_icon,
+        }
+    }
+
+    fn frame(ctx: &egui::Context, state: &mut ImageDiffState, events: Vec<egui::Event>) -> Drawn {
+        frame_in(ctx, state, events, WINDOW)
+    }
+
+    fn button(button: PointerButton, pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Presses the primary button on `at` and releases it there.
+    fn click(ctx: &egui::Context, state: &mut ImageDiffState, at: egui::Pos2) {
+        frame(ctx, state, vec![egui::Event::PointerMoved(at)]);
+        frame(ctx, state, vec![button(PointerButton::Primary, at, true)]);
+        frame(ctx, state, vec![button(PointerButton::Primary, at, false)]);
+    }
+
+    /// Presses `with` on `from`, moves to `to` in steps and releases it there.
+    fn drag_with(
+        ctx: &egui::Context,
+        state: &mut ImageDiffState,
+        with: PointerButton,
+        from: egui::Pos2,
+        to: egui::Pos2,
+    ) {
+        frame(ctx, state, vec![egui::Event::PointerMoved(from)]);
+        frame(ctx, state, vec![button(with, from, true)]);
+        for i in 1..=10 {
+            let at = from + (to - from) * (i as f32 / 10.0);
+            frame(ctx, state, vec![egui::Event::PointerMoved(at)]);
+        }
+        frame(ctx, state, vec![button(with, to, false)]);
+    }
+
+    fn drag(ctx: &egui::Context, state: &mut ImageDiffState, from: egui::Pos2, to: egui::Pos2) {
+        drag_with(ctx, state, PointerButton::Primary, from, to);
+    }
+
+    /// A plain SVG of this size.
+    fn svg_sized(width: u32, height: u32) -> Vec<u8> {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="{width}" height="{height}" fill="red"/></svg>"#)
+            .into_bytes()
+    }
+
+    /// The image diff of two SVGs of these sizes, in `mode`, fitted or at 1:1, drawn once.
+    fn showing(
+        ctx: &egui::Context,
+        mode: ImageDiffMode,
+        fit_to_view: bool,
+        old: (u32, u32),
+        new: (u32, u32),
+    ) -> ImageDiffState {
+        let mut state = ImageDiffState {
+            mode,
+            fit_to_view,
+            ..Default::default()
+        };
+        let (old, new) = (svg_sized(old.0, old.1), svg_sized(new.0, new.1));
+        state.update_images(ctx, "pair".into(), Some(&old), Some(&new), true);
+        frame(ctx, &mut state, Vec::new());
+        state
+    }
+
+    /// Where each image is drawn when nothing has moved it, what it is clipped to and its tint,
+    /// before then after: what the viewer drew before images could move, except that 2-Up
+    /// clipped each image to the whole view, not to its half.
+    fn unmoved(state: &ImageDiffState, view: Rect) -> [(Rect, Rect, Color32); 2] {
+        let size = |side: &Option<Result<ImageEntry, String>>| {
+            let image = side.as_ref().unwrap().as_ref().unwrap();
+            vec2(image.width as f32, image.height as f32)
+        };
+        let (old, new, fit) = (
+            size(&state.old_image),
+            size(&state.new_image),
+            state.fit_to_view,
+        );
+        let both = old.max(new);
+        // Swipe and Onion Skin: one scale for both, that fits the larger each way, each image
+        // its own shape on the same center.
+        let together = fit_aspect_ratio(view, both.x, both.y, fit);
+        let scale = together.width() / both.x;
+        let on_center = |size: Vec2| {
+            let offset = (together.size() - size * scale) / 2.0;
+            let offset = if fit { offset } else { offset.floor() };
+            Rect::from_min_size(together.min + offset, size * scale)
+        };
+        let (old_at, new_at) = (on_center(old), on_center(new));
+        match state.mode {
+            ImageDiffMode::TwoUp => {
+                let half = view.width() / 2.0;
+                let side = vec2(half - 1.0, view.height());
+                let left = Rect::from_min_size(view.min, side);
+                let right = Rect::from_min_size(pos2(view.left() + half + 1.0, view.top()), side);
+                [
+                    (
+                        fit_aspect_ratio(left, old.x, old.y, fit),
+                        left,
+                        Color32::WHITE,
+                    ),
+                    (
+                        fit_aspect_ratio(right, new.x, new.y, fit),
+                        right,
+                        Color32::WHITE,
+                    ),
+                ]
+            }
+            ImageDiffMode::Swipe => {
+                let x = view.left() + view.width() * state.swipe_position;
+                [
+                    (
+                        old_at,
+                        Rect::from_min_max(view.min, pos2(x, view.bottom())),
+                        Color32::WHITE,
+                    ),
+                    (
+                        new_at,
+                        Rect::from_min_max(pos2(x, view.top()), view.max),
+                        Color32::WHITE,
+                    ),
+                ]
+            }
+            ImageDiffMode::OnionSkin => {
+                let alpha = state.onion_opacity;
+                [
+                    (
+                        old_at,
+                        view,
+                        Color32::from_white_alpha(((1.0 - alpha) * 255.0) as u8),
+                    ),
+                    (
+                        new_at,
+                        view,
+                        Color32::from_white_alpha((alpha * 255.0) as u8),
+                    ),
+                ]
+            }
+        }
+    }
+
+    #[track_caller]
+    fn assert_same(got: Rect, want: Rect, what: &str) {
+        assert!(
+            (got.min - want.min).length() < 0.01 && (got.max - want.max).length() < 0.01,
+            "{what}: drawn at {got:?}, expected {want:?}"
+        );
+    }
+
+    #[track_caller]
+    fn assert_near(got: Vec2, want: Vec2, what: &str) {
+        assert!(
+            (got - want).length() < 0.01,
+            "{what}: {got:?}, expected {want:?}"
+        );
+    }
+
+    const MODES: [ImageDiffMode; 3] = [
+        ImageDiffMode::TwoUp,
+        ImageDiffMode::Swipe,
+        ImageDiffMode::OnionSkin,
+    ];
+
+    /// At 1:1 an image larger than the view moves with the pointer that drags it, the two sides
+    /// together, until its edge reaches the view's; Fit, or another file, puts it back in the
+    /// center. In Swipe, a drag on the divider still moves the divider.
+    #[test]
+    fn an_image_larger_than_the_view_at_one_to_one_moves_with_a_drag() {
+        let ctx = egui::Context::default();
+        let svg = |side: u32| {
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"><rect width="{side}" height="{side}" fill="red"/></svg>"#)
+                .into_bytes()
+        };
+        let mut state = ImageDiffState {
+            mode: ImageDiffMode::OnionSkin,
+            fit_to_view: false,
+            ..Default::default()
+        };
+        let (old, new) = (svg(2000), svg(2000));
+        state.update_images(&ctx, "big".into(), Some(&old), Some(&new), true);
+        frame(&ctx, &mut state, Vec::new());
+
+        drag(&ctx, &mut state, pos2(400.0, 320.0), pos2(350.0, 290.0));
+        let moved = state.pan;
+        assert!(
+            (-50.5..=-49.5).contains(&moved.x) && (-30.5..=-29.5).contains(&moved.y),
+            "the image follows the pointer from the press, not from where egui saw a drag: {moved:?}"
+        );
+
+        drag(&ctx, &mut state, pos2(400.0, 320.0), pos2(-1200.0, 320.0));
+        let at_edge = state.pan.x;
+        assert!((-620.0..=-590.0).contains(&at_edge), "{at_edge}");
+        drag(&ctx, &mut state, pos2(400.0, 320.0), pos2(300.0, 320.0));
+        assert_eq!(state.pan.x, at_edge, "no further than the image's edge");
+
+        state.fit_to_view = true;
+        frame(&ctx, &mut state, Vec::new());
+        assert_eq!(state.pan, Vec2::ZERO, "Fit puts it back in the center");
+        drag(&ctx, &mut state, pos2(400.0, 320.0), pos2(350.0, 290.0));
+        assert_eq!(state.pan, Vec2::ZERO, "a fitted image does not move");
+
+        // Swipe: the divider is in the middle of the view.
+        state.fit_to_view = false;
+        state.mode = ImageDiffMode::Swipe;
+        frame(&ctx, &mut state, Vec::new());
+        drag(&ctx, &mut state, pos2(400.0, 320.0), pos2(460.0, 320.0));
+        assert!(state.swipe_position > 0.55, "{}", state.swipe_position);
+        assert_eq!(state.pan, Vec2::ZERO, "the drag moved the divider only");
+        let divider = state.swipe_position;
+        drag(&ctx, &mut state, pos2(200.0, 320.0), pos2(160.0, 320.0));
+        assert!(state.pan.x < -30.0, "{:?}", state.pan);
+        assert_eq!(
+            state.swipe_position, divider,
+            "the drag moved the image only"
+        );
+        click(&ctx, &mut state, pos2(200.0, 320.0));
+        assert_eq!(
+            state.swipe_position, divider,
+            "a click off the divider does not move it"
+        );
+
+        // 2-Up: each half is narrower, so the image may go further.
+        state.mode = ImageDiffMode::TwoUp;
+        drag(&ctx, &mut state, pos2(200.0, 320.0), pos2(-1800.0, 320.0));
+        assert!(state.pan.x < at_edge - 150.0, "{:?}", state.pan);
+
+        let (old, new) = (svg(1800), svg(1800));
+        state.update_images(&ctx, "another".into(), Some(&old), Some(&new), true);
+        assert_eq!(state.pan, Vec2::ZERO, "another image starts in the center");
+        state.pan = vec2(-100.0, 0.0);
+        state.load(&ctx, "read".into(), true, || (None, None));
+        assert_eq!(state.pan, Vec2::ZERO, "nor one read on a thread");
+
+        // 2-Up with a large image before and a small one after: the small one stops at its own
+        // edge and stays in its half, the large one at the view's.
+        let (old, new) = (svg(2000), svg(300));
+        state.update_images(&ctx, "unequal".into(), Some(&old), Some(&new), true);
+        frame(&ctx, &mut state, Vec::new());
+        drag(&ctx, &mut state, pos2(200.0, 320.0), pos2(-1800.0, 320.0));
+        let drawn = frame(&ctx, &mut state, Vec::new());
+        let (old_at, old_clip, _) = drawn.image(&state.old_image);
+        let (new_at, new_clip, _) = drawn.image(&state.new_image);
+        assert!(old_clip.right() <= 400.0, "before stays left: {old_clip:?}");
+        assert!(new_clip.left() >= 400.0, "after stays right: {new_clip:?}");
+        assert!(
+            (old_at.right() - old_clip.right()).abs() < 1.0,
+            "the large one stops at the view's edge: {old_at:?} in {old_clip:?}"
+        );
+        assert!(
+            new_clip.contains_rect(new_at),
+            "the small one is still all in sight: {new_at:?} in {new_clip:?}"
+        );
+
+        // An image that fits does not move, and in Swipe a drag anywhere moves the divider.
+        let (old, new) = (svg(20), svg(20));
+        state.update_images(&ctx, "small".into(), Some(&old), Some(&new), true);
+        state.mode = ImageDiffMode::Swipe;
+        state.swipe_position = 0.5;
+        frame(&ctx, &mut state, Vec::new());
+        drag(&ctx, &mut state, pos2(200.0, 320.0), pos2(160.0, 320.0));
+        assert_eq!(state.pan, Vec2::ZERO);
+        assert!(state.swipe_position < 0.3, "{}", state.swipe_position);
+
+        // The one image of a file moves too.
+        let big = svg(2000);
+        state.update_images(&ctx, "file".into(), None, Some(&big), true);
+        frame(&ctx, &mut state, Vec::new());
+        drag(&ctx, &mut state, pos2(400.0, 320.0), pos2(350.0, 290.0));
+        assert!(
+            state.pan.x < -40.0 && state.pan.y < -20.0,
+            "{:?}",
+            state.pan
+        );
+    }
+
+    /// Where nothing can move, nothing changed: in Fit, and at 1:1 with images that fit, every
+    /// mode draws each image where it did before (in Swipe and Onion Skin, each now its own
+    /// shape: two of different sizes are no longer stretched to one), with the same tint, a
+    /// drag still moves only the Swipe divider, and the pointer stays the plain arrow.
+    #[test]
+    fn where_nothing_can_move_every_mode_draws_each_image_in_place() {
+        let ctx = egui::Context::default();
+        let cases = [
+            (true, (2000, 1500), (1200, 1700)),
+            (true, (20, 10), (40, 30)),
+            (false, (20, 10), (40, 30)),
+            (false, (300, 200), (100, 380)),
+        ];
+        for mode in MODES {
+            for (fit, old, new) in cases {
+                let what = format!("{mode:?}, fit {fit}, {old:?} → {new:?}");
+                let mut state = showing(&ctx, mode, fit, old, new);
+                for step in ["drawn", "after a drag"] {
+                    let drawn = frame(&ctx, &mut state, Vec::new());
+                    let expected = unmoved(&state, drawn.view());
+                    for (side, (at, clip, tint)) in [&state.old_image, &state.new_image]
+                        .into_iter()
+                        .zip(expected)
+                    {
+                        let (got_at, got_clip, got_tint) = drawn.image(side);
+                        assert_same(got_at, at, &format!("{what}, {step}"));
+                        assert_same(got_clip, clip, &format!("{what}, {step}, clip"));
+                        assert_eq!(got_tint, tint, "{what}, {step}");
+
+                        // The same, said without the viewer's own arithmetic: centered in its
+                        // half (2-Up) or the view; at 1:1 its own size, fitted the shape of the
+                        // image, 8 points inside the side that limits it.
+                        let view = drawn.view();
+                        let region = match mode {
+                            ImageDiffMode::TwoUp => got_clip,
+                            ImageDiffMode::Swipe | ImageDiffMode::OnionSkin => view,
+                        };
+                        let size_of = |side: &Option<Result<ImageEntry, String>>| {
+                            let image = side.as_ref().unwrap().as_ref().unwrap();
+                            vec2(image.width as f32, image.height as f32)
+                        };
+                        let size = size_of(side);
+                        // Swipe and Onion Skin fit the two together, at one scale: what reaches
+                        // the margin is both of them.
+                        let (fitted, scale_of_both) = match mode {
+                            ImageDiffMode::TwoUp => (got_at, got_at.width() / size.x),
+                            ImageDiffMode::Swipe | ImageDiffMode::OnionSkin => {
+                                let both = drawn
+                                    .image(&state.old_image)
+                                    .0
+                                    .union(drawn.image(&state.new_image).0);
+                                let largest =
+                                    size_of(&state.old_image).max(size_of(&state.new_image));
+                                (both, both.width() / largest.x)
+                            }
+                        };
+                        assert_near(got_at.center().to_vec2(), region.center().to_vec2(), &what);
+                        let scale = got_at.width() / size.x;
+                        assert!(
+                            (scale - scale_of_both).abs() < 0.001,
+                            "{what}: another scale"
+                        );
+                        let shape = got_at.width() / got_at.height() - size.x / size.y;
+                        assert!(shape.abs() < 0.001, "{what}: the shape changed: {got_at:?}");
+                        if fit {
+                            let inside = region.shrink(8.0).expand(0.01);
+                            assert!(inside.contains_rect(got_at), "{what}: {got_at:?}");
+                            let room = region.size() - vec2(16.0, 16.0) - fitted.size();
+                            assert!(room.min_elem().abs() < 0.01, "{what}: not fitted {room:?}");
+                        } else {
+                            assert_near(got_at.size(), size, &format!("{what}: its own size"));
+                        }
+                        if mode == ImageDiffMode::TwoUp {
+                            let half = view.center().x;
+                            let own = if std::ptr::eq(side, &state.old_image) {
+                                got_clip.right() <= half
+                                    && (got_clip.left() - view.left()).abs() < 0.01
+                            } else {
+                                got_clip.left() >= half
+                                    && (got_clip.right() - view.right()).abs() < 0.01
+                            };
+                            assert!(own, "{what}: its half is {got_clip:?} of {view:?}");
+                            assert!((got_clip.width() - (view.width() / 2.0 - 1.0)).abs() < 0.01);
+                        }
+                    }
+                    assert_eq!(state.pan, Vec2::ZERO, "{what}, {step}");
+                    assert_eq!(drawn.cursor, CursorIcon::Default, "{what}, {step}");
+                    state.swipe_position = 0.5;
+                    drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(200.0, 300.0));
+                    let moved = state.swipe_position != 0.5;
+                    assert_eq!(moved, mode == ImageDiffMode::Swipe, "{what}: the divider");
+                }
+            }
+        }
+    }
+
+    /// At 1:1 a moved image is drawn exactly as far as the pointer went, before and after in
+    /// step: on top of each other in Swipe and Onion Skin, at the same place in each half in
+    /// 2-Up, clipped and tinted as before. Moved as far as it goes, its corner is at the view's
+    /// and it still covers all of it: no checkerboard shows past its edge.
+    #[test]
+    fn a_moved_image_is_drawn_where_the_pointer_took_it_and_covers_the_view() {
+        let ctx = egui::Context::default();
+        for mode in MODES {
+            let mut state = showing(&ctx, mode, false, (2000, 1600), (2000, 1600));
+            let unmoved_frame = frame(&ctx, &mut state, Vec::new());
+            let view = unmoved_frame.view();
+            let before = unmoved(&state, view);
+            let images = [&state.old_image, &state.new_image]
+                .map(|side| side.as_ref().unwrap().as_ref().unwrap().texture.id());
+
+            let moved = vec2(-123.0, -77.0);
+            drag(
+                &ctx,
+                &mut state,
+                pos2(250.0, 330.0),
+                pos2(250.0, 330.0) + moved,
+            );
+            assert_near(state.pan, moved, &format!("{mode:?}: the pan"));
+            let drawn = frame(&ctx, &mut state, Vec::new());
+            let sides = [&state.old_image, &state.new_image];
+            for (side, (at, clip, tint)) in sides.into_iter().zip(before) {
+                let (got_at, got_clip, got_tint) = drawn.image(side);
+                assert_same(got_at, at.translate(moved), &format!("{mode:?}: moved"));
+                assert_same(got_clip, clip, &format!("{mode:?}: clip"));
+                assert_eq!(got_tint, tint, "{mode:?}");
+            }
+            // Only the images moved: the checkerboard, the BEFORE and AFTER labels, the Swipe
+            // divider and its handle and the toolbar are drawn where they were.
+            assert_eq!(
+                drawn.others(&images),
+                unmoved_frame.others(&images),
+                "{mode:?}: something else moved with the images"
+            );
+
+            // As far as it goes, both ways.
+            for far in [vec2(4000.0, 4000.0), vec2(-8000.0, -8000.0)] {
+                drag(
+                    &ctx,
+                    &mut state,
+                    pos2(250.0, 330.0),
+                    pos2(250.0, 330.0) + far,
+                );
+                let drawn = frame(&ctx, &mut state, Vec::new());
+                for side in [&state.old_image, &state.new_image] {
+                    let (at, clip, _) = drawn.image(side);
+                    let region = match mode {
+                        ImageDiffMode::TwoUp => clip,
+                        ImageDiffMode::Swipe | ImageDiffMode::OnionSkin => view,
+                    };
+                    let corner = if far.x > 0.0 {
+                        (at.min - region.min).length()
+                    } else {
+                        (at.max - region.max).length()
+                    };
+                    assert!(
+                        corner < 0.01,
+                        "{mode:?}: {at:?} has its corner at {region:?}'s"
+                    );
+                    assert!(
+                        at.contains_rect(region),
+                        "{mode:?}: {at:?} covers {region:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// In Swipe and Onion Skin a before and an after of different sizes move as one: both by
+    /// the pointer's way, each its own shape, stopping at the larger one's edge. At 1:1 the
+    /// smaller is a whole number of pixels from the larger's corner, sharp, not on half a pixel.
+    #[test]
+    fn overlaid_images_of_different_sizes_move_as_one() {
+        let ctx = egui::Context::default();
+        for mode in [ImageDiffMode::Swipe, ImageDiffMode::OnionSkin] {
+            let mut state = showing(&ctx, mode, false, (2001, 1601), (1200, 1800));
+            let before = frame(&ctx, &mut state, Vec::new());
+            let [old_at, new_at] = [&state.old_image, &state.new_image].map(|s| before.image(s).0);
+            let offset = new_at.min - old_at.min;
+            assert_eq!(
+                offset,
+                offset.round(),
+                "{mode:?}: on half a pixel: {offset:?}"
+            );
+            assert_near(
+                old_at.size(),
+                vec2(2001.0, 1601.0),
+                &format!("{mode:?}: own size"),
+            );
+            assert_near(
+                new_at.size(),
+                vec2(1200.0, 1800.0),
+                &format!("{mode:?}: own size"),
+            );
+
+            let moved = vec2(-90.0, 60.0);
+            drag(
+                &ctx,
+                &mut state,
+                pos2(250.0, 330.0),
+                pos2(250.0, 330.0) + moved,
+            );
+            let after = frame(&ctx, &mut state, Vec::new());
+            assert_same(
+                after.image(&state.old_image).0,
+                old_at.translate(moved),
+                "before",
+            );
+            assert_same(
+                after.image(&state.new_image).0,
+                new_at.translate(moved),
+                "after",
+            );
+
+            // As far as it goes, the larger box (2001 x 1801) has its corner at the view's.
+            drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(5000.0, 5000.0));
+            let far = frame(&ctx, &mut state, Vec::new());
+            let view = far.view();
+            let both = far
+                .image(&state.old_image)
+                .0
+                .union(far.image(&state.new_image).0);
+            assert_near(
+                both.min.to_vec2(),
+                view.min.to_vec2(),
+                &format!("{mode:?}: corner"),
+            );
+        }
+    }
+
+    /// The view growing takes back what the image may move, so it still covers the view, and in
+    /// a view larger than the image it is in the center; the view shrinking leaves it where it is.
+    #[test]
+    fn a_moved_image_follows_the_view_when_the_window_changes_size() {
+        let ctx = egui::Context::default();
+        let mut state = showing(
+            &ctx,
+            ImageDiffMode::OnionSkin,
+            false,
+            (2000, 1600),
+            (2000, 1600),
+        );
+        drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(4000.0, 4000.0));
+        let at_corner = state.pan;
+        assert!(at_corner.x > 500.0 && at_corner.y > 400.0, "{at_corner:?}");
+
+        let drawn = frame_in(&ctx, &mut state, Vec::new(), vec2(500.0, 400.0));
+        assert_eq!(state.pan, at_corner, "a smaller view leaves it where it is");
+        let (at, _, _) = drawn.image(&state.new_image);
+        assert!(
+            at.contains_rect(drawn.view()),
+            "{at:?} covers {:?}",
+            drawn.view()
+        );
+
+        let drawn = frame_in(&ctx, &mut state, Vec::new(), vec2(1400.0, 1100.0));
+        let view = drawn.view();
+        let (at, _, _) = drawn.image(&state.new_image);
+        assert!(state.pan.x < at_corner.x, "{:?}", state.pan);
+        assert_same(
+            at,
+            Rect::from_min_size(view.min, at.size()),
+            "a larger view: the corner at the view's",
+        );
+
+        let drawn = frame_in(&ctx, &mut state, Vec::new(), vec2(2400.0, 2000.0));
+        assert_eq!(state.pan, Vec2::ZERO, "a view larger than the image");
+        let (at, _, _) = drawn.image(&state.new_image);
+        assert_same(
+            at,
+            fit_aspect_ratio(drawn.view(), 2000.0, 1600.0, false),
+            "centered",
+        );
+    }
+
+    /// The left and the middle button move an image; the right one, away from the Swipe divider,
+    /// moves neither the image nor the divider. (On the divider any button drags it, as before.)
+    #[test]
+    fn the_left_and_middle_buttons_move_an_image_and_the_right_does_not() {
+        let ctx = egui::Context::default();
+        for mode in [ImageDiffMode::OnionSkin, ImageDiffMode::Swipe] {
+            let mut state = showing(&ctx, mode, false, (2000, 1600), (2000, 1600));
+            let (from, by) = (pos2(250.0, 330.0), vec2(-40.0, -25.0));
+            drag_with(&ctx, &mut state, PointerButton::Middle, from, from + by);
+            assert_near(state.pan, by, &format!("{mode:?}: the middle button"));
+            drag_with(&ctx, &mut state, PointerButton::Primary, from, from + by);
+            assert_near(state.pan, by * 2.0, &format!("{mode:?}: the left button"));
+            drag_with(&ctx, &mut state, PointerButton::Secondary, from, from + by);
+            assert_near(state.pan, by * 2.0, &format!("{mode:?}: the right button"));
+            assert_eq!(state.swipe_position, 0.5, "{mode:?}: the divider");
+        }
+    }
+
+    /// The pointer says what a drag will do: an open hand over an image that can move, a closed
+    /// one while it moves, the resize arrows on the Swipe divider and while it is dragged.
+    #[test]
+    fn the_pointer_shows_what_a_drag_will_do() {
+        let ctx = egui::Context::default();
+        let hover = |state: &mut ImageDiffState, at: egui::Pos2| {
+            frame(&ctx, state, vec![egui::Event::PointerMoved(at)]);
+            frame(&ctx, state, Vec::new()).cursor
+        };
+        let press_and_move = |state: &mut ImageDiffState, at: egui::Pos2, by: Vec2| {
+            frame(&ctx, state, vec![egui::Event::PointerMoved(at)]);
+            frame(&ctx, state, vec![button(PointerButton::Primary, at, true)]);
+            let cursors: Vec<_> = (1..=4)
+                .map(|i| {
+                    let to = at + by * (i as f32 / 4.0);
+                    frame(&ctx, state, vec![egui::Event::PointerMoved(to)]).cursor
+                })
+                .collect();
+            frame(
+                &ctx,
+                state,
+                vec![button(PointerButton::Primary, at + by, false)],
+            );
+            cursors.last().copied()
+        };
+        let image = pos2(250.0, 330.0);
+
+        let mut state = showing(
+            &ctx,
+            ImageDiffMode::OnionSkin,
+            false,
+            (2000, 1600),
+            (2000, 1600),
+        );
+        assert_eq!(hover(&mut state, image), CursorIcon::Grab);
+        let moving = press_and_move(&mut state, image, vec2(-30.0, 0.0));
+        assert_eq!(moving, Some(CursorIcon::Grabbing));
+        assert_eq!(frame(&ctx, &mut state, Vec::new()).cursor, CursorIcon::Grab);
+
+        let mut state = showing(
+            &ctx,
+            ImageDiffMode::Swipe,
+            false,
+            (2000, 1600),
+            (2000, 1600),
+        );
+        let view = frame(&ctx, &mut state, Vec::new()).view();
+        let divider = pos2(view.center().x, 330.0);
+        assert_eq!(hover(&mut state, divider), CursorIcon::ResizeHorizontal);
+        assert_eq!(hover(&mut state, image), CursorIcon::Grab);
+        let dragging = press_and_move(&mut state, divider, vec2(60.0, 0.0));
+        assert_eq!(
+            dragging,
+            Some(CursorIcon::ResizeHorizontal),
+            "the divider is dragged"
+        );
+        assert!(state.swipe_position > 0.5, "{}", state.swipe_position);
+
+        let mut state = showing(&ctx, ImageDiffMode::Swipe, true, (2000, 1600), (2000, 1600));
+        assert_eq!(hover(&mut state, image), CursorIcon::Default, "fitted");
+
+        let mut state = ImageDiffState {
+            fit_to_view: false,
+            ..Default::default()
+        };
+        let big = svg_sized(2000, 1600);
+        state.update_images(&ctx, "file".into(), None, Some(&big), true);
+        assert_eq!(
+            hover(&mut state, image),
+            CursorIcon::Grab,
+            "the image of a file"
+        );
+    }
+
+    /// The image of a file opened from Files is moved at 1:1 and drawn where it was moved; a
+    /// click on it takes no keyboard focus, which would stop Alt+← going back.
+    #[test]
+    fn the_image_of_a_file_moves_and_takes_no_focus() {
+        let ctx = egui::Context::default();
+        let mut state = ImageDiffState {
+            fit_to_view: false,
+            ..Default::default()
+        };
+        let big = svg_sized(2000, 1600);
+        state.update_images(&ctx, "file".into(), None, Some(&big), true);
+        let view = frame(&ctx, &mut state, Vec::new()).view();
+        let moved = vec2(-60.0, -35.0);
+        drag(
+            &ctx,
+            &mut state,
+            pos2(250.0, 330.0),
+            pos2(250.0, 330.0) + moved,
+        );
+        assert_near(state.pan, moved, "the pan");
+        let (at, clip, _) = frame(&ctx, &mut state, Vec::new()).image(&state.new_image);
+        assert_same(
+            at,
+            fit_aspect_ratio(view, 2000.0, 1600.0, false).translate(moved),
+            "moved",
+        );
+        assert_same(clip, view, "clip");
+
+        // As far as it goes, it still covers the view; Fit puts it back in the center.
+        drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(-5000.0, -5000.0));
+        let (at, _, _) = frame(&ctx, &mut state, Vec::new()).image(&state.new_image);
+        assert_same(
+            Rect::from_min_max(at.max - view.size(), at.max),
+            view,
+            "its corner at the view's",
+        );
+        state.fit_to_view = true;
+        frame(&ctx, &mut state, Vec::new());
+        assert_eq!(state.pan, Vec2::ZERO, "Fit centers it");
+
+        // Tab goes through the toolbar's buttons and never stops on the image.
+        let tab = |pressed| egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut focused = std::collections::HashSet::new();
+        for _ in 0..4 {
+            frame(&ctx, &mut state, vec![tab(true)]);
+            frame(&ctx, &mut state, vec![tab(false)]);
+            let now = ctx.memory(|m| m.focused());
+            assert!(now.is_some(), "Tab focused nothing at all");
+            focused.insert(now);
+        }
+        assert_eq!(
+            focused.len(),
+            1,
+            "Tab stops on more than the Fit button: {focused:?}"
+        );
+    }
+
+    /// A diff with no image before (an added file) or one that cannot be read: the image there
+    /// is moves as it would with two, and what is said in place of the other is drawn where it
+    /// was, in every mode.
+    #[test]
+    fn an_image_with_nothing_or_an_error_beside_it_moves_too() {
+        let ctx = egui::Context::default();
+        let big = svg_sized(2000, 1600);
+        for (old, said) in [
+            (None, "No previous version"),
+            (Some(b"not an image".to_vec()), "SVG decode failed"),
+        ] {
+            for mode in MODES {
+                let what = format!("{mode:?}, {said}");
+                let mut state = ImageDiffState {
+                    mode,
+                    fit_to_view: false,
+                    ..Default::default()
+                };
+                state.update_images(&ctx, "pair".into(), old.as_deref(), Some(&big), true);
+                let before = frame(&ctx, &mut state, Vec::new());
+                let (at, _, _) = before.image(&state.new_image);
+                let id = [state
+                    .new_image
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .texture
+                    .id()];
+                let moved = vec2(-40.0, -30.0);
+                drag(
+                    &ctx,
+                    &mut state,
+                    pos2(500.0, 330.0),
+                    pos2(500.0, 330.0) + moved,
+                );
+                assert_near(state.pan, moved, &what);
+                let after = frame(&ctx, &mut state, Vec::new());
+                assert_same(after.image(&state.new_image).0, at.translate(moved), &what);
+                assert_eq!(after.image_count(), 1, "{what}");
+                assert_eq!(after.others(&id), before.others(&id), "{what}");
+                let text_shown = after.texts().iter().any(|text| text.contains(said));
+                assert_eq!(
+                    text_shown,
+                    mode == ImageDiffMode::TwoUp,
+                    "{what}: {:?}",
+                    after.texts()
+                );
+            }
+        }
+    }
+
+    /// An image larger than the view one way only moves only that way; in 2-Up a wide image
+    /// before and a tall one after each move only along their own long side.
+    #[test]
+    fn an_image_larger_one_way_only_moves_that_way() {
+        let ctx = egui::Context::default();
+        let mut state = showing(
+            &ctx,
+            ImageDiffMode::OnionSkin,
+            false,
+            (2000, 200),
+            (2000, 200),
+        );
+        let cursor = {
+            frame(
+                &ctx,
+                &mut state,
+                vec![egui::Event::PointerMoved(pos2(250.0, 330.0))],
+            );
+            frame(&ctx, &mut state, Vec::new()).cursor
+        };
+        assert_eq!(cursor, CursorIcon::Grab, "it can move");
+        drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(150.0, 230.0));
+        assert_near(state.pan, vec2(-100.0, 0.0), "only sideways");
+
+        let mut state = showing(&ctx, ImageDiffMode::TwoUp, false, (2000, 200), (200, 2000));
+        let unmoved_frame = frame(&ctx, &mut state, Vec::new());
+        let [old_at, new_at] = unmoved(&state, unmoved_frame.view()).map(|(at, _, _)| at);
+        drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(150.0, 230.0));
+        let drawn = frame(&ctx, &mut state, Vec::new());
+        assert_same(
+            drawn.image(&state.old_image).0,
+            old_at.translate(vec2(-100.0, 0.0)),
+            "the wide one, sideways",
+        );
+        assert_same(
+            drawn.image(&state.new_image).0,
+            new_at.translate(vec2(0.0, -100.0)),
+            "the tall one, up and down",
+        );
+    }
+
+    /// While the images of another file load, the view says so and draws no image, and a click
+    /// or a drag in Swipe moves nothing, nor does a drag started then and still going on once
+    /// they have come; the next drag moves the images.
+    #[test]
+    fn nothing_moves_while_the_images_load() {
+        let ctx = egui::Context::default();
+        let mut state = showing(
+            &ctx,
+            ImageDiffMode::Swipe,
+            false,
+            (2000, 1600),
+            (2000, 1600),
+        );
+        let (old, new) = (svg_sized(2000, 1600), svg_sized(2000, 1600));
+        let (gate, wait) = crossbeam_channel::bounded::<()>(0);
+        state.load(&ctx, "slow".into(), true, move || {
+            let _ = wait.recv();
+            (Some(old), Some(new))
+        });
+        let loading = frame(&ctx, &mut state, Vec::new());
+        assert!(
+            loading.texts().iter().any(|t| t == "Loading images…"),
+            "{:?}",
+            loading.texts()
+        );
+        assert_eq!(loading.image_count(), 0);
+        click(&ctx, &mut state, pos2(250.0, 330.0));
+        drag(&ctx, &mut state, pos2(250.0, 330.0), pos2(150.0, 300.0));
+        assert!(state.is_loading());
+        assert_eq!((state.swipe_position, state.pan), (0.5, Vec2::ZERO));
+
+        // A drag starts while they load and goes on once they have come.
+        let from = pos2(250.0, 330.0);
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(from)]);
+        frame(
+            &ctx,
+            &mut state,
+            vec![button(PointerButton::Primary, from, true)],
+        );
+        for i in 1..=4 {
+            let at = from + vec2(-5.0 * i as f32, 0.0);
+            frame(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
+        }
+        drop(gate);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut at = from + vec2(-20.0, 0.0);
+        while state.is_loading() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the images never came"
+            );
+            at += vec2(-1.0, 0.0);
+            frame(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
+            std::thread::yield_now();
+        }
+        for _ in 0..5 {
+            at += vec2(-10.0, 0.0);
+            frame(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
+        }
+        frame(
+            &ctx,
+            &mut state,
+            vec![button(PointerButton::Primary, at, false)],
+        );
+        assert_eq!(
+            (state.swipe_position, state.pan),
+            (0.5, Vec2::ZERO),
+            "the drag started while loading moved something"
+        );
+        drag(&ctx, &mut state, from, from + vec2(-30.0, 0.0));
+        assert_near(state.pan, vec2(-30.0, 0.0), "the next drag");
     }
 
     #[test]

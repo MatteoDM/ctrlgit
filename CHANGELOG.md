@@ -12,6 +12,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Drag an image at 1:1 to move it.** An image larger than the view, in the Image Diff Viewer
+  (2-Up, Swipe, Onion Skin) or opened from **Files**, could only be seen in its middle: now
+  dragging it with the left or middle button moves it, before and after together, until its edge
+  reaches the view's: in 2-Up each image stops at its own edge, in Swipe and Onion Skin the two
+  move as one, as far as the larger goes. In Swipe a drag on the divider still moves the divider.
+  **Fit**, or another file, puts it back in the center. In 2-Up an image wider than its half no
+  longer covers the other.
+
+### Fixed
+- **Swipe and Onion Skin no longer stretch an image.** With a before and an after of different
+  sizes, both were drawn in one box as large as the larger of the two, so the smaller one came
+  out enlarged and out of shape. Now each keeps its own shape, both at the same scale and on
+  the same center, fitted or at 1:1.
+
 ## [0.25.1] - 2026-11-28
 
 ### Fixed

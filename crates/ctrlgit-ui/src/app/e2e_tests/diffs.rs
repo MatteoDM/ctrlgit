@@ -2352,6 +2352,90 @@ fn e2e_only_an_image_with_text_can_be_edited_or_blamed() {
     );
 }
 
+/// At 1:1 a changed image larger than the view moves with a drag in the whole app, in each mode,
+/// by as much as the pointer went, and the layout stays whole; Fit puts it back in the center.
+/// The image of a file opened from Files starts in the center and moves too.
+#[test]
+fn e2e_an_image_larger_than_the_view_moves_with_a_drag_at_one_to_one() {
+    run_isolated!(
+        "e2e_an_image_larger_than_the_view_moves_with_a_drag_at_one_to_one",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("big.png"), png((2000, 1500), [200, 30, 30])).expect("write");
+            git(&repo, &["add", "big.png"]);
+            git(&repo, &["commit", "-qm", "add big.png"]);
+            fs::write(repo.join("big.png"), png((2000, 1500), [30, 30, 200])).expect("modify");
+
+            let mut d = Driver::open(&repo);
+            d.click_label("big.png");
+            d.run_until("the two images", |app| {
+                image_widths(app) == (Some(2000), Some(2000))
+            });
+            d.settle();
+            assert!(!d.has("1:1"));
+            d.click_label("Fit");
+            assert!(!d.app.image_diff_state.fit_to_view && d.has("1:1"));
+
+            // A place on the images, below the BEFORE label in the view's top left corner,
+            // away from the Swipe divider in the middle.
+            let on_image = d.target("BEFORE").expect("the BEFORE label") + vec2(80.0, 120.0);
+            for (mode, by) in [
+                ("2-Up", vec2(-60.0, -40.0)),
+                ("Swipe", vec2(45.0, -25.0)),
+                ("Onion Skin", vec2(-30.0, 50.0)),
+            ] {
+                d.click_label(mode);
+                let (before, divider) = (
+                    d.app.image_diff_state.pan,
+                    d.app.image_diff_state.swipe_position,
+                );
+                d.drag(on_image, on_image + by);
+                let moved = d.app.image_diff_state.pan - before;
+                assert!(
+                    (moved - by).length() < 0.01,
+                    "{mode}: moved {moved:?}, not {by:?}"
+                );
+                if mode == "Swipe" {
+                    assert_eq!(
+                        d.app.image_diff_state.swipe_position, divider,
+                        "the divider stays"
+                    );
+                }
+                assert_eq!(d.layout_problems(), Vec::<String>::new(), "{mode}");
+            }
+
+            d.click_label("1:1");
+            assert!(d.app.image_diff_state.fit_to_view);
+            assert_eq!(d.app.image_diff_state.pan, Vec2::ZERO, "Fit centers it");
+
+            // The image of the file, from Files.
+            d.click_label("Fit");
+            d.drag(on_image, on_image + vec2(-50.0, -50.0));
+            assert_ne!(d.app.image_diff_state.pan, Vec2::ZERO);
+            d.app.open_editor_file("big.png".into());
+            d.run_until("the image of the file", |app| {
+                image_widths(app) == (None, Some(2000))
+            });
+            d.settle();
+            assert_eq!(
+                d.app.image_diff_state.pan,
+                Vec2::ZERO,
+                "another image, centered"
+            );
+            let on_file = d.target("1:1").expect("the 1:1 button") + vec2(150.0, 200.0);
+            d.drag(on_file, on_file + vec2(-70.0, -20.0));
+            let moved = d.app.image_diff_state.pan;
+            assert!((moved - vec2(-70.0, -20.0)).length() < 0.01, "{moved:?}");
+            assert_eq!(d.layout_problems(), Vec::<String>::new(), "the file view");
+        }
+    );
+}
+
 #[test]
 fn e2e_visual_image_diffing_modes_and_interactions() {
     run_isolated!("e2e_visual_image_diffing_modes_and_interactions", |area| {
