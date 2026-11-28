@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-11-28
+
 ### Added
 - **Drag an image at 1:1 to move it.** An image larger than the view, in the Image Diff Viewer
   (2-Up, Swipe, Onion Skin) or opened from **Files**, could only be seen in its middle: now
@@ -3711,7 +3713,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.1...v0.26.0
 [0.25.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.0...v0.24.1
