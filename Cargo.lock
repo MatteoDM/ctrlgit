@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "ctrlgit"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "ctrlgit-core",
  "ctrlgit-ui",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "ctrlgit-core"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "base64ct",
  "chardetng",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "ctrlgit-ui"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "ab_glyph",
  "chrono",
