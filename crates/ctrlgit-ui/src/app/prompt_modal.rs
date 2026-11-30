@@ -102,11 +102,55 @@ pub struct GuardPreview {
 }
 
 impl GuardPreview {
-    /// `preview`, with its note for the question of `action`: the repositories the list on screen
+    /// `preview`, read in `root`, with its note for the question of `action`, asked from the
+    /// rows `listed` of the list on screen: first what goes that no row shows (a file saved since
+    /// the list was read, untracked files the list hides), which the check after the question
+    /// counts as named (counter-review of phase 2); then what stays. The repositories the list
     /// shows are named by the question already ([`repositories_note`]).
-    pub fn new(preview: ctrlgit_core::ops::WorkingTreePreview, action: &DestructiveAction) -> Self {
-        let note = preview.note_besides(&listed_repositories(action));
+    pub fn new(
+        preview: ctrlgit_core::ops::WorkingTreePreview,
+        action: &DestructiveAction,
+        root: &str,
+        listed: &[String],
+    ) -> Self {
+        let beyond = preview.beyond(root, listed);
+        let unlisted = (preview.refusal.is_none() && !beyond.is_empty()).then(|| {
+            let shown: Vec<String> = beyond.iter().take(6).map(|p| format!("'{p}'")).collect();
+            let more = beyond.len() - shown.len();
+            let names = if more > 0 {
+                format!("{} and {more} more", shown.join(", "))
+            } else {
+                shown.join(", ")
+            };
+            let (them, they) = if beyond.len() == 1 {
+                ("it", "It")
+            } else {
+                ("them", "They")
+            };
+            format!(
+                "Also deleted or written over, though the list does not show {them}: {names}. \
+                 {they} may be new since the list was read, or hidden by the list's settings."
+            )
+        });
+        let note = [unlisted, preview.note_besides(&listed_repositories(action))]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let note = (!note.is_empty()).then(|| note.join(" "));
         Self { preview, note }
+    }
+}
+
+/// The rows of the list a discard was asked from, as paths (a rename's two names): for *Discard
+/// all changes* `all_rows`, every row of the list on the click.
+pub(super) fn listed_rows(action: &DestructiveAction, all_rows: &[String]) -> Vec<String> {
+    match action {
+        DestructiveAction::DiscardFiles(paths) => paths.clone(),
+        DestructiveAction::DiscardUnstaged(files) => files
+            .iter()
+            .flat_map(|file| std::iter::once(file.path.clone()).chain(file.old_path.clone()))
+            .collect(),
+        _ => all_rows.to_vec(),
     }
 }
 

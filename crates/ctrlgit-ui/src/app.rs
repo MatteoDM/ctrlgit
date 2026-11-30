@@ -2665,18 +2665,52 @@ impl CtrlGitApp {
             Some(PromptModal::DestructiveConfirm { action, .. }) => action.clone(),
             _ => return,
         };
+        // The rows of the list on the click: what the read loses beyond them is named.
+        let all_rows: Vec<String> = self.repo_state.as_ref().map_or_else(Vec::new, |repo| {
+            let working = &repo.working;
+            [&working.staged, &working.unstaged, &working.conflicts]
+                .into_iter()
+                .flatten()
+                .flat_map(|file| std::iter::once(file.path.clone()).chain(file.old_path.clone()))
+                .collect()
+        });
+        let listed = prompt_modal::listed_rows(&asked, &all_rows);
         self.read_then(
             "working tree",
             move |root| {
                 // A read that stops says so in the dialog, which would wait for good otherwise.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     ctrlgit_core::ops::working_tree_preview(root, &guarded)
-                        .map(|preview| prompt_modal::GuardPreview::new(preview, &asked))
+                        .map(|preview| {
+                            prompt_modal::GuardPreview::new(preview, &asked, root, &listed)
+                        })
                         .map_err(|e| e.to_string())
                 }))
                 .unwrap_or_else(|_| Err("the read stopped".to_string()))
             },
             move |app, answer| {
+                // Only for a dialog that still waits for it (shown, or set aside): an answer to
+                // one closed meanwhile is dropped, not kept in egui's memory.
+                let waiting = |modal: &PromptModal| {
+                    matches!(
+                        modal,
+                        PromptModal::DestructiveConfirm {
+                            read: prompt_modal::GuardRead::Reading(read),
+                            ..
+                        } if *read == id
+                    )
+                };
+                // The dialog shown is set aside while an answer is applied
+                // (`answer_under_dialog`).
+                if !app.prompt_modal.as_ref().is_some_and(waiting)
+                    && !app
+                        .answer_under_dialog
+                        .as_ref()
+                        .is_some_and(|(modal, _, _)| waiting(modal))
+                    && !app.pending_modal.iter().any(|(_, _, modal)| waiting(modal))
+                {
+                    return;
+                }
                 app.repaint.data_mut(|d| {
                     d.insert_temp::<Option<prompt_modal::GuardAnswer>>(
                         prompt_modal::guard_read_id(id),

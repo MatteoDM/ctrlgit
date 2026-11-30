@@ -385,6 +385,8 @@ impl<'r> Guard<'r> {
         let mut written: Vec<(String, bool)> = Vec::new();
         // The files given exactly: named as lost whatever they hold.
         let mut exact_files: Vec<String> = Vec::new();
+        // The same, to look up (a selection of 20 000 files was looked through for each path).
+        let mut exact_set: HashSet<String> = HashSet::new();
         let mut assumed_given = Vec::new();
         if let Some(tracked) = &tracked {
             refuse_names_not_utf8(self.root, tracked.pathspecs).map_err(refused)?;
@@ -492,7 +494,8 @@ impl<'r> Guard<'r> {
             // a staged change of it lists it in the diff (counter-review of phase 2: the bin took
             // it and nothing put it back).
             let marked = self.keep_marked_under(&folders)?;
-            changed.retain(|file| !marked.contains(file) || exact_files.contains(file));
+            exact_set = exact_files.iter().cloned().collect();
+            changed.retain(|file| !marked.contains(file) || exact_set.contains(file));
             // A file given exactly is named as lost whatever its mark; the bin takes one marked
             // Assume Unchanged, which no diff lists.
             if bin {
@@ -565,7 +568,7 @@ impl<'r> Guard<'r> {
             .chain(&cleaned.files)
             .filter(|path| {
                 // A file given exactly that is no longer there loses nothing.
-                !exact_files.contains(path)
+                !exact_set.contains(*path)
                     || std::fs::symlink_metadata(Path::new(root).join(path)).is_ok()
             })
             .cloned()
@@ -2040,7 +2043,7 @@ fn holds_a_repository(root: &str, folder: &str) -> AppResult<bool> {
 
 /// Whether the folder `dir`, at any depth, holds anything but folders: a file, a link, a FIFO.
 /// A walk that stops at the first one; a folder it can't read counts as holding something.
-fn holds_anything_but_folders(dir: &Path) -> bool {
+pub(crate) fn holds_anything_but_folders(dir: &Path) -> bool {
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {

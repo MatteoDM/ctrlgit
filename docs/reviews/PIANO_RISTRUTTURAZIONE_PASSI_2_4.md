@@ -179,12 +179,27 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   attesa. Lasciati: le risposte di una lettura arrivate a dialogo chiuso restano nella memoria di
   egui fino alla chiusura; un repository incorporato che diventa non tracciato solo dopo il
   `reset` non è più nominato da *Discard All* (lo dice `embedded_left`).
+- **La seconda contro-revisione** (sessione regista, su `3407cef`), corretta in un commit dopo:
+  il confronto della rilettura con la domanda era quadratico (`unnamed_in`, `exact_files` in un
+  `Vec`): 50 000 percorsi 5,8 s, ora 6 ms (insiemi e una ricerca per cartella sopra il percorso;
+  `bench_discard_many_paths`); il ricontrollo confrontava con la lettura mostrata, ma *Discard
+  all changes* non mostra un elenco, quindi un file salvato dopo l'ultima lettura della lista era
+  già nella lettura e andava senza che niente lo nominasse: ora la nota nomina per primo ciò che
+  la lettura perderebbe oltre le righe della lista da cui l'azione è partita
+  (`WorkingTreePreview::beyond`, senza ciò che sta in mezzo, già nominato, né le cartelle che non
+  hanno file); `tests/discard_invariants.rs` torna ad avere l'oracolo indipendente di `git status`
+  accanto all'anteprima (esito ⊆ anteprima, esito e anteprima ⊆ righe date); la risposta di una
+  lettura arrivata a dialogo chiuso non resta nella memoria di egui; una cartella che la domanda
+  nominava file per file e che ora andrebbe intera è detta come tale nel rifiuto. Il discard di
+  20 000 file dati uno per uno: 12,5 s e 92 processi git sul codice di prima, 12,3–12,7 s
+  confermato (con la rilettura); la sola lettura, sul thread prima della domanda, 4,0 s, quasi
+  tutta nel confronto dei pathspec di `git ls-files` (`split_tracked`, che c'era già).
 - **Punti aperti**: un sottomodulo rimesso al commit registrato da un discard di file o da
   *Discard All* (`put_back_discarded_submodules_in`, solo senza modifiche non salvate) scrive
   sopra un file ignorato dove quel commit ha un file, senza dirlo: difetto di prima, nominato
   in `KeptWhy::Submodule`, per la fase 4. Un percorso che la domanda nominava file per file e che alla rilettura è una
   cartella intera (un file ignorato tolto nel frattempo, per esempio) ferma il discard anche se
-  non c'è niente di nuovo: un falso positivo raro e prudente. I dialoghi di *Deinitialize* e
+  non c'è niente di nuovo: un falso positivo raro e prudente, ora detto come tale. I dialoghi di *Deinitialize* e
   *Delete Submodule* non usano ancora l'anteprima di `deinit`. Con il Cestino spento, una
   cartella non tracciata fra i percorsi scelti costa due `git ls-files` in più (la lettura di ciò
   che il clean cancella e di ciò che tiene).

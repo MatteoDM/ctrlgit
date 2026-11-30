@@ -716,3 +716,74 @@ fn a_submodule_going_back_names_what_its_checkout_writes_over() {
     assert!(done.is_ok(), "{done:?}");
     lost_only_what_it_named("Discard Submodule Changes", &before, &repo, &preview);
 }
+
+/// Counter-review of `3407cef`: the check after the question compares with the read its
+/// confirmation showed, and *Discard all changes* shows no list of its own, so a file the list on
+/// screen did not show yet (saved a moment before the click, on a slow refresh) was in that read
+/// and went with no word. `beyond` names what the read loses that no row covers, for the
+/// confirmation to say: not what stands in git's way (said apart), nor a folder of empty folders.
+#[test]
+fn what_the_read_loses_beyond_the_rows_is_named() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("beyond");
+    let repo = repository(&area);
+    let root = repo.to_str().unwrap();
+    let rows: Vec<String> = unstaged_rows(&repo)
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    write(&repo, "notes.txt", "saved after the list was read\n");
+    fs::create_dir_all(repo.join("empty/inside")).unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+    assert!(preview.loses("notes.txt"), "{preview:#?}");
+    assert_eq!(preview.beyond(root, &rows), vec!["notes.txt".to_string()]);
+    let mut all = rows.clone();
+    all.push("notes.txt".to_string());
+    assert!(preview.beyond(root, &all).is_empty());
+}
+
+/// The check after the question, with sets: a path under a folder the question named is named;
+/// a folder whose files the question named one by one, which would now go whole, is said as such
+/// (counter-review of `3407cef`), not as a new file.
+#[test]
+fn the_check_after_the_question_tells_a_new_file_from_a_folder_now_whole() {
+    let shown = WorkingTreePreview {
+        lost: vec![
+            "build/a.o".to_string(),
+            "build/b.o".to_string(),
+            "dir/".to_string(),
+            "x.txt".to_string(),
+        ],
+        ..WorkingTreePreview::default()
+    };
+    let same = WorkingTreePreview {
+        lost: vec![
+            "build/a.o".to_string(),
+            "dir/deep/new.txt".to_string(),
+            "x.txt".to_string(),
+        ],
+        ..WorkingTreePreview::default()
+    };
+    shown
+        .check_still(&same, "Nothing was discarded")
+        .expect("all named");
+    let now = WorkingTreePreview {
+        lost: vec!["build/".to_string(), "new.txt".to_string()],
+        ..WorkingTreePreview::default()
+    };
+    assert_eq!(
+        shown.unnamed_in(&now),
+        vec!["build/".to_string(), "new.txt".to_string()]
+    );
+    let Err(AppError::Refused(message)) = shown.check_still(&now, "Nothing was discarded") else {
+        panic!("not refused");
+    };
+    assert!(
+        message.contains("'new.txt' would go too")
+            && message.contains(
+                "'build/' would now go whole, where the question named its files one by one"
+            ),
+        "{message}"
+    );
+}

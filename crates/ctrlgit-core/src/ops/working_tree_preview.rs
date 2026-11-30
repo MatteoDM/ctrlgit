@@ -95,9 +95,36 @@ impl WorkingTreePreview {
     /// The paths of `now`, the same action read again, lost that this preview, the one a
     /// confirmation showed, does not name: a new untracked file, a repository no longer kept.
     pub fn unnamed_in(&self, now: &WorkingTreePreview) -> Vec<String> {
+        // A set of what this preview names, then a look per path and per folder above it: the
+        // same answer as `loses` for each, without a pass over every path for each (50 000 paths
+        // took 5.8 s that way; counter-review of phase 2).
+        let named = PathCover::new(&self.lost, false);
         now.lost
             .iter()
-            .filter(|path| !self.loses(path))
+            .filter(|path| !named.covers(path))
+            .cloned()
+            .collect()
+    }
+
+    /// What this preview loses that `listed` (the rows of the list of changes the action was asked
+    /// from: files, `dir/`, a tracked folder by its name) does not show, neither as a row nor under
+    /// one: a file saved since the list was read, untracked files a `status.showUntrackedFiles=no`
+    /// hides. Not what stands in git's way ([`Self::aside`], which the note names), nor a folder
+    /// that holds no file (its empty folders go, nothing in them). A confirmation names these
+    /// (counter-review of phase 2: the check after the question compares with this read, so what
+    /// it loses must have been said). One walk of each lost folder no row covers, of `root`.
+    pub fn beyond(&self, root: &str, listed: &[String]) -> Vec<String> {
+        let rows = PathCover::new(listed, true);
+        let aside = PathCover::new(&self.aside, false);
+        self.lost
+            .iter()
+            .filter(|path| !rows.covers(path) && !aside.covers(path))
+            .filter(|path| {
+                !path.ends_with('/')
+                    || super::working_tree_guard::holds_anything_but_folders(
+                        &Path::new(root).join(path.as_str()),
+                    )
+            })
             .cloned()
             .collect()
     }
@@ -113,17 +140,49 @@ impl WorkingTreePreview {
         if unnamed.is_empty() {
             return Ok(());
         }
-        let names: Vec<&String> = unnamed.iter().collect();
-        let (it, was) = if names.len() == 1 {
-            ("it", "it was")
-        } else {
-            ("they", "they were")
+        // A folder whose files the question named one by one, which would now go whole:
+        // something in it changed (an ignored file gone, say), said as such.
+        let named_inside = |folder: &String| {
+            folder.ends_with('/') && {
+                let at = self
+                    .lost
+                    .partition_point(|path| path.as_str() < folder.as_str());
+                self.lost
+                    .get(at)
+                    .is_some_and(|path| path.starts_with(folder.as_str()))
+            }
         };
+        let (whole, new): (Vec<&String>, Vec<&String>) =
+            unnamed.iter().partition(|path| named_inside(path));
+        let mut sentences = Vec::new();
+        if !new.is_empty() {
+            let (it, was) = if new.len() == 1 {
+                ("it", "it was")
+            } else {
+                ("they", "they were")
+            };
+            sentences.push(format!(
+                "{} would go too, and {was} not in what the question named; {it} may be new.",
+                super::working_tree_guard::quoted_names(&new)
+            ));
+        }
+        if !whole.is_empty() {
+            let (go, its) = if whole.len() == 1 {
+                ("would now go whole", "its")
+            } else {
+                ("would now go whole", "their")
+            };
+            sentences.push(format!(
+                "{} {go}, where the question named {its} files one by one: something in {} \
+                 changed.",
+                super::working_tree_guard::quoted_names(&whole),
+                if whole.len() == 1 { "it" } else { "them" }
+            ));
+        }
         Err(AppError::Refused(format!(
-            "{nothing_done}: the working tree changed since the question. {} would go too, and \
-             {was} not in what the question named; {it} may be new. Look at the list again, \
-             then ask again.",
-            super::working_tree_guard::quoted_names(&names)
+            "{nothing_done}: the working tree changed since the question. {} Look at the list \
+             again, then ask again.",
+            sentences.join(" ")
         )))
     }
 
@@ -273,6 +332,52 @@ impl WorkingTreePreview {
             ));
         }
         (!sentences.is_empty()).then(|| sentences.join(" "))
+    }
+}
+
+/// A set of paths to ask whether a path is one of them or under a folder of them, each answer a
+/// few hash lookups (one per folder above the path).
+struct PathCover<'a> {
+    /// Every path, without its `/` at the end.
+    entries: std::collections::HashSet<&'a str>,
+    /// The paths that stand for a folder and all it holds, without their `/`.
+    folders: std::collections::HashSet<&'a str>,
+    /// `.` or `./`: everything.
+    whole: bool,
+}
+
+impl<'a> PathCover<'a> {
+    /// The paths `paths`; a folder is one ending in `/`, or with `any_folder` any path (the rows
+    /// of a list of changes, where a tracked folder is named without its `/`).
+    fn new(paths: &'a [String], any_folder: bool) -> Self {
+        let mut cover = Self {
+            entries: Default::default(),
+            folders: Default::default(),
+            whole: false,
+        };
+        for path in paths {
+            let trimmed = path.trim_end_matches('/');
+            if trimmed == "." || trimmed.is_empty() {
+                cover.whole = true;
+                continue;
+            }
+            cover.entries.insert(trimmed);
+            if any_folder || path.ends_with('/') {
+                cover.folders.insert(trimmed);
+            }
+        }
+        cover
+    }
+
+    /// Whether `path` (a file, or a folder ending in `/`) is one of the paths or under a folder
+    /// of them.
+    fn covers(&self, path: &str) -> bool {
+        let trimmed = path.trim_end_matches('/');
+        self.whole
+            || self.entries.contains(trimmed)
+            || trimmed
+                .match_indices('/')
+                .any(|(at, _)| self.folders.contains(&trimmed[..at]))
     }
 }
 

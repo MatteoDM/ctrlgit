@@ -277,13 +277,35 @@ fn preview_of(root: &Path, action: &WorkingTreeAction) -> WorkingTreePreview {
     preview
 }
 
-/// The invariant: every protected file is as it was, and never named as lost; and so is every
-/// file the action's preview did not name as lost.
+fn covered(path: &str, given: &[String]) -> bool {
+    given.iter().any(|given| {
+        let given = given.trim_end_matches('/');
+        given == "." || path == given || path.starts_with(&format!("{given}/"))
+    })
+}
+
+/// The preview names nothing beyond the rows `given` (read before the action: the empty
+/// folders it deletes can't be looked at after).
+fn within_the_rows(action: &str, root: &Path, preview: &WorkingTreePreview, given: &[String]) {
+    let beyond = preview.beyond(root.to_str().unwrap(), given);
+    assert!(
+        beyond.is_empty(),
+        "{action}: the preview loses what no row shows: {beyond:?}"
+    );
+}
+
+/// The invariants, against two oracles: the action's preview, and the rows of the list it was
+/// given (`given`, from `git status`, independent of the guard: a guard that planned to delete a
+/// file no row shows would name it in its preview and lose it, and pass the first alone). Every
+/// protected file is as it was and never named as lost; every file the preview did not name as
+/// lost is as it was; every file no row covers is as it was, but what the preview names as
+/// standing in git's way (`aside`); and the preview names nothing beyond the rows.
 fn nothing_else_lost(
     action: &str,
     before: &BTreeMap<String, Vec<u8>>,
     root: &Path,
     preview: &WorkingTreePreview,
+    given: &[String],
 ) {
     let after = snapshot(root);
     for (path, content) in before {
@@ -294,6 +316,14 @@ fn nothing_else_lost(
             !(protected && preview.loses(path)),
             "{action}: the preview names '{path}' as lost: {preview:#?}"
         );
+        let aside = covered(path, &preview.aside);
+        if !protected && !aside && !covered(path, given) {
+            assert_eq!(
+                after.get(path),
+                Some(content),
+                "{action}: '{path}' was lost or changed, though no row of the list covers it"
+            );
+        }
         if protected || !preview.loses(path) {
             assert_eq!(
                 after.get(path),
@@ -500,8 +530,10 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
             let action = format!("Discard all ({on})");
             preview_names_what_stays(&action, &preview, true);
+            let listed: Vec<String> = status(&parent).into_iter().map(|(_, _, p)| p).collect();
+            within_the_rows(&action, &parent, &preview, &listed);
             let result = ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ());
-            nothing_else_lost(&action, &before, &parent, &preview);
+            nothing_else_lost(&action, &before, &parent, &preview, &listed);
             names_what_stayed(&action, &result);
             in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("secret.env").exists(), "{action}: B4");
@@ -523,10 +555,13 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             );
             let action = format!("Discard All Unstaged ({on})");
             preview_names_what_stays(&action, &preview, true);
+            let rows_given: Vec<String> = unstaged.iter().map(|row| row.path.clone()).collect();
+            within_the_rows(&action, &parent, &preview, &rows_given);
             let result =
                 ctrlgit_core::ops::discard_unstaged_changes_asked(root, &unstaged, &preview)
                     .map(|_| ());
-            nothing_else_lost(&action, &before, &parent, &preview);
+            let given: Vec<String> = unstaged.iter().map(|row| row.path.clone()).collect();
+            nothing_else_lost(&action, &before, &parent, &preview, &given);
             names_what_stayed(&action, &result);
             in_the_way_handled(&action, &parent, &result);
             assert!(parent.join("secret.env").is_file(), "{action}: staged");
@@ -563,12 +598,13 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                 },
             );
             preview_names_what_stays(&action, &preview, false);
+            within_the_rows(&action, &parent, &preview, &given);
             let result = if to_head {
                 ctrlgit_core::ops::discard_files_asked(root, &given, &preview)
             } else {
                 ctrlgit_core::ops::discard_unstaged_files_asked(root, &given, &preview).map(|_| ())
             };
-            nothing_else_lost(&action, &before, &parent, &preview);
+            nothing_else_lost(&action, &before, &parent, &preview, &given);
             names_what_stayed(&action, &result);
             in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("tools/loose.txt").exists(), "{action}");
@@ -602,7 +638,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                 }
             });
             let action = format!("checkout with autostash ({on})");
-            nothing_else_lost(&action, &before, &parent, &preview);
+            nothing_else_lost(&action, &before, &parent, &preview, &[]);
             let Err(AppError::Refused(message)) = &result else {
                 panic!("{action}: not refused: {result:?}");
             };
@@ -657,7 +693,13 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let done = ctrlgit_core::ops::put_back_half_done(root, "target", &["new/".to_string()])
                 .expect("put back");
             let action = format!("Put Back ({on})");
-            nothing_else_lost(&action, &before, &parent, &preview);
+            nothing_else_lost(
+                &action,
+                &before,
+                &parent,
+                &preview,
+                &["new/a.txt".to_string()],
+            );
             assert!(
                 parent.join("new/copy/.git/objects/cc/object").is_file(),
                 "{action}"

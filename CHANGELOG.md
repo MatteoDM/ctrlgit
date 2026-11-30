@@ -20,7 +20,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repositories the discard keeps (which `git clean` would delete), the repositories of their own
   it leaves, the files marked *Assume Unchanged* or *Skip Worktree* that stay, the ignored files
   that keep their folder, and what in git's way goes to the bin. Until that read is there a line
-  says *Checking what else the discard reaches…* and the discard button stays off. Confirmed,
+  says *Checking what else the discard reaches…* and the discard button stays off. It also names
+  what the discard would delete that the list does not show (a file saved after the list was
+  read, untracked files the list's settings hide). Confirmed,
   the discard reads again before it touches anything and stops, with nothing changed, when it
   would now delete something the question did not name (*the working tree changed since the
   question*). *Discard Submodule Changes…* no longer lists the files of a broken or bare

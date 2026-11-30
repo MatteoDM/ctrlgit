@@ -244,3 +244,59 @@ fn bench_discard_confirmation() {
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
+
+/// What the check of a confirmed discard costs with many paths (counter-review of phase 2): a
+/// preview of `CTRLGIT_BENCH_PATHS` lost paths (default 50 000, in 500 folders) checked against
+/// the same read (`WorkingTreePreview::check_still`), and, on `CTRLGIT_BENCH_REPO` when set, the
+/// read of a discard of every tracked file changed (`CTRLGIT_BENCH_MODIFIED`, default 20 000),
+/// given one by one, and that discard confirmed. Nothing is changed but the clone's files.
+///
+/// `CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-core --test bench_discard bench_discard_many_paths -- --ignored --nocapture`
+#[test]
+#[ignore = "a benchmark"]
+fn bench_discard_many_paths() {
+    use ctrlgit_core::ops::{WorkingTreeAction, WorkingTreePreview, working_tree_preview};
+    let paths = count("CTRLGIT_BENCH_PATHS", 50_000);
+    let lost: Vec<String> = (0..paths)
+        .map(|i| format!("src/d{:03}/file_{i:06}.txt", i % 500))
+        .collect();
+    let mut sorted = lost.clone();
+    sorted.sort();
+    let shown = WorkingTreePreview {
+        lost: sorted.clone(),
+        ..WorkingTreePreview::default()
+    };
+    let now = shown.clone();
+    let started = Instant::now();
+    shown
+        .check_still(&now, "Nothing was discarded")
+        .expect("the same read");
+    eprintln!(
+        "check of {paths} lost paths against the same read: {:.1?}",
+        started.elapsed()
+    );
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    let root = Path::new(&repo);
+    let root_str = root.to_string_lossy().to_string();
+    let modified = count("CTRLGIT_BENCH_MODIFIED", 20_000);
+    make_changes(root, modified, 0);
+    let selection: Vec<String> = git(root, &["diff", "--name-only", "-z"])
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect();
+    let action = WorkingTreeAction::DiscardUnstagedFiles(selection.clone());
+    let started = Instant::now();
+    let preview = working_tree_preview(&root_str, &action).expect("the preview");
+    eprintln!(
+        "read of a discard of {} files given one by one: {:.1?}",
+        selection.len(),
+        started.elapsed()
+    );
+    let started = Instant::now();
+    ctrlgit_core::ops::discard_unstaged_files_asked(&root_str, &selection, &preview)
+        .expect("discarded");
+    eprintln!("that discard, confirmed: {:.2?}", started.elapsed());
+}

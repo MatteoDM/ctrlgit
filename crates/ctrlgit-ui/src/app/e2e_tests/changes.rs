@@ -4909,3 +4909,89 @@ fn e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not
         },
     );
 }
+
+/// Counter-review of `3407cef`: a file saved after the list was read, where a discard deletes,
+/// is in the read the confirmation shows; the check after the question compares with that read,
+/// so the question names it ("the list does not show it"), and the discard then deletes it as
+/// said.
+#[test]
+fn e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet() {
+    run_isolated!(
+        "e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("scratch.txt listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "scratch.txt"))
+            });
+            let rows = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|repo| repo.working.unstaged.clone())
+                .unwrap_or_default();
+            // Saved after the list was read, before the click.
+            fs::write(repo.join("late.txt"), "not in the list yet\n").unwrap();
+            d.app
+                .request_destructive(DestructiveAction::DiscardUnstaged(rows));
+            d.settle();
+            let Some(PromptModal::DestructiveConfirm {
+                read: GuardRead::Read(Ok(read)),
+                ..
+            }) = d.app.prompt_modal.clone()
+            else {
+                panic!("not read: {:?}", d.app.prompt_modal);
+            };
+            let note = read.note.unwrap_or_default();
+            assert!(
+                note.contains("the list does not show it: 'late.txt'"),
+                "{note}"
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("'late.txt'")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard unstaged changes");
+            d.run_until("the discard", |_| !repo.join("late.txt").exists());
+            assert!(!repo.join("scratch.txt").exists());
+        },
+    );
+}
+
+/// The answer of a guard's read whose dialog was closed before it came is dropped, not kept in
+/// egui's memory for the rest of the session (counter-review of `3407cef`).
+#[test]
+fn e2e_a_guard_read_answered_after_its_dialog_closed_is_dropped() {
+    run_isolated!(
+        "e2e_a_guard_read_answered_after_its_dialog_closed_is_dropped",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.app
+                .request_destructive(DestructiveAction::DiscardFiles(vec!["dir/b.txt".into()]));
+            let Some(PromptModal::DestructiveConfirm {
+                read: GuardRead::Reading(id),
+                ..
+            }) = d.app.prompt_modal.clone()
+            else {
+                panic!("not reading: {:?}", d.app.prompt_modal);
+            };
+            // Closed before the answer comes.
+            d.app.prompt_modal = None;
+            d.settle();
+            assert_eq!(d.app.reads_pending, 0);
+            let kept = d.app.repaint.data(|data| {
+                data.get_temp::<Option<prompt_modal::GuardAnswer>>(prompt_modal::guard_read_id(id))
+            });
+            assert!(kept.is_none(), "the answer is still kept");
+        },
+    );
+}
