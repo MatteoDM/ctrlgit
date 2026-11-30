@@ -1016,6 +1016,7 @@ fn git_command(
     let command = git_subcommand(str_args);
     if command != Some("config") {
         ignore_fsmonitor(&mut cmd);
+        refuse_hidden_bare_repositories(&mut cmd, repo_path, str_args);
     }
     let mut without_hooks = false;
     if command.is_some_and(|command| {
@@ -1789,6 +1790,83 @@ fn replays_commits(cmd: &str) -> bool {
 /// `-c` as the setting's value, and *Repository Health* would read the monitor as off.
 pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
     cmd.arg("-c").arg("core.fsmonitor=false");
+}
+
+/// `-c safe.bareRepository=explicit` for a git that runs in a folder with no `.git` of its own
+/// (phase 1 of the restructuring plan; Matteo's choice of 2026-11-30): an untracked folder, a
+/// folder given at start that is not a repository's own, a temporary folder (for the git
+/// started here; Git Credential Manager's sign-in and the clone start theirs elsewhere, and git
+/// refuses a bare repository another user owns there anyway). git looks there,
+/// then in each folder above, for a `.git`, and takes a folder that looks like a bare repository
+/// (`HEAD`, `objects`, `refs`, `config`) for the repository: a bare repository committed into
+/// another one's tree, or left in an archive, would have its settings (filters, the pager, the
+/// signature program) run by the git CtrlGit starts there, a repository the trust check never
+/// read. With the setting git refuses one it found that way ("cannot use bare repository") and
+/// still takes one named with `--git-dir`, the folder of a working tree, a submodule or a linked
+/// worktree, and its own folders inside `.git`, and pushes to and fetches from a bare repository
+/// named by its path (checked with Git 2.56; Git 2.35 ignores the key). In a folder with a
+/// `.git` nothing is added: the `-c` would reach the hooks too (`GIT_CONFIG_PARAMETERS`), and a
+/// hook of the user's that runs git in a bare repository by `cd` would fail. Inside
+/// [`refusing_bare_repositories`] it is added everywhere. One probe of the folder per git
+/// started (the folder of `-C` when the command names one). Not for `git config`, which runs
+/// nothing of a repository's and would list the `-c` as a setting.
+fn refuse_hidden_bare_repositories(cmd: &mut Command, repo_path: &Path, args: &[&str]) {
+    if bare_repositories_refused_on_this_thread()
+        || !has_dot_git(&folder_git_runs_in(repo_path, args))
+    {
+        cmd.arg("-c").arg("safe.bareRepository=explicit");
+    }
+}
+
+/// Whether `folder` has a `.git` (a folder, a file or a link): git takes the repository it names
+/// before looking at `folder` itself or above it.
+fn has_dot_git(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder.join(".git")).is_ok()
+}
+
+/// The folder git works in: `repo_path`, moved by the `-C <path>` options before the command.
+fn folder_git_runs_in(repo_path: &Path, args: &[&str]) -> PathBuf {
+    let mut folder = repo_path.to_path_buf();
+    let end = subcommand_at(args).unwrap_or(args.len());
+    let mut at = 0;
+    while at < end {
+        if args[at] == "-C"
+            && let Some(path) = args.get(at + 1)
+        {
+            folder = folder.join(path);
+            at += 2;
+        } else if args[at] == "-c" {
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    folder
+}
+
+thread_local! {
+    // Set inside `refusing_bare_repositories`.
+    static REFUSING_BARE_REPOSITORIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` so that every git command it starts on this thread refuses a bare repository it
+/// finds by looking (`-c safe.bareRepository=explicit`), even in a folder that has a `.git`: for
+/// a folder that may hold a repository git cannot use, with a bare repository's files in that
+/// folder or above it (a nested repository whose `.git` is broken). See
+/// [`refuse_hidden_bare_repositories`].
+pub fn refusing_bare_repositories<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REFUSING_BARE_REPOSITORIES.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(REFUSING_BARE_REPOSITORIES.with(|current| current.replace(true)));
+    f()
+}
+
+fn bare_repositories_refused_on_this_thread() -> bool {
+    REFUSING_BARE_REPOSITORIES.with(std::cell::Cell::get)
 }
 
 /// [`ignore_fsmonitor`] for a program that is not git but runs it: `gh pr checkout`, `glab mr

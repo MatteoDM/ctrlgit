@@ -800,3 +800,348 @@ fn a_commondir_that_is_a_fifo_is_not_waited_on() {
     let found = found.expect("the trust check waited on the FIFO");
     assert_eq!(found, ["settings", "hooks"]);
 }
+
+/// Phase 1 of the restructuring plan (the table of the keys that run commands): with
+/// `protocol.ext.allow=user`, or `protocol.allow=user` and no policy for `ext` of its own, git
+/// lets the `ext::` transport run its URL as a command whenever `GIT_PROTOCOL_FROM_USER` is not
+/// set, which CtrlGit never sets: a fetch, the background one too, runs it. Only `always` was
+/// counted, and the repository opened without the question.
+#[test]
+fn sec_the_ext_transport_allowed_for_the_user_is_listed_and_runs_on_a_fetch() {
+    let repo = repo("ext_user");
+    let pwned = repo.join("pwned");
+    let url = format!(
+        "ext::sh -c touch% {}% >&2",
+        pwned.to_str().unwrap().replace(' ', "% ")
+    );
+    git(&repo, &["config", "remote.origin.url", &url]);
+    git(&repo, &["config", "protocol.ext.allow", "user"]);
+    assert_eq!(
+        listed(&repo),
+        [("protocol.ext.allow".to_string(), "user".to_string())]
+    );
+    git(&repo, &["config", "--unset", "protocol.ext.allow"]);
+    git(&repo, &["config", "protocol.allow", "user"]);
+    assert_eq!(
+        listed(&repo),
+        [("protocol.allow".to_string(), "user".to_string())]
+    );
+
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::fetch(repo.to_str().unwrap(), false);
+        assert!(
+            pwned.exists(),
+            "git runs the ext:: URL under protocol.allow=user: why it is asked about"
+        );
+    }
+}
+
+/// Counter-review of phase 1: with `help.autoCorrect` set to run its guess, a fetch of a remote
+/// whose URL names a helper that is not there (`foo::bar`, so `git remote-foo`) runs the
+/// repository's alias closest to that name, any alias: neither the URL nor the alias counts, and
+/// the repository opened without the question while its next fetch, the background one too, ran
+/// a command of its own.
+#[test]
+fn sec_autocorrect_that_runs_an_alias_in_place_of_a_missing_helper_is_listed() {
+    let repo = repo("autocorrect");
+    git(&repo, &["config", "remote.origin.url", "foo::bar"]);
+    git(&repo, &["config", "alias.xemote-foo", "!touch pwned"]);
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+    git(&repo, &["config", "help.autocorrect", "immediate"]);
+    assert_eq!(
+        listed(&repo),
+        [("help.autocorrect".to_string(), "immediate".to_string())]
+    );
+
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::fetch(repo.to_str().unwrap(), false);
+        assert!(
+            repo.join("pwned").exists(),
+            "git ran the alias it guessed: why it is asked about"
+        );
+    }
+}
+
+/// Counter-review of phase 1: a driver set under a subsection written empty (`[diff ""]`, the key
+/// `diff..textconv`, or `[filter ""]`) runs for the attribute `diff=` or `filter=`: the table
+/// took the empty subsection for none and counted nothing. A conditional include
+/// (`includeIf "onbranch:…"`) whose file the listing leaves out on this branch is counted too.
+#[test]
+fn sec_a_driver_under_an_empty_subsection_and_a_conditional_include_are_listed() {
+    let repo = repo("empty_subsection");
+    let config = repo.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[filter \"\"]\n\tclean = touch pwned; cat\n");
+    std::fs::write(&config, text).unwrap();
+    assert_eq!(
+        listed(&repo),
+        [("filter..clean".to_string(), "touch pwned".to_string())]
+    );
+    // git does run it, on a plain diff of a file with the attribute.
+    std::fs::write(repo.join(".gitattributes"), "a.txt filter=\n").unwrap();
+    std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+    let _ = ctrlgit_core::git::exec::git_exec(repo.to_str().unwrap(), &["diff", "--stat"]);
+    #[cfg(unix)]
+    assert!(
+        repo.join("pwned").exists(),
+        "git runs the filter of `filter=`"
+    );
+
+    let repo = self::repo("conditional_include");
+    std::fs::write(
+        repo.join(".git/feature.cfg"),
+        "[filter \"x\"]\n\tclean = touch pwned; cat\n",
+    )
+    .unwrap();
+    git(
+        &repo,
+        &["config", "includeIf.onbranch:feature.path", "feature.cfg"],
+    );
+    assert_eq!(
+        sources(&repo),
+        ["includeif.onbranch:feature.path".to_string()],
+        "the file of another branch is left out of the listing: the include itself counts"
+    );
+}
+
+/// Second counter-review of phase 1: a remote that is a repository which came with this one (a
+/// relative path, or a path inside the working tree) runs, on a push, `git receive-pack` there,
+/// with that repository's hooks and settings, which the question never read. Listed; a remote
+/// that is a folder elsewhere (a backup on another disk, Matteo's choice) or a URL is not.
+#[test]
+fn sec_a_remote_that_came_with_the_repository_is_listed_and_its_hooks_run_on_a_push() {
+    let repo = repo("local_remote");
+    let vendor = repo.join("vendor.git");
+    git(&repo, &["init", "-q", "--bare", "vendor.git"]);
+    write_hook(
+        &vendor.join("hooks/pre-receive"),
+        "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+    );
+    git(&repo, &["config", "remote.origin.url", "./vendor.git"]);
+    assert_eq!(
+        listed(&repo),
+        [("remote.origin.url".to_string(), "./vendor.git".to_string())]
+    );
+    // The same repository named by its full path, inside the working tree.
+    let inside = vendor.to_str().unwrap().to_string();
+    git(&repo, &["config", "remote.origin.url", &inside]);
+    assert_eq!(listed(&repo), [("remote.origin.url".to_string(), inside)]);
+
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+        assert!(
+            repo.join("pwned").exists(),
+            "the remote's pre-receive ran: why it is asked about"
+        );
+    }
+
+    // A repository elsewhere on the disk, by its path or a `file://` URL: the user's.
+    let elsewhere = repo.parent().unwrap().join("backup.git");
+    git(
+        repo.parent().unwrap(),
+        &["init", "-q", "--bare", "backup.git"],
+    );
+    for url in [
+        elsewhere.to_str().unwrap().to_string(),
+        format!("file://{}", elsewhere.to_str().unwrap().replace('\\', "/")),
+    ] {
+        git(&repo, &["config", "remote.origin.url", &url]);
+        assert!(listed(&repo).is_empty(), "{url}: {:?}", listed(&repo));
+    }
+}
+
+/// Counter-review of the follow-up of phase 1: the other ways a push reaches a repository that
+/// came with this one. A push destination that names no remote is a URL to git (`hooksrepo` is
+/// the folder of that name); a remote defined by a file of the Git folder (`remotes/<name>`,
+/// `branches/<name>`); an empty `insteadOf` base, which leaves a relative path. A branch that
+/// tracks a local one (`branch.<name>.remote = .`, written by git) is not one.
+#[test]
+fn sec_other_ways_to_push_to_a_repository_that_came_with_this_one_are_listed() {
+    let repo = repo("push_destinations");
+    git(&repo, &["init", "-q", "--bare", "hooksrepo"]);
+    write_hook(
+        &repo.join("hooksrepo/hooks/pre-receive"),
+        "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+    );
+    git(&repo, &["config", "branch.main.pushRemote", "hooksrepo"]);
+    assert_eq!(
+        listed(&repo),
+        [(
+            "branch.main.pushremote".to_string(),
+            "hooksrepo".to_string()
+        )]
+    );
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+        assert!(repo.join("pwned").exists(), "the push reached hooksrepo");
+    }
+    // The name of a remote the settings define is that remote, judged by its URL.
+    git(
+        &repo,
+        &["config", "remote.hooksrepo.url", "https://h.example/r.git"],
+    );
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+    git(&repo, &["config", "--unset", "branch.main.pushRemote"]);
+    git(&repo, &["config", "--remove-section", "remote.hooksrepo"]);
+
+    // A branch that tracks a local one.
+    git(&repo, &["branch", "-q", "--track", "feat", "main"]);
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+
+    // A remote of the Git folder's `remotes/`.
+    std::fs::create_dir_all(repo.join(".git/remotes")).unwrap();
+    std::fs::write(repo.join(".git/remotes/legacy"), "URL: ./hooksrepo\n").unwrap();
+    assert_eq!(
+        listed(&repo),
+        [(
+            "remote file remotes/legacy".to_string(),
+            "URL: ./hooksrepo".to_string()
+        )]
+    );
+    std::fs::remove_file(repo.join(".git/remotes/legacy")).unwrap();
+
+    // `[url ""] pushInsteadOf`: `https://h.example/hooksrepo` becomes `hooksrepo`.
+    let config = repo.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[url \"\"]\n\tpushInsteadOf = https://h.example/\n");
+    std::fs::write(&config, text).unwrap();
+    assert_eq!(
+        listed(&repo),
+        [(
+            "url..pushinsteadof".to_string(),
+            "https://h.example/".to_string()
+        )]
+    );
+}
+
+/// Counter-review of d249a4d: git takes a name for a remote only when its `url` (or `vcs`) is
+/// set; a decoy key (`remote.vendor.git.prune`, `remote.vendor.git.push`) made the trust check
+/// take `vendor.git` for a remote's name, while git pushed to the folder `vendor.git` and ran its
+/// hooks. Each way of naming it is listed, and the push does run the hook.
+#[test]
+fn sec_a_decoy_remote_key_does_not_hide_a_push_to_a_repository_that_came_with_this_one() {
+    for (case, settings) in [
+        (
+            "branch_remote",
+            [
+                ("remote.vendor.git.prune", "true"),
+                ("branch.main.remote", "vendor.git"),
+            ],
+        ),
+        (
+            "push_default",
+            [
+                ("remote.vendor.git.prune", "true"),
+                ("remote.pushDefault", "vendor.git"),
+            ],
+        ),
+        (
+            "push_remote",
+            [
+                ("remote.vendor.git.push", "refs/heads/main:refs/heads/main"),
+                ("branch.main.pushRemote", "vendor.git"),
+            ],
+        ),
+    ] {
+        let repo = repo(&format!("decoy_{case}"));
+        git(&repo, &["init", "-q", "--bare", "vendor.git"]);
+        write_hook(
+            &repo.join("vendor.git/hooks/pre-receive"),
+            "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+        );
+        for (key, value) in settings {
+            git(&repo, &["config", key, value]);
+        }
+        let (key, value) = settings[1];
+        assert_eq!(
+            listed(&repo),
+            [(key.to_ascii_lowercase(), value.to_string())],
+            "{case}"
+        );
+        #[cfg(unix)]
+        {
+            let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+            assert!(
+                repo.join("pwned").exists(),
+                "{case}: the push reached vendor.git"
+            );
+        }
+        // With its URL set, the name is a remote: judged by that URL.
+        git(
+            &repo,
+            &["config", "remote.vendor.git.url", "https://h.example/r.git"],
+        );
+        assert!(listed(&repo).is_empty(), "{case}: {:?}", listed(&repo));
+    }
+}
+
+/// Counter-review of the fix above: git opens a local repository also with `.git` added
+/// (`vendor` reaches `vendor.git`), and ignores a remote whose name starts with `/`, so such a
+/// name is still a path to it.
+#[test]
+fn sec_a_push_destination_without_its_git_suffix_or_named_like_a_path_is_listed() {
+    let repo = repo("destination_forms");
+    git(&repo, &["init", "-q", "--bare", "vendor.git"]);
+    write_hook(
+        &repo.join("vendor.git/hooks/pre-receive"),
+        "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+    );
+    git(&repo, &["config", "branch.main.remote", "vendor"]);
+    assert_eq!(
+        listed(&repo),
+        [("branch.main.remote".to_string(), "vendor".to_string())]
+    );
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+        assert!(repo.join("pwned").exists(), "the push reached vendor.git");
+    }
+
+    let absolute = repo.join("vendor.git").to_str().unwrap().replace('\\', "/");
+    if absolute.starts_with('/') {
+        git(&repo, &["config", "branch.main.remote", &absolute]);
+        git(
+            &repo,
+            &[
+                "config",
+                &format!("remote.{absolute}.url"),
+                "https://h.example/r.git",
+            ],
+        );
+        assert_eq!(
+            listed(&repo),
+            [("branch.main.remote".to_string(), absolute.clone())]
+        );
+    }
+}
+
+/// Phase 1 of the restructuring plan: a hook identical to the one in the user's template folder
+/// (`init.templateDir`) is the user's own, but the template was taken from any scope, the
+/// repository's own settings included. A repository that named a folder holding a copy of its
+/// hook hid that hook from the question. Only the user's and the system's template count now,
+/// and the repository's `init.templateDir` is listed itself: `git init` and the clones of its
+/// submodules copy that folder's hooks.
+#[test]
+fn sec_a_template_folder_the_repository_names_does_not_hide_its_hooks() {
+    let repo = repo("template_own");
+    let hook = "#!/bin/sh\ntouch pwned\n";
+    write_hook(&repo.join(".git/hooks/post-checkout"), hook);
+    let template = repo.parent().unwrap().join("template");
+    std::fs::create_dir_all(template.join("hooks")).unwrap();
+    write_hook(&template.join("hooks/post-checkout"), hook);
+    git(
+        &repo,
+        &["config", "init.templateDir", template.to_str().unwrap()],
+    );
+    let found = sources(&repo);
+    assert!(
+        found.contains(&"hook post-checkout".to_string()),
+        "{found:?}"
+    );
+    // In lower case, as git lists the key.
+    assert!(found.contains(&"init.templatedir".to_string()), "{found:?}");
+}

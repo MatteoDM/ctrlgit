@@ -131,6 +131,51 @@ pub fn complete_for_an_app_opened_from_the_dock() {
     }
 }
 
+/// The environment variables that tell git which repository to work in, or what it holds,
+/// whatever folder it runs in: the Git folder, the working tree, the index, the object store and
+/// its alternates, the shared Git folder of a worktree, the namespace of the refs, and the rest of
+/// what `git rev-parse --local-env-vars` lists (the grafts, the shallow file, the replace refs,
+/// the prefix git gives an alias). Set by a shell, a hook or a tool that started CtrlGit (a `git`
+/// alias, an IDE's terminal), they would send every git CtrlGit starts to that repository while
+/// the in-process reads open the one shown: a discard read in one and run in the other.
+/// `GIT_CONFIG` too, which git never sets: it adds no setting, it makes `git config` read and
+/// write that file alone, so the trust check would find none of a repository's own settings
+/// (every repository asked about as "could not be read") and CtrlGit's writes would go there
+/// (second counter-review of phase 1). Not the variables that add settings
+/// (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, which that list has too), the program
+/// (`GIT_EXEC_PATH`, `GIT_SSH_COMMAND`) or the search (`GIT_CEILING_DIRECTORIES`), which the user
+/// may want for every repository.
+pub const REPOSITORY_VARIABLES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_CONFIG",
+];
+
+/// Removes [`REPOSITORY_VARIABLES`] from this process's environment, so that neither git nor
+/// the in-process reads, nor the integrated terminal, inherit them. Called first thing in `main`
+/// once the app knows it opens a window, before any thread starts.
+pub fn forget_the_repository_of_the_environment() {
+    for name in REPOSITORY_VARIABLES {
+        if std::env::var_os(name).is_some() {
+            // SAFETY: called by `main` before it starts any thread; nothing reads the
+            // environment at the same time.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

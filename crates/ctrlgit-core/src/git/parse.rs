@@ -1544,30 +1544,32 @@ pub fn read_submodules(
                     // Checked out at the recorded commit: nothing to ask git.
                     (recorded_opt.clone(), Some(0), Some(0))
                 } else {
-                    let h = crate::git::exec::git_exec(
-                        root,
-                        &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"],
-                    )
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                    // A submodule's folder may hold a repository git cannot use, with a bare
+                    // repository's files in it or above it: git refuses those there.
+                    let in_submodule = |args: &[&str]| {
+                        crate::git::exec::refusing_bare_repositories(|| {
+                            crate::git::exec::git_exec(root, args)
+                        })
+                    };
+                    let h =
+                        in_submodule(&["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
 
                     let base = recorded_opt.clone().or(staged_opt.clone());
                     let (ah, bh) = match (&base, &h) {
                         (Some(rec), Some(curr_head)) if rec == curr_head => (Some(0), Some(0)),
                         (Some(rec), Some(curr_head)) => {
-                            match crate::git::exec::git_exec(
-                                root,
-                                &[
-                                    "-C",
-                                    &path,
-                                    "rev-list",
-                                    "--left-right",
-                                    "--count",
-                                    &format!("{rec}...{curr_head}"),
-                                    "--",
-                                ],
-                            ) {
+                            match in_submodule(&[
+                                "-C",
+                                &path,
+                                "rev-list",
+                                "--left-right",
+                                "--count",
+                                &format!("{rec}...{curr_head}"),
+                                "--",
+                            ]) {
                                 Ok(rev_list) => {
                                     let parts: Vec<&str> = rev_list.split_whitespace().collect();
                                     if parts.len() >= 2 {

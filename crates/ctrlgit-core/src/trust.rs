@@ -132,6 +132,7 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
     // use (`core.repositoryformatversion=1` with an unknown `extensions.*`), listing none of its
     // settings and still exiting 0, while the in-process reads open it and its filters run.
     let own_listed = entries.iter().any(|e| e.scope == "local");
+    let remotes = remotes_defined(&entries);
     if !listed || (!own_listed && has_own_settings(dir)) {
         found.push(RepoCommand {
             source: named("settings".to_string()),
@@ -143,7 +144,7 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
         entries
             .iter()
             .filter(|e| e.scope == "local" || e.scope == "worktree")
-            .filter(|e| runs_a_command(&e.key, &e.value))
+            .filter(|e| runs_a_command_in(Some(dir), &remotes, &e.key, &e.value))
             .map(|e| RepoCommand {
                 source: named(e.key.clone()),
                 command: e.value.clone(),
@@ -164,15 +165,34 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
             }),
     );
 
+    // Remotes defined by a file of the Git folder (`branches/<name>`, `remotes/<name>`, as git
+    // did before its settings had remotes; it still reads them): a push to one runs what the
+    // file names, a repository that came with this one included (counter-review of the
+    // follow-up of phase 1). Any such file counts.
+    if let Some(dirs) = &dirs {
+        found.extend(
+            legacy_remote_files(&dirs.common_dir)
+                .into_iter()
+                .map(|remote| RepoCommand {
+                    source: named(remote.source),
+                    ..remote
+                }),
+        );
+    }
+
     // Hooks: those of the repository's own folder, unless a hooks path is set (the user's own
     // when global; already listed above when the repository sets it).
     let hooks_path_set = entries
         .iter()
         .any(|e| e.key.eq_ignore_ascii_case("core.hookspath") && !e.value.trim().is_empty());
     if !hooks_path_set && let Some(dirs) = dirs {
+        // The user's template only: one the repository names in its own settings would hide
+        // the hooks it copied there (phase 1 of the restructuring plan); that setting is listed
+        // itself.
         let template_hooks = entries
             .iter()
             .rev()
+            .filter(|e| e.scope != "local" && e.scope != "worktree")
             .find(|e| e.key.eq_ignore_ascii_case("init.templatedir"))
             .map(|e| crate::ssh::expand_home(&e.value).join("hooks"))
             .or_else(|| {
@@ -282,6 +302,82 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
                 ),
             })
         })
+}
+
+/// The remotes the settings define, in every scope: a push destination that names none of
+/// them is a URL to git. As git decides: a name is a remote only when its `url` is set (the last
+/// value not emptied; git's `valid_remote`) or its `vcs` (git then runs `git remote-<vcs>`, never
+/// a push to a folder); any other key (`remote.<name>.prune`) makes none, and a name with only
+/// such a key is still a URL (counter-review of the follow-up of phase 1:
+/// `remote.vendor.git.prune` hid `branch.main.remote = vendor.git`). git ignores every key of a
+/// name that starts with `/` ("config remote shorthand cannot begin with '/'").
+fn remotes_defined(entries: &[Entry]) -> Vec<String> {
+    // Per name: its url set, its vcs set.
+    let mut names: Vec<(String, bool, bool)> = Vec::new();
+    for entry in entries {
+        let Some((name, field)) = entry
+            .key
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            continue;
+        };
+        if (field != "url" && field != "vcs") || name.starts_with('/') {
+            continue;
+        }
+        let at = match names.iter().position(|(known, _, _)| known == name) {
+            Some(at) => at,
+            None => {
+                names.push((name.to_string(), false, false));
+                names.len() - 1
+            }
+        };
+        let set = !entry.value.trim().is_empty();
+        if field == "url" {
+            names[at].1 = set;
+        } else if set {
+            names[at].2 = true;
+        }
+    }
+    names
+        .into_iter()
+        .filter(|(_, url, vcs)| *url || *vcs)
+        .map(|(name, _, _)| name)
+        .collect()
+}
+
+/// The files of `branches/` and `remotes/` in the Git folder `common_dir`, each a remote git
+/// still reads: its source names the file, its command is the file's first line (the URL).
+fn legacy_remote_files(common_dir: &Path) -> Vec<RepoCommand> {
+    let mut found = Vec::new();
+    for folder in ["branches", "remotes"] {
+        let Ok(read) = std::fs::read_dir(common_dir.join(folder)) else {
+            continue;
+        };
+        let mut files: Vec<RepoCommand> = read
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|t| !t.is_dir()))
+            .map(|entry| {
+                let text = std::fs::read(entry.path()).unwrap_or_default();
+                let first = String::from_utf8_lossy(&text)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default()
+                    .to_string();
+                RepoCommand {
+                    source: format!(
+                        "remote file {folder}/{}",
+                        entry.file_name().to_string_lossy()
+                    ),
+                    command: first,
+                }
+            })
+            .collect();
+        files.sort_by(|a, b| a.source.cmp(&b.source));
+        found.extend(files);
+    }
+    found
 }
 
 /// Whether the repository at `dir` has a settings file of its own with a setting in it.
@@ -487,133 +583,11 @@ fn is_false(entry: &Entry) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b == b'0') && matches!(unit, "" | "k" | "m" | "g")
 }
 
-/// Whether git runs `value` as a command for the setting `key` (`section.name` or
-/// `section.subsection.name`; sections and names are case-insensitive, subsections not).
-fn runs_a_command(key: &str, value: &str) -> bool {
-    let as_written = value;
-    let value = value.trim();
-    let lower = key.to_ascii_lowercase();
-    let section = lower.split('.').next().unwrap_or("");
-    let name = lower.rsplit('.').next().unwrap_or("");
-    let has_subsection = lower.matches('.').count() >= 2;
-    let subsection = if has_subsection {
-        &key[section.len() + 1..key.len() - name.len() - 1]
-    } else {
-        ""
-    };
-    if value.is_empty() {
-        return false;
-    }
-    match (section, has_subsection, name) {
-        ("core", false, "fsmonitor") => !is_bool(value),
-        (
-            "core",
-            false,
-            "sshcommand"
-            | "pager"
-            | "editor"
-            | "askpass"
-            | "gitproxy"
-            | "hookspath"
-            | "alternaterefscommand",
-        ) => true,
-        ("sequence", false, "editor") => true,
-        ("diff", false, "external") => true,
-        ("diff", true, "textconv" | "command") => true,
-        ("merge", true, "driver") => true,
-        // `path` replaces the program of a tool the user chose (`mergetool.meld.path`).
-        ("mergetool" | "difftool", true, "cmd" | "path") => true,
-        // A tool named by a path: git sources that file (`git difftool`, `git mergetool`).
-        ("diff" | "merge", false, "tool" | "guitool") => !crate::difftool::is_tool_name(value),
-        ("filter", true, "clean" | "smudge" | "process") => {
-            !(subsection == "lfs" && is_lfs_filter(name, value))
-        }
-        // Git LFS runs them itself: an extension's `clean` and `smudge` around its own filter
-        // (`lfs.extension.<name>.clean`, so on `git status` too), a transfer agent's `path`.
-        ("lfs", true, "clean" | "smudge" | "path") => true,
-        ("gpg", _, "program" | "defaultkeycommand") => true,
-        ("interactive", false, "difffilter") => true,
-        ("trailer", true, "command" | "cmd") => true,
-        ("remote", true, "uploadpack" | "receivepack") => true,
-        // A remote named like an option (`[remote "--upload-pack=…"]`) runs its value as a
-        // command wherever its name reaches git's command line.
-        ("remote", true, _) if subsection.starts_with('-') => true,
-        // The remote a push goes to, named like an option: `git push <value>` runs
-        // `--receive-pack=<command>`.
-        ("remote", false, "pushdefault") | ("branch", true, "pushremote" | "remote") => {
-            value.starts_with('-')
-        }
-        ("submodule", true, "update") => value.starts_with('!'),
-        // A hook set in the settings (`hook.<name>.command`, with `hook.<name>.event`): git
-        // runs it as it runs a hook's file, `post-index-change` on `git status` included.
-        ("hook", true, "command") => true,
-        // git runs a helper's line with the shell (`git credential-<line>`, `!<line>`, a path):
-        // only a plain name is the program of that name (code review 2026-11-26, C2).
-        ("credential", _, "helper") => !is_plain_credential_helper(as_written),
-        // git runs `git credential-<name>` for a helper, `git remote-<name>` for a URL
-        // `<name>::…`, and a hook or a filter may run `git lfs`: when there is no such program,
-        // git runs the alias of that name, the repository's own included.
-        ("alias", _, _)
-            if ["alias.credential-", "alias.remote-"]
-                .iter()
-                .any(|prefix| lower.starts_with(prefix))
-                || lower == "alias.lfs"
-                || lower.starts_with("alias.lfs.") =>
-        {
-            true
-        }
-        // A URL that reads as an option once its spaces are gone: wherever it reaches a command
-        // line (a fetch of the push URL after a refused push did), it is `--upload-pack=<command>`
-        // (code review 2026-11-26, C1). git itself refuses one that starts with `-`.
-        ("remote", true, "url" | "pushurl") => value.starts_with('-'),
-        // `url.<base>.insteadOf = <prefix>`: URLs starting with the prefix become the base.
-        ("url", true, "insteadof" | "pushinsteadof") => {
-            value.starts_with('-') || subsection.trim_start().starts_with('-')
-        }
-        // The `ext::` transport runs its URL as a command.
-        ("protocol", _, "allow") => {
-            (subsection.eq_ignore_ascii_case("ext") || !has_subsection)
-                && value.eq_ignore_ascii_case("always")
-        }
-        _ => false,
-    }
-}
-
-/// Whether git runs the credential helper `line` as the program `git credential-<name>` and
-/// nothing else: a name of letters, digits, `.`, `_` and `-`, exactly as written. Only
-/// `cache --timeout=<seconds>` is taken with an option: `store --file=<file>` and
-/// `cache --socket=<file>` keep the credentials in a file the repository chose.
-fn is_plain_credential_helper(line: &str) -> bool {
-    let plain = |word: &str| {
-        !word.is_empty()
-            && word
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    };
-    if plain(line) {
-        return true;
-    }
-    line.strip_prefix("cache --timeout=")
-        .is_some_and(|seconds| !seconds.is_empty() && seconds.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn is_bool(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
-    )
-}
-
-/// The Git LFS filter as `git lfs install` writes it.
-fn is_lfs_filter(name: &str, value: &str) -> bool {
-    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    match name {
-        "clean" => value == "git-lfs clean -- %f",
-        "smudge" => value == "git-lfs smudge -- %f" || value == "git-lfs smudge --skip -- %f",
-        "process" => value == "git-lfs filter-process" || value == "git-lfs filter-process --skip",
-        _ => false,
-    }
-}
+// Whether git runs `value` as a command for the setting `key` (`section.name` or
+// `section.subsection.name`): the table of every key that does (`crate::trust_keys`).
+#[cfg(test)]
+use crate::trust_keys::runs_a_command;
+use crate::trust_keys::runs_a_command_in;
 
 /// The hooks git runs, by name (githooks(5)). A file with another name in the hooks folder (a
 /// `pre-commit.bak`, a `README`, husky 4's `husky.sh`) is never run by git.
@@ -1007,13 +981,15 @@ mod tests {
             ("url.https://h.example/.pushInsteadOf", "--evil"),
             ("url. --upload-pack=evil .insteadOf", "https://h.example/"),
             ("url.--receive-pack=evil.pushinsteadof", "git@h.example:"),
+            // A repository that came with this one (a relative path): a push runs its hooks
+            // (second counter-review of phase 1 of the restructuring plan).
+            ("remote.origin.url", "../relative-repo"),
         ] {
             assert!(runs_a_command(key, value), "{key} = {value}");
         }
         for (key, value) in [
             ("remote.origin.pushurl", "git@h.example:me/r.git"),
             ("remote.origin.url", "https://h.example/r-x.git"),
-            ("remote.origin.url", "../relative-repo"),
             ("url.git@github.com:.insteadOf", "https://github.com/"),
             ("url.ssh://h.example/.pushInsteadOf", "https://h.example/"),
         ] {
