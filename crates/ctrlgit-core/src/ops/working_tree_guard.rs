@@ -196,6 +196,9 @@ pub(crate) struct Guard<'r> {
     /// The untracked files and folders of the whole tree, read once for the action
     /// ([`untracked_of_the_whole_tree`]).
     whole_listing: Option<Vec<String>>,
+    /// The files of each untracked folder the clean takes whole, as the walk of the plan read
+    /// them ([`UntrackedListing::inside`]): [`Guard::preview`] names them.
+    folder_files: HashMap<String, Vec<String>>,
 }
 
 impl<'r> Guard<'r> {
@@ -215,6 +218,7 @@ impl<'r> Guard<'r> {
             to_bin: Vec::new(),
             also_kept: Vec::new(),
             whole_listing: None,
+            folder_files: HashMap::new(),
         }
     }
 
@@ -543,6 +547,8 @@ impl<'r> Guard<'r> {
                 .iter()
                 .map(|pathspec| plain(pathspec).to_string()),
         );
+        self.folder_files
+            .extend(std::mem::take(&mut cleaned.inside));
         self.also_kept
             .extend(cleaned.repositories.iter().map(|path| KeptPath {
                 path: path.clone(),
@@ -650,7 +656,9 @@ impl<'r> Guard<'r> {
         // that can't be read stays named whole.
         let mut lost: Vec<String> = Vec::with_capacity(self.lost.len());
         for path in &self.lost {
-            if path.ends_with('/') {
+            if let Some(files) = self.folder_files.get(path) {
+                lost.extend(files.iter().cloned());
+            } else if path.ends_with('/') {
                 lost.extend(files_in_folder(self.root, path));
             } else {
                 lost.push(path.clone());
@@ -2096,7 +2104,7 @@ fn files_in_folder(root: &str, folder: &str) -> Vec<String> {
                 found.push(folder.clone());
                 continue;
             };
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = name_as_git_lists_it(&entry.file_name());
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 pending.push(format!("{folder}{name}/"));
             } else {
@@ -2105,6 +2113,59 @@ fn files_in_folder(root: &str, folder: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// A name read from the disk as git lists it: on macOS composed (NFC), as git does with
+/// `core.precomposeUnicode` (on there by default), where the file system gives it decomposed.
+/// A name that is not UTF-8 is read with `�`: two such names in one folder read the same, and
+/// are named once (CtrlGit can't hand either to git; a discard refuses them before it runs).
+fn name_as_git_lists_it(name: &std::ffi::OsStr) -> String {
+    let name = name.to_string_lossy();
+    #[cfg(target_os = "macos")]
+    let name = gix::utils::str::precompose(name);
+    name.into_owned()
+}
+
+/// The files and links under the untracked folder `folder` (from the top of `root`, ending in
+/// `/`), as [`files_in_folder`] names them, or `None` when a repository is in it
+/// ([`holds_a_repository`]): one walk for both, which stops at the first repository found
+/// (the counter-review of `4a39cc0`: the preview walked again what this walk had read).
+fn files_unless_a_repository(root: &str, folder: &str) -> Option<Vec<String>> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_string()];
+    while let Some(folder) = pending.pop() {
+        let dir = Path::new(root).join(&folder);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            if std::fs::symlink_metadata(&dir).is_ok() {
+                found.push(folder);
+            }
+            continue;
+        };
+        let mut names = HashSet::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                found.push(folder.clone());
+                continue;
+            };
+            let raw = entry.file_name();
+            if raw == ".git" {
+                return None;
+            }
+            let name = name_as_git_lists_it(&raw);
+            if matches!(name.as_str(), "HEAD" | "objects" | "refs" | "packed-refs") {
+                names.insert(name.clone());
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(format!("{folder}{name}/"));
+            } else {
+                found.push(format!("{folder}{name}"));
+            }
+        }
+        if may_be_bare(&names) && is_bare_to_keep(&dir) {
+            return None;
+        }
+    }
+    Some(found)
 }
 
 /// [`holds_a_repository`] of the folder `dir`.
@@ -2556,6 +2617,9 @@ pub(crate) struct UntrackedListing {
     pub(crate) repositories: Vec<String>,
     /// The ignored files and folders it keeps in a folder that goes otherwise.
     pub(crate) ignored: Vec<String>,
+    /// The files and links of each folder of `files` that goes whole, as the walk that found no
+    /// repository in it read them ([`files_unless_a_repository`]).
+    pub(crate) inside: HashMap<String, Vec<String>>,
 }
 
 /// The untracked files and folders under `pathspecs` that `git clean -fd` deletes: not the
@@ -2610,12 +2674,21 @@ fn untracked_listing(
             if under_kept(&path) {
                 continue;
             }
-            // A file, or a folder that goes whole: one entry.
-            if !path.ends_with('/')
-                || (!kept.iter().any(|folder| folder.starts_with(&path))
-                    && !ignored.iter().any(|kept| kept.starts_with(&path))
-                    && !holds_a_repository(root, &path)?)
+            // A file, or a folder that goes whole (no kept repository, ignored file or repository
+            // in it): one entry, and the folder's files as the walk read them.
+            let whole = if !path.ends_with('/') {
+                Some(None)
+            } else if !kept.iter().any(|folder| folder.starts_with(&path))
+                && !ignored.iter().any(|kept| kept.starts_with(&path))
             {
+                files_unless_a_repository(root, &path).map(Some)
+            } else {
+                None
+            };
+            if let Some(inside) = whole {
+                if let Some(inside) = inside {
+                    listing.inside.insert(path.clone(), inside);
+                }
                 listing.files.push(path);
             } else {
                 listing.ignored.extend(

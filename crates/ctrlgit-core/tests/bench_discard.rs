@@ -98,8 +98,10 @@ fn make_changes(root: &Path, modified: usize, untracked: usize) {
             let _ = fs::write(&path, text);
         }
     }
+    // `CTRLGIT_BENCH_UNTRACKED_FOLDERS` folders (default 200; 1 for a `venv/` of its own).
+    let folders = count("CTRLGIT_BENCH_UNTRACKED_FOLDERS", 200).max(1);
     for i in 0..untracked {
-        let dir = root.join(format!("bench-untracked/d{}", i % 200));
+        let dir = root.join(format!("bench-untracked/d{}", i % folders));
         fs::create_dir_all(&dir).expect("folder");
         fs::write(dir.join(format!("f{i}.txt")), "new\n").expect("file");
     }
@@ -158,7 +160,7 @@ fn bench_discard_confirmation() {
             .chain(["bench-untracked/".to_string()])
             .collect();
         eprintln!(
-            "bin {}: {} rows ({modified} changed, {untracked} untracked in 200 folders)",
+            "bin {}: {} rows ({modified} changed, {untracked} untracked)",
             if bin { "on" } else { "off" },
             list.len()
         );

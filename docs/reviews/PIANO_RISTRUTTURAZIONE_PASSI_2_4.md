@@ -207,6 +207,18 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   Numeri (release, Linux, `discard-25k`, due corse): dal clic alla domanda completa 141–156 ms per
   *Discard all* (7 000 percorsi persi: 5 000 file cambiati e 2 000 non tracciati), 23–32 ms per 20
   file e una cartella; confermato 1,18–1,24 s contro 1,17–1,26 s senza domanda.
+- **La quarta contro-revisione** (su `4a39cc0`), ritocchi in un ultimo commit: la cartella
+  che va intera era visitata due volte (la ricerca dei repository, poi i file): ora una visita
+  sola (`files_unless_a_repository`) e l'anteprima riusa ciò che ha letto. Con 100 000 file non
+  tracciati in una cartella sola (`CTRLGIT_BENCH_UNTRACKED_FOLDERS=1`, release, due corse): dal
+  clic alla domanda completa 216–225 ms per *Discard all* (prima 230–355 ms, con più carico),
+  99–109 ms per 20 file e la cartella (prima 121–147 ms); confermato 3,15–3,16 s contro
+  3,09–3,18 s senza domanda a Cestino spento (è `git clean` dei 100 000 file), 1,25–1,36 s
+  contro 1,21 s acceso. Su macOS i nomi letti dal disco sono composti (NFC) come git li elenca
+  (`gix::utils::str::precompose`, già nel grafo); due nomi non UTF-8 nella stessa cartella si
+  leggono uguali e sono nominati una volta (nota nel codice: il discard li rifiuta comunque). Un
+  test nuovo, solo Unix: un link in una cartella che va intera è una voce e non è seguito, una
+  sottocartella illeggibile è nominata intera.
 - **Punti aperti**: un sottomodulo rimesso al commit registrato da un discard di file o da
   *Discard All* (`put_back_discarded_submodules_in`, solo senza modifiche non salvate) scrive
   sopra un file ignorato dove quel commit ha un file, senza dirlo: difetto di prima, nominato

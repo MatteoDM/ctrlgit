@@ -832,3 +832,53 @@ fn a_file_saved_after_the_question_in_a_folder_that_goes_whole_stops_the_discard
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
+
+/// Counter-review of `4a39cc0`: in an untracked folder the clean takes whole, a link (here to a
+/// folder outside the repository) is one entry, never followed; a folder that can't be read is
+/// named whole. Unix only: a link needs no privilege there, and a folder is made unreadable
+/// with its mode.
+#[cfg(unix)]
+#[test]
+fn a_link_and_an_unreadable_folder_in_a_folder_that_goes_whole_are_named_as_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("link_in_folder");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "a.txt", "a\n");
+    commit_all(&repo, "base");
+    let outside = area.0.join("outside");
+    write(&outside, "kept.txt", "outside the repository\n");
+    write(&repo, "venv/lib/mod.py", "code\n");
+    std::os::unix::fs::symlink(&outside, repo.join("venv/link")).unwrap();
+    write(&repo, "venv/locked/secret.txt", "unreadable\n");
+    let locked = repo.join("venv/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let root = repo.to_str().unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let preview = preview.unwrap();
+    for path in ["venv/lib/mod.py", "venv/link", "venv/locked/secret.txt"] {
+        assert!(preview.loses(path), "{path}: {preview:#?}");
+    }
+    assert!(
+        preview.lost.contains(&"venv/link".to_string()),
+        "{preview:#?}"
+    );
+    assert!(
+        preview.lost.contains(&"venv/locked/".to_string()),
+        "the unreadable folder is named whole: {preview:#?}"
+    );
+    assert!(
+        !preview.lost.iter().any(|path| path.contains("kept.txt")),
+        "the link was followed: {preview:#?}"
+    );
+    let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    assert!(done.is_ok(), "{done:?}");
+    assert!(
+        outside.join("kept.txt").is_file(),
+        "the link's target was touched"
+    );
+    assert!(!repo.join("venv").exists());
+}
