@@ -12,6 +12,32 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **A discard's confirmation says what the list does not show, and the discard does only what
+  it said.** *Discard Changes…*, *Discard* of a selection or a folder, *Discard all* of the
+  unstaged list and *Discard all changes* open their question at once with the files listed, and
+  read the working tree in the background: the question then names the broken or bare
+  repositories the discard keeps (which `git clean` would delete), the repositories of their own
+  it leaves, the files marked *Assume Unchanged* or *Skip Worktree* that stay, the ignored files
+  that keep their folder, and what in git's way goes to the bin. Until that read is there a line
+  says *Checking what else the discard reaches…* and the discard button stays off. It also names
+  what the discard would delete that the list does not show (a file saved after the list was
+  read, untracked files the list's settings hide). Confirmed,
+  the discard reads again before it touches anything and stops, with nothing changed, when it
+  would now delete something the question did not name (*the working tree changed since the
+  question*). *Discard Submodule Changes…* no longer lists the files of a broken or bare
+  repository among the submodule's untracked files, which it keeps: it names the repository.
+
+### Fixed
+- **A file marked *Assume Unchanged* or *Skip Worktree* with a staged change is no longer lost by
+  *Discard all changes* with the bin on.** The bin took it, then the discard left it out of what
+  it put back, so it was gone from the folder (in the bin). It now stays as it is, as the
+  question says.
+- **A file whose deletion is staged but that is still in the folder goes to the bin before a
+  discard writes the committed version over it** (*Discard all changes*, or a discard of its
+  folder back to the last commit): an ignored `.env` taken out of the index with `git rm
+  --cached`, say. The question names it.
+
 ### Security
 - **The settings that run commands are one complete list.** Whether a repository opens without
   *Trust This Repository?* depended on a list of settings written by hand, where reviews kept

@@ -110,7 +110,8 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::DestructiveConfirm {
-                action: DestructiveAction::HardReset { .. }
+                action: DestructiveAction::HardReset { .. },
+                ..
             })
         ));
         d.click_label("Cancel");

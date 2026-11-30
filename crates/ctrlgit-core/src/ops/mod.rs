@@ -42,6 +42,7 @@ mod tag;
 mod tools;
 mod undo;
 mod working_tree_guard;
+mod working_tree_preview;
 mod worktree;
 
 pub use branch::*;
@@ -75,6 +76,7 @@ pub use submodule_push::*;
 pub use tag::*;
 pub use tools::*;
 pub use undo::*;
+pub use working_tree_preview::*;
 pub use worktree::*;
 
 #[cfg(test)]

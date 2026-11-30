@@ -78,10 +78,143 @@ pub enum DestructiveAction {
     },
 }
 
+/// What the working tree's guard read of a discard, for its confirmation
+/// (`ops::working_tree_preview`, the restructuring's phase 2): the dialog opens with the list on
+/// screen, and its destructive button turns on once the read is here (decided by Matteo on
+/// 2026-11-30).
+#[derive(Debug, Clone, Default)]
+pub enum GuardRead {
+    /// Not a discard: nothing to read.
+    #[default]
+    NotAsked,
+    /// Read on a thread; the answer comes through egui's memory under [`guard_read_id`].
+    Reading(u64),
+    /// What the discard would do, or why it could not be read.
+    Read(Result<GuardPreview, String>),
+}
+
+/// A guard's read as the confirmation shows it: the preview, and its note, written once on the
+/// reading thread rather than on every frame of the dialog.
+#[derive(Debug, Clone)]
+pub struct GuardPreview {
+    pub preview: ctrlgit_core::ops::WorkingTreePreview,
+    pub note: Option<String>,
+}
+
+impl GuardPreview {
+    /// `preview`, read in `root`, with its note for the question of `action`, asked from the
+    /// rows `listed` of the list on screen: first what goes that no row shows (a file saved since
+    /// the list was read, untracked files the list hides), which the check after the question
+    /// counts as named (counter-review of phase 2); then what stays. The repositories the list
+    /// shows are named by the question already ([`repositories_note`]).
+    pub fn new(
+        preview: ctrlgit_core::ops::WorkingTreePreview,
+        action: &DestructiveAction,
+        root: &str,
+        listed: &[String],
+    ) -> Self {
+        let beyond = preview.beyond(root, listed);
+        let unlisted = (preview.refusal.is_none() && !beyond.is_empty()).then(|| {
+            let shown: Vec<String> = beyond.iter().take(6).map(|p| format!("'{p}'")).collect();
+            let more = beyond.len() - shown.len();
+            let names = if more > 0 {
+                format!("{} and {more} more", shown.join(", "))
+            } else {
+                shown.join(", ")
+            };
+            let (them, they) = if beyond.len() == 1 {
+                ("it", "It")
+            } else {
+                ("them", "They")
+            };
+            format!(
+                "Also deleted or written over, though the list does not show {them}: {names}. \
+                 {they} may be new since the list was read, or hidden by the list's settings."
+            )
+        });
+        let note = [unlisted, preview.note_besides(&listed_repositories(action))]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let note = (!note.is_empty()).then(|| note.join(" "));
+        Self { preview, note }
+    }
+}
+
+/// The rows of the list a discard was asked from, as paths (a rename's two names): for *Discard
+/// all changes* `all_rows`, every row of the list on the click.
+pub(super) fn listed_rows(action: &DestructiveAction, all_rows: &[String]) -> Vec<String> {
+    match action {
+        DestructiveAction::DiscardFiles(paths) => paths.clone(),
+        DestructiveAction::DiscardUnstaged(files) => files
+            .iter()
+            .flat_map(|file| std::iter::once(file.path.clone()).chain(file.old_path.clone()))
+            .collect(),
+        _ => all_rows.to_vec(),
+    }
+}
+
+/// The repositories of their own the list on screen shows for a discard (`nested/`), which its
+/// question names from the list ([`repositories_note`]).
+fn listed_repositories(action: &DestructiveAction) -> Vec<String> {
+    match action {
+        DestructiveAction::DiscardFiles(paths) => paths
+            .iter()
+            .filter(|path| path.ends_with('/'))
+            .cloned()
+            .collect(),
+        DestructiveAction::DiscardUnstaged(files) => files
+            .iter()
+            .filter(|file| file.status == "?" && file.path.ends_with('/'))
+            .map(|file| file.path.clone())
+            .collect(),
+        DestructiveAction::DiscardAll { repositories, .. } => repositories.clone(),
+        _ => Vec::new(),
+    }
+}
+
+impl GuardRead {
+    /// The preview read, once it is here and the discard may run as it says.
+    pub fn ready(&self) -> Option<&ctrlgit_core::ops::WorkingTreePreview> {
+        match self {
+            GuardRead::Read(Ok(read)) if read.preview.refusal.is_none() => Some(&read.preview),
+            _ => None,
+        }
+    }
+}
+
+/// Where the answer of the guard's read number `id` waits for its dialog.
+pub(super) fn guard_read_id(id: u64) -> egui::Id {
+    egui::Id::unique(("ctrlgit-discard-guard-read", id))
+}
+
+/// The answer of a guard's read, as it waits in egui's memory.
+pub(super) type GuardAnswer = Result<GuardPreview, String>;
+
+/// The action of the working tree whose preview a discard's confirmation reads, `None` for an
+/// action that is no discard of files (a Restore says what it replaces its own way).
+pub(super) fn guarded_action(
+    action: &DestructiveAction,
+) -> Option<ctrlgit_core::ops::WorkingTreeAction> {
+    use ctrlgit_core::ops::WorkingTreeAction;
+    match action {
+        DestructiveAction::DiscardFiles(paths) => {
+            Some(WorkingTreeAction::DiscardUnstagedFiles(paths.clone()))
+        }
+        DestructiveAction::DiscardUnstaged(files) => {
+            Some(WorkingTreeAction::DiscardUnstagedChanges(files.clone()))
+        }
+        DestructiveAction::DiscardAll { .. } => Some(WorkingTreeAction::DiscardAll),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum PromptModal {
     DestructiveConfirm {
         action: DestructiveAction,
+        /// The guard's read of a discard ([`GuardRead`]).
+        read: GuardRead,
     },
     CreateBranch {
         at: String,
@@ -409,8 +542,13 @@ pub struct ForceReplace {
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
 pub(super) enum DialogRun {
-    /// A confirmed destructive action, queued like the others.
-    Destructive(DestructiveAction),
+    /// A confirmed destructive action, queued like the others, with the guard's read its
+    /// confirmation showed (a discard): the discard reads again and stops when it would lose
+    /// what that read did not name.
+    Destructive(
+        DestructiveAction,
+        Option<ctrlgit_core::ops::WorkingTreePreview>,
+    ),
     Job(QueuedJob),
     /// A job a hook may refuse before anything is in progress (`pre-rebase` on a drop): kept, to
     /// run it again without hooks (`CtrlGitApp::queue_retryable_job`).
@@ -607,14 +745,32 @@ impl DialogRun {
 pub(super) fn destructive_note(
     action: &DestructiveAction,
     repo: Option<&ctrlgit_core::types::RepoState>,
+    read: &GuardRead,
 ) -> Option<String> {
+    // Once the guard's read is here it says what stays and why, a refusal included, in place of
+    // what the list on screen tells of the repositories (it reads what no list shows: a broken
+    // or bare repository, a file marked Assume Unchanged, what goes to the bin).
+    let read = match read {
+        GuardRead::Read(Ok(read)) => Some(read),
+        _ => None,
+    };
     // A discard that will be refused does nothing else: the other notes would promise what
-    // does not happen (review 2026-11-26, B24).
-    if let Some(refused) = refused_discard_note(action) {
-        return Some(refused);
-    }
+    // does not happen (review 2026-11-26, B24). The list says why when it can (a repository of
+    // its own among the paths); the read, any other reason.
+    let refused = refused_discard_note(action);
+    let listed = match read {
+        Some(read) if read.preview.refusal.is_some() => {
+            return refused.or_else(|| read.note.clone());
+        }
+        // Read, and not refused: the list's guess that a folder is a repository was wrong.
+        Some(_) if refused.is_some() => None,
+        Some(_) => repositories_note(action),
+        None if refused.is_some() => return refused,
+        None => repositories_note(action),
+    };
     let notes: Vec<String> = [
-        repositories_note(action),
+        listed,
+        read.and_then(|read| read.note.clone()),
         submodules_note(action, repo),
         work_inside_note(action, repo),
     ]
@@ -1264,14 +1420,23 @@ fn some_quoted(paths: &[String]) -> String {
 pub(super) fn run_destructive(
     action: &DestructiveAction,
     repo_root: &str,
+    shown: Option<&ctrlgit_core::ops::WorkingTreePreview>,
 ) -> Result<String, String> {
     Ok(match action {
-        DestructiveAction::DiscardFiles(paths) => match discard_unstaged_files(repo_root, paths) {
+        DestructiveAction::DiscardFiles(paths) => match match shown {
+            Some(shown) => ctrlgit_core::ops::discard_unstaged_files_asked(repo_root, paths, shown),
+            None => discard_unstaged_files(repo_root, paths),
+        } {
             Ok(done) => format!("Discarded {} file(s){}", paths.len(), done.in_the_bin()),
             Err(e) => return Err(discard_error("Discard failed", e)),
         },
         DestructiveAction::DiscardUnstaged(files) => {
-            match ctrlgit_core::ops::discard_unstaged_changes(repo_root, files) {
+            match match shown {
+                Some(shown) => {
+                    ctrlgit_core::ops::discard_unstaged_changes_asked(repo_root, files, shown)
+                }
+                None => ctrlgit_core::ops::discard_unstaged_changes(repo_root, files),
+            } {
                 Ok(done) => format!(
                     "Discarded the unstaged changes of {} file(s){}",
                     files.len(),
@@ -1280,7 +1445,10 @@ pub(super) fn run_destructive(
                 Err(e) => return Err(discard_error("Discard failed", e)),
             }
         }
-        DestructiveAction::DiscardAll { .. } => match discard_all(repo_root) {
+        DestructiveAction::DiscardAll { .. } => match match shown {
+            Some(shown) => ctrlgit_core::ops::discard_all_asked(repo_root, shown),
+            None => discard_all(repo_root),
+        } {
             Ok(done) => format!("Discarded all working tree changes{}", done.in_the_bin()),
             Err(e) => return Err(discard_error("Discard all failed", e)),
         },
@@ -1545,7 +1713,7 @@ fn stay_in_field(ui: &egui::Ui, field: &egui::Response, valid: bool) {
 /// The title of the dialog `m`: its window's, and the name the status gives it.
 pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
     match m {
-        PromptModal::DestructiveConfirm { action } => match action {
+        PromptModal::DestructiveConfirm { action, .. } => match action {
             DestructiveAction::DiscardFiles(_) => "Discard Changes",
             DestructiveAction::DiscardUnstaged(_) => "Discard All Unstaged Changes",
             DestructiveAction::DiscardAll { .. } => "Discard All Changes",
@@ -1685,6 +1853,10 @@ fn waiting_for_its_read(m: &PromptModal) -> bool {
     match m {
         PromptModal::DiscardSubmodule(form) => form.preview.is_none(),
         PromptModal::DeleteSubmodule(form) => form.lost.is_none(),
+        PromptModal::DestructiveConfirm {
+            read: GuardRead::Reading(_),
+            ..
+        } => true,
         _ => false,
     }
 }
@@ -1778,7 +1950,16 @@ pub(super) fn render_prompt_modal(
             .show(ctx, |ui| {
                 ui.set_width(prompt_w - 2.0 * ui.spacing().window_margin.leftf());
                 match m {
-                    PromptModal::DestructiveConfirm { action } => {
+                    PromptModal::DestructiveConfirm { action, read } => {
+                        // The guard's read, once it is here (on a thread since the dialog
+                        // opened).
+                        if let GuardRead::Reading(id) = read
+                            && let Some(answer) = ui
+                                .data_mut(|d| d.remove_temp::<Option<GuardAnswer>>(guard_read_id(*id)))
+                                .flatten()
+                        {
+                            *read = GuardRead::Read(answer);
+                        }
                         let (question, confirm_label) = destructive_question(action);
                         // The question and its notes scroll, the buttons stay: with every note
                         // the dialog went past the smallest window (review 2026-11-26, M10).
@@ -1788,12 +1969,43 @@ pub(super) fn render_prompt_modal(
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.label(egui::RichText::new(question).color(text_secondary()));
-                                if let Some(note) = destructive_note(action, repo) {
+                                if let Some(note) = destructive_note(action, repo, read) {
                                     ui.add_space(8.0);
                                     ui.label(egui::RichText::new(note).color(warning()));
                                 }
+                                match read {
+                                    GuardRead::Reading(_) => {
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Checking what else the discard reaches\u{2026}",
+                                                )
+                                                .color(text_muted()),
+                                            );
+                                        });
+                                    }
+                                    GuardRead::Read(Err(error)) => {
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Could not check what the discard would do, so it \
+                                                 can't run: {error}"
+                                            ))
+                                            .color(danger()),
+                                        );
+                                    }
+                                    _ => {}
+                                }
                             });
                         ui.add_space(12.0);
+                        // Until the read is here, or when it found the discard refused, the
+                        // destructive button stays off: the question would not be all it does.
+                        let ready = match &*read {
+                            GuardRead::NotAsked => true,
+                            other => other.ready().is_some(),
+                        };
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel", focus_now) {
                                 close = true;
@@ -1801,13 +2013,24 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let confirm = ui.add(
-                                        solid_button(confirm_label, Tone::Danger),
-                                    );
+                                    let confirm = ui
+                                        .add_enabled(
+                                            ready,
+                                            solid_button(confirm_label, Tone::Danger),
+                                        )
+                                        .on_disabled_hover_text(match &*read {
+                                            GuardRead::Reading(_) => {
+                                                "Checking the working tree for what the list does not show"
+                                            }
+                                            _ => "The discard can't run as it is: the note above says why",
+                                        });
                                     if confirm.clicked() {
                                         // The app queues it behind any running staging.
                                         status_update = Some(String::new());
-                                        *run = Some(DialogRun::Destructive(action.clone()));
+                                        *run = Some(DialogRun::Destructive(
+                                            action.clone(),
+                                            read.ready().cloned(),
+                                        ));
                                         close = true;
                                     }
                                 },
@@ -4299,6 +4522,7 @@ Commits on your local branches will not be affected."
                                         {
                                             next_modal = Some(PromptModal::DestructiveConfirm {
                                                 action: DestructiveAction::ForceUnlockLfs { path, owner: lock.owner.clone() },
+                                                read: GuardRead::NotAsked,
                                             });
                                         }
                                     });

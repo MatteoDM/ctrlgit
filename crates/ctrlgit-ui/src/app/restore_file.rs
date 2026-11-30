@@ -84,7 +84,9 @@ impl CtrlGitApp {
                 // still names what else the restore replaces (a folder where the deleted file
                 // goes, a file where its folder goes: both show only as ` D` of the file).
                 match uncommitted {
-                    Ok(paths) if paths.is_empty() && !changed => app.queue_destructive(action),
+                    Ok(paths) if paths.is_empty() && !changed => {
+                        app.queue_destructive(action, None)
+                    }
                     _ => app.request_destructive(action),
                 }
             },

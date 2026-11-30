@@ -287,6 +287,13 @@ pub struct SubmoduleDiscardPreview {
     /// back to has files: git's checkout refuses to overwrite them, so the HEAD goes back only
     /// with them deleted (code review 2026-11-26, M9). Read only when the HEAD moves.
     pub in_the_way: Vec<String>,
+    /// Folders among its untracked files whose `.git` git does not open (a broken or half-copied
+    /// clone), which `git clean` would delete with their history: the discard keeps them, and
+    /// their files are not in `untracked` (paths from its root, ending in `/`; the restructuring's
+    /// phase 2). Read with every untracked file only.
+    pub broken: Vec<String>,
+    /// Bare repositories among its untracked files, kept the same way.
+    pub bare: Vec<String>,
 }
 
 impl SubmoduleDiscardPreview {
@@ -441,10 +448,107 @@ fn discard_preview(
             preview.unreachable_commits = count;
         }
     }
+    if every_untracked {
+        keep_repositories_git_would_delete(&sub, &mut preview)?;
+    }
     if every_untracked && preview.moves_head() {
         preview.in_the_way = untracked_in_the_way(&sub_root, &preview);
     }
     Ok(preview)
+}
+
+/// Takes out of `preview.untracked` the files of a broken or bare repository among them, which
+/// the discard keeps out of its clean and of the bin as every discard does
+/// ([`super::working_tree_guard::repositories_holding`]), and names those repositories in
+/// `preview.broken` and `preview.bare`: the confirmation no longer lists files the discard keeps
+/// (roadmap, restructuring step 1, *Resta*). A few looks at the disk per folder above the
+/// untracked files, in the submodule and in each nested one.
+fn keep_repositories_git_would_delete(
+    sub: &Path,
+    preview: &mut SubmoduleDiscardPreview,
+) -> AppResult<()> {
+    let mut found: Vec<(String, bool)> = Vec::new();
+    for repo in preview.nested.iter().map(String::as_str).chain([""]) {
+        let prefix = if repo.is_empty() {
+            String::new()
+        } else {
+            format!("{repo}/")
+        };
+        let files: Vec<String> = preview
+            .untracked
+            .iter()
+            .filter(|file| owner(&preview.nested, file) == repo)
+            .map(|file| file.strip_prefix(&prefix).unwrap_or(file).to_string())
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let repo_root = if repo.is_empty() {
+            sub.to_path_buf()
+        } else {
+            sub.join(repo)
+        };
+        for kept in
+            super::working_tree_guard::repositories_holding(&repo_root.to_string_lossy(), &files)?
+        {
+            found.push((format!("{prefix}{}", kept.path), kept.bare));
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    preview.untracked.retain(|file| {
+        !found
+            .iter()
+            .any(|(kept, _)| file.starts_with(kept.as_str()))
+    });
+    for (path, bare) in found {
+        if bare {
+            preview.bare.push(path);
+        } else {
+            preview.broken.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// The repositories the discard of `preview` keeps that `git clean` would delete
+/// ([`SubmoduleDiscardPreview::broken`], [`SubmoduleDiscardPreview::bare`]), with paths from the
+/// top of the repository that holds the submodule at `path`.
+fn kept_git_would_delete(
+    path: &str,
+    preview: &SubmoduleDiscardPreview,
+) -> Vec<super::working_tree_guard::KeptRepository> {
+    preview
+        .broken
+        .iter()
+        .map(|kept| (kept, false))
+        .chain(preview.bare.iter().map(|kept| (kept, true)))
+        .map(|(kept, bare)| super::working_tree_guard::KeptRepository {
+            path: format!("{path}/{kept}"),
+            bare,
+        })
+        .collect()
+}
+
+/// What the confirmation of *Discard Submodule Changes* says of the repositories it keeps that
+/// `git clean` would delete (a broken or bare one among its untracked files), `None` without any.
+pub fn kept_git_would_delete_note(path: &str, preview: &SubmoduleDiscardPreview) -> Option<String> {
+    let kept = kept_git_would_delete(path, preview);
+    if kept.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = kept.iter().map(|kept| format!("'{}'", kept.path)).collect();
+    let (is, it, its) = if kept.len() == 1 {
+        ("is a broken or bare Git repository", "it", "its")
+    } else {
+        ("are broken or bare Git repositories", "them", "their")
+    };
+    Some(format!(
+        "{} {is} among its untracked files, which git clean would delete with {its} history: \
+         the discard keeps {it}, and lists none of {its} files.",
+        and_list(&names),
+    ))
 }
 
 /// The submodule's own untracked files (paths from its root, among `preview.untracked`) that
@@ -784,39 +888,7 @@ pub fn discard_submodule_changes(
         return Err(AppError::Refused(format!("Nothing was discarded. {why}")));
     }
     let sub = Path::new(root).join(path);
-    // `git checkout -- .` and `git clean` leave what is inside a nested submodule: each
-    // repository's own files are discarded in it, the deepest first and the submodule last.
-    // Each puts its files in the bin before its git runs, so the bin refusing one's files stops
-    // the discard there: the ones before it are already discarded (and in the bin), the rest
-    // untouched.
-    let mut work: Vec<(PathBuf, bool, Vec<String>)> = Vec::new();
-    for repo in preview.nested.iter().map(String::as_str).chain([""]) {
-        let owned = |file: &&String| owner(&preview.nested, file) == repo;
-        let restore = preview.changed.iter().any(|file| owned(&file));
-        let untracked: Vec<String> = if remove_untracked {
-            preview
-                .untracked
-                .iter()
-                .filter(owned)
-                .map(|file| {
-                    file.strip_prefix(&format!("{repo}/"))
-                        .unwrap_or(file)
-                        .to_string()
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if !restore && untracked.is_empty() {
-            continue;
-        }
-        let repo_root = if repo.is_empty() {
-            sub.clone()
-        } else {
-            sub.join(repo)
-        };
-        work.push((repo_root, restore, untracked));
-    }
+    let work = submodule_work(&sub, &preview, remove_untracked);
     // A name git can't be handed back stops the discard before anything is done, not halfway.
     for (repo_root, _, untracked) in &work {
         super::index::refuse_names_not_utf8(&repo_root.to_string_lossy(), untracked)?;
@@ -838,7 +910,8 @@ pub fn discard_submodule_changes(
     // What the guard kept out of each clean (a broken or bare repository among the untracked
     // files, paths from the parent's root), and whether the bin took anything (code review
     // 2026-11-26, merge of wave 1, U3).
-    let mut kept_out: Vec<super::working_tree_guard::KeptRepository> = Vec::new();
+    let mut kept_out: Vec<super::working_tree_guard::KeptRepository> =
+        kept_git_would_delete(path, &preview);
     // What stood in the way of a file and stayed, said; and what went to the bin first, named
     // (section 13, R1 and R2): paths from the parent's root.
     let mut in_the_way_notes: Vec<String> = Vec::new();
@@ -932,6 +1005,182 @@ pub fn discard_submodule_changes(
         return Err(AppError::PartlyDone(format!("{done}{}", notes.join(" "))));
     }
     Ok(Discarded { binned, aside })
+}
+
+/// What a discard of the submodule at `path` would do, changing nothing: in it and in each
+/// nested submodule with work, what its discard of every change reads
+/// ([`super::working_tree_guard::plan_changes_in`]), paths from the top of `root`; what stays:
+/// the repositories of their own inside it, the nested submodules at another commit, and the
+/// broken or bare repositories among its untracked files. Refused as the discard would be: the
+/// preview's refusal, or untracked files in the way of the commit it goes back to.
+pub(crate) fn discard_submodule_preview(
+    root: &str,
+    path: &str,
+    remove_untracked: bool,
+) -> AppResult<super::working_tree_preview::WorkingTreePreview> {
+    use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
+    let preview = submodule_discard_preview(root, path)?;
+    if let Some(refusal) = preview.refusal.clone() {
+        return Ok(WorkingTreePreview::refused(refusal));
+    }
+    if let Some(why) = preview.untracked_in_the_way(path, remove_untracked) {
+        return Ok(WorkingTreePreview::refused(format!(
+            "Nothing was discarded. {why}"
+        )));
+    }
+    let sub = Path::new(root).join(path);
+    let mut all = WorkingTreePreview::default();
+    for (repo_root, restore, untracked) in submodule_work(&sub, &preview, remove_untracked) {
+        let inside = repo_root
+            .strip_prefix(root)
+            .map(|inside| inside.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.to_string());
+        let prefix = format!("{}/", inside.trim_start_matches('/'));
+        let repo_root = repo_root.to_string_lossy();
+        let pathspecs = super::index::untracked_pathspecs(&repo_root, &untracked)?;
+        let read =
+            super::working_tree_guard::plan_changes_in(&repo_root, restore, &pathspecs)?.preview();
+        let prefixed = |paths: Vec<String>| -> Vec<String> {
+            paths.into_iter().map(|p| format!("{prefix}{p}")).collect()
+        };
+        all.lost.extend(prefixed(read.lost));
+        all.to_trash.extend(prefixed(read.to_trash));
+        all.aside.extend(prefixed(read.aside));
+        all.kept.extend(read.kept.into_iter().map(|kept| KeptPath {
+            path: format!("{prefix}{}", kept.path),
+            ..kept
+        }));
+    }
+    // Its HEAD going back to the recorded commit rewrites the files the two commits differ in,
+    // and git's checkout writes over an ignored file where the recorded commit has one (the
+    // counter-review of phase 2): named as lost. A commit not fetched yet (the update fetches
+    // it) can't be compared: the submodule's folder is named whole.
+    if preview.moves_head() {
+        let sub_root = sub.to_string_lossy().into_owned();
+        let target = preview.target.clone().unwrap_or_default();
+        let compared = match preview.head.as_deref() {
+            Some(head) => git_exec(
+                &sub_root,
+                &[
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    head,
+                    &target,
+                    "--",
+                ],
+            ),
+            None => git_exec(&sub_root, &["ls-tree", "-r", "-z", "--name-only", &target]),
+        };
+        match compared {
+            Ok(files) => all.lost.extend(
+                files
+                    .split('\0')
+                    .filter(|file| !file.is_empty())
+                    .map(|file| format!("{path}/{file}")),
+            ),
+            Err(_) => all.lost.push(format!("{path}/")),
+        }
+    }
+    let kept_paths = |paths: &[String], why: KeptWhy| -> Vec<KeptPath> {
+        paths
+            .iter()
+            .map(|kept| KeptPath {
+                path: format!("{path}/{}/", kept.trim_end_matches('/')),
+                why,
+            })
+            .collect()
+    };
+    all.kept
+        .extend(kept_paths(&preview.kept_repositories, KeptWhy::Repository));
+    all.kept
+        .extend(kept_paths(&preview.nested_moved, KeptWhy::Submodule));
+    all.kept
+        .extend(kept_paths(&preview.broken, KeptWhy::BrokenRepository));
+    all.kept
+        .extend(kept_paths(&preview.bare, KeptWhy::BareRepository));
+    for list in [&mut all.lost, &mut all.to_trash, &mut all.aside] {
+        list.sort();
+        list.dedup();
+    }
+    all.kept.sort();
+    all.kept.dedup();
+    Ok(all)
+}
+
+/// What `git submodule deinit` of the submodule at `path` would do, changing nothing: its folder
+/// goes whole (`path/`, with its ignored files, those marked *Assume Unchanged*, and a repository
+/// of its own inside it with its history; its own history stays in the parent's Git directory).
+/// Without `force` git refuses a submodule with changed or untracked files, said as the refusal.
+/// Nothing for a submodule that is not checked out.
+pub(crate) fn deinit_preview(
+    root: &str,
+    path: &str,
+    force: bool,
+) -> AppResult<super::working_tree_preview::WorkingTreePreview> {
+    use super::working_tree_preview::WorkingTreePreview;
+    let sub = Path::new(root).join(path);
+    if !sub.join(".git").exists() {
+        return Ok(WorkingTreePreview::default());
+    }
+    if !force {
+        let lost = submodule_uncommitted(root, path)?;
+        if lost.changed + lost.untracked > 0 {
+            return Ok(WorkingTreePreview::refused(format!(
+                "Submodule '{path}' has uncommitted changes or untracked files, which git \
+                 submodule deinit refuses to delete without --force."
+            )));
+        }
+    }
+    Ok(WorkingTreePreview {
+        lost: vec![format!("{}/", path.trim_end_matches('/'))],
+        ..WorkingTreePreview::default()
+    })
+}
+
+/// The repositories a discard of the submodule at `sub` (as `preview` read it) discards in, the
+/// deepest first and the submodule last: each one's path, whether its tracked files go back, and
+/// its own untracked files deleted (paths from its root; with `remove_untracked` only).
+fn submodule_work(
+    sub: &Path,
+    preview: &SubmoduleDiscardPreview,
+    remove_untracked: bool,
+) -> Vec<(PathBuf, bool, Vec<String>)> {
+    // `git checkout -- .` and `git clean` leave what is inside a nested submodule: each
+    // repository's own files are discarded in it, the deepest first and the submodule last.
+    // Each puts its files in the bin before its git runs, so the bin refusing one's files stops
+    // the discard there: the ones before it are already discarded (and in the bin), the rest
+    // untouched.
+    let mut work: Vec<(PathBuf, bool, Vec<String>)> = Vec::new();
+    for repo in preview.nested.iter().map(String::as_str).chain([""]) {
+        let owned = |file: &&String| owner(&preview.nested, file) == repo;
+        let restore = preview.changed.iter().any(|file| owned(&file));
+        let untracked: Vec<String> = if remove_untracked {
+            preview
+                .untracked
+                .iter()
+                .filter(owned)
+                .map(|file| {
+                    file.strip_prefix(&format!("{repo}/"))
+                        .unwrap_or(file)
+                        .to_string()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !restore && untracked.is_empty() {
+            continue;
+        }
+        let repo_root = if repo.is_empty() {
+            sub.to_path_buf()
+        } else {
+            sub.join(repo)
+        };
+        work.push((repo_root, restore, untracked));
+    }
+    work
 }
 
 /// Whether the folder `dir` is a repository of its own: it holds a `.git` (a folder, or the

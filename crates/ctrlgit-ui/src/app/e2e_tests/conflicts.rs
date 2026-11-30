@@ -1849,7 +1849,7 @@ fn e2e_discard_all_during_a_merge_says_it_ends_the_merge() {
 
             d.app.execute_palette_command(PaletteCommand::DiscardAll);
             d.settle();
-            let Some(PromptModal::DestructiveConfirm { action }) = &d.app.prompt_modal else {
+            let Some(PromptModal::DestructiveConfirm { action, .. }) = &d.app.prompt_modal else {
                 panic!("asked although the discard questions are off");
             };
             let (question, button) = crate::app::prompt_modal::destructive_question(action);

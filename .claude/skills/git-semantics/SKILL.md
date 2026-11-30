@@ -64,6 +64,17 @@ per file; if the bin refuses, git does not run. Partial discards (lines, hunks) 
 as in GitHub Desktop. Tests never reach the user's bin (a stand-in folder):
 `tests/discard_to_trash.rs`, `e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`.
 
+**A discard does what its question read, or nothing.** Every action of the working tree's guard
+reads first and acts after: `Guard::plan_discarding` / `plan_a_restore` read what it keeps, what
+goes and what the bin takes without changing anything, and `ops::working_tree_preview` is that
+read (every discard, *Discard All*, the autostash, *Put Back*, *Undo Stash Apply*, a restore,
+*Discard Submodule Changes*, `deinit`). A discard's confirmation opens with the list on screen,
+reads it on a thread and turns its button on only once it is there (off on a refusal); the
+`*_asked` discards read again before their first command and refuse, with nothing touched, a
+path the question did not name (*changed since the question*). Never move anything to the bin
+while reading. Tests: `tests/working_tree_preview.rs`, `tests/discard_invariants.rs`,
+`e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show`.
+
 **Discard of a submodule.** `git restore` and `git checkout -- <path>` leave a submodule at
 another commit and exit 0; every discard of files (one, *Discard all* of the list, the graph's
 *Discard all changes*) then puts it back at the commit the index records, `git submodule update

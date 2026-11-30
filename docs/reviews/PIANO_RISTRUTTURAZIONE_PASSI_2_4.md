@@ -50,7 +50,7 @@ del 26/11); qui il passo 4 e la parte del passo 2 che vale il suo costo.
 | Fase | Ondata | Cosa | File principali | Stato |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | 1 | **Le chiavi che eseguono, complete, e l'ambiente di git pulito**: una tabella con ogni chiave che fa eseguire qualcosa a git o ai programmi che CtrlGit lancia e che leggono la config di git (git-lfs: `lfs.customtransfer.*.path`, `lfs.extension.*.clean/smudge`, `lfs.standalonetransferagent`…; Git Credential Manager: `credential.*`), con la sua classe: *non esegue*; *esegue un comando*, con la regola del valore dove serve (`credential.helper` nome semplice, i filtri LFS esatti, `protocol.*.allow`, `fsmonitor` booleano); *esegue solo se l'utente la chiama* (`alias.*`, tranne quelli che git chiama da solo). Una chiave che né git né quei programmi conoscono non esegue niente. `runs_a_command` diventa la lettura della tabella. Un test lancia `git help --config` del git installato e fallisce su ogni chiave non classificata: è un **pavimento**, non l'elenco completo (in 2.56 mancano `filter.<driver>.process`, `filter.<driver>.required`, `tar.<format>.command`; ci sono `alias.*`, `credential.<url>.*`, `extensions.*`, `bundle.<id>.*`): la tabella tiene a mano le chiavi che l'oracolo non stampa, normalizza i segnaposto (`<name>`, `<driver>`, `<friendly-name>`, `<key-alias>`) e ha righe con `*`; provato con 2.35 e 2.56. **In più**: all'avvio si tolgono dall'ambiente le variabili che spostano il repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), non quelle di config che l'utente può volere; e si verifica dove CtrlGit lancia git in una cartella che potrebbe stare dentro un repository bare nascosto (annidati, cartelle non tracciate) e lì si passa `safe.bareRepository=explicit`, senza rompere l'apertura di un repository bare scelto dall'utente. `safe.bareRepository` passa solo da un aiuto in `git/exec.rs`: se servono cambi nei punti di chiamata di `ops/nested.rs`, `ops/submodule.rs` o `ops/index.rs` (della fase 2), aspettano l'unione dell'ondata 1 | `trust.rs`, una tabella nuova (`trust_keys.rs`), `git/exec.rs` (solo `safe.bareRepository`), `launch_env.rs` o l'avvio in `apps/ctrlgit/src/main.rs`, `tests/trust_keys_cover_git.rs` | fatta: vedi *Fase 1, fatta* sotto |
-| 2 | 1 | **Il guard leggibile e la conferma dei discard dalla sua lettura**: un'anteprima pubblica, **senza effetti** (oggi il guard legge in parte dopo un `reset` e `before_discarding` sposta prima nel Cestino: l'anteprima calcola tutto prima del primo comando che cambia qualcosa), dice per ogni azione cosa andrebbe perso, cosa resta (repository annidati, rotti, bare, embedded, sottomoduli, file *assume-unchanged* e *skip-worktree*, ignorati) e cosa va nel Cestino. Le azioni con anteprima sono quelle che la fase 3 prova: ogni discard, *Discard All*, checkout con autostash, *Put Back*, *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Il dialogo si apre subito con la lista dello schermo, la lettura del guard su un thread aggiunge ciò che manca, il pulsante distruttivo si accende solo a lettura arrivata (scelta di Matteo; il modello è l'anteprima asincrona che c'è già in `app/submodules.rs`, `SubmoduleDiscardForm.preview`). L'azione rilegge prima del primo comando: se perderebbe qualcosa che l'anteprima non nominava, si ferma prima di toccare l'indice o il Cestino e lo dice (*changed since the question*). Il messaggio finale viene dalla stessa lettura. L'anteprima di *Discard Submodule Changes* smette di elencare i file di un repository rotto che il guard tiene (voce della roadmap) | `ops/working_tree_guard.rs` e chi lo chiama (`ops/index.rs`, `restore.rs`, `stash.rs`, `branch.rs`, `nested.rs`, `submodule.rs`); nella UI le conferme di discard in `app/prompt_modal.rs`, `app.rs` (13 punti), `app/graph_tab.rs` e i test e2e | da fare |
+| 2 | 1 | **Il guard leggibile e la conferma dei discard dalla sua lettura**: un'anteprima pubblica, **senza effetti** (oggi il guard legge in parte dopo un `reset` e `before_discarding` sposta prima nel Cestino: l'anteprima calcola tutto prima del primo comando che cambia qualcosa), dice per ogni azione cosa andrebbe perso, cosa resta (repository annidati, rotti, bare, embedded, sottomoduli, file *assume-unchanged* e *skip-worktree*, ignorati) e cosa va nel Cestino. Le azioni con anteprima sono quelle che la fase 3 prova: ogni discard, *Discard All*, checkout con autostash, *Put Back*, *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Il dialogo si apre subito con la lista dello schermo, la lettura del guard su un thread aggiunge ciò che manca, il pulsante distruttivo si accende solo a lettura arrivata (scelta di Matteo; il modello è l'anteprima asincrona che c'è già in `app/submodules.rs`, `SubmoduleDiscardForm.preview`). L'azione rilegge prima del primo comando: se perderebbe qualcosa che l'anteprima non nominava, si ferma prima di toccare l'indice o il Cestino e lo dice (*changed since the question*). Il messaggio finale viene dalla stessa lettura. L'anteprima di *Discard Submodule Changes* smette di elencare i file di un repository rotto che il guard tiene (voce della roadmap) | `ops/working_tree_guard.rs` e chi lo chiama (`ops/index.rs`, `restore.rs`, `stash.rs`, `branch.rs`, `nested.rs`, `submodule.rs`); nella UI le conferme di discard in `app/prompt_modal.rs`, `app.rs` (13 punti), `app/graph_tab.rs` e i test e2e | **fatta** il 30/11/2026 (branch `worktree-ristr-fase2-guard`): vedi *Fase 2: com'è andata* |
 | 3 | 2 | **Il generatore di invarianti** (scelta di Matteo: nostro, con seme): un generatore senza dipendenze nuove costruisce repository a caso con annidati, rotti, bare, embedded, worktree, sottomoduli spostati e nascosti, file *assume-unchanged* e *skip-worktree*, ignorati, in stage, cartelle al posto di file e viceversa; esegue le azioni con anteprima della fase 2, con il Cestino acceso e spento (un `Mutex` per il flag globale del Cestino). Invariante: nulla che l'anteprima non nomini come perso va perso (istantanea dei byte, `.git` annidati compresi), e il messaggio dice ciò che è successo. Al fallimento stampa il seme e minimizza il caso (toglie elementi finché fallisce ancora). In CI pochi casi (sotto i 30 s); `CTRLGIT_INVARIANT_CASES` e `CTRLGIT_INVARIANT_SEED` per le corse lunghe. Il test fisso di oggi resta | `tests/discard_invariants_generated.rs`, un modulo di costruzione dei repository in `tests/common/` | da fare |
 | 4 | 3 | **Ciò che il generatore trova**: una corsa lunga (almeno 5000 casi su Linux, i numeri nel piano); ogni classe trovata ha il suo caso minimo come test di regressione e la sua correzione nel guard. Se le classi sono troppe per una fase, la fase si divide e Matteo sceglie | `ops/working_tree_guard.rs`, test | da fare |
 | 5 | 4 | **Chiusura**: la review mirata del codice cambiato dal `f1e84ec` (Matteo la avvia con `/revisione-completa`), le sue correzioni, la suite Linux nativa su omarchy (push prima), la lista dei passi per Windows, la roadmap (la voce della ristrutturazione chiusa o con ciò che resta), la riga in `docs/reviews/README.md`, poi la release con `/release` | `docs/ROADMAP.md` | da fare |
@@ -295,6 +295,127 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   cambierebbe ciò che l'utente vede (un repository che prima si apriva), si chiede.
 - Fase 4: se le classi trovate sono più di quante una fase ne regga, quali prima.
 
+## Fase 2: com'è andata (30/11/2026)
+
+- **L'API per la fase 3**: `ops::working_tree_preview(root, &WorkingTreeAction) ->
+  AppResult<WorkingTreePreview>`, senza effetti (nemmeno con il Cestino acceso). Le azioni:
+  `DiscardFiles(paths)` (verso `HEAD`), `DiscardUnstagedFiles(paths)` (verso l'indice: il
+  discard della lista), `DiscardUnstagedChanges(rows)` (*Discard All* della lista),
+  `DiscardAll`, `PutBack { target, paths }`, `UndoStashApply`, `Restore { rev, paths,
+  remove_if_absent }`, `CheckoutWithAutostash`, `DiscardSubmodule { path, remove_untracked }`,
+  `Deinit { path, force }`. La risposta: `lost` (cosa sparisce o viene riscritto: un file, o una
+  cartella con `/` finale che va con tutto ciò che contiene; è un soprainsieme: un file dato
+  esattamente è nominato anche se non ha niente da perdere), `to_trash` (ciò che il Cestino
+  prende prima di git; vuoto a Cestino spento), `aside` (ciò che sta dove git scrive un file e va
+  nel Cestino), `kept` (`KeptPath { path, why: KeptWhy }`: `Repository`, `Worktree`,
+  `BrokenRepository`, `BareRepository`, `Submodule`, `AssumeUnchanged`, `SkipWorktree`,
+  `Ignored`, `Conflict`, `InTheWayRepository`, `InTheWay`, `ChangedSince`, `LeftUntracked`),
+  `refusal` (il rifiuto che l'azione incontrerebbe prima di toccare qualcosa).
+  `preview.loses(path)` dice se un percorso è coperto; l'invariante della fase 3 è "un file la
+  cui istantanea cambia ⇒ `preview.loses(file)`", com'è scritta in
+  `tests/working_tree_preview.rs` (`lost_only_what_it_named`) e in
+  `tests/discard_invariants.rs`. Due cose che il generatore deve sapere: il contenuto di un
+  sottomodulo (`KeptWhy::Submodule`) può cambiare quando il discard lo rimette al commit
+  registrato, solo se non costa lavoro suo; l'anteprima dell'autostash non nomina perdite (lo
+  stash salva tutto), ma il checkout che segue cambia i file.
+- **Com'è fatta**: ogni azione del guard è una lettura che non cambia niente
+  (`Guard::plan_discarding`, `Guard::plan_a_restore`, al posto di `before_discarding` e
+  `before_a_restore`, che spostavano già nel Cestino mentre leggevano) seguita dai comandi; il
+  Cestino prende ciò che la lettura ha deciso (`Guard::bin_planned`). *Discard All* legge i
+  repository da tenere prima del `reset`, non più dopo (quelli i cui file erano in stage li
+  trovava già `keep_repositories_holding`); i repository annidati del messaggio finale vengono
+  dalla stessa lettura, non più da un `ls-files` dopo il clean (`repositories_left` tolta).
+- **La conferma**: si apre con la lista dello schermo e legge su un thread
+  (`app::prompt_modal::GuardRead`); le note dello schermo restano (repository annidati,
+  sottomoduli) e la lettura aggiunge il resto; se la lettura trova un rifiuto il pulsante resta
+  spento. `discard_files_asked`, `discard_unstaged_files_asked`,
+  `discard_unstaged_changes_asked` e `discard_all_asked` rileggono prima del primo comando e si
+  fermano (*Nothing was discarded: the working tree changed since the question*, con i nomi)
+  quando perderebbero un percorso che la lettura mostrata non copre; un file già nominato e
+  cambiato dopo la domanda non ferma niente. Con la conferma spenta nelle impostazioni il
+  discard parte senza lettura mostrata, come prima. Il restore e *Undo Stash Apply* hanno
+  l'anteprima ma la loro conferma resta quella che c'era (`uncommitted_paths`, il piano
+  dell'undo con il suo controllo); *Discard Submodule Changes* tiene il suo `discards_as`, e il
+  suo dialogo ora nomina il repository rotto o bare che tiene invece di elencarne i file.
+- **I file *Skip Worktree***: provato con Git 2.56, `restore` (anche `--source=HEAD`),
+  `checkout -- .`, `reset` + `checkout`, `stash -u` e `reset --hard` li lasciano com'erano; sono
+  nominati come tenuti (solo quelli su disco, fino a mille, e non quelli di uno sparse checkout).
+  Non provato con Git 2.35.
+- **Numeri**: release, Linux, una copia di `discard-25k` (25 000 file) con 5 000 file
+  cambiati e 2 000 non tracciati in 200 cartelle (`bench_discard_confirmation`; il codice di prima
+  con una copia non committata dello stesso banco su `657a4b8`), tre corse per lato su una
+  macchina carica, quindi intervalli. Dal clic alla domanda completa (la lettura sul thread; prima
+  non c'era lettura e la domanda non nominava niente di ciò che la lista non mostra): *Discard all
+  changes* 150–226 ms, 4 processi git; *Discard all* della lista 143–236 ms, 3; 20 file e una
+  cartella 21–50 ms, 3–4. Il discard confermato rilegge: *Discard all changes* 1,32–2,15 s contro
+  1,25–2,01 s senza domanda (Cestino spento), 1,24–1,88 s contro 1,16–1,99 s (acceso). Senza
+  domanda, prima → dopo: *Discard all changes* 7 → 7 processi a Cestino spento (1,87–2,27 s →
+  1,25–2,01 s), 10 → 8 a Cestino acceso; *Discard all* della lista 5 → 5 e 8 → 6; 20 file e una
+  cartella 3 → 5 processi a Cestino spento (97–141 ms → 112–173 ms: le due letture della
+  cartella non tracciata), 7 → 7 a Cestino acceso. Niente git né disco per frame nel dialogo: la
+  nota è scritta una volta sul thread della lettura.
+- **La contro-revisione** (subagente indipendente, senza build, prove con Git 2.56) ha trovato,
+  corretti con un test ciascuno che fallisce senza la correzione: una cancellazione in stage
+  ancora su disco (`git rm --cached`, un `.env` ignorato) riscritta dal restore verso `HEAD` e non
+  nominata; un file *Assume Unchanged* o *Skip Worktree* con una modifica in stage nominato sia
+  tenuto sia perso, che col Cestino acceso *Discard all changes* toglieva dalla cartella (difetto
+  di prima: provato sul codice di `657a4b8`, il file spariva e il messaggio diceva
+  *Discarded*); il checkout del sottomodulo al commit registrato di *Discard Submodule Changes*
+  che riscrive file non nominati, un ignorato compreso; l'anteprima di *Undo Stash Apply* che
+  poteva cancellare il record dell'apply; una lettura andata in panico che lasciava il dialogo in
+  attesa. Lasciati: le risposte di una lettura arrivate a dialogo chiuso restano nella memoria di
+  egui fino alla chiusura; un repository incorporato che diventa non tracciato solo dopo il
+  `reset` non è più nominato da *Discard All* (lo dice `embedded_left`).
+- **La seconda contro-revisione** (sessione regista, su `3407cef`), corretta in un commit dopo:
+  il confronto della rilettura con la domanda era quadratico (`unnamed_in`, `exact_files` in un
+  `Vec`): 50 000 percorsi 5,8 s, ora 6 ms (insiemi e una ricerca per cartella sopra il percorso;
+  `bench_discard_many_paths`); il ricontrollo confrontava con la lettura mostrata, ma *Discard
+  all changes* non mostra un elenco, quindi un file salvato dopo l'ultima lettura della lista era
+  già nella lettura e andava senza che niente lo nominasse: ora la nota nomina per primo ciò che
+  la lettura perderebbe oltre le righe della lista da cui l'azione è partita
+  (`WorkingTreePreview::beyond`, senza ciò che sta in mezzo, già nominato, né le cartelle che non
+  hanno file); `tests/discard_invariants.rs` torna ad avere l'oracolo indipendente di `git status`
+  accanto all'anteprima (esito ⊆ anteprima, esito e anteprima ⊆ righe date); la risposta di una
+  lettura arrivata a dialogo chiuso non resta nella memoria di egui; una cartella che la domanda
+  nominava file per file e che ora andrebbe intera è detta come tale nel rifiuto. Il discard di
+  20 000 file dati uno per uno: 12,5 s e 92 processi git sul codice di prima, 12,3–12,7 s
+  confermato (con la rilettura); la sola lettura, sul thread prima della domanda, 4,0 s, quasi
+  tutta nel confronto dei pathspec di `git ls-files` (`split_tracked`, che c'era già).
+- **La terza contro-revisione** (sessione regista, su `37e1156`), corretta in un commit dopo:
+  la lista dell'app elenca ogni file non tracciato (`--untracked-files=all`) mentre la lettura
+  nominava una cartella non tracciata intera (`dir/`, come la dà `ls-files --directory`): la nota
+  la diceva "non mostrata" in quasi ogni repository, e un file salvato in quella cartella (o in
+  una vuota) dopo la domanda passava il ricontrollo e andava senza parola. Ora nel `lost` di
+  un'anteprima del guard ogni cartella che va intera è nominata con i file che contiene, letti dal
+  disco (una `read_dir` per cartella; il Cestino la prende ancora intera); solo `deinit` e un
+  sottomodulo che torna a un commit non ancora scaricato nominano una cartella. I test usano le
+  righe dell'app (`-uall`), la fixture degli invarianti ha una cartella non tracciata semplice
+  (`drafts/`), e l'oracolo di `git status` non esenta più ciò che il guard dice in mezzo (`aside`).
+  Numeri (release, Linux, `discard-25k`, due corse): dal clic alla domanda completa 141–156 ms per
+  *Discard all* (7 000 percorsi persi: 5 000 file cambiati e 2 000 non tracciati), 23–32 ms per 20
+  file e una cartella; confermato 1,18–1,24 s contro 1,17–1,26 s senza domanda.
+- **La quarta contro-revisione** (su `4a39cc0`), ritocchi in un ultimo commit: la cartella
+  che va intera era visitata due volte (la ricerca dei repository, poi i file): ora una visita
+  sola (`files_unless_a_repository`) e l'anteprima riusa ciò che ha letto. Con 100 000 file non
+  tracciati in una cartella sola (`CTRLGIT_BENCH_UNTRACKED_FOLDERS=1`, release, due corse): dal
+  clic alla domanda completa 216–225 ms per *Discard all* (prima 230–355 ms, con più carico),
+  99–109 ms per 20 file e la cartella (prima 121–147 ms); confermato 3,15–3,16 s contro
+  3,09–3,18 s senza domanda a Cestino spento (è `git clean` dei 100 000 file), 1,25–1,36 s
+  contro 1,21 s acceso. Su macOS i nomi letti dal disco sono composti (NFC) come git li elenca
+  (`gix::utils::str::precompose`, già nel grafo); due nomi non UTF-8 nella stessa cartella si
+  leggono uguali e sono nominati una volta (nota nel codice: il discard li rifiuta comunque). Un
+  test nuovo, solo Unix: un link in una cartella che va intera è una voce e non è seguito, una
+  sottocartella illeggibile è nominata intera.
+- **Punti aperti**: un sottomodulo rimesso al commit registrato da un discard di file o da
+  *Discard All* (`put_back_discarded_submodules_in`, solo senza modifiche non salvate) scrive
+  sopra un file ignorato dove quel commit ha un file, senza dirlo: difetto di prima, nominato
+  in `KeptWhy::Submodule`, per la fase 4. Un percorso che la domanda nominava file per file e che alla rilettura è una
+  cartella intera (un file ignorato tolto nel frattempo, per esempio) ferma il discard anche se
+  non c'è niente di nuovo: un falso positivo raro e prudente, ora detto come tale. I dialoghi di *Deinitialize* e
+  *Delete Submodule* non usano ancora l'anteprima di `deinit`. Con il Cestino spento, una
+  cartella non tracciata fra i percorsi scelti costa due `git ls-files` in più (la lettura di ciò
+  che il clean cancella e di ciò che tiene).
+
 ## Decisioni prese
 
 - 30/11/2026 (Matteo, alle domande della sessione che ha scritto il piano):
@@ -309,6 +430,12 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
 - 30/11/2026, dopo la contro-revisione del piano (subagente, con prove su Git 2.56): `git help
   --config` è un pavimento e non l'elenco; l'anteprima del guard è senza effetti; i file
   *skip-worktree* entrano nel guard e nel generatore.
+- 30/11/2026 (Matteo, alla domanda della fase 2 sul dialogo durante la lettura, che nei client
+  professionali non ha un precedente): sotto la lista una riga con la rotella, *Checking what
+  else the discard reaches…*; il pulsante distruttivo c'è ma è spento finché la lettura non
+  arriva, Cancel ed Esc funzionano subito; all'arrivo la riga diventa le note e il pulsante si
+  accende, e se la lettura trova un rifiuto il pulsante resta spento ("Rotella + pulsante
+  spento").
 - 30/11/2026 (Matteo, "Sì, riducilo", dopo la ricerca sui concorrenti): il piano si riduce alle
   fasi che valgono il loro costo: la tabella completa delle chiavi (con l'ambiente di git pulito e
   `safe.bareRepository`), il guard leggibile, il generatore e ciò che trova. La neutralizzazione a

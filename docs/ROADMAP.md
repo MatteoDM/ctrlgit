@@ -75,23 +75,35 @@ Tra parentesi, i client che ce l'hanno.
      Cestino tocchino qualcosa (`Guard::before_discarding`, `Guard::before_a_restore`: nomi non
      UTF-8, un conflitto che git rifiuterebbe, un altro git al lavoro, esclusioni che non stanno su
      una riga di comando), un errore dopo il Cestino che dice dove sono i file (`Guard::finish`), i
-     bare danneggiati tenuti e quelli committati restaurati, il gitlink letto dall'indice. **Resta**: la conferma dei discard legge ancora la
-     lista sullo schermo, non la lettura del modulo
-     (la nota dei repository rotti e bare e dei file *assume-unchanged* è solo nel messaggio
-     finale); *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che
+     bare danneggiati tenuti e quelli committati restaurati, il gitlink letto dall'indice. **Fatto il 30/11/2026 (fase 2 del piano
+     [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md))**: il
+     guard è leggibile in anticipo (`ops::working_tree_preview`, senza effetti, anche con il
+     Cestino acceso) per ogni discard, *Discard All*, l'autostash, *Put Back*, *Undo Stash
+     Apply*, il restore, *Discard Submodule Changes* e `deinit`; la conferma dei discard si apre
+     con la lista dello schermo e si completa con quella lettura (il pulsante si accende quando
+     arriva); il discard rilegge prima del primo comando e si ferma se perderebbe ciò che la
+     domanda non nominava; il messaggio finale viene dalla stessa lettura; l'anteprima di
+     *Discard Submodule Changes* non elenca più i file di un repository rotto o bare che tiene.
+     **Resta**: *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che
      fa git, cioè cancella un repository rotto o bare in una cartella non tracciata e sovrascrive
      un file *assume-unchanged* senza salvarlo: Matteo ha deciso il 30/11/2026 di chiedere, nominando
      cosa perderebbe (voce "Fiducia oltre il controllo all'apertura" in *Bassa priorità*); `reset
      --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo;
      `git submodule update` senza `--checkout` (le azioni dell'utente, il lato di un conflitto di
      sottomodulo) nemmeno; *Deinitialize* con *Force* non legge prima cosa perde (un repository
-     incorporato non tracciato nel sottomodulo va con la sua storia, come con git), e l'anteprima
-     di *Discard Submodule Changes* elenca i file di un repository rotto che il guard poi tiene;
-     `git/inproc.rs` legge il `gitdir:` di un annidato con `trim`, git solo senza i fine riga.
+     incorporato non tracciato nel sottomodulo va con la sua storia, come con git: l'anteprima
+     ora lo nomina, come la cartella intera, ma il dialogo non la usa ancora); il restore e *Undo
+     Stash Apply* hanno l'anteprima ma la loro conferma resta la loro (`uncommitted_paths`, il
+     piano dell'undo); `git/inproc.rs` legge il `gitdir:` di un annidato con `trim`, git solo senza i fine riga.
   2. **Fiducia a lista bianca**, ridotto il 30/11/2026: la tabella completa delle chiavi che
      eseguono comandi (con `git help --config` come pavimento), l'ambiente di git pulito
      (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` ereditati) e `safe.bareRepository`: fase 1 del
-     piano [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md).
+     piano [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md),
+     *fatta il 30/11/2026* (anche `GIT_CONFIG` tolto all'avvio, e un push verso un repository arrivato
+     con quello aperto conta come comando). **Resta dopo l'unione** (sezione *Da fare dopo l'unione
+     dell'ondata 1* del piano): le letture dentro un sottomodulo o un annidato con un `.git` rotto
+     senza `refusing_bare_repositories`, e l'avvio su una cartella che non è la radice di un
+     repository, che salta il controllo di fiducia.
      **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
      ogni comando le chiavi che eseguono per un repository non fidato, e `--end-of-options` per ogni
      argomento che viene dalla config o da `.gitmodules` con un controllo che lo fa rispettare.

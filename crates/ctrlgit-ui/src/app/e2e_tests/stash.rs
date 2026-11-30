@@ -274,7 +274,8 @@ fn e2e_clear_all_stashes_asks_before_removing_everything() {
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::ClearStashes
+                    action: DestructiveAction::ClearStashes,
+                    ..
                 })
             ));
             assert_eq!(
@@ -766,7 +767,7 @@ fn e2e_sidebar_picked_stashes_are_dropped_together() {
         d.key(Key::Delete, Modifiers::NONE);
         assert!(matches!(
             &d.app.prompt_modal,
-            Some(PromptModal::DestructiveConfirm { action: DestructiveAction::DropStashes { stash_refs } })
+            Some(PromptModal::DestructiveConfirm { action: DestructiveAction::DropStashes { stash_refs }, .. })
                 if stash_refs == &["stash@{1}", "stash@{2}"]
         ));
         d.click_label("Drop stashes");

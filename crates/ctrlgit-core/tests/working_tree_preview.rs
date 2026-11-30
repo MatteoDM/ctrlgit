@@ -1,0 +1,884 @@
+//! The preview of what an action does to the working tree (`ops::working_tree_preview`, the
+//! restructuring's phase 2): read without changing anything (with the bin on too, where the guard
+//! used to move files to the bin as it read), naming what a list of changes does not show, and
+//! read again by the action, which stops when it would now lose what the confirmation did not
+//! name (*changed since the question*). Every test holds the action to its preview: nothing it
+//! does not name as lost goes.
+
+mod common;
+
+use ctrlgit_core::AppError;
+use ctrlgit_core::ops::{KeptWhy, WorkingTreeAction, WorkingTreePreview, working_tree_preview};
+use ctrlgit_core::types::FileChange;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The bin's switch is one for the process: the tests that turn it take turns.
+static BIN: Mutex<()> = Mutex::new(());
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Area(PathBuf);
+
+impl Area {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_preview_{name}_{}_{nanos}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(ctrlgit_core::git::discover::canonical_path(&dir).unwrap())
+    }
+}
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = common::git()
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} in {}: {}",
+        root.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn write(root: &Path, path: &str, content: &str) {
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, content).unwrap();
+}
+
+fn init(repo: &Path) {
+    fs::create_dir_all(repo).unwrap();
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.name", "CtrlGit Tests"]);
+    git(repo, &["config", "user.email", "tests@example.invalid"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
+    git(repo, &["config", "commit.gpgsign", "false"]);
+}
+
+fn commit_all(repo: &Path, message: &str) {
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-qm", message]);
+}
+
+/// A repository with what no list of changes shows, beside changes it does show:
+///
+/// - committed `a.txt` and `dir/b.txt`, changed; `dir/local.cfg` marked Assume Unchanged and
+///   `dir/skip.cfg` marked Skip Worktree, both changed;
+/// - untracked: `new.txt`; `junk/`, a folder whose `.git` git does not open, with a file;
+///   `remotes/mirror.git/`, a bare repository, beside `remotes/readme.txt`; `tools/nested/`, a
+///   repository of its own, beside `tools/loose.txt`; `build/out.txt` beside the ignored
+///   `build/x.log`.
+fn repository(area: &Area) -> PathBuf {
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, ".gitignore", "*.log\n");
+    write(&repo, "a.txt", "a\n");
+    write(&repo, "dir/b.txt", "b\n");
+    write(&repo, "dir/local.cfg", "committed\n");
+    write(&repo, "dir/skip.cfg", "committed\n");
+    commit_all(&repo, "base");
+    git(
+        &repo,
+        &["update-index", "--assume-unchanged", "dir/local.cfg"],
+    );
+    git(&repo, &["update-index", "--skip-worktree", "dir/skip.cfg"]);
+    write(&repo, "dir/local.cfg", "my local settings\n");
+    write(&repo, "dir/skip.cfg", "my skipped settings\n");
+    write(&repo, "a.txt", "a, changed\n");
+    write(&repo, "dir/b.txt", "b, changed\n");
+    write(&repo, "new.txt", "new\n");
+    let broken = repo.join("junk/.git");
+    fs::create_dir_all(broken.join("objects/aa")).unwrap();
+    fs::create_dir_all(broken.join("refs")).unwrap();
+    fs::write(broken.join("objects/aa/object"), "an object").unwrap();
+    write(&repo, "junk/work.txt", "inside the broken repository\n");
+    fs::create_dir_all(repo.join("remotes")).unwrap();
+    git(
+        &repo.join("remotes"),
+        &["init", "-q", "--bare", "mirror.git"],
+    );
+    write(&repo, "remotes/readme.txt", "untracked\n");
+    let nested = repo.join("tools/nested");
+    init(&nested);
+    write(&nested, "n.txt", "n\n");
+    commit_all(&nested, "nested");
+    write(&repo, "tools/loose.txt", "untracked\n");
+    write(&repo, "build/out.txt", "built\n");
+    write(&repo, "build/x.log", "ignored\n");
+    repo
+}
+
+/// Every file under `root` (its own `.git` aside, but the `.git` of every repository in it) with
+/// its content.
+fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if name == ".git" {
+                continue;
+            }
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_symlink() {
+                files.insert(
+                    name,
+                    fs::read_link(&path)
+                        .unwrap()
+                        .to_string_lossy()
+                        .as_bytes()
+                        .to_vec(),
+                );
+            } else {
+                files.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// The working tree, the index and the bin: what a preview must leave as they are.
+fn state(repo: &Path) -> (BTreeMap<String, Vec<u8>>, String, Vec<String>) {
+    let bin = ctrlgit_core::trash::stand_in_folder();
+    let mut binned: Vec<String> = fs::read_dir(&bin)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    binned.sort();
+    (snapshot(repo), git(repo, &["ls-files", "-s", "-v"]), binned)
+}
+
+/// The invariant: every file whose content changed or that went is one the preview named as lost.
+fn lost_only_what_it_named(
+    action: &str,
+    before: &BTreeMap<String, Vec<u8>>,
+    repo: &Path,
+    preview: &WorkingTreePreview,
+) {
+    let after = snapshot(repo);
+    for (path, content) in before {
+        if after.get(path) != Some(content) {
+            assert!(
+                preview.loses(path),
+                "{action}: '{path}' was lost, not named: {preview:#?}"
+            );
+        }
+    }
+}
+
+/// The rows of the list of unstaged files, as the app shows them.
+fn unstaged_rows(repo: &Path) -> Vec<FileChange> {
+    git(
+        repo,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .split('\0')
+    .filter(|entry| entry.len() > 3)
+    .filter(|entry| &entry[1..2] != " " || entry.starts_with('?'))
+    .map(|entry| FileChange {
+        status: if entry.starts_with('?') {
+            "?".to_string()
+        } else {
+            entry[1..2].to_string()
+        },
+        path: entry[3..].to_string(),
+        old_path: None,
+    })
+    .collect()
+}
+
+/// The preview of *Discard All Unstaged* changes nothing, with the bin off and on (where the
+/// guard moved files to the bin as it read, before this phase), and names what the list on screen
+/// does not show: the broken and bare repositories and the nested one it keeps, the files marked
+/// Assume Unchanged and Skip Worktree, the ignored file that keeps its folder. The discard then
+/// loses only what it named.
+#[test]
+fn a_discard_preview_changes_nothing_and_names_what_the_list_does_not_show() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("names");
+        let repo = repository(&area);
+        let root = repo.to_str().unwrap();
+        let rows = unstaged_rows(&repo);
+        let before = state(&repo);
+        let action = WorkingTreeAction::DiscardUnstagedChanges(rows.clone());
+        let preview = working_tree_preview(root, &action).expect("the preview");
+        assert_eq!(
+            state(&repo),
+            before,
+            "bin {bin}: the preview changed something"
+        );
+
+        assert_eq!(preview.refusal, None);
+        for (path, why) in [
+            ("junk/", KeptWhy::BrokenRepository),
+            ("remotes/mirror.git/", KeptWhy::BareRepository),
+            ("tools/nested/", KeptWhy::Repository),
+            ("dir/local.cfg", KeptWhy::AssumeUnchanged),
+            ("dir/skip.cfg", KeptWhy::SkipWorktree),
+            ("build/x.log", KeptWhy::Ignored),
+        ] {
+            assert!(
+                preview.kept_for(why).contains(&path),
+                "bin {bin}: '{path}' not kept as {why:?}: {preview:#?}"
+            );
+            assert!(!preview.loses(path), "bin {bin}: {path}: {preview:#?}");
+        }
+        for path in [
+            "a.txt",
+            "dir/b.txt",
+            "new.txt",
+            "tools/loose.txt",
+            "build/out.txt",
+            "remotes/readme.txt",
+        ] {
+            assert!(preview.loses(path), "bin {bin}: {path}: {preview:#?}");
+        }
+        assert!(!preview.loses("junk/work.txt"), "{preview:#?}");
+        assert_eq!(
+            preview.to_trash.contains(&"a.txt".to_string()),
+            bin,
+            "{preview:#?}"
+        );
+        let note = preview.note().expect("a note");
+        for named in [
+            "'junk/'",
+            "'remotes/mirror.git/'",
+            "'dir/local.cfg'",
+            "'build/x.log'",
+        ] {
+            assert!(note.contains(named), "bin {bin}: {named}: {note}");
+        }
+
+        let snapshot_before = snapshot(&repo);
+        let result = ctrlgit_core::ops::discard_unstaged_changes_asked(root, &rows, &preview);
+        assert!(
+            matches!(&result, Ok(_) | Err(AppError::PartlyDone(_))),
+            "bin {bin}: {result:?}"
+        );
+        lost_only_what_it_named("Discard All Unstaged", &snapshot_before, &repo, &preview);
+        assert!(!repo.join("new.txt").exists(), "bin {bin}");
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/local.cfg")).unwrap(),
+            "my local settings\n"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// A file that appears after the question, where the discard deletes, is not lost: the discard
+/// reads again before its first command and stops, saying the working tree changed since the
+/// question; nothing is touched, not the bin either. Asked again, it goes.
+#[test]
+fn a_discard_stops_when_it_would_lose_what_the_question_did_not_name() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("changed_since");
+        let repo = repository(&area);
+        let root = repo.to_str().unwrap();
+        let rows = unstaged_rows(&repo);
+        let shown = working_tree_preview(
+            root,
+            &WorkingTreeAction::DiscardUnstagedChanges(rows.clone()),
+        )
+        .unwrap();
+        write(
+            &repo,
+            "tools/written-since.txt",
+            "saved after the question\n",
+        );
+        let before = state(&repo);
+        let refused = ctrlgit_core::ops::discard_unstaged_changes_asked(root, &rows, &shown)
+            .expect_err("changed since the question");
+        let AppError::Refused(message) = &refused else {
+            panic!("bin {bin}: {refused:?}");
+        };
+        assert!(
+            message
+                .starts_with("Nothing was discarded: the working tree changed since the question")
+                && message.contains("'tools/written-since.txt'"),
+            "bin {bin}: {message}"
+        );
+        assert_eq!(state(&repo), before, "bin {bin}: something was touched");
+
+        // The other discards read again the same way.
+        let shown_all = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        let shown_files = working_tree_preview(
+            root,
+            &WorkingTreeAction::DiscardUnstagedFiles(vec!["tools/".to_string()]),
+        )
+        .unwrap();
+        write(&repo, "tools/again.txt", "saved after the question\n");
+        let before = state(&repo);
+        for refused in [
+            ctrlgit_core::ops::discard_all_asked(root, &shown_all).map(|_| ()),
+            ctrlgit_core::ops::discard_unstaged_files_asked(
+                root,
+                &["tools/".to_string()],
+                &shown_files,
+            )
+            .map(|_| ()),
+        ] {
+            assert!(
+                matches!(&refused, Err(AppError::Refused(message))
+                    if message.contains("changed since the question")
+                        && message.contains("'tools/again.txt'")),
+                "bin {bin}: {refused:?}"
+            );
+        }
+        assert_eq!(state(&repo), before, "bin {bin}: something was touched");
+
+        // Asked again, with what it reads now.
+        let shown = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        let snapshot_before = snapshot(&repo);
+        let done = ctrlgit_core::ops::discard_all_asked(root, &shown);
+        assert!(
+            matches!(&done, Ok(_) | Err(AppError::PartlyDone(_))),
+            "{done:?}"
+        );
+        lost_only_what_it_named("Discard All", &snapshot_before, &repo, &shown);
+        assert!(!repo.join("tools/again.txt").exists());
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// A file changed since the question, already named, does not stop the discard: only what the
+/// question did not name does.
+#[test]
+fn a_file_changed_again_after_the_question_is_still_what_it_named() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("named_again");
+    let repo = repository(&area);
+    let root = repo.to_str().unwrap();
+    let paths = vec!["a.txt".to_string(), "new.txt".to_string()];
+    let shown = working_tree_preview(
+        root,
+        &WorkingTreeAction::DiscardUnstagedFiles(paths.clone()),
+    )
+    .unwrap();
+    write(&repo, "a.txt", "changed once more\n");
+    write(&repo, "new.txt", "edited\n");
+    ctrlgit_core::ops::discard_unstaged_files_asked(root, &paths, &shown).expect("discarded");
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+    assert!(!repo.join("new.txt").exists());
+}
+
+/// The other actions of the guard: each preview changes nothing, and each action loses only
+/// what its preview named. A restore over a folder of the user's where the file goes names the
+/// folder; the checkout's autostash is refused before it runs when a broken repository would go;
+/// `deinit` names the submodule's folder; *Undo Stash Apply* names the files it takes back.
+#[test]
+fn every_action_with_a_preview_loses_only_what_it_names() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+
+        // Restore of a file whose path is a folder of the user's now.
+        {
+            let area = Area::new("restore");
+            let repo = repository(&area);
+            let root = repo.to_str().unwrap();
+            fs::remove_file(repo.join("a.txt")).unwrap();
+            write(&repo, "a.txt/notes.md", "the user's notes\n");
+            let action = WorkingTreeAction::Restore {
+                rev: "HEAD".to_string(),
+                paths: vec!["a.txt".to_string()],
+                remove_if_absent: false,
+            };
+            let before = state(&repo);
+            let preview = working_tree_preview(root, &action).unwrap();
+            assert_eq!(state(&repo), before, "restore, bin {bin}");
+            assert!(preview.loses("a.txt/notes.md"), "{preview:#?}");
+            let snapshot_before = snapshot(&repo);
+            ctrlgit_core::ops::restore_files_from(root, "HEAD", &["a.txt".to_string()], false)
+                .expect("restored");
+            lost_only_what_it_named("Restore", &snapshot_before, &repo, &preview);
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+        }
+
+        // The checkout's autostash: refused, the broken repository named.
+        {
+            let area = Area::new("autostash");
+            let repo = repository(&area);
+            let root = repo.to_str().unwrap();
+            let before = state(&repo);
+            let preview =
+                working_tree_preview(root, &WorkingTreeAction::CheckoutWithAutostash).unwrap();
+            assert_eq!(state(&repo), before);
+            let refusal = preview.refusal.clone().expect("refused");
+            assert!(refusal.contains("'junk/'"), "{refusal}");
+            assert!(preview.lost.is_empty(), "{preview:#?}");
+        }
+
+        // Discard of files back to HEAD, and every change.
+        {
+            let area = Area::new("to_head");
+            let repo = repository(&area);
+            let root = repo.to_str().unwrap();
+            git(&repo, &["add", "a.txt"]);
+            let paths = vec![
+                "a.txt".to_string(),
+                "dir/".to_string(),
+                "build/".to_string(),
+            ];
+            let before = state(&repo);
+            let preview =
+                working_tree_preview(root, &WorkingTreeAction::DiscardFiles(paths.clone()))
+                    .unwrap();
+            assert_eq!(state(&repo), before);
+            assert!(
+                preview
+                    .kept_for(KeptWhy::AssumeUnchanged)
+                    .contains(&"dir/local.cfg"),
+                "{preview:#?}"
+            );
+            let snapshot_before = snapshot(&repo);
+            let done = ctrlgit_core::ops::discard_files_asked(root, &paths, &preview);
+            assert!(
+                matches!(&done, Ok(_) | Err(AppError::PartlyDone(_))),
+                "{done:?}"
+            );
+            lost_only_what_it_named("Discard files", &snapshot_before, &repo, &preview);
+            assert!(repo.join("build/x.log").is_file());
+            assert!(!repo.join("build/out.txt").exists());
+        }
+
+        // Undo Stash Apply of a stash left in conflict.
+        {
+            let area = Area::new("undo_stash");
+            let repo = area.0.join("repo");
+            init(&repo);
+            write(&repo, "f.txt", "base\n");
+            write(&repo, "other.txt", "other\n");
+            commit_all(&repo, "base");
+            write(&repo, "f.txt", "stashed\n");
+            write(&repo, "other.txt", "stashed other\n");
+            git(&repo, &["stash", "push", "-q", "-m", "wip"]);
+            write(&repo, "f.txt", "committed meanwhile\n");
+            commit_all(&repo, "meanwhile");
+            let root = repo.to_str().unwrap();
+            let applied = ctrlgit_core::ops::stash_apply(root, "stash@{0}");
+            assert!(applied.is_err(), "the apply conflicts: {applied:?}");
+            let before = state(&repo);
+            let preview = working_tree_preview(root, &WorkingTreeAction::UndoStashApply).unwrap();
+            assert_eq!(state(&repo), before, "undo, bin {bin}");
+            assert!(
+                preview.loses("other.txt") && preview.loses("f.txt"),
+                "{preview:#?}"
+            );
+            let snapshot_before = snapshot(&repo);
+            ctrlgit_core::ops::undo_stash_apply(root).expect("undone");
+            lost_only_what_it_named("Undo Stash Apply", &snapshot_before, &repo, &preview);
+            assert_eq!(
+                fs::read_to_string(repo.join("other.txt")).unwrap(),
+                "other\n"
+            );
+        }
+
+        // Deinitialize of a submodule with work in it: its folder, named whole.
+        {
+            let area = Area::new("deinit");
+            let source = area.0.join("source");
+            init(&source);
+            write(&source, "lib.txt", "lib\n");
+            commit_all(&source, "lib");
+            let repo = area.0.join("repo");
+            init(&repo);
+            write(&repo, "top.txt", "top\n");
+            commit_all(&repo, "top");
+            git(
+                &repo,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    source.to_str().unwrap(),
+                    "sub",
+                ],
+            );
+            git(&repo, &["commit", "-qm", "submodule"]);
+            write(&repo, "sub/lib.txt", "work\n");
+            let root = repo.to_str().unwrap();
+            let refused = working_tree_preview(
+                root,
+                &WorkingTreeAction::Deinit {
+                    path: "sub".to_string(),
+                    force: false,
+                },
+            )
+            .unwrap();
+            assert!(refused.refusal.is_some(), "{refused:#?}");
+            let action = WorkingTreeAction::Deinit {
+                path: "sub".to_string(),
+                force: true,
+            };
+            let before = state(&repo);
+            let preview = working_tree_preview(root, &action).unwrap();
+            assert_eq!(state(&repo), before);
+            assert_eq!(preview.lost, vec!["sub/".to_string()]);
+            let snapshot_before = snapshot(&repo);
+            ctrlgit_core::ops::deinit_submodule(root, "sub", true).expect("deinit");
+            lost_only_what_it_named("deinit", &snapshot_before, &repo, &preview);
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Found by the counter-review of phase 2: a file whose deletion is staged (`git rm --cached`)
+/// and that is still on disk, changed, is written over by a restore to `HEAD` (of the whole tree,
+/// or of its folder): the preview names it, and with the bin on the bin takes it first. Ignored
+/// (an `.env`), no untracked listing finds it.
+#[test]
+fn a_staged_deletion_still_on_disk_is_named_and_binned() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        for whole_tree in [true, false] {
+            let area = Area::new("staged_deletion");
+            let repo = area.0.join("repo");
+            init(&repo);
+            write(&repo, ".gitignore", "*.env\n");
+            write(&repo, "d/x.env", "committed\n");
+            write(&repo, "d/y.txt", "committed\n");
+            git(&repo, &["add", "-f", ".gitignore", "d/x.env", "d/y.txt"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["rm", "-q", "--cached", "d/x.env"]);
+            write(&repo, "d/x.env", "my secret, never committed\n");
+            let root = repo.to_str().unwrap();
+            let action = if whole_tree {
+                WorkingTreeAction::DiscardAll
+            } else {
+                WorkingTreeAction::DiscardFiles(vec!["d/".to_string()])
+            };
+            let preview = working_tree_preview(root, &action).unwrap();
+            assert!(
+                preview.loses("d/x.env"),
+                "bin {bin}, whole tree {whole_tree}: {preview:#?}"
+            );
+            assert_eq!(preview.to_trash.contains(&"d/x.env".to_string()), bin);
+            let before = snapshot(&repo);
+            let done = if whole_tree {
+                ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ())
+            } else {
+                ctrlgit_core::ops::discard_files_asked(root, &["d/".to_string()], &preview)
+            };
+            assert!(done.is_ok(), "{done:?}");
+            lost_only_what_it_named("staged deletion", &before, &repo, &preview);
+            assert_eq!(
+                fs::read_to_string(repo.join("d/x.env")).unwrap(),
+                "committed\n"
+            );
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Found by the counter-review of phase 2: a file marked Assume Unchanged or Skip Worktree with
+/// a staged change is listed by the diff, and with the bin on *Discard all changes* moved it to
+/// the bin, then left it out of the checkout: the file was gone from the working tree. It is
+/// left as it is, as the preview says.
+#[test]
+fn a_marked_file_with_a_staged_change_stays_where_it_is() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("marked_staged");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "assumed.cfg", "committed\n");
+        write(&repo, "skipped.cfg", "committed\n");
+        write(&repo, "other.txt", "committed\n");
+        commit_all(&repo, "base");
+        write(&repo, "assumed.cfg", "staged\n");
+        write(&repo, "skipped.cfg", "staged\n");
+        git(&repo, &["add", "assumed.cfg", "skipped.cfg"]);
+        git(
+            &repo,
+            &["update-index", "--assume-unchanged", "assumed.cfg"],
+        );
+        git(&repo, &["update-index", "--skip-worktree", "skipped.cfg"]);
+        write(&repo, "assumed.cfg", "my local settings\n");
+        write(&repo, "skipped.cfg", "my local settings\n");
+        write(&repo, "other.txt", "changed\n");
+        let root = repo.to_str().unwrap();
+        let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        for file in ["assumed.cfg", "skipped.cfg"] {
+            assert!(!preview.loses(file), "bin {bin}: {preview:#?}");
+            assert!(
+                !preview.to_trash.contains(&file.to_string()),
+                "{preview:#?}"
+            );
+        }
+        let before = snapshot(&repo);
+        let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+        assert!(done.is_ok(), "{done:?}");
+        lost_only_what_it_named("Discard all", &before, &repo, &preview);
+        for file in ["assumed.cfg", "skipped.cfg"] {
+            assert_eq!(
+                fs::read_to_string(repo.join(file)).ok().as_deref(),
+                Some("my local settings\n"),
+                "bin {bin}: {file}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(repo.join("other.txt")).unwrap(),
+            "committed\n"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Found by the counter-review of phase 2: *Discard Submodule Changes* of a submodule at another
+/// commit checks out the recorded one, which writes over an ignored file where that commit has a
+/// file, and rewrites the files the two commits differ in: the preview names them.
+#[test]
+fn a_submodule_going_back_names_what_its_checkout_writes_over() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("submodule_back");
+    let source = area.0.join("source");
+    init(&source);
+    write(&source, ".gitignore", "cfg\n");
+    write(&source, "lib.txt", "one\n");
+    commit_all(&source, "one");
+    let old = git(&source, &["rev-parse", "HEAD"]).trim().to_string();
+    write(&source, "lib.txt", "two\n");
+    write(&source, "cfg", "committed settings\n");
+    git(&source, &["add", "-f", "cfg", "lib.txt"]);
+    git(&source, &["commit", "-qm", "two"]);
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "top.txt", "top\n");
+    commit_all(&repo, "top");
+    git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&repo, &["commit", "-qm", "submodule"]);
+    let sub = repo.join("sub");
+    git(&sub, &["checkout", "-q", &old]);
+    write(&sub, "cfg", "my local settings\n");
+    let root = repo.to_str().unwrap();
+    let action = WorkingTreeAction::DiscardSubmodule {
+        path: "sub".to_string(),
+        remove_untracked: false,
+    };
+    let preview = working_tree_preview(root, &action).unwrap();
+    assert!(
+        preview.loses("sub/cfg") && preview.loses("sub/lib.txt"),
+        "{preview:#?}"
+    );
+    let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").unwrap();
+    let before = snapshot(&repo);
+    let done = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
+    assert!(done.is_ok(), "{done:?}");
+    lost_only_what_it_named("Discard Submodule Changes", &before, &repo, &preview);
+}
+
+/// Counter-review of `3407cef`: the check after the question compares with the read its
+/// confirmation showed, and *Discard all changes* shows no list of its own, so a file the list on
+/// screen did not show yet (saved a moment before the click, on a slow refresh) was in that read
+/// and went with no word. `beyond` names what the read loses that no row covers, for the
+/// confirmation to say: not what stands in git's way (said apart), nor a folder of empty folders.
+#[test]
+fn what_the_read_loses_beyond_the_rows_is_named() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("beyond");
+    let repo = repository(&area);
+    let root = repo.to_str().unwrap();
+    let rows: Vec<String> = unstaged_rows(&repo)
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    write(&repo, "notes.txt", "saved after the list was read\n");
+    fs::create_dir_all(repo.join("empty/inside")).unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+    assert!(preview.loses("notes.txt"), "{preview:#?}");
+    assert_eq!(preview.beyond(root, &rows), vec!["notes.txt".to_string()]);
+    let mut all = rows.clone();
+    all.push("notes.txt".to_string());
+    assert!(preview.beyond(root, &all).is_empty());
+}
+
+/// The check after the question, with sets: a path under a folder the question named is named;
+/// a folder whose files the question named one by one, which would now go whole, is said as such
+/// (counter-review of `3407cef`), not as a new file.
+#[test]
+fn the_check_after_the_question_tells_a_new_file_from_a_folder_now_whole() {
+    let shown = WorkingTreePreview {
+        lost: vec![
+            "build/a.o".to_string(),
+            "build/b.o".to_string(),
+            "dir/".to_string(),
+            "x.txt".to_string(),
+        ],
+        ..WorkingTreePreview::default()
+    };
+    let same = WorkingTreePreview {
+        lost: vec![
+            "build/a.o".to_string(),
+            "dir/deep/new.txt".to_string(),
+            "x.txt".to_string(),
+        ],
+        ..WorkingTreePreview::default()
+    };
+    shown
+        .check_still(&same, "Nothing was discarded")
+        .expect("all named");
+    let now = WorkingTreePreview {
+        lost: vec!["build/".to_string(), "new.txt".to_string()],
+        ..WorkingTreePreview::default()
+    };
+    assert_eq!(
+        shown.unnamed_in(&now),
+        vec!["build/".to_string(), "new.txt".to_string()]
+    );
+    let Err(AppError::Refused(message)) = shown.check_still(&now, "Nothing was discarded") else {
+        panic!("not refused");
+    };
+    assert!(
+        message.contains("'new.txt' would go too")
+            && message.contains(
+                "'build/' would now go whole, where the question named its files one by one"
+            ),
+        "{message}"
+    );
+}
+
+/// Counter-review of `37e1156`: an untracked folder that goes whole was named as `dir/`, so a
+/// file saved in it after the question (or in an empty one) passed the check after the question
+/// and went with no word, and the list's rows (every untracked file) did not cover `dir/`. The
+/// read names such a folder by its files: the rows cover them, and a file saved since stops the
+/// discard.
+#[test]
+fn a_file_saved_after_the_question_in_a_folder_that_goes_whole_stops_the_discard() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("whole_folder");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "a.txt", "a\n");
+        commit_all(&repo, "base");
+        write(&repo, "build/out/one.o", "built\n");
+        write(&repo, "build/two.o", "built\n");
+        fs::create_dir_all(repo.join("empty/inside")).unwrap();
+        let root = repo.to_str().unwrap();
+        let rows: Vec<String> = unstaged_rows(&repo)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        let shown = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        assert_eq!(
+            shown.lost,
+            vec!["build/out/one.o".to_string(), "build/two.o".to_string()],
+            "bin {bin}"
+        );
+        assert!(shown.beyond(root, &rows).is_empty(), "{shown:#?}");
+        write(&repo, "build/saved-since.txt", "mine\n");
+        write(&repo, "empty/inside/saved-since.txt", "mine\n");
+        let before = state(&repo);
+        let refused = ctrlgit_core::ops::discard_all_asked(root, &shown).expect_err("refused");
+        let message = refused.to_string();
+        assert!(
+            message.contains("'build/saved-since.txt'")
+                && message.contains("'empty/inside/saved-since.txt'"),
+            "bin {bin}: {message}"
+        );
+        assert_eq!(state(&repo), before, "bin {bin}: something was touched");
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Counter-review of `4a39cc0`: in an untracked folder the clean takes whole, a link (here to a
+/// folder outside the repository) is one entry, never followed; a folder that can't be read is
+/// named whole. Unix only: a link needs no privilege there, and a folder is made unreadable
+/// with its mode.
+#[cfg(unix)]
+#[test]
+fn a_link_and_an_unreadable_folder_in_a_folder_that_goes_whole_are_named_as_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("link_in_folder");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "a.txt", "a\n");
+    commit_all(&repo, "base");
+    let outside = area.0.join("outside");
+    write(&outside, "kept.txt", "outside the repository\n");
+    write(&repo, "venv/lib/mod.py", "code\n");
+    std::os::unix::fs::symlink(&outside, repo.join("venv/link")).unwrap();
+    write(&repo, "venv/locked/secret.txt", "unreadable\n");
+    let locked = repo.join("venv/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let root = repo.to_str().unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let preview = preview.unwrap();
+    for path in ["venv/lib/mod.py", "venv/link", "venv/locked/secret.txt"] {
+        assert!(preview.loses(path), "{path}: {preview:#?}");
+    }
+    assert!(
+        preview.lost.contains(&"venv/link".to_string()),
+        "{preview:#?}"
+    );
+    assert!(
+        preview.lost.contains(&"venv/locked/".to_string()),
+        "the unreadable folder is named whole: {preview:#?}"
+    );
+    assert!(
+        !preview.lost.iter().any(|path| path.contains("kept.txt")),
+        "the link was followed: {preview:#?}"
+    );
+    let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    assert!(done.is_ok(), "{done:?}");
+    assert!(
+        outside.join("kept.txt").is_file(),
+        "the link's target was touched"
+    );
+    assert!(!repo.join("venv").exists());
+}
