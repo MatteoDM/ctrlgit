@@ -80,10 +80,8 @@ fn repository(path: &Path) {
     git(path, &["commit", "-q", "-m", "one"]);
 }
 
-/// A bare repository at `path` whose `git log` runs `program` (a signed commit, the signature
-/// shown, the signature program its own), with a folder inside it to run git in.
-#[cfg(unix)]
-fn evil_bare_repository(path: &Path, program: &Path) -> PathBuf {
+/// A bare repository at `path` with a commit on `main`, and a folder inside it to run git in.
+fn hidden_bare_repository(path: &Path) -> PathBuf {
     std::fs::create_dir_all(path).unwrap();
     git(path, &["init", "-q", "--bare"]);
     let tree = git(path, &["mktree"]);
@@ -94,17 +92,48 @@ fn evil_bare_repository(path: &Path, program: &Path) -> PathBuf {
     let id = git(path, &["hash-object", "-t", "commit", "-w", "commit.txt"]);
     git(path, &["update-ref", "refs/heads/main", &id]);
     git(path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    git(path, &["config", "log.showSignature", "true"]);
-    git(path, &["config", "gpg.program", program.to_str().unwrap()]);
     let inside = path.join("refs/inside");
     std::fs::create_dir_all(&inside).unwrap();
     inside
 }
 
-#[cfg(unix)]
 #[test]
 fn a_bare_repository_hidden_in_a_tree_is_refused_where_git_would_find_it() {
     let area = area("refused");
+    let top = area.0.join("top");
+    repository(&top);
+    // As a clone of a repository that committed it would have it: files in the working tree.
+    let inside = hidden_bare_repository(&top.join("vendor.git"));
+
+    // Plain git takes it for the repository.
+    let taken = git(&inside, &["rev-parse", "--is-bare-repository"]);
+    assert_eq!(taken, "true");
+
+    if !knows_safe_bare_repository() {
+        return;
+    }
+    // CtrlGit's git refuses it, by every way of starting git.
+    let refused = git_exec(&inside, &["log", "-1"]).expect_err("CtrlGit's git refuses it");
+    assert!(
+        refused.to_string().contains("cannot use bare repository"),
+        "{refused}"
+    );
+    let refused = ctrlgit_core::git::exec::git_exec_without_prompts(&inside, &["log", "-1"]);
+    assert!(refused.is_err(), "{refused:?}");
+    // Named from the working tree's root with `-C`, the same.
+    let refused = git_exec(&top, &["-C", "vendor.git/refs/inside", "log", "-1"]);
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// What the refusal prevents: the hidden repository's own signature program, run by a plain
+/// `git log` that shows signatures.
+#[cfg(unix)]
+#[test]
+fn the_settings_of_a_hidden_bare_repository_never_run() {
+    if !knows_safe_bare_repository() {
+        return;
+    }
+    let area = area("never_run");
     let top = area.0.join("top");
     repository(&top);
     let pwned = area.0.join("pwned");
@@ -113,39 +142,25 @@ fn a_bare_repository_hidden_in_a_tree_is_refused_where_git_would_find_it() {
         &program,
         format!("#!/bin/sh\ntouch '{}'\n", pwned.display()),
     );
-    // As a clone of a repository that committed it would have it: files in the working tree.
-    let inside = evil_bare_repository(&top.join("vendor.git"), &program);
+    let bare = top.join("vendor.git");
+    let inside = hidden_bare_repository(&bare);
+    git(&bare, &["config", "log.showSignature", "true"]);
+    git(&bare, &["config", "gpg.program", program.to_str().unwrap()]);
 
-    // Plain git takes it and runs its signature program.
     let plain = common::git()
         .current_dir(&inside)
         .args(["log", "-1"])
         .output()
         .expect("git log");
     assert!(plain.status.success());
-    assert!(pwned.exists(), "the hidden repository's settings run");
+    assert!(
+        pwned.exists(),
+        "plain git runs the hidden repository's settings"
+    );
     std::fs::remove_file(&pwned).unwrap();
 
-    if !knows_safe_bare_repository() {
-        return;
-    }
-    let refused = git_exec(&inside, &["log", "-1"]).expect_err("CtrlGit's git refuses it");
-    assert!(
-        refused.to_string().contains("cannot use bare repository"),
-        "{refused}"
-    );
+    assert!(git_exec(&inside, &["log", "-1"]).is_err());
     assert!(!pwned.exists(), "nothing of the hidden repository ran");
-    // Named from the working tree's root with `-C`, the same.
-    let refused = git_exec(&top, &["-C", "vendor.git/refs/inside", "log", "-1"]);
-    assert!(refused.is_err(), "{refused:?}");
-    assert!(!pwned.exists());
-    // Looked for from a folder given at start (`find_repo_root`): not a repository.
-    assert_eq!(
-        ctrlgit_core::git::discover::find_repo_root(&inside),
-        None,
-        "a folder inside a hidden bare repository is no repository to open"
-    );
-    assert!(!pwned.exists());
 }
 
 #[test]
@@ -218,4 +233,45 @@ fn a_folder_with_a_broken_git_folder_is_refused_inside_refusing_bare_repositorie
     );
     // Only on the thread, only inside.
     assert!(git_exec(&folder, &["rev-parse", "--is-bare-repository"]).is_ok());
+}
+
+/// The submodules' read (`read_submodules`) asks git for the HEAD of a submodule moved off its
+/// recorded commit, in its folder: a submodule whose `.git` git cannot use, with a bare
+/// repository's files in its folder, gave that bare repository's commit as the submodule's
+/// HEAD, read with its settings. It is refused there and the HEAD is not known.
+#[test]
+fn a_submodule_whose_git_folder_is_broken_is_not_read_as_a_bare_repository() {
+    if !knows_safe_bare_repository() {
+        return;
+    }
+    let area = area("broken_submodule");
+    let top = area.0.join("top");
+    repository(&top);
+    let sub = area.0.join("sub");
+    repository(&sub);
+    git(
+        &top,
+        &["submodule", "add", "-q", sub.to_str().unwrap(), "lib"],
+    );
+    git(&top, &["commit", "-q", "-m", "lib"]);
+    let lib = top.join("lib");
+    std::fs::remove_file(lib.join(".git")).unwrap();
+    std::fs::create_dir_all(lib.join(".git")).unwrap();
+    let inside = hidden_bare_repository(&lib);
+    let bare_head = git(&inside, &["rev-parse", "HEAD"]);
+
+    let mut working = ctrlgit_core::types::WorkingState::default();
+    working.unstaged.push(ctrlgit_core::types::FileChange {
+        status: "M".to_string(),
+        path: "lib".to_string(),
+        old_path: None,
+    });
+    let read =
+        ctrlgit_core::git::parse::read_submodules(top.to_str().unwrap(), &working, false, None);
+    let lib_read = read.iter().find(|s| s.path == "lib").expect("lib is read");
+    assert_ne!(
+        lib_read.head.as_deref(),
+        Some(bare_head.as_str()),
+        "the bare repository's commit was taken for the submodule's HEAD"
+    );
 }

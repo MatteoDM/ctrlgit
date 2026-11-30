@@ -187,6 +187,55 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   Non corretti, nei punti aperti sotto: il `git credential-manager` di *Cloud accounts*
   (`hosting/gcm.rs`) e il clone partono fuori da `git_command`.
 
+- **Seconda contro-revisione** (di `af8ba21`, dalla sessione regista; un secondo commit, non
+  un amend):
+  1. un remote che è una cartella locale fa girare, a ogni push, `receive-pack` là con i suoi
+     hook (`pre-receive`, `update`, `post-receive`) e la sua config, mai letti dalla domanda
+     (anche con `safe.bareRepository=explicit`). Scelta di Matteo: contano i percorsi relativi e
+     quelli dentro il working tree (`remote.*.url`, `pushurl`; `remote.pushDefault`,
+     `branch.*.pushRemote`, `branch.*.remote` solo quando sembrano un percorso; la base di
+     `url.*.insteadOf`); non un percorso assoluto altrove né un `file://` là. Le regole ricevono il
+     working tree (`runs_a_command_in`). Test
+     `sec_a_remote_that_came_with_the_repository_is_listed_and_its_hooks_run_on_a_push`;
+  2. `GIT_CONFIG` ereditato faceva leggere a `git config` solo quel file (ogni repository
+     "could not be read") e ci mandava le scritture: tolto all'avvio con le altre;
+  3. le chiavi di Git for Windows (`core.fscache`, `core.fscacheThreads`, `core.longpaths`,
+     `core.useBuiltinFSMonitor`, `core.WSLCompat`, `http.sslAutoClientCert`) sono in una tabella
+     loro, "non esegue";
+  4. `http.cookieFile` (git riscrive quel file con `http.saveCookies`) e `credential.trace` di GCM
+     quando è un percorso: contate. `credential.gitHubHelper`, `gitLabHelper`, `bitbucketHelper`:
+     la documentazione di GCM di oggi non le nomina e il sorgente non era raggiungibile; contate
+     come "esegue" per la regola del dubbio (versioni vecchie con gli helper della finestra di
+     accesso per percorso);
+  5. test: in `hidden_bare_repository.rs` l'asserzione su `find_repo_root`, che passava anche
+     prima, è tolta; il rifiuto è provato su tutte le piattaforme, il danno (il `gpg.program` del
+     bare) solo su Unix; `refusing_bare_repositories` ora è usata nelle due letture nella cartella
+     di un sottomodulo (`git/parse.rs`, `read_submodules`), con il test
+     `a_submodule_whose_git_folder_is_broken_is_not_read_as_a_bare_repository` (fallisce senza);
+     `apps/ctrlgit/tests/startup_environment.rs` controlla che `main` chiami la pulizia
+     dell'ambiente dopo i modi askpass/helper e prima di tutto il resto.
+
+- **Contro-revisione del secondo giro** (subagente, prove con git 2.56): `branch.<b>.remote = .`
+  (git lo scrive per un ramo che segue un ramo locale) veniva contato: escluso; un nome di
+  destinazione di push che non è un remote configurato è un URL per git (`pushRemote = hooksrepo`
+  raggiunge la cartella `hooksrepo`): conta se quella cartella c'è nel working tree (le regole
+  ricevono i nomi dei remote di tutti gli scope); i file `.git/remotes/<nome>` e
+  `.git/branches/<nome>` (git li legge ancora) contano tutti (`legacy_remote_files` in
+  `trust.rs`); una base vuota di `url.<base>.insteadOf` conta; i percorsi si giudicano sul valore
+  com'è scritto (`" /a"` è relativo per git); `<helper>::` solo all'inizio e con il nome di un
+  helper (`./x::y` è un percorso); `file://` con l'host ignorato e i `%XX` decodificati; nessuno
+  sguardo al percorso del remote (una condivisione di rete spenta farebbe aspettare l'apertura):
+  il confronto con il working tree è sul testo, `.` e `..` risolti, contro il working tree com'è
+  dato e com'è su disco. Test
+  `sec_other_ways_to_push_to_a_repository_that_came_with_this_one_are_listed`.
+
+### Da provare su Windows (nella lista della fase 5)
+
+- `cargo test -p ctrlgit-core --test trust_keys_cover_git` con Git for Windows: le chiavi sue
+  che `git help --config` stampa e la tabella non ha vanno aggiunte a `GIT_FOR_WINDOWS`.
+- `tests/hidden_bare_repository.rs` e il remote locale di `repo_trust.rs` (il push e l'hook
+  sono solo Unix; la lista sì).
+
 ### Da fare dopo l'unione dell'ondata 1 (file della fase 2)
 
 - `ops/nested.rs` (`head_of`, `read_or_git`, `working_status` nella cartella annidata) e
@@ -242,6 +291,9 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   ogni comando, gix e gli hook comparsi dopo, la conferma di stash e autostash e `--end-of-options`
   con un tipo vanno nella roadmap a bassa priorità (sezione *Tolto dal piano*): nessun concorrente le
   fa e le CVE note riguardano l'apertura, che CtrlGit già controlla.
+- 30/11/2026 (Matteo, alla domanda della seconda contro-revisione della fase 1 su quali remote
+  locali contare): "Relativi e interni": un percorso relativo o dentro il working tree conta, un
+  percorso assoluto altrove o un `file://` là no (un backup su un altro disco).
 - 30/11/2026 (Matteo, alla domanda della fase 1 su dove passare `safe.bareRepository=explicit`):
   "Senza .git": solo dove la cartella in cui git gira non ha un `.git` (un controllo del
   filesystem per ogni git lanciato), non sempre (arriverebbe agli hook dell'utente via

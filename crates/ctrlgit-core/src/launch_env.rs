@@ -137,10 +137,14 @@ pub fn complete_for_an_app_opened_from_the_dock() {
 /// what `git rev-parse --local-env-vars` lists (the grafts, the shallow file, the replace refs,
 /// the prefix git gives an alias). Set by a shell, a hook or a tool that started CtrlGit (a `git`
 /// alias, an IDE's terminal), they would send every git CtrlGit starts to that repository while
-/// the in-process reads open the one shown: a discard read in one and run in the other. Not the
-/// variables of the settings (`GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, which that
-/// list has too), the program (`GIT_EXEC_PATH`, `GIT_SSH_COMMAND`) or the search
-/// (`GIT_CEILING_DIRECTORIES`), which the user may want for every repository.
+/// the in-process reads open the one shown: a discard read in one and run in the other.
+/// `GIT_CONFIG` too, which git never sets: it adds no setting, it makes `git config` read and
+/// write that file alone, so the trust check would find none of a repository's own settings
+/// (every repository asked about as "could not be read") and CtrlGit's writes would go there
+/// (second counter-review of phase 1). Not the variables that add settings
+/// (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, which that list has too), the program
+/// (`GIT_EXEC_PATH`, `GIT_SSH_COMMAND`) or the search (`GIT_CEILING_DIRECTORIES`), which the user
+/// may want for every repository.
 pub const REPOSITORY_VARIABLES: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -156,6 +160,7 @@ pub const REPOSITORY_VARIABLES: &[&str] = &[
     "GIT_REPLACE_REF_BASE",
     "GIT_PREFIX",
     "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_CONFIG",
 ];
 
 /// Removes [`REPOSITORY_VARIABLES`] from this process's environment, so that neither git nor

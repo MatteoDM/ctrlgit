@@ -27,6 +27,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// What git does with a setting's value.
@@ -61,6 +62,12 @@ pub struct Setting<'a> {
     pub value: &'a str,
     /// The value exactly as written.
     pub as_written: &'a str,
+    /// The working tree of the repository whose setting it is, when known: git runs there, and
+    /// a repository on disk inside it came with it.
+    pub working_tree: Option<&'a Path>,
+    /// The names of the remotes the settings define, in every scope: a push destination that
+    /// names none of them is a URL to git.
+    pub remotes: &'a [String],
 }
 
 use Class::{Nothing, OwnCheck, Runs, RunsIf, WhenCalled};
@@ -112,9 +119,9 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("branch.*.description", Nothing),
     ("branch.*.merge", Nothing),
     ("branch.*.mergeOptions", Nothing),
-    ("branch.*.pushRemote", RunsIf(rules::reads_as_an_option)),
+    ("branch.*.pushRemote", RunsIf(rules::a_push_destination_that_runs_something)),
     ("branch.*.rebase", Nothing),
-    ("branch.*.remote", RunsIf(rules::reads_as_an_option)),
+    ("branch.*.remote", RunsIf(rules::a_push_destination_that_runs_something)),
     ("branch.autoSetupMerge", Nothing),
     ("branch.autoSetupRebase", Nothing),
     ("branch.sort", Nothing),
@@ -480,7 +487,9 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("hook.*.jobs", Nothing),
     ("hook.*.parallel", Nothing),
     ("hook.jobs", Nothing),
-    ("http.cookieFile", Nothing),
+    // A file the repository chose, which git rewrites as its cookie jar with
+    // `http.saveCookies` (the user's own setting may turn it on): `~/.gitconfig`, a hook.
+    ("http.cookieFile", Runs),
     ("http.curloptResolve", Nothing),
     ("http.delegation", Nothing),
     ("http.emptyAuth", Nothing),
@@ -723,16 +732,16 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("remote.*.prune", Nothing),
     ("remote.*.pruneTags", Nothing),
     ("remote.*.push", Nothing),
-    ("remote.*.pushurl", RunsIf(rules::reads_as_an_option)),
+    ("remote.*.pushurl", RunsIf(rules::a_remote_that_runs_something)),
     ("remote.*.receivepack", Runs),
     ("remote.*.serverOption", Nothing),
     ("remote.*.skipDefaultUpdate", Nothing),
     ("remote.*.skipFetchAll", Nothing),
     ("remote.*.tagOpt", Nothing),
     ("remote.*.uploadpack", Runs),
-    ("remote.*.url", RunsIf(rules::reads_as_an_option)),
+    ("remote.*.url", RunsIf(rules::a_remote_that_runs_something)),
     ("remote.*.vcs", RunsIf(rules::not_a_plain_name)),
-    ("remote.pushDefault", RunsIf(rules::reads_as_an_option)),
+    ("remote.pushDefault", RunsIf(rules::a_push_destination_that_runs_something)),
     ("remotes.*", Nothing),
     ("repack.cruftDepth", Nothing),
     ("repack.cruftThreads", Nothing),
@@ -877,8 +886,8 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("uploadpackfilter.*.allow", Nothing),
     ("uploadpackfilter.allow", Nothing),
     ("uploadpackfilter.tree.maxDepth", Nothing),
-    ("url.*.insteadOf", RunsIf(rules::rewrites_to_an_option)),
-    ("url.*.pushInsteadOf", RunsIf(rules::rewrites_to_an_option)),
+    ("url.*.insteadOf", RunsIf(rules::rewrites_to_something_that_runs)),
+    ("url.*.pushInsteadOf", RunsIf(rules::rewrites_to_something_that_runs)),
     ("user.email", Nothing),
     ("user.name", Nothing),
     ("user.signingKey", Nothing),
@@ -905,6 +914,19 @@ const NOT_LISTED_BY_GIT: &[(&str, Class)] = &[
     ("gpg.*.defaultKeyCommand", Runs),
     // Any key of an alias written as a section, as CtrlGit always counted it.
     ("alias.*.*", WhenCalled(rules::git_calls_the_alias)),
+];
+
+/// Git for Windows' own keys, which its `git help --config` prints and git's does not. None
+/// runs anything. Kept from its documentation by hand: the test of the table, run on Windows,
+/// names any other.
+#[rustfmt::skip]
+const GIT_FOR_WINDOWS: &[(&str, Class)] = &[
+    ("core.fscache", Nothing),
+    ("core.fscacheThreads", Nothing),
+    ("core.longpaths", Nothing),
+    ("core.useBuiltinFSMonitor", Nothing),
+    ("core.WSLCompat", Nothing),
+    ("http.sslAutoClientCert", Nothing),
 ];
 
 /// Git LFS's keys (git-lfs-config(5), as of 2026-11-30). It reads the repository's own settings,
@@ -1014,6 +1036,11 @@ const GIT_CREDENTIAL_MANAGER: &[(&str, Class)] = &[
     ("credential.bitbucketDataCenterOAuthClientSecret", Nothing),
     ("credential.bitbucketValidateStoredCredentials", Nothing),
     ("credential.cacheOptions", RunsIf(rules::cache_options_beyond_a_timeout)),
+    // Older versions' helpers for the sign-in windows, by path: not in today's documentation,
+    // counted as they would start a program the repository named.
+    ("credential.bitbucketHelper", Runs),
+    ("credential.gitHubHelper", Runs),
+    ("credential.gitLabHelper", Runs),
     ("credential.credentialStore", Nothing),
     ("credential.debug", Nothing),
     ("credential.dpapiStorePath", Runs),
@@ -1031,15 +1058,22 @@ const GIT_CREDENTIAL_MANAGER: &[(&str, Class)] = &[
     ("credential.namespace", Nothing),
     ("credential.plaintextStorePath", Runs),
     ("credential.provider", Nothing),
-    // A log file: only with `traceSecrets` does it get the user's secrets.
-    ("credential.trace", Nothing),
+    // A log file the repository chose, which Git Credential Manager appends to (with
+    // `traceSecrets`, the user's secrets too); `true` or `1` is its standard error.
+    ("credential.trace", RunsIf(rules::not_a_boolean)),
     ("credential.traceMsAuth", Nothing),
     ("credential.traceSecrets", RunsIf(rules::not_a_false_boolean)),
 ];
 
 /// All the rows.
-fn tables() -> [&'static [(&'static str, Class)]; 4] {
-    [GIT_KEYS, NOT_LISTED_BY_GIT, GIT_LFS, GIT_CREDENTIAL_MANAGER]
+fn tables() -> [&'static [(&'static str, Class)]; 5] {
+    [
+        GIT_KEYS,
+        NOT_LISTED_BY_GIT,
+        GIT_FOR_WINDOWS,
+        GIT_LFS,
+        GIT_CREDENTIAL_MANAGER,
+    ]
 }
 
 /// A row's subsection.
@@ -1212,7 +1246,19 @@ fn lower_case(text: &str) -> Cow<'_, str> {
 /// (`section.name` or `section.subsection.name`) set to `value` in a repository's own settings.
 /// Keys judged by a check of their own ([`Class::OwnCheck`]) and aliases git does not call by
 /// itself are not counted here.
+#[cfg(test)]
 pub(crate) fn runs_a_command(key: &str, value: &str) -> bool {
+    runs_a_command_in(None, &[], key, value)
+}
+
+/// [`runs_a_command`] for a setting of the repository whose working tree is `working_tree`,
+/// whose settings define the remotes `remotes`.
+pub(crate) fn runs_a_command_in(
+    working_tree: Option<&Path>,
+    remotes: &[String],
+    key: &str,
+    value: &str,
+) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return false;
@@ -1231,6 +1277,8 @@ pub(crate) fn runs_a_command(key: &str, value: &str) -> bool {
         key: &lower_key,
         value: trimmed,
         as_written: value,
+        working_tree,
+        remotes,
     };
     match class_of(&section, subsection, &name) {
         None | Some(Nothing | OwnCheck(_)) => false,
@@ -1335,10 +1383,168 @@ mod rules {
         setting.value.starts_with('-')
     }
 
+    /// `remote.<name>.url` and `pushurl`: one that reads as an option ([`reads_as_an_option`]),
+    /// or a repository on this disk that came with the repository opened (second counter-review
+    /// of phase 1): a push there runs `git receive-pack` in it, with its hooks (`pre-receive`,
+    /// `update`, `post-receive`) and its settings, which the question never read. Matteo's
+    /// choice of 2026-11-30: a relative path (`./vendor.git`, `../other`, `vendor.git`) or one
+    /// inside the working tree, not an absolute path elsewhere nor a `file://` there (a backup
+    /// on another disk).
+    pub(super) fn a_remote_that_runs_something(setting: &Setting<'_>) -> bool {
+        // As written: a quoted value keeps its spaces, and `" /a"` is a relative path to git.
+        reads_as_an_option(setting)
+            || brought_by_the_repository(setting.as_written, setting.working_tree)
+    }
+
+    /// `remote.pushDefault`, `branch.<name>.pushRemote`, `branch.<name>.remote`: a remote's
+    /// name, or else a URL git pushes to as it is: git takes a name no remote has for a URL, so
+    /// `hooksrepo` is the folder `hooksrepo` of the working tree when there is one. `.` is the
+    /// repository itself, which git writes for a branch that tracks a local one (`git branch
+    /// --track x main`): its hooks are counted already.
+    pub(super) fn a_push_destination_that_runs_something(setting: &Setting<'_>) -> bool {
+        let value = setting.as_written;
+        if reads_as_an_option(setting) {
+            return true;
+        }
+        if value == "." || setting.remotes.iter().any(|remote| remote == value) {
+            return false;
+        }
+        let reads_as_a_path =
+            value.starts_with(['.', ' ', '\t']) || value.contains(['/', '\\', ':']);
+        if reads_as_a_path {
+            return brought_by_the_repository(value, setting.working_tree);
+        }
+        setting
+            .working_tree
+            .is_some_and(|working_tree| working_tree.join(value).exists())
+    }
+
     /// `url.<base>.insteadOf = <prefix>`: URLs starting with the prefix become the base, and
-    /// either may read as an option.
-    pub(super) fn rewrites_to_an_option(setting: &Setting<'_>) -> bool {
-        setting.value.starts_with('-') || setting.subsection.trim_start().starts_with('-')
+    /// either may read as an option, or the base be a repository that came with this one; an
+    /// empty base (`[url ""]`) leaves the rest of the URL, a relative path.
+    pub(super) fn rewrites_to_something_that_runs(setting: &Setting<'_>) -> bool {
+        let base = setting.subsection;
+        setting.value.starts_with('-')
+            || base.trim_start().starts_with('-')
+            || base.trim().is_empty()
+            || brought_by_the_repository(base, setting.working_tree)
+    }
+
+    /// The local path git takes `url` for, as git tells a path from a URL: `file://[host]<path>`
+    /// (the host ignored, the path percent-decoded, `/C:/x` as `C:/x` on Windows), or no
+    /// `<scheme>://`, no
+    /// `<helper>::` at its start, and no `host:` before the first slash (a drive letter is not a
+    /// host).
+    fn local_path(url: &str) -> Option<std::borrow::Cow<'_, str>> {
+        if let Some(rest) = url.strip_prefix("file://") {
+            let path = rest.find('/').map_or(rest, |at| &rest[at..]);
+            let path = match path.as_bytes() {
+                [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
+                    &path[1..]
+                }
+                _ => path,
+            };
+            return Some(percent_decoded(path));
+        }
+        if url.contains("://") || names_a_helper(url) {
+            return None;
+        }
+        if let Some(colon) = url.find(':') {
+            let slash = url.find(['/', '\\']).unwrap_or(url.len());
+            let drive = colon == 1 && url.as_bytes()[0].is_ascii_alphabetic();
+            if colon < slash && !drive {
+                return None;
+            }
+        }
+        Some(std::borrow::Cow::Borrowed(url))
+    }
+
+    /// `<helper>::<address>`: a letter, then letters, digits, `+`, `.` or `-`, then `::`.
+    fn names_a_helper(url: &str) -> bool {
+        url.split_once("::").is_some_and(|(helper, _)| {
+            let mut bytes = helper.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+                && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        })
+    }
+
+    /// `%XX` as the byte it stands for, as git reads a `file://` URL.
+    fn percent_decoded(text: &str) -> std::borrow::Cow<'_, str> {
+        if !text.contains('%') {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while at < bytes.len() {
+            let hex = bytes
+                .get(at + 1..at + 3)
+                .and_then(|pair| std::str::from_utf8(pair).ok())
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+            match (bytes[at], hex) {
+                (b'%', Some(byte)) => {
+                    out.push(byte);
+                    at += 3;
+                }
+                (byte, _) => {
+                    out.push(byte);
+                    at += 1;
+                }
+            }
+        }
+        std::borrow::Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Whether `url` is a repository on this disk that came with the repository: a relative
+    /// path (git resolves it in the working tree), or a path inside `working_tree`. The path is
+    /// compared as written (`.` and `..` resolved) with the working tree as given and as it is
+    /// on disk: nothing is asked of the remote's own path, a share on another machine that may
+    /// be offline (a look there would wait for it while the repository opens).
+    fn brought_by_the_repository(url: &str, working_tree: Option<&std::path::Path>) -> bool {
+        let Some(path) = local_path(url).filter(|path| !path.is_empty()) else {
+            return false;
+        };
+        let path = std::path::Path::new(path.as_ref());
+        if !path.has_root() {
+            return true;
+        }
+        let Some(working_tree) = working_tree else {
+            return false;
+        };
+        let path = lexically_normal(path);
+        inside(&path, &lexically_normal(working_tree))
+            || std::fs::canonicalize(working_tree)
+                .is_ok_and(|on_disk| inside(&path, &lexically_normal(&on_disk)))
+    }
+
+    /// `path` with its `.` and `..` resolved without looking at the disk.
+    fn lexically_normal(path: &std::path::Path) -> std::path::PathBuf {
+        use std::path::Component;
+        let mut out = std::path::PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                        out.pop();
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// Whether `path` is `folder` or inside it; without case where the file system usually is.
+    fn inside(path: &std::path::Path, folder: &std::path::Path) -> bool {
+        if cfg!(any(windows, target_os = "macos")) {
+            let lower = |p: &std::path::Path| {
+                std::path::PathBuf::from(p.to_string_lossy().to_lowercase().replace('\\', "/"))
+            };
+            lower(path).starts_with(lower(folder))
+        } else {
+            path.starts_with(folder)
+        }
     }
 
     /// The `ext::` transport runs its URL as a command: allowed with `always`, and with `user`
@@ -1568,6 +1774,23 @@ mod tests {
             ("http.sslCAInfo", "/tmp/ca.pem"),
             ("http.https://h.example.sslCAPath", "/tmp/cas"),
             ("credential.traceSecrets", "true"),
+            // Second counter-review of phase 1: a push to a repository that came with this one
+            // runs its hooks; a cookie jar or a log written where the repository chose.
+            ("remote.origin.url", "./vendor.git"),
+            ("remote.origin.url", "../other"),
+            ("remote.origin.url", "vendor.git"),
+            ("remote.origin.pushurl", "sub\\repo"),
+            ("remote.origin.url", "file://vendor.git"),
+            ("remote.pushDefault", "./vendor.git"),
+            ("branch.main.pushRemote", "../other.git"),
+            ("url../vendor.git.pushInsteadOf", "https://h.example/"),
+            ("http.cookieFile", "/home/me/.gitconfig"),
+            // Third round: a value with a quoted space, `::` inside a path, an empty base.
+            ("remote.origin.url", " /a"),
+            ("remote.origin.url", "./x::y"),
+            ("url..pushInsteadOf", "https://h.example/"),
+            ("credential.trace", "/tmp/gcm.log"),
+            ("credential.gitHubHelper", "/tmp/evil"),
         ] {
             assert!(runs_a_command(key, value), "{key} = {value}");
         }
@@ -1583,7 +1806,21 @@ mod tests {
             ("help.autocorrect", "false"),
             ("http.sslVerify", "true"),
             ("credential.traceSecrets", "false"),
-            ("credential.trace", "/tmp/gcm.log"),
+            ("credential.trace", "true"),
+            ("credential.trace", "1"),
+            ("remote.origin.url", "https://h.example/r.git"),
+            ("remote.origin.url", "git@h.example:me/r.git"),
+            ("remote.origin.url", "h.example:r.git"),
+            ("remote.origin.url", "/elsewhere/backup.git"),
+            ("remote.origin.url", "file:///elsewhere/backup.git"),
+            ("remote.origin.url", "hg::https://h.example/r"),
+            ("branch.feat.remote", "."),
+            ("remote.origin.url", "file://localhost/elsewhere/backup.git"),
+            ("remote.origin.url", "file:///C:/backup.git"),
+            ("branch.feat.pushRemote", "."),
+            ("remote.pushDefault", "upstream"),
+            ("branch.main.remote", "origin"),
+            ("core.fscache", "true"),
             ("protocol.file.allow", "user"),
             ("pager.log", "false"),
             ("pager.status", "true"),

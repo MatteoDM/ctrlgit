@@ -906,6 +906,118 @@ fn sec_a_driver_under_an_empty_subsection_and_a_conditional_include_are_listed()
     );
 }
 
+/// Second counter-review of phase 1: a remote that is a repository which came with this one (a
+/// relative path, or a path inside the working tree) runs, on a push, `git receive-pack` there,
+/// with that repository's hooks and settings, which the question never read. Listed; a remote
+/// that is a folder elsewhere (a backup on another disk, Matteo's choice) or a URL is not.
+#[test]
+fn sec_a_remote_that_came_with_the_repository_is_listed_and_its_hooks_run_on_a_push() {
+    let repo = repo("local_remote");
+    let vendor = repo.join("vendor.git");
+    git(&repo, &["init", "-q", "--bare", "vendor.git"]);
+    write_hook(
+        &vendor.join("hooks/pre-receive"),
+        "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+    );
+    git(&repo, &["config", "remote.origin.url", "./vendor.git"]);
+    assert_eq!(
+        listed(&repo),
+        [("remote.origin.url".to_string(), "./vendor.git".to_string())]
+    );
+    // The same repository named by its full path, inside the working tree.
+    let inside = vendor.to_str().unwrap().to_string();
+    git(&repo, &["config", "remote.origin.url", &inside]);
+    assert_eq!(listed(&repo), [("remote.origin.url".to_string(), inside)]);
+
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+        assert!(
+            repo.join("pwned").exists(),
+            "the remote's pre-receive ran: why it is asked about"
+        );
+    }
+
+    // A repository elsewhere on the disk, by its path or a `file://` URL: the user's.
+    let elsewhere = repo.parent().unwrap().join("backup.git");
+    git(
+        repo.parent().unwrap(),
+        &["init", "-q", "--bare", "backup.git"],
+    );
+    for url in [
+        elsewhere.to_str().unwrap().to_string(),
+        format!("file://{}", elsewhere.to_str().unwrap().replace('\\', "/")),
+    ] {
+        git(&repo, &["config", "remote.origin.url", &url]);
+        assert!(listed(&repo).is_empty(), "{url}: {:?}", listed(&repo));
+    }
+}
+
+/// Counter-review of the follow-up of phase 1: the other ways a push reaches a repository that
+/// came with this one. A push destination that names no remote is a URL to git (`hooksrepo` is
+/// the folder of that name); a remote defined by a file of the Git folder (`remotes/<name>`,
+/// `branches/<name>`); an empty `insteadOf` base, which leaves a relative path. A branch that
+/// tracks a local one (`branch.<name>.remote = .`, written by git) is not one.
+#[test]
+fn sec_other_ways_to_push_to_a_repository_that_came_with_this_one_are_listed() {
+    let repo = repo("push_destinations");
+    git(&repo, &["init", "-q", "--bare", "hooksrepo"]);
+    write_hook(
+        &repo.join("hooksrepo/hooks/pre-receive"),
+        "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+    );
+    git(&repo, &["config", "branch.main.pushRemote", "hooksrepo"]);
+    assert_eq!(
+        listed(&repo),
+        [(
+            "branch.main.pushremote".to_string(),
+            "hooksrepo".to_string()
+        )]
+    );
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+        assert!(repo.join("pwned").exists(), "the push reached hooksrepo");
+    }
+    // The name of a remote the settings define is that remote, judged by its URL.
+    git(
+        &repo,
+        &["config", "remote.hooksrepo.url", "https://h.example/r.git"],
+    );
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+    git(&repo, &["config", "--unset", "branch.main.pushRemote"]);
+    git(&repo, &["config", "--remove-section", "remote.hooksrepo"]);
+
+    // A branch that tracks a local one.
+    git(&repo, &["branch", "-q", "--track", "feat", "main"]);
+    assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
+
+    // A remote of the Git folder's `remotes/`.
+    std::fs::create_dir_all(repo.join(".git/remotes")).unwrap();
+    std::fs::write(repo.join(".git/remotes/legacy"), "URL: ./hooksrepo\n").unwrap();
+    assert_eq!(
+        listed(&repo),
+        [(
+            "remote file remotes/legacy".to_string(),
+            "URL: ./hooksrepo".to_string()
+        )]
+    );
+    std::fs::remove_file(repo.join(".git/remotes/legacy")).unwrap();
+
+    // `[url ""] pushInsteadOf`: `https://h.example/hooksrepo` becomes `hooksrepo`.
+    let config = repo.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[url \"\"]\n\tpushInsteadOf = https://h.example/\n");
+    std::fs::write(&config, text).unwrap();
+    assert_eq!(
+        listed(&repo),
+        [(
+            "url..pushinsteadof".to_string(),
+            "https://h.example/".to_string()
+        )]
+    );
+}
+
 /// Phase 1 of the restructuring plan: a hook identical to the one in the user's template folder
 /// (`init.templateDir`) is the user's own, but the template was taken from any scope, the
 /// repository's own settings included. A repository that named a folder holding a copy of its

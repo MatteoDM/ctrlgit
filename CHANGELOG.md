@@ -29,19 +29,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository's closest alias), an `include.path` outside the Git folder and any `includeIf`
   (their file can change, or be left out of the listing, after the question),
   `http.sslVerify=false` and a certificate authority the repository chose (`http.sslCAInfo`,
-  `sslCAPath`: your credentials to whoever answers), and Git Credential Manager's
-  `credential.traceSecrets`. A template folder set by the repository itself no longer makes its
+  `sslCAPath`: your credentials to whoever answers), a cookie file the repository chose
+  (`http.cookieFile`, which Git rewrites), Git Credential Manager's `credential.traceSecrets` and
+  log file, and a remote that is a repository which came with this one (a relative path, or one
+  inside the working tree, also named by a push destination that is no remote's name, by a file
+  of `.git/remotes` or `.git/branches`, or reached through an empty `url.<base>` rewrite): a push
+  there ran that repository's hooks. A template folder set by the repository itself no longer makes its
   hooks count as yours.
 - **`GIT_DIR` and its kind are left out.** Started from a shell or a tool that set `GIT_DIR`,
   `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
-  `GIT_COMMON_DIR`, `GIT_NAMESPACE` or the others Git lists as the repository's own
-  (`git rev-parse --local-env-vars`, but the settings), CtrlGit sent every Git it starts to that
-  repository while showing another; it now removes them when it starts.
+  `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_CONFIG` or the others Git lists as the repository's
+  own (`git rev-parse --local-env-vars`), CtrlGit sent every Git it starts to that repository while
+  showing another (with `GIT_CONFIG`, every repository was asked about as unreadable); it now
+  removes them when it starts. `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` stay.
 - **A bare repository hidden in a folder is refused.** Where Git runs in a folder with no `.git`
   of its own (an untracked folder, a folder given at start), CtrlGit passes
   `safe.bareRepository=explicit`: a bare repository's files committed into another repository no
-  longer have their settings run by Git. A folder that is itself a bare repository, given at
-  start, now fails with *cannot use bare repository* instead of opening half-read.
+  longer have their settings run by Git, and a submodule whose `.git` is broken is no longer
+  read as one. A folder that is itself a bare repository, given at start, now fails with *cannot
+  use bare repository* instead of opening half-read.
 
 ## [0.26.0] - 2026-11-28
 

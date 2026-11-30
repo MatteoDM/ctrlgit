@@ -74,6 +74,12 @@ fn git_works_in_the_repository_shown_whatever_the_environment_named() {
         assert_eq!(canonical(&top()), canonical(shown.to_str().unwrap()));
         let files = git_exec(&shown, &["ls-files"]).expect("ls-files");
         assert_eq!(files.trim(), "shown.txt");
+        // `git config` reads the repository's own settings again, not only `GIT_CONFIG`'s file.
+        let scopes = git_exec(&shown, &["config", "--list", "--show-scope"]).expect("config");
+        assert!(
+            scopes.lines().any(|line| line.starts_with("local\t")),
+            "{scopes}"
+        );
         // The user's settings given in the environment stay.
         let name = git_exec(&shown, &["config", "user.name"]).expect("config");
         assert_eq!(name.trim(), "From the environment");
@@ -107,6 +113,7 @@ fn git_works_in_the_repository_shown_whatever_the_environment_named() {
         .env("GIT_SHALLOW_FILE", other.join(".git/shallow"))
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_PREFIX", "sub/")
+        .env("GIT_CONFIG", other.join(".git/config"))
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "user.name")
         .env("GIT_CONFIG_VALUE_0", "From the environment")

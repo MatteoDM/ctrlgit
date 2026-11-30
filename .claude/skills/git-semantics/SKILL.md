@@ -747,7 +747,7 @@ Tests: `a_cancelled_command_stops_what_outlived_its_parent`,
 directories) goes in a per-user location and is checked to belong to the user before use.
 `main` removes the variables that move the repository (`GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`,
-`GIT_NAMESPACE`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_*`. A git run in
+`GIT_NAMESPACE`, `GIT_CONFIG` and the rest of `git rev-parse --local-env-vars`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`. A git run in
 a folder with no `.git` gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
 folder that may hide a broken repository wraps its reads in `exec::refusing_bare_repositories`;
 never everywhere, which would reach the user's hooks. Tests: `tests/repository_environment.rs`,

@@ -132,6 +132,19 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
     // use (`core.repositoryformatversion=1` with an unknown `extensions.*`), listing none of its
     // settings and still exiting 0, while the in-process reads open it and its filters run.
     let own_listed = entries.iter().any(|e| e.scope == "local");
+    // The remotes the settings define, in every scope: a push destination that names none of
+    // them is a URL to git.
+    let mut remotes: Vec<String> = Vec::new();
+    for entry in &entries {
+        if let Some((name, _)) = entry
+            .key
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            && !remotes.iter().any(|known| known == name)
+        {
+            remotes.push(name.to_string());
+        }
+    }
     if !listed || (!own_listed && has_own_settings(dir)) {
         found.push(RepoCommand {
             source: named("settings".to_string()),
@@ -143,7 +156,7 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
         entries
             .iter()
             .filter(|e| e.scope == "local" || e.scope == "worktree")
-            .filter(|e| runs_a_command(&e.key, &e.value))
+            .filter(|e| runs_a_command_in(Some(dir), &remotes, &e.key, &e.value))
             .map(|e| RepoCommand {
                 source: named(e.key.clone()),
                 command: e.value.clone(),
@@ -163,6 +176,21 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
                 ..hook
             }),
     );
+
+    // Remotes defined by a file of the Git folder (`branches/<name>`, `remotes/<name>`, as git
+    // did before its settings had remotes; it still reads them): a push to one runs what the
+    // file names, a repository that came with this one included (counter-review of the
+    // follow-up of phase 1). Any such file counts.
+    if let Some(dirs) = &dirs {
+        found.extend(
+            legacy_remote_files(&dirs.common_dir)
+                .into_iter()
+                .map(|remote| RepoCommand {
+                    source: named(remote.source),
+                    ..remote
+                }),
+        );
+    }
 
     // Hooks: those of the repository's own folder, unless a hooks path is set (the user's own
     // when global; already listed above when the repository sets it).
@@ -286,6 +314,40 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
                 ),
             })
         })
+}
+
+/// The files of `branches/` and `remotes/` in the Git folder `common_dir`, each a remote git
+/// still reads: its source names the file, its command is the file's first line (the URL).
+fn legacy_remote_files(common_dir: &Path) -> Vec<RepoCommand> {
+    let mut found = Vec::new();
+    for folder in ["branches", "remotes"] {
+        let Ok(read) = std::fs::read_dir(common_dir.join(folder)) else {
+            continue;
+        };
+        let mut files: Vec<RepoCommand> = read
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|t| !t.is_dir()))
+            .map(|entry| {
+                let text = std::fs::read(entry.path()).unwrap_or_default();
+                let first = String::from_utf8_lossy(&text)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default()
+                    .to_string();
+                RepoCommand {
+                    source: format!(
+                        "remote file {folder}/{}",
+                        entry.file_name().to_string_lossy()
+                    ),
+                    command: first,
+                }
+            })
+            .collect();
+        files.sort_by(|a, b| a.source.cmp(&b.source));
+        found.extend(files);
+    }
+    found
 }
 
 /// Whether the repository at `dir` has a settings file of its own with a setting in it.
@@ -493,7 +555,9 @@ fn is_false(entry: &Entry) -> bool {
 
 // Whether git runs `value` as a command for the setting `key` (`section.name` or
 // `section.subsection.name`): the table of every key that does (`crate::trust_keys`).
+#[cfg(test)]
 use crate::trust_keys::runs_a_command;
+use crate::trust_keys::runs_a_command_in;
 
 /// The hooks git runs, by name (githooks(5)). A file with another name in the hooks folder (a
 /// `pre-commit.bak`, a `README`, husky 4's `husky.sh`) is never run by git.
@@ -887,13 +951,15 @@ mod tests {
             ("url.https://h.example/.pushInsteadOf", "--evil"),
             ("url. --upload-pack=evil .insteadOf", "https://h.example/"),
             ("url.--receive-pack=evil.pushinsteadof", "git@h.example:"),
+            // A repository that came with this one (a relative path): a push runs its hooks
+            // (second counter-review of phase 1 of the restructuring plan).
+            ("remote.origin.url", "../relative-repo"),
         ] {
             assert!(runs_a_command(key, value), "{key} = {value}");
         }
         for (key, value) in [
             ("remote.origin.pushurl", "git@h.example:me/r.git"),
             ("remote.origin.url", "https://h.example/r-x.git"),
-            ("remote.origin.url", "../relative-repo"),
             ("url.git@github.com:.insteadOf", "https://github.com/"),
             ("url.ssh://h.example/.pushInsteadOf", "https://h.example/"),
         ] {

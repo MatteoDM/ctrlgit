@@ -626,16 +626,23 @@ custom transfer agent's arguments that the shell would run (`lfs.customtransfer.
 `help.autoCorrect` set to run Git's guess (Git then runs the repository's alias closest to a
 command it does not find), an `include.path` outside the Git folder and any `includeIf` (the file
 can change, or count only on another branch, after the question), `http.sslVerify=false` and a
-certificate authority the repository chose (`http.sslCAInfo`, `http.sslCAPath`), and Git
-Credential Manager's store folders, `credential.cacheOptions` other than `--timeout` and
-`credential.traceSecrets` (your credentials would go where the repository chose). A setting no
-program knows runs nothing.
+certificate authority the repository chose (`http.sslCAInfo`, `http.sslCAPath`), a cookie file
+it chose (`http.cookieFile`, which Git rewrites), Git Credential Manager's store folders,
+`credential.cacheOptions` other than `--timeout`, `credential.traceSecrets` and its log file
+(your credentials would go where the repository chose), and a remote that is a repository which
+came with this one: a relative path (`./vendor.git`, `../other`) or a path inside the working
+tree, since a push there runs that repository's hooks (`pre-receive`, `update`, `post-receive`);
+so does a push destination that names no remote (`branch.<name>.pushRemote = hooksrepo`, which Git
+takes for that folder) and a remote defined by a file of `.git/remotes` or `.git/branches`. A
+remote that is a folder elsewhere on your disk (a backup) does not count, nor a branch that tracks
+a local one (`branch.<name>.remote = .`). A setting no program
+knows runs nothing.
 
 CtrlGit also leaves out what tells Git which repository to work in, whatever folder it runs in:
 started from a shell or a tool that set `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE` or
-the others `git rev-parse --local-env-vars` lists (but the settings), it removes them, so Git, CtrlGit's own reads and its terminal work in the repository shown (your
-`GIT_CONFIG_*` and `GIT_SSH_COMMAND` stay). And where Git runs in a folder without a `.git` of its
+`GIT_CONFIG` or the others `git rev-parse --local-env-vars` lists, it removes them, so Git, CtrlGit's own reads and its terminal work in the repository shown (your
+`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and its keys, and `GIT_SSH_COMMAND` stay). And where Git runs in a folder without a `.git` of its
 own (an untracked folder, or a folder given at start that is not a repository's own), CtrlGit
 passes `safe.bareRepository=explicit`, as Git advises: Git then refuses a bare repository it would
 otherwise find there or in a folder above it (a bare repository's files committed into another
