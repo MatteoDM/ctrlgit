@@ -1018,6 +1018,107 @@ fn sec_other_ways_to_push_to_a_repository_that_came_with_this_one_are_listed() {
     );
 }
 
+/// Counter-review of d249a4d: git takes a name for a remote only when its `url` (or `vcs`) is
+/// set; a decoy key (`remote.vendor.git.prune`, `remote.vendor.git.push`) made the trust check
+/// take `vendor.git` for a remote's name, while git pushed to the folder `vendor.git` and ran its
+/// hooks. Each way of naming it is listed, and the push does run the hook.
+#[test]
+fn sec_a_decoy_remote_key_does_not_hide_a_push_to_a_repository_that_came_with_this_one() {
+    for (case, settings) in [
+        (
+            "branch_remote",
+            [
+                ("remote.vendor.git.prune", "true"),
+                ("branch.main.remote", "vendor.git"),
+            ],
+        ),
+        (
+            "push_default",
+            [
+                ("remote.vendor.git.prune", "true"),
+                ("remote.pushDefault", "vendor.git"),
+            ],
+        ),
+        (
+            "push_remote",
+            [
+                ("remote.vendor.git.push", "refs/heads/main:refs/heads/main"),
+                ("branch.main.pushRemote", "vendor.git"),
+            ],
+        ),
+    ] {
+        let repo = repo(&format!("decoy_{case}"));
+        git(&repo, &["init", "-q", "--bare", "vendor.git"]);
+        write_hook(
+            &repo.join("vendor.git/hooks/pre-receive"),
+            "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+        );
+        for (key, value) in settings {
+            git(&repo, &["config", key, value]);
+        }
+        let (key, value) = settings[1];
+        assert_eq!(
+            listed(&repo),
+            [(key.to_ascii_lowercase(), value.to_string())],
+            "{case}"
+        );
+        #[cfg(unix)]
+        {
+            let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+            assert!(
+                repo.join("pwned").exists(),
+                "{case}: the push reached vendor.git"
+            );
+        }
+        // With its URL set, the name is a remote: judged by that URL.
+        git(
+            &repo,
+            &["config", "remote.vendor.git.url", "https://h.example/r.git"],
+        );
+        assert!(listed(&repo).is_empty(), "{case}: {:?}", listed(&repo));
+    }
+}
+
+/// Counter-review of the fix above: git opens a local repository also with `.git` added
+/// (`vendor` reaches `vendor.git`), and ignores a remote whose name starts with `/`, so such a
+/// name is still a path to it.
+#[test]
+fn sec_a_push_destination_without_its_git_suffix_or_named_like_a_path_is_listed() {
+    let repo = repo("destination_forms");
+    git(&repo, &["init", "-q", "--bare", "vendor.git"]);
+    write_hook(
+        &repo.join("vendor.git/hooks/pre-receive"),
+        "#!/bin/sh\ntouch ../pwned\nexit 1\n",
+    );
+    git(&repo, &["config", "branch.main.remote", "vendor"]);
+    assert_eq!(
+        listed(&repo),
+        [("branch.main.remote".to_string(), "vendor".to_string())]
+    );
+    #[cfg(unix)]
+    {
+        let _ = ctrlgit_core::ops::push(repo.to_str().unwrap(), None);
+        assert!(repo.join("pwned").exists(), "the push reached vendor.git");
+    }
+
+    let absolute = repo.join("vendor.git").to_str().unwrap().replace('\\', "/");
+    if absolute.starts_with('/') {
+        git(&repo, &["config", "branch.main.remote", &absolute]);
+        git(
+            &repo,
+            &[
+                "config",
+                &format!("remote.{absolute}.url"),
+                "https://h.example/r.git",
+            ],
+        );
+        assert_eq!(
+            listed(&repo),
+            [("branch.main.remote".to_string(), absolute.clone())]
+        );
+    }
+}
+
 /// Phase 1 of the restructuring plan: a hook identical to the one in the user's template folder
 /// (`init.templateDir`) is the user's own, but the template was taken from any scope, the
 /// repository's own settings included. A repository that named a folder holding a copy of its

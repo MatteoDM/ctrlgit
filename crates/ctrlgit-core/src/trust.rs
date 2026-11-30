@@ -132,19 +132,7 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
     // use (`core.repositoryformatversion=1` with an unknown `extensions.*`), listing none of its
     // settings and still exiting 0, while the in-process reads open it and its filters run.
     let own_listed = entries.iter().any(|e| e.scope == "local");
-    // The remotes the settings define, in every scope: a push destination that names none of
-    // them is a URL to git.
-    let mut remotes: Vec<String> = Vec::new();
-    for entry in &entries {
-        if let Some((name, _)) = entry
-            .key
-            .strip_prefix("remote.")
-            .and_then(|rest| rest.rsplit_once('.'))
-            && !remotes.iter().any(|known| known == name)
-        {
-            remotes.push(name.to_string());
-        }
-    }
+    let remotes = remotes_defined(&entries);
     if !listed || (!own_listed && has_own_settings(dir)) {
         found.push(RepoCommand {
             source: named("settings".to_string()),
@@ -314,6 +302,48 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
                 ),
             })
         })
+}
+
+/// The remotes the settings define, in every scope: a push destination that names none of
+/// them is a URL to git. As git decides: a name is a remote only when its `url` is set (the last
+/// value not emptied; git's `valid_remote`) or its `vcs` (git then runs `git remote-<vcs>`, never
+/// a push to a folder); any other key (`remote.<name>.prune`) makes none, and a name with only
+/// such a key is still a URL (counter-review of the follow-up of phase 1:
+/// `remote.vendor.git.prune` hid `branch.main.remote = vendor.git`). git ignores every key of a
+/// name that starts with `/` ("config remote shorthand cannot begin with '/'").
+fn remotes_defined(entries: &[Entry]) -> Vec<String> {
+    // Per name: its url set, its vcs set.
+    let mut names: Vec<(String, bool, bool)> = Vec::new();
+    for entry in entries {
+        let Some((name, field)) = entry
+            .key
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            continue;
+        };
+        if (field != "url" && field != "vcs") || name.starts_with('/') {
+            continue;
+        }
+        let at = match names.iter().position(|(known, _, _)| known == name) {
+            Some(at) => at,
+            None => {
+                names.push((name.to_string(), false, false));
+                names.len() - 1
+            }
+        };
+        let set = !entry.value.trim().is_empty();
+        if field == "url" {
+            names[at].1 = set;
+        } else if set {
+            names[at].2 = true;
+        }
+    }
+    names
+        .into_iter()
+        .filter(|(_, url, vcs)| *url || *vcs)
+        .map(|(name, _, _)| name)
+        .collect()
 }
 
 /// The files of `branches/` and `remotes/` in the Git folder `common_dir`, each a remote git

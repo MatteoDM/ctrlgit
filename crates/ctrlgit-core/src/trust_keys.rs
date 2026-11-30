@@ -1414,9 +1414,11 @@ mod rules {
         if reads_as_a_path {
             return brought_by_the_repository(value, setting.working_tree);
         }
-        setting
-            .working_tree
-            .is_some_and(|working_tree| working_tree.join(value).exists())
+        // git opens a local repository as `<path>`, `<path>.git` or with `.git` inside
+        // (`enter_repo`): `vendor` reaches `vendor.git`.
+        setting.working_tree.is_some_and(|working_tree| {
+            working_tree.join(value).exists() || working_tree.join(format!("{value}.git")).exists()
+        })
     }
 
     /// `url.<base>.insteadOf = <prefix>`: URLs starting with the prefix become the base, and
@@ -1451,7 +1453,8 @@ mod rules {
         }
         if let Some(colon) = url.find(':') {
             let slash = url.find(['/', '\\']).unwrap_or(url.len());
-            let drive = colon == 1 && url.as_bytes()[0].is_ascii_alphabetic();
+            // `c:repo.git` is the host `c` over ssh, but on Windows, where it is a drive.
+            let drive = cfg!(windows) && colon == 1 && url.as_bytes()[0].is_ascii_alphabetic();
             if colon < slash && !drive {
                 return None;
             }
@@ -1504,17 +1507,29 @@ mod rules {
         let Some(path) = local_path(url).filter(|path| !path.is_empty()) else {
             return false;
         };
-        let path = std::path::Path::new(path.as_ref());
-        if !path.has_root() {
+        // `~/x` is in the home folder (git expands it), `~user/x` in another user's: elsewhere,
+        // unless that is inside the working tree.
+        let text = path.as_ref();
+        let expanded = if text == "~" || text.starts_with("~/") || text.starts_with("~\\") {
+            crate::ssh::expand_home(text)
+        } else if text.starts_with('~') {
+            return false;
+        } else {
+            std::path::PathBuf::from(text)
+        };
+        if !expanded.has_root() {
             return true;
         }
         let Some(working_tree) = working_tree else {
             return false;
         };
-        let path = lexically_normal(path);
+        let path = lexically_normal(&expanded);
         inside(&path, &lexically_normal(working_tree))
-            || std::fs::canonicalize(working_tree)
-                .is_ok_and(|on_disk| inside(&path, &lexically_normal(&on_disk)))
+            || std::fs::canonicalize(working_tree).is_ok_and(|on_disk| {
+                // Without Windows' `\\?\` (`\\?\UNC\` is `\\`), as URLs are written.
+                let on_disk = crate::git::discover::simplify_verbatim_path(on_disk);
+                inside(&path, &lexically_normal(&on_disk))
+            })
     }
 
     /// `path` with its `.` and `..` resolved without looking at the disk.
@@ -1815,6 +1830,9 @@ mod tests {
             ("remote.origin.url", "file:///elsewhere/backup.git"),
             ("remote.origin.url", "hg::https://h.example/r"),
             ("branch.feat.remote", "."),
+            // A path in the home folder or another user's: elsewhere (git expands `~`).
+            ("remote.origin.url", "~/backup.git"),
+            ("remote.origin.url", "~other/backup.git"),
             ("remote.origin.url", "file://localhost/elsewhere/backup.git"),
             ("remote.origin.url", "file:///C:/backup.git"),
             ("branch.feat.pushRemote", "."),
@@ -1841,6 +1859,15 @@ mod tests {
         ] {
             assert!(!runs_a_command(key, value), "{key} = {value}");
         }
+    }
+
+    #[test]
+    fn a_drive_letter_is_a_drive_on_windows_and_a_host_elsewhere() {
+        // On Linux and macOS git reads `c:repo.git` as ssh to the host `c`.
+        assert_eq!(
+            runs_a_command("remote.origin.url", "c:repo.git"),
+            cfg!(windows)
+        );
     }
 
     #[test]

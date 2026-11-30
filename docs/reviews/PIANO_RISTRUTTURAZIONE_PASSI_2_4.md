@@ -229,12 +229,36 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   dato e com'è su disco. Test
   `sec_other_ways_to_push_to_a_repository_that_came_with_this_one_are_listed`.
 
+- **Contro-revisione di `d249a4d`** (sessione regista): una chiave civetta
+  (`remote.vendor.git.prune`, `remote.vendor.git.push`) faceva prendere `vendor.git` per il nome
+  di un remote, mentre git, che riconosce un remote solo con `url` o `vcs` (`valid_remote`),
+  spingeva nella cartella `vendor.git` e ne eseguiva gli hook: ora un nome è un remote solo con
+  `url` (l'ultimo non vuoto) o `vcs` in qualche scope (`remotes_defined` in `trust.rs`; test
+  `sec_a_decoy_remote_key_does_not_hide_a_push_to_a_repository_that_came_with_this_one`, i tre
+  casi, che fallisce con la regola di prima). `~/x` e `~utente/x` sono percorsi altrove (git
+  espande `~`), non relativi; `c:repo.git` è un'unità solo su Windows (altrove ssh verso l'host
+  `c`); il percorso su disco del working tree si confronta senza il prefisso `\\?\`. La
+  contro-revisione di queste correzioni (subagente, git 2.56 e 2.35) ha trovato ancora: un nome
+  nudo raggiunge anche `<nome>.git` (git apre un repository locale con i suffissi di
+  `enter_repo`: `branch.main.remote = vendor` spinge in `vendor.git`), e git ignora i remote il
+  cui nome inizia con `/` (un `remote./percorso.url` non li rende remote): corretti, test
+  `sec_a_push_destination_without_its_git_suffix_or_named_like_a_path_is_listed` (fallisce
+  togliendo l'una o l'altra correzione). Resta, basso: `~utente/x` conta come "altrove" anche
+  quando `utente` è l'utente stesso e il percorso è dentro il working tree (serve indovinare il
+  percorso assoluto).
+
 ### Da provare su Windows (nella lista della fase 5)
 
 - `cargo test -p ctrlgit-core --test trust_keys_cover_git` con Git for Windows: le chiavi sue
   che `git help --config` stampa e la tabella non ha vanno aggiunte a `GIT_FOR_WINDOWS`.
 - `tests/hidden_bare_repository.rs` e il remote locale di `repo_trust.rs` (il push e l'hook
   sono solo Unix; la lista sì).
+- Un remote locale scritto in un'altra forma assoluta dello stesso posto: working tree su
+  un'unità mappata (`Z:\repo`) e URL `\\server\share\repo\x`, o nomi brevi 8.3
+  (`C:\PROGRA~1`). Il confronto è sul testo (con il working tree com'è dato e com'è su disco,
+  senza `\\?\`): queste forme non combaciano e il remote non conta. Servono il percorso assoluto
+  della vittima, quindi rischio basso; da provare e, se costa poco, risolvere (per esempio
+  `GetFinalPathNameByHandle` sul working tree, mai sul percorso del remote).
 
 ### Da fare dopo l'unione dell'ondata 1 (file della fase 2)
 
