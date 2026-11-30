@@ -4921,6 +4921,11 @@ fn e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet() {
         |area| {
             let repo = fixture_repo(area);
             fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+            // A folder the list shows file by file, which git cleans whole: never named as
+            // something the list does not show (counter-review of `37e1156`).
+            fs::create_dir_all(repo.join("drafts/more")).unwrap();
+            fs::write(repo.join("drafts/one.md"), "draft\n").unwrap();
+            fs::write(repo.join("drafts/more/two.md"), "draft\n").unwrap();
             let mut d = Driver::open(&repo);
             d.click_label("Changes");
             d.run_until("scratch.txt listed", |app| {
@@ -4948,9 +4953,10 @@ fn e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet() {
             };
             let note = read.note.unwrap_or_default();
             assert!(
-                note.contains("the list does not show it: 'late.txt'"),
+                note.contains("the list does not show it: 'late.txt'."),
                 "{note}"
             );
+            assert!(!note.contains("drafts"), "{note}");
             assert!(
                 d.visible_labels()
                     .iter()
@@ -4961,6 +4967,7 @@ fn e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet() {
             d.click_label("Discard unstaged changes");
             d.run_until("the discard", |_| !repo.join("late.txt").exists());
             assert!(!repo.join("scratch.txt").exists());
+            assert!(!repo.join("drafts").exists());
         },
     );
 }

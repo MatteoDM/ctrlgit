@@ -643,8 +643,23 @@ impl<'r> Guard<'r> {
         kept.extend(self.also_kept.iter().cloned());
         kept.sort();
         kept.dedup();
+        // A folder that goes whole (an untracked one git lists as `dir/`, what stands in git's
+        // way) is named by its files as they are now, read from the disk: the list of changes
+        // shows each untracked file (`--untracked-files=all`), and the check after the question
+        // must see a file saved in such a folder since (counter-review of `37e1156`). A folder
+        // that can't be read stays named whole.
+        let mut lost: Vec<String> = Vec::with_capacity(self.lost.len());
+        for path in &self.lost {
+            if path.ends_with('/') {
+                lost.extend(files_in_folder(self.root, path));
+            } else {
+                lost.push(path.clone());
+            }
+        }
+        lost.sort_unstable();
+        lost.dedup();
         WorkingTreePreview {
-            lost: self.lost.iter().cloned().collect(),
+            lost,
             to_trash: self.to_bin.clone(),
             aside: self.aside.clone(),
             kept,
@@ -2061,6 +2076,35 @@ pub(crate) fn holds_anything_but_folders(dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// The files and links under the folder `folder` (from the top of `root`, ending in `/`), at any
+/// depth, as paths from the top; a folder that can't be read as itself (ending in `/`). One
+/// `read_dir` per folder; a link is never followed.
+fn files_in_folder(root: &str, folder: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_string()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(Path::new(root).join(&folder)) else {
+            if std::fs::symlink_metadata(Path::new(root).join(&folder)).is_ok() {
+                found.push(folder);
+            }
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                found.push(folder.clone());
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(format!("{folder}{name}/"));
+            } else {
+                found.push(format!("{folder}{name}"));
+            }
+        }
+    }
+    found
 }
 
 /// [`holds_a_repository`] of the folder `dir`.

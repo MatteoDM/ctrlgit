@@ -199,7 +199,7 @@ fn lost_only_what_it_named(
 fn unstaged_rows(repo: &Path) -> Vec<FileChange> {
     git(
         repo,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )
     .split('\0')
     .filter(|entry| entry.len() > 3)
@@ -786,4 +786,49 @@ fn the_check_after_the_question_tells_a_new_file_from_a_folder_now_whole() {
             ),
         "{message}"
     );
+}
+
+/// Counter-review of `37e1156`: an untracked folder that goes whole was named as `dir/`, so a
+/// file saved in it after the question (or in an empty one) passed the check after the question
+/// and went with no word, and the list's rows (every untracked file) did not cover `dir/`. The
+/// read names such a folder by its files: the rows cover them, and a file saved since stops the
+/// discard.
+#[test]
+fn a_file_saved_after_the_question_in_a_folder_that_goes_whole_stops_the_discard() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("whole_folder");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "a.txt", "a\n");
+        commit_all(&repo, "base");
+        write(&repo, "build/out/one.o", "built\n");
+        write(&repo, "build/two.o", "built\n");
+        fs::create_dir_all(repo.join("empty/inside")).unwrap();
+        let root = repo.to_str().unwrap();
+        let rows: Vec<String> = unstaged_rows(&repo)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        let shown = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        assert_eq!(
+            shown.lost,
+            vec!["build/out/one.o".to_string(), "build/two.o".to_string()],
+            "bin {bin}"
+        );
+        assert!(shown.beyond(root, &rows).is_empty(), "{shown:#?}");
+        write(&repo, "build/saved-since.txt", "mine\n");
+        write(&repo, "empty/inside/saved-since.txt", "mine\n");
+        let before = state(&repo);
+        let refused = ctrlgit_core::ops::discard_all_asked(root, &shown).expect_err("refused");
+        let message = refused.to_string();
+        assert!(
+            message.contains("'build/saved-since.txt'")
+                && message.contains("'empty/inside/saved-since.txt'"),
+            "bin {bin}: {message}"
+        );
+        assert_eq!(state(&repo), before, "bin {bin}: something was touched");
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
 }

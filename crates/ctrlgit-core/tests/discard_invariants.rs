@@ -216,6 +216,10 @@ fn every_case(dir: &Path) -> PathBuf {
     write(&parent, "secret.env", "ignored and staged\n");
     git(&parent, &["add", "-f", "secret.env"]);
     write(&parent, "f.txt", "mine\n");
+    // A plain untracked folder, which a clean takes whole (`drafts/` for git, each file a row of
+    // the app's list).
+    write(&parent, "drafts/one.md", "a draft\n");
+    write(&parent, "drafts/more/two.md", "another draft\n");
     parent
 }
 
@@ -249,11 +253,12 @@ fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
-/// The list as the app shows it: `(index, worktree, path)` of each row of `git status`.
+/// The list as the app shows it (`--untracked-files=all`, every untracked file: a folder only
+/// for a repository of its own): `(index, worktree, path)` of each row of `git status`.
 fn status(root: &Path) -> Vec<(char, char, String)> {
     git(
         root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )
     .split('\0')
     .filter(|entry| entry.len() > 3)
@@ -298,8 +303,8 @@ fn within_the_rows(action: &str, root: &Path, preview: &WorkingTreePreview, give
 /// given (`given`, from `git status`, independent of the guard: a guard that planned to delete a
 /// file no row shows would name it in its preview and lose it, and pass the first alone). Every
 /// protected file is as it was and never named as lost; every file the preview did not name as
-/// lost is as it was; every file no row covers is as it was, but what the preview names as
-/// standing in git's way (`aside`); and the preview names nothing beyond the rows.
+/// lost is as it was; every file no row covers is as it was; and the preview names nothing
+/// beyond the rows. The rows are those of the app's list (`--untracked-files=all`).
 fn nothing_else_lost(
     action: &str,
     before: &BTreeMap<String, Vec<u8>>,
@@ -316,8 +321,7 @@ fn nothing_else_lost(
             !(protected && preview.loses(path)),
             "{action}: the preview names '{path}' as lost: {preview:#?}"
         );
-        let aside = covered(path, &preview.aside);
-        if !protected && !aside && !covered(path, given) {
+        if !protected && !covered(path, given) {
             assert_eq!(
                 after.get(path),
                 Some(content),
@@ -378,6 +382,10 @@ fn preview_names_what_stays(action: &str, preview: &WorkingTreePreview, whole_tr
         ("trees/wt/", KeptWhy::Worktree),
         ("backup/proj.git/", KeptWhy::BareRepository),
     ] {
+        // A discard of the rows reaches only the repositories whose files are rows.
+        if !whole_tree && why != KeptWhy::BareRepository {
+            continue;
+        }
         assert!(
             preview.kept_for(why).contains(&path),
             "{action}: '{path}' not kept as {why:?}: {preview:#?}"
@@ -410,26 +418,34 @@ fn preview_names_what_stays(action: &str, preview: &WorkingTreePreview, whole_tr
 
 /// The message of a discard that reached every repository in the untracked folders names each,
 /// and never the broken repository inside the ignored folder, which `git clean` never reaches.
-fn names_what_stayed(action: &str, result: &ctrlgit_core::AppResult<()>) {
+/// With `whole_tree` the discard cleans `.` and reaches every repository; a discard of the rows
+/// (every untracked file, the repositories' rows left out, as the app refuses them) reaches the
+/// bare repositories, whose files are rows, and the folder in the way.
+fn names_what_stayed(action: &str, result: &ctrlgit_core::AppResult<()>, whole_tree: bool) {
     let message = match result {
         Err(AppError::PartlyDone(message)) => message.clone(),
         other => panic!("{action}: not said as done in part: {other:?}"),
     };
-    for path in [
-        "tools/nested/",
-        "tools/broken/",
-        "remotes/origin.git/",
-        "trees/wt/",
-        "backup/proj.git/",
-        "was-file/",
-    ] {
+    let reached: &[&str] = if whole_tree {
+        &[
+            "tools/nested/",
+            "tools/broken/",
+            "remotes/origin.git/",
+            "trees/wt/",
+            "backup/proj.git/",
+            "was-file/",
+        ]
+    } else {
+        &["remotes/origin.git/", "backup/proj.git/", "was-file/"]
+    };
+    for path in reached {
         assert!(
             message.contains(&format!("'{path}'")),
             "{action}: '{path}' is not named: {message}"
         );
     }
     assert!(
-        message.contains("bare Git repositor") && message.contains("worktree"),
+        message.contains("bare Git repositor") && (!whole_tree || message.contains("worktree")),
         "{action}: {message}"
     );
     assert!(!message.contains("vendor/cache"), "{action}: {message}");
@@ -534,7 +550,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             within_the_rows(&action, &parent, &preview, &listed);
             let result = ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ());
             nothing_else_lost(&action, &before, &parent, &preview, &listed);
-            names_what_stayed(&action, &result);
+            names_what_stayed(&action, &result, true);
             in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("secret.env").exists(), "{action}: B4");
             assert!(!parent.join("staged-new.txt").exists(), "{action}");
@@ -562,7 +578,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                     .map(|_| ());
             let given: Vec<String> = unstaged.iter().map(|row| row.path.clone()).collect();
             nothing_else_lost(&action, &before, &parent, &preview, &given);
-            names_what_stayed(&action, &result);
+            names_what_stayed(&action, &result, true);
             in_the_way_handled(&action, &parent, &result);
             assert!(parent.join("secret.env").is_file(), "{action}: staged");
             assert_eq!(
@@ -584,6 +600,9 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                 .into_iter()
                 .map(|row| row.path)
                 .filter(|path| path != "sub" && path != "emb")
+                // A repository of its own is a row of its own, which the app refuses to
+                // discard: left out, as the user would.
+                .filter(|path| !path.ends_with('/'))
                 .collect();
             let action = format!(
                 "Discard {} ({on})",
@@ -605,7 +624,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                 ctrlgit_core::ops::discard_unstaged_files_asked(root, &given, &preview).map(|_| ())
             };
             nothing_else_lost(&action, &before, &parent, &preview, &given);
-            names_what_stayed(&action, &result);
+            names_what_stayed(&action, &result, false);
             in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("tools/loose.txt").exists(), "{action}");
             assert!(!parent.join("vendor/lib.js").exists(), "{action}");

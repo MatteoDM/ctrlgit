@@ -194,6 +194,19 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   20 000 file dati uno per uno: 12,5 s e 92 processi git sul codice di prima, 12,3–12,7 s
   confermato (con la rilettura); la sola lettura, sul thread prima della domanda, 4,0 s, quasi
   tutta nel confronto dei pathspec di `git ls-files` (`split_tracked`, che c'era già).
+- **La terza contro-revisione** (sessione regista, su `37e1156`), corretta in un commit dopo:
+  la lista dell'app elenca ogni file non tracciato (`--untracked-files=all`) mentre la lettura
+  nominava una cartella non tracciata intera (`dir/`, come la dà `ls-files --directory`): la nota
+  la diceva "non mostrata" in quasi ogni repository, e un file salvato in quella cartella (o in
+  una vuota) dopo la domanda passava il ricontrollo e andava senza parola. Ora nel `lost` di
+  un'anteprima del guard ogni cartella che va intera è nominata con i file che contiene, letti dal
+  disco (una `read_dir` per cartella; il Cestino la prende ancora intera); solo `deinit` e un
+  sottomodulo che torna a un commit non ancora scaricato nominano una cartella. I test usano le
+  righe dell'app (`-uall`), la fixture degli invarianti ha una cartella non tracciata semplice
+  (`drafts/`), e l'oracolo di `git status` non esenta più ciò che il guard dice in mezzo (`aside`).
+  Numeri (release, Linux, `discard-25k`, due corse): dal clic alla domanda completa 141–156 ms per
+  *Discard all* (7 000 percorsi persi: 5 000 file cambiati e 2 000 non tracciati), 23–32 ms per 20
+  file e una cartella; confermato 1,18–1,24 s contro 1,17–1,26 s senza domanda.
 - **Punti aperti**: un sottomodulo rimesso al commit registrato da un discard di file o da
   *Discard All* (`put_back_discarded_submodules_in`, solo senza modifiche non salvate) scrive
   sopra un file ignorato dove quel commit ha un file, senza dirlo: difetto di prima, nominato

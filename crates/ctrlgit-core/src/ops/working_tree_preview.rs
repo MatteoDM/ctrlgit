@@ -15,8 +15,11 @@ use super::*;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkingTreePreview {
     /// What goes from the working tree or is written over, paths from the top of the repository
-    /// the action runs in, sorted: a file, or a folder ending in `/` that goes with all it holds.
-    /// A superset: a file given exactly is named even when it holds nothing to lose.
+    /// the action runs in, sorted. Files (and links): a folder that goes whole is named by the
+    /// files it holds when read, so a file saved in it since is not named. Only `deinit` and a
+    /// submodule going back to a commit not fetched yet name a folder, ending in `/`, that goes
+    /// with all it holds. A superset: a file given exactly is named even when it holds nothing to
+    /// lose.
     pub lost: Vec<String>,
     /// Of [`Self::lost`], what *Move discarded files to the bin* puts there before git runs, as
     /// the bin is handed it (a folder without its `/`); empty with the bin off, or for an action
