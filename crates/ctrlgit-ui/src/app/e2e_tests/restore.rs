@@ -104,7 +104,8 @@ fn e2e_restoring_a_file_with_uncommitted_changes_asks_first() {
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::RestoreFile { .. }
+                    action: DestructiveAction::RestoreFile { .. },
+                    ..
                 })
             ));
             d.click_label("Cancel");
@@ -321,7 +322,8 @@ fn e2e_compare_restores_a_file_and_a_folder_as_either_side_has_them() {
             assert!(matches!(
                 &d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::RestoreFiles { paths, .. }
+                    action: DestructiveAction::RestoreFiles { paths, .. },
+                    ..
                 }) if paths.len() == 2
             ));
             d.click_label("Cancel");
@@ -446,7 +448,8 @@ fn e2e_restoring_an_ignored_file_asks_first() {
             matches!(
                 app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::RestoreFile { .. }
+                    action: DestructiveAction::RestoreFile { .. },
+                    ..
                 })
             )
         });
@@ -513,12 +516,13 @@ fn e2e_a_restore_refused_is_said_also_after_a_switch() {
 
             let mut d = Driver::open_with_config(&a, config);
             d.settle();
-            d.app.queue_destructive(restore_of(head.clone(), "a.txt"));
+            d.app
+                .queue_destructive(restore_of(head.clone(), "a.txt"), None);
             d.run_until("the restore", jobs_and_their_refresh_done);
             let here = status_text(&d.app);
             assert!(here.contains("Nothing was restored"), "{here}");
 
-            d.app.queue_destructive(restore_of(head, "a.txt"));
+            d.app.queue_destructive(restore_of(head, "a.txt"), None);
             d.app.open_repository_now(b.to_string_lossy().into_owned());
             d.run_until("B and the restore", |app| {
                 shows(app, &b) && jobs_and_their_refresh_done(app)
@@ -550,7 +554,7 @@ fn e2e_a_restore_stopped_after_the_bin_is_said_after_a_switch() {
             d.settle_until_still();
             let git_dir = a.join(".git");
             fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o555)).unwrap();
-            d.app.queue_destructive(restore_of(head, "dir/b.txt"));
+            d.app.queue_destructive(restore_of(head, "dir/b.txt"), None);
             d.app.open_repository_now(b.to_string_lossy().into_owned());
             d.run_until("B and the restore", |app| {
                 shows(app, &b) && jobs_and_their_refresh_done(app)
@@ -590,7 +594,7 @@ fn e2e_restore_names_the_file_where_its_folder_goes() {
                 .restore_file_version(second.clone(), "dir/c.txt".into(), false);
             d.run_until("the question", |app| app.prompt_modal.is_some());
             d.settle();
-            let Some(PromptModal::DestructiveConfirm { action }) = d.app.prompt_modal.clone()
+            let Some(PromptModal::DestructiveConfirm { action, .. }) = d.app.prompt_modal.clone()
             else {
                 panic!("no question");
             };
@@ -618,7 +622,7 @@ fn e2e_restore_names_the_file_where_its_folder_goes() {
 fn confirm_restore(d: &mut Driver) -> String {
     d.run_until("the question", |app| app.prompt_modal.is_some());
     d.settle();
-    let Some(PromptModal::DestructiveConfirm { action }) = d.app.prompt_modal.clone() else {
+    let Some(PromptModal::DestructiveConfirm { action, .. }) = d.app.prompt_modal.clone() else {
         panic!("no question");
     };
     let (question, button) = crate::app::prompt_modal::destructive_question(&action);

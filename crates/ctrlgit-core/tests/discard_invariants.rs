@@ -7,13 +7,16 @@
 //! committed file become a folder holding a repository (R1), one become a folder of the user's
 //! files (R1), a bare repository damaged in an untracked folder (R4) and one committed as files
 //! (R5) — and every discard, the checkout's autostash and *Put Back* run on it, with the bin on
-//! and off. After each: no repository and no
-//! change the action was not given is lost, and the message names what stayed. Deterministic:
-//! the generated version is step 4 of the restructuring.
+//! and off. After each: nothing the action's preview (`ops::working_tree_preview`, read before
+//! it as its confirmation reads it) did not name as lost is lost, no repository is, and the
+//! message names what stayed (the restructuring's phase 2: before, "what the action was given"
+//! came from `git status`). Deterministic: the generated version is phase 3 of the
+//! restructuring's plan.
 
 mod common;
 
 use ctrlgit_core::AppError;
+use ctrlgit_core::ops::{KeptWhy, WorkingTreeAction, WorkingTreePreview, working_tree_preview};
 use ctrlgit_core::types::FileChange;
 use std::collections::BTreeMap;
 use std::fs;
@@ -262,27 +265,36 @@ fn status(root: &Path) -> Vec<(char, char, String)> {
     .collect()
 }
 
-fn covered(path: &str, given: &[String]) -> bool {
-    given.iter().any(|given| {
-        let given = given.trim_end_matches('/');
-        given == "." || path == given || path.starts_with(&format!("{given}/"))
-    })
+/// What `action` would do, read as its confirmation reads it; the read changes nothing.
+fn preview_of(root: &Path, action: &WorkingTreeAction) -> WorkingTreePreview {
+    let before = snapshot(root);
+    let preview = working_tree_preview(root.to_str().unwrap(), action).expect("the preview");
+    assert_eq!(
+        snapshot(root),
+        before,
+        "the preview of {action:?} changed something"
+    );
+    preview
 }
 
-/// The invariant: every protected file is as it was, and so is every file the action was not
-/// given (a path of `given`, or under one).
+/// The invariant: every protected file is as it was, and never named as lost; and so is every
+/// file the action's preview did not name as lost.
 fn nothing_else_lost(
     action: &str,
     before: &BTreeMap<String, Vec<u8>>,
     root: &Path,
-    given: &[String],
+    preview: &WorkingTreePreview,
 ) {
     let after = snapshot(root);
     for (path, content) in before {
         let protected = PROTECTED.iter().any(|kept| {
             path == kept.trim_end_matches('/') || (kept.ends_with('/') && path.starts_with(kept))
         });
-        if protected || !covered(path, given) {
+        assert!(
+            !(protected && preview.loses(path)),
+            "{action}: the preview names '{path}' as lost: {preview:#?}"
+        );
+        if protected || !preview.loses(path) {
             assert_eq!(
                 after.get(path),
                 Some(content),
@@ -323,6 +335,47 @@ fn snapshot_names(dir: &Path) -> Vec<String> {
         }
     }
     names
+}
+
+/// The preview of a discard that reaches every repository in the untracked folders names each as
+/// kept, as its message does after it ([`names_what_stayed`]); and the file marked Assume
+/// Unchanged that a restore of the whole tree leaves.
+fn preview_names_what_stays(action: &str, preview: &WorkingTreePreview, whole_tree: bool) {
+    for (path, why) in [
+        ("tools/nested/", KeptWhy::Repository),
+        ("tools/broken/", KeptWhy::BrokenRepository),
+        ("remotes/origin.git/", KeptWhy::BareRepository),
+        ("trees/wt/", KeptWhy::Worktree),
+        ("backup/proj.git/", KeptWhy::BareRepository),
+    ] {
+        assert!(
+            preview.kept_for(why).contains(&path),
+            "{action}: '{path}' not kept as {why:?}: {preview:#?}"
+        );
+    }
+    let in_the_way: Vec<&str> = [KeptWhy::InTheWayRepository]
+        .into_iter()
+        .flat_map(|why| preview.kept_for(why))
+        .collect();
+    assert!(in_the_way.contains(&"was-file/"), "{action}: {preview:#?}");
+    if whole_tree {
+        assert!(
+            preview
+                .kept_for(KeptWhy::AssumeUnchanged)
+                .contains(&"local.cfg"),
+            "{action}: {preview:#?}"
+        );
+    }
+    // The broken repository inside the ignored folder is never reached: the folder stays as
+    // ignored, never named as a repository.
+    assert!(
+        preview
+            .kept
+            .iter()
+            .filter(|kept| kept.path.contains("vendor/cache"))
+            .all(|kept| kept.why == KeptWhy::Ignored),
+        "{action}: {preview:#?}"
+    );
 }
 
 /// The message of a discard that reached every repository in the untracked folders names each,
@@ -444,10 +497,11 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let parent = every_case(&area.0);
             let root = parent.to_str().unwrap();
             let before = snapshot(&parent);
-            let listed: Vec<String> = status(&parent).into_iter().map(|(_, _, p)| p).collect();
-            let result = ctrlgit_core::ops::discard_all(root).map(|_| ());
+            let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
             let action = format!("Discard all ({on})");
-            nothing_else_lost(&action, &before, &parent, &listed);
+            preview_names_what_stays(&action, &preview, true);
+            let result = ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ());
+            nothing_else_lost(&action, &before, &parent, &preview);
             names_what_stayed(&action, &result);
             in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("secret.env").exists(), "{action}: B4");
@@ -463,10 +517,16 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let before = snapshot(&parent);
             let list = status(&parent);
             let unstaged = rows(&list, true);
-            let given: Vec<String> = unstaged.iter().map(|row| row.path.clone()).collect();
-            let result = ctrlgit_core::ops::discard_unstaged_changes(root, &unstaged).map(|_| ());
+            let preview = preview_of(
+                &parent,
+                &WorkingTreeAction::DiscardUnstagedChanges(unstaged.clone()),
+            );
             let action = format!("Discard All Unstaged ({on})");
-            nothing_else_lost(&action, &before, &parent, &given);
+            preview_names_what_stays(&action, &preview, true);
+            let result =
+                ctrlgit_core::ops::discard_unstaged_changes_asked(root, &unstaged, &preview)
+                    .map(|_| ());
+            nothing_else_lost(&action, &before, &parent, &preview);
             names_what_stayed(&action, &result);
             in_the_way_handled(&action, &parent, &result);
             assert!(parent.join("secret.env").is_file(), "{action}: staged");
@@ -490,16 +550,25 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                 .map(|row| row.path)
                 .filter(|path| path != "sub" && path != "emb")
                 .collect();
-            let result = if to_head {
-                ctrlgit_core::ops::discard_files(root, &given)
-            } else {
-                ctrlgit_core::ops::discard_unstaged_files(root, &given).map(|_| ())
-            };
             let action = format!(
                 "Discard {} ({on})",
                 if to_head { "files" } else { "unstaged files" }
             );
-            nothing_else_lost(&action, &before, &parent, &given);
+            let preview = preview_of(
+                &parent,
+                &if to_head {
+                    WorkingTreeAction::DiscardFiles(given.clone())
+                } else {
+                    WorkingTreeAction::DiscardUnstagedFiles(given.clone())
+                },
+            );
+            preview_names_what_stays(&action, &preview, false);
+            let result = if to_head {
+                ctrlgit_core::ops::discard_files_asked(root, &given, &preview)
+            } else {
+                ctrlgit_core::ops::discard_unstaged_files_asked(root, &given, &preview).map(|_| ())
+            };
+            nothing_else_lost(&action, &before, &parent, &preview);
             names_what_stayed(&action, &result);
             in_the_way_handled(&action, &parent, &result);
             assert!(!parent.join("tools/loose.txt").exists(), "{action}");
@@ -512,6 +581,12 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             let parent = every_case(&area.0);
             let root = parent.to_str().unwrap().to_string();
             let before = snapshot(&parent);
+            let preview = preview_of(&parent, &WorkingTreeAction::CheckoutWithAutostash);
+            let refusal = preview
+                .refusal
+                .clone()
+                .expect("the preview says it is refused");
+            assert!(refusal.contains("'tools/broken/'"), "{refusal}");
             let result = ctrlgit_core::ops::checkout_with_autostash(&root, "other", || {
                 let out = common::git()
                     .args(["checkout", "-q", "other"])
@@ -527,7 +602,7 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
                 }
             });
             let action = format!("checkout with autostash ({on})");
-            nothing_else_lost(&action, &before, &parent, &[]);
+            nothing_else_lost(&action, &before, &parent, &preview);
             let Err(AppError::Refused(message)) = &result else {
                 panic!("{action}: not refused: {result:?}");
             };
@@ -565,12 +640,24 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             git(&parent.join("new"), &["init", "-q", "--bare", "mirror.git"]);
             write(&parent, "new/a.txt", "a\n");
             let before = snapshot(&parent);
+            let preview = preview_of(
+                &parent,
+                &WorkingTreeAction::PutBack {
+                    target: "target".to_string(),
+                    paths: vec!["new/".to_string()],
+                },
+            );
+            assert_eq!(preview.lost, vec!["new/a.txt".to_string()], "{preview:#?}");
+            for (path, why) in [
+                ("new/copy/", KeptWhy::BrokenRepository),
+                ("new/mirror.git/", KeptWhy::BareRepository),
+            ] {
+                assert!(preview.kept_for(why).contains(&path), "{preview:#?}");
+            }
             let done = ctrlgit_core::ops::put_back_half_done(root, "target", &["new/".to_string()])
                 .expect("put back");
             let action = format!("Put Back ({on})");
-            let mut given = vec!["new/a.txt".to_string()];
-            nothing_else_lost(&action, &before, &parent, &given);
-            given.clear();
+            nothing_else_lost(&action, &before, &parent, &preview);
             assert!(
                 parent.join("new/copy/.git/objects/cc/object").is_file(),
                 "{action}"

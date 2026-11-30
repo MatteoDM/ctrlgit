@@ -307,7 +307,8 @@ fn e2e_changes_discard_restores_the_working_tree() {
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::DestructiveConfirm {
-                action: DestructiveAction::DiscardUnstaged(_)
+                action: DestructiveAction::DiscardUnstaged(_),
+                ..
             })
         ));
         d.click_label("Discard unstaged changes");
@@ -384,7 +385,8 @@ fn e2e_discard_one_file_from_its_context_menu_after_confirmation() {
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::DiscardFiles(_)
+                    action: DestructiveAction::DiscardFiles(_),
+                    ..
                 })
             ));
             d.click_label("Discard changes");
@@ -1923,6 +1925,7 @@ fn e2e_a_folder_stages_unstages_and_discards_everything_under_it() {
             match &d.app.prompt_modal {
                 Some(PromptModal::DestructiveConfirm {
                     action: DestructiveAction::DiscardFiles(paths),
+                    ..
                 }) => {
                     let mut paths = paths.clone();
                     paths.sort();
@@ -2290,7 +2293,8 @@ fn e2e_discard_file_from_the_diff_header_keeps_what_is_staged() {
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::DiscardFiles(_)
+                    action: DestructiveAction::DiscardFiles(_),
+                    ..
                 })
             ));
             d.click_label("Discard changes");
@@ -3077,14 +3081,23 @@ fn e2e_a_nested_repository_is_never_said_discarded() {
             "{:?}",
             d.visible_labels()
         );
+        // The working tree's read refuses it too: the discard button stays off (the
+        // restructuring's phase 2), and a click on it does nothing.
         d.click_label("Discard changes");
-        d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
-        // CtrlGit's refusal, not git's error.
-        assert_eq!(
-            status_text(&d.app),
-            "Discard failed: 'nested/' is a Git repository: CtrlGit does not delete repositories. \
-             Delete it from the file manager if you mean to."
+        d.settle();
+        assert!(
+            matches!(
+                &d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    read: GuardRead::Read(Ok(read)),
+                    ..
+                }) if read.preview.refusal.is_some()
+            ),
+            "{:?}",
+            d.app.prompt_modal
         );
+        d.click_label("Cancel");
+        d.settle();
         assert!(nested.join(".git").exists() && nested.join("inner.txt").exists());
         assert_eq!(
             fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
@@ -3337,8 +3350,10 @@ fn e2e_actions_git_did_keep_their_message() {
         d.app.unstage_paths(vec!["new.txt".into()]);
         done(&mut d, "stage then unstage", "Unstaged 1 file(s)");
 
-        d.app
-            .queue_destructive(DestructiveAction::DiscardFiles(vec!["dir/b.txt".into()]));
+        d.app.queue_destructive(
+            DestructiveAction::DiscardFiles(vec!["dir/b.txt".into()]),
+            None,
+        );
         d.run_until("discard", jobs_and_their_refresh_done);
         assert!(
             status_text(&d.app).starts_with("Discarded 1 file(s)"),
@@ -4532,8 +4547,11 @@ fn e2e_a_refused_discard_promises_nothing_else() {
             !promised,
             "the question says both that the discard is refused and that the submodule goes back"
         );
+        // Refused by the working tree's read too: the button is off, a click does nothing.
         d.click_label("Discard changes");
-        d.run_until("the discard", jobs_and_their_refresh_done);
+        d.settle();
+        assert!(d.app.prompt_modal.is_some(), "the refused discard ran");
+        d.click_label("Cancel");
         d.settle();
         assert_eq!(head_hash(&parent.join("deps/lib")), second, "nothing done");
         assert!(parent.join("working.txt").is_file());
@@ -4781,5 +4799,113 @@ fn flowb_apply_patch_already_applied_says_nothing_changed() {
                 );
             }
         }
+    );
+}
+
+/// The confirmation of a discard opens at once with the list on screen, and its destructive
+/// button stays off until the working tree's guard has read what the discard would do (the
+/// restructuring's phase 2, decided by Matteo on 2026-11-30): a click on it meanwhile does
+/// nothing. The read names what the list does not show (a broken repository it keeps, a file
+/// marked Assume Unchanged); confirmed, the discard reads again and stops when a file appeared
+/// since the question where it deletes, saying so; asked again, it goes, keeping what it named.
+#[test]
+fn e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show() {
+    run_isolated!(
+        "e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("local.cfg"), "committed\n").unwrap();
+            git(&repo, &["add", "local.cfg"]);
+            git(&repo, &["commit", "-qm", "local settings"]);
+            git(&repo, &["update-index", "--assume-unchanged", "local.cfg"]);
+            fs::write(repo.join("local.cfg"), "my local settings\n").unwrap();
+            fs::create_dir_all(repo.join("tools/broken/.git/objects/aa")).unwrap();
+            fs::create_dir_all(repo.join("tools/broken/.git/refs")).unwrap();
+            fs::write(
+                repo.join("tools/broken/.git/objects/aa/object"),
+                "an object",
+            )
+            .unwrap();
+            fs::write(repo.join("tools/broken/work.txt"), "work\n").unwrap();
+            fs::write(repo.join("tools/loose.txt"), "untracked\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            let rows = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|repo| repo.working.unstaged.clone())
+                .unwrap_or_default();
+            assert!(
+                rows.iter().any(|row| row.path == "tools/loose.txt"),
+                "{rows:?}"
+            );
+
+            // While the read is on its way (one whose answer never comes), the button is off.
+            d.app.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::DiscardUnstaged(rows.clone()),
+                read: GuardRead::Reading(u64::MAX),
+            });
+            d.settle();
+            assert!(
+                d.has("Checking what else the discard reaches\u{2026}"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard unstaged changes");
+            assert!(d.app.prompt_modal.is_some(), "the click went through");
+            assert!(repo.join("tools/loose.txt").exists());
+            d.click_label("Cancel");
+            d.settle();
+
+            // The real read: the note names what the list does not show, the button turns on.
+            d.app
+                .request_destructive(DestructiveAction::DiscardUnstaged(rows.clone()));
+            d.settle();
+            let Some(PromptModal::DestructiveConfirm {
+                read: GuardRead::Read(Ok(read)),
+                ..
+            }) = d.app.prompt_modal.clone()
+            else {
+                panic!("not read: {:?}", d.app.prompt_modal);
+            };
+            assert!(read.preview.loses("tools/loose.txt"), "{read:?}");
+            let note = read.note.unwrap_or_default();
+            assert!(
+                note.contains("'tools/broken/'") && note.contains("'local.cfg'"),
+                "{note}"
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("'tools/broken/'")),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // A file saved where the discard deletes after the question: it stops, and says so.
+            fs::write(repo.join("tools/since.txt"), "saved after the question\n").unwrap();
+            d.click_label("Discard unstaged changes");
+            d.run_until("the discard to stop", |app| {
+                app.status_message
+                    .as_ref()
+                    .is_some_and(|(message, _)| message.contains("changed since the question"))
+            });
+            assert!(repo.join("tools/since.txt").exists());
+            assert!(repo.join("tools/loose.txt").exists());
+
+            // Asked again, it goes, and keeps what it named.
+            d.app
+                .request_destructive(DestructiveAction::DiscardUnstaged(rows));
+            d.settle();
+            d.click_label("Discard unstaged changes");
+            d.run_until("the discard", |_| !repo.join("tools/loose.txt").exists());
+            assert!(!repo.join("tools/since.txt").exists());
+            assert!(repo.join("tools/broken/work.txt").is_file());
+            assert_eq!(
+                fs::read_to_string(repo.join("local.cfg")).unwrap(),
+                "my local settings\n"
+            );
+        },
     );
 }

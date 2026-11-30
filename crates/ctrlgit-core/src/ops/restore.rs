@@ -1,6 +1,7 @@
 //! A file brought back as a commit or a branch has it (`git restore --source`, what
 //! `git checkout <rev> -- <path>` does), and a version of a file saved somewhere else.
 
+use super::working_tree_preview::WorkingTreePreview;
 use super::*;
 
 /// What [`restore_file_from`] did to the file.
@@ -137,11 +138,13 @@ pub fn restore_file_from(
         }
     };
     let mut guard = super::working_tree_guard::Guard::new(root);
-    guard.before_a_restore(rev, &[path.to_string()], "Nothing was restored")?;
-    let done = guard.restore(
-        super::working_tree_guard::Restore::From(rev),
-        &[format!(":(literal){path}")],
-    );
+    guard.plan_a_restore(rev, &[path.to_string()], "Nothing was restored")?;
+    let done = guard.bin_planned("Nothing was restored").and_then(|()| {
+        guard.restore(
+            super::working_tree_guard::Restore::From(rev),
+            &[format!(":(literal){path}")],
+        )
+    });
     guard.finish(done)?;
     Ok(restored)
 }
@@ -167,12 +170,52 @@ pub fn restore_files_from(
     paths: &[String],
     remove_if_absent: bool,
 ) -> AppResult<RestoredFiles> {
+    let Some((mut guard, done)) = plan_restore_files(root, rev, paths, remove_if_absent)? else {
+        return Ok(RestoredFiles::default());
+    };
+    let all: Vec<String> = done.written.iter().chain(&done.removed).cloned().collect();
+    // Each file is given exactly: a file of the user's marked Assume Unchanged in it is restored
+    // too, as asked (and in the bin first, with the bin on).
+    let restored = guard.bin_planned("Nothing was restored").and_then(|()| {
+        guard.restore(
+            super::working_tree_guard::Restore::From(rev),
+            &super::index::literal_pathspecs(&all),
+        )
+    });
+    guard.finish(restored)?;
+    Ok(done)
+}
+
+/// What [`restore_files_from`] (and [`restore_file_from`], one path) would do, changing nothing.
+pub(crate) fn restore_preview(
+    root: &str,
+    rev: &str,
+    paths: &[String],
+    remove_if_absent: bool,
+) -> AppResult<WorkingTreePreview> {
+    let previewed = plan_restore_files(root, rev, paths, remove_if_absent)
+        .map(|plan| plan.map(|(guard, _)| guard.preview()).unwrap_or_default());
+    // Its refusals are general errors, said in the dialog before it asks.
+    match previewed {
+        Err(AppError::General(why)) => Ok(WorkingTreePreview::refused(why)),
+        other => other,
+    }
+}
+
+/// What [`restore_files_from`] reads before its first command: its guard, which has read what
+/// goes, and the files it writes and removes; `None` with no path.
+fn plan_restore_files<'r>(
+    root: &'r str,
+    rev: &str,
+    paths: &[String],
+    remove_if_absent: bool,
+) -> AppResult<Option<(super::working_tree_guard::Guard<'r>, RestoredFiles)>> {
     not_an_option(rev, "revision")?;
     let mut paths: Vec<String> = paths.to_vec();
     paths.sort();
     paths.dedup();
     if paths.is_empty() {
-        return Ok(RestoredFiles::default());
+        return Ok(None);
     }
     let conflicted: std::collections::HashSet<String> =
         get_unresolved_conflict_paths(root)?.into_iter().collect();
@@ -239,15 +282,8 @@ pub fn restore_files_from(
     removed.dedup();
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
     let mut guard = super::working_tree_guard::Guard::new(root);
-    guard.before_a_restore(rev, &all, "Nothing was restored")?;
-    // Each file is given exactly: a file of the user's marked Assume Unchanged in it is restored
-    // too, as asked (and in the bin first, with the bin on).
-    let done = guard.restore(
-        super::working_tree_guard::Restore::From(rev),
-        &super::index::literal_pathspecs(&all),
-    );
-    guard.finish(done)?;
-    Ok(RestoredFiles { written, removed })
+    guard.plan_a_restore(rev, &all, "Nothing was restored")?;
+    Ok(Some((guard, RestoredFiles { written, removed })))
 }
 
 /// Saves `path` as `rev` has it to `destination`, as a checkout would write it

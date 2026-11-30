@@ -1158,6 +1158,9 @@ pub struct CtrlGitApp {
     read_answers_rx: crossbeam_channel::Receiver<click_reads::ReadAnswer>,
     /// How many of them are still reading.
     pub(crate) reads_pending: usize,
+    /// How many guard reads of a discard's confirmation were started: the number of the latest
+    /// ([`prompt_modal::GuardRead::Reading`]).
+    guard_reads: u64,
     /// The latest release of CtrlGit, looked for once a day (`app/update_check.rs`).
     pub(crate) update_check: update_check::UpdateCheck,
     /// The animation over the window while it starts, or played again (`crate::splash`).
@@ -1663,6 +1666,7 @@ impl CtrlGitApp {
             read_answers_tx,
             read_answers_rx,
             reads_pending: 0,
+            guard_reads: 0,
             update_check,
             splash: None,
         };
@@ -2632,15 +2636,65 @@ impl CtrlGitApp {
             | DestructiveAction::RestoreFiles { .. } => true,
         };
         if confirm {
-            self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
+            self.ask_destructive(action);
             return;
         }
-        self.queue_destructive(action);
+        self.queue_destructive(action, None);
+    }
+
+    /// Opens the confirmation of `action`. A discard's opens at once with the list on screen, and
+    /// the working tree's guard reads on a thread what it would do (`ops::working_tree_preview`:
+    /// a broken or bare repository it keeps, a file marked Assume Unchanged, what goes to the
+    /// bin); its destructive button turns on once that read is here (the restructuring's phase
+    /// 2, decided by Matteo on 2026-11-30).
+    fn ask_destructive(&mut self, action: DestructiveAction) {
+        let Some(guarded) = prompt_modal::guarded_action(&action) else {
+            self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                action,
+                read: prompt_modal::GuardRead::NotAsked,
+            });
+            return;
+        };
+        self.guard_reads += 1;
+        let id = self.guard_reads;
+        self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+            action,
+            read: prompt_modal::GuardRead::Reading(id),
+        });
+        let asked = match &self.prompt_modal {
+            Some(PromptModal::DestructiveConfirm { action, .. }) => action.clone(),
+            _ => return,
+        };
+        self.read_then(
+            "working tree",
+            move |root| {
+                // A read that stops says so in the dialog, which would wait for good otherwise.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ctrlgit_core::ops::working_tree_preview(root, &guarded)
+                        .map(|preview| prompt_modal::GuardPreview::new(preview, &asked))
+                        .map_err(|e| e.to_string())
+                }))
+                .unwrap_or_else(|_| Err("the read stopped".to_string()))
+            },
+            move |app, answer| {
+                app.repaint.data_mut(|d| {
+                    d.insert_temp::<Option<prompt_modal::GuardAnswer>>(
+                        prompt_modal::guard_read_id(id),
+                        Some(answer),
+                    )
+                });
+                app.repaint.request_repaint();
+            },
+        );
     }
 
     /// Runs a confirmed destructive action on the local Git worker, after any staging queued
     /// before it.
-    fn queue_destructive(&mut self, action: DestructiveAction) {
+    fn queue_destructive(
+        &mut self,
+        action: DestructiveAction,
+        shown: Option<ctrlgit_core::ops::WorkingTreePreview>,
+    ) {
         let follow_up = match &action {
             // Keep the file open on what is left of its diff; close it when nothing is.
             DestructiveAction::DiscardSelectedPatch { file, .. }
@@ -2683,7 +2737,9 @@ impl CtrlGitApp {
             }
         };
         let label = destructive_question(&action).1;
-        self.queue_local_job(label, follow_up, move |root| run_destructive(&action, root));
+        self.queue_local_job(label, follow_up, move |root| {
+            run_destructive(&action, root, shown.as_ref())
+        });
     }
 
     fn render_git_action_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -5195,7 +5251,7 @@ impl eframe::App for CtrlGitApp {
             })) => {
                 self.queue_local_job(&label, follow_up, job);
             }
-            Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
+            Some(DialogRun::Destructive(action, shown)) => self.queue_destructive(action, shown),
             Some(DialogRun::RetryableJob { label, detail, job }) => {
                 self.queue_retryable_job_showing(&label, detail, move |root| job(root));
             }

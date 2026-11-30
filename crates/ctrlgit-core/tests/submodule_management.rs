@@ -3353,7 +3353,9 @@ fn a_discard_with_an_untracked_file_in_the_way_does_all_or_nothing() {
 
 /// Code review 2026-11-26, merge of wave 1, U3: the guard of phase 2 kept a broken repository
 /// among the submodule's untracked files out of the clean (`DiscardedIn.kept_out`), and Discard
-/// Submodule Changes dropped that answer and said the discard went through. Now it names it.
+/// Submodule Changes dropped that answer and said the discard went through. Now it names it; and
+/// since the restructuring's phase 2 its confirmation no longer lists the files of that
+/// repository, which the discard keeps (roadmap, step 1, *Resta*), but names the repository.
 #[test]
 fn discard_submodule_changes_names_a_broken_repository_the_guard_kept() {
     let f = Fixture::new("broken_in_sub");
@@ -3367,8 +3369,30 @@ fn discard_submodule_changes_names_a_broken_repository_the_guard_kept() {
     let shown = submodule_discard_preview(root(&f.parent), "deps/lib").unwrap();
     assert_eq!(
         shown.untracked,
-        vec!["junk/work.txt".to_string(), "scratch.txt".to_string()],
+        vec!["scratch.txt".to_string()],
         "{shown:?}"
+    );
+    assert_eq!(shown.broken, vec!["junk/".to_string()], "{shown:?}");
+    let note = ctrlgit_core::ops::kept_git_would_delete_note("deps/lib", &shown).unwrap();
+    assert!(note.contains("'deps/lib/junk/'"), "{note}");
+    // The preview of the guard says the same: kept, none of its files lost.
+    let read = ctrlgit_core::ops::working_tree_preview(
+        root(&f.parent),
+        &ctrlgit_core::ops::WorkingTreeAction::DiscardSubmodule {
+            path: "deps/lib".to_string(),
+            remove_untracked: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read.lost,
+        vec!["deps/lib/scratch.txt".to_string()],
+        "{read:?}"
+    );
+    assert!(
+        read.kept_for(ctrlgit_core::ops::KeptWhy::BrokenRepository)
+            .contains(&"deps/lib/junk/"),
+        "{read:?}"
     );
 
     let result = discard_submodule_changes(root(&f.parent), "deps/lib", &shown, true);

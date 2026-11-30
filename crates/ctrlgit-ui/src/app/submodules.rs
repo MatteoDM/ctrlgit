@@ -1084,6 +1084,15 @@ pub(super) fn render_discard_submodule(
     // 2026-11-25, phase 3): said, never listed among what goes.
     let kept = (!preview.kept_repositories.is_empty())
         .then(|| ctrlgit_core::ops::kept_repositories_note(&path, &preview.kept_repositories));
+    // A broken or bare repository among its untracked files, which the discard keeps (`git
+    // clean` would delete it): named, its files never listed (the restructuring's phase 2).
+    let kept = match (
+        kept,
+        ctrlgit_core::ops::kept_git_would_delete_note(&path, &preview),
+    ) {
+        (Some(kept), Some(more)) => Some(format!("{kept} {more}")),
+        (kept, more) => kept.or(more),
+    };
     if preview.is_empty() {
         sentence(
             ui,

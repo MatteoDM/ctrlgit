@@ -617,6 +617,12 @@ pub fn forget_stash_apply(root: &str) {
 /// commands whatever the number of files (one `hash-object` for all of them); it changes
 /// nothing, but forgets the record of an apply whose conflicts are no longer its own.
 pub fn stash_apply_undo_plan(root: &str) -> AppResult<StashApplyUndoPlan> {
+    undo_plan(root, true)
+}
+
+/// [`stash_apply_undo_plan`]; with `forget` false the record of an apply whose conflicts are no
+/// longer its own is kept (a preview changes nothing).
+fn undo_plan(root: &str, forget: bool) -> AppResult<StashApplyUndoPlan> {
     let conflicted = unmerged_theirs(root)?;
     let paths: Vec<String> = conflicted.iter().map(|(path, _)| path.clone()).collect();
     let record = stash_applied_with(root, &paths).ok_or_else(|| {
@@ -635,7 +641,9 @@ pub fn stash_apply_undo_plan(root: &str) -> AppResult<StashApplyUndoPlan> {
         .iter()
         .any(|file| !record.conflicted.contains(file))
     {
-        forget_stash_apply(root);
+        if forget {
+            forget_stash_apply(root);
+        }
         return Err(AppError::Refused(format!(
             "These conflicts are no longer those the stash '{}' left: undoing it would take back other changes. Resolve them instead.",
             record.subject
@@ -857,9 +865,40 @@ fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApply
     // `--no-recurse-submodules` (with `submodule.recurse=true` a checkout would force a submodule
     // back to the commit recorded and lose the work inside), each file given exactly.
     let mut guard = super::working_tree_guard::Guard::new(root);
-    guard.before_a_restore("HEAD", &going, "Nothing was undone")?;
-    let done = undo_guarded(root, plan, &mut guard);
+    guard.plan_a_restore("HEAD", &going, "Nothing was undone")?;
+    let done = guard
+        .bin_planned("Nothing was undone")
+        .and_then(|()| undo_guarded(root, plan, &mut guard));
     guard.finish(done)
+}
+
+/// What [`undo_stash_apply`] would do now, changing nothing: what goes back as in `HEAD` and what
+/// goes ([`StashApplyUndoPlan`], and what the restore's guard reads of them), and what stays: the
+/// files changed since the apply, and those that leave the index and stay untracked.
+pub(crate) fn undo_stash_apply_preview(
+    root: &str,
+) -> AppResult<super::working_tree_preview::WorkingTreePreview> {
+    use super::working_tree_preview::{KeptPath, KeptWhy};
+    let plan = undo_plan(root, false)?;
+    let going: Vec<String> = plan.restored.iter().chain(&plan.removed).cloned().collect();
+    let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.plan_a_restore("HEAD", &going, "Nothing was undone")?;
+    let mut preview = guard.preview();
+    preview.kept.extend(
+        plan.kept
+            .iter()
+            .map(|path| KeptPath {
+                path: path.clone(),
+                why: KeptWhy::ChangedSince,
+            })
+            .chain(plan.untracked.iter().map(|path| KeptPath {
+                path: path.clone(),
+                why: KeptWhy::LeftUntracked,
+            })),
+    );
+    preview.kept.sort();
+    preview.kept.dedup();
+    Ok(preview)
 }
 
 /// [`undo_as_planned`] once the bin took what goes, with its `guard`.

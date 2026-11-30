@@ -2467,8 +2467,12 @@ fn discarding_many_files_runs_a_few_git_commands() {
     let before = last_command_id();
     discard_files(root, &selection).expect("discard the selection");
     let commands = commands_since(&repo, before);
+    // `ls-files --stage` and `--with-tree`, the restore and the clean; and, for the untracked
+    // folder among them, what is untracked and ignored in it (`ls-files --others`, twice): what
+    // the discard reads it deletes before it runs (the restructuring's phase 2), as it did with
+    // the bin on. A file given exactly costs none.
     assert!(
-        commands.len() <= 4,
+        commands.len() <= 6,
         "{} git commands: {commands:?}",
         commands.len()
     );

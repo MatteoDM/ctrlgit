@@ -1,9 +1,8 @@
 //! The index and the working tree: stage, unstage, discard, assume-unchanged and skip-worktree,
 //! commit.
 
-use super::working_tree_guard::{
-    Clean, Conflicts, Guard, Restore, Tracked, is_a_repository, repositories_left,
-};
+use super::working_tree_guard::{Clean, Conflicts, Guard, Restore, Tracked, is_a_repository};
+use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
 use super::*;
 
 pub(crate) use super::working_tree_guard::{discard_changes_in, untracked_pathspecs};
@@ -370,6 +369,61 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
     if paths.is_empty() {
         return Ok(PutBack::default());
     }
+    let PutBackPlan {
+        mut guard,
+        restore,
+        clean,
+        mut kept,
+    } = plan_put_back(root, target, paths)?;
+    guard.restore(Restore::Worktree, &restore)?;
+    guard.clean(Clean::Untracked, &clean)?;
+    // In the order the list showed them.
+    let order: std::collections::HashMap<&str, usize> = paths
+        .iter()
+        .enumerate()
+        .map(|(at, path)| (path.as_str(), at))
+        .collect();
+    kept.sort_by_key(|path| order.get(path.as_str()).copied());
+    Ok(PutBack {
+        put_back: restore.len() + clean.len(),
+        kept,
+        repositories: guard.kept_paths(),
+        repositories_note: guard.kept_note(),
+    })
+}
+
+/// What [`put_back_half_done`] would do, changing nothing.
+pub(crate) fn put_back_preview(
+    root: &str,
+    target: &str,
+    paths: &[String],
+) -> AppResult<WorkingTreePreview> {
+    if paths.is_empty() {
+        return Ok(WorkingTreePreview::default());
+    }
+    let plan = plan_put_back(root, target, paths)?;
+    let mut preview = plan.guard.preview();
+    preview.kept.extend(plan.kept.iter().map(|path| KeptPath {
+        path: path.clone(),
+        why: KeptWhy::ChangedSince,
+    }));
+    preview.kept.sort();
+    preview.kept.dedup();
+    Ok(preview)
+}
+
+/// What [`put_back_half_done`] reads before its first command.
+struct PutBackPlan<'r> {
+    guard: Guard<'r>,
+    /// The tracked paths written back from the index.
+    restore: Vec<String>,
+    /// The untracked paths deleted.
+    clean: Vec<String>,
+    /// The paths left as they are.
+    kept: Vec<String>,
+}
+
+fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult<PutBackPlan<'r>> {
     let target = not_an_option(target.trim(), "revision")?;
     let commit = git_exec(
         root,
@@ -453,35 +507,31 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
         }
     }
     let mut clean = Vec::new();
+    let mut lost = Vec::new();
     for literal in &untracked {
         let path = plain(literal);
         let files = files_under(&path);
         if files.iter().all(|file| targets_version.contains(file)) {
             clean.push(literal.clone());
+            lost.extend(files);
         } else {
             kept.push(path);
         }
     }
-    guard.restore(Restore::Worktree, &restore)?;
     // A file or a link of the user's where the folder of one of them goes stays, with that path
     // (the guard keeps it out of the restore: code review 2026-11-26, section 13, R2).
+    guard.look_in_the_way(&restore);
     let (left, restore): (Vec<String>, Vec<String>) = restore
         .into_iter()
         .partition(|literal| guard.leaves(&plain(literal)));
     kept.extend(left.iter().map(plain));
-    guard.clean(Clean::Untracked, &clean)?;
-    // In the order the list showed them.
-    let order: std::collections::HashMap<&str, usize> = paths
-        .iter()
-        .enumerate()
-        .map(|(at, path)| (path.as_str(), at))
-        .collect();
-    kept.sort_by_key(|path| order.get(path.as_str()).copied());
-    Ok(PutBack {
-        put_back: restore.len() + clean.len(),
+    lost.extend(restore.iter().map(plain));
+    guard.also_lost(&lost);
+    Ok(PutBackPlan {
+        guard,
+        restore,
+        clean,
         kept,
-        repositories: guard.kept_paths(),
-        repositories_note: guard.kept_note(),
     })
 }
 
@@ -553,9 +603,38 @@ pub struct PutBack {
 /// refused; one nested deeper in an untracked folder stays, as `git clean -fd` keeps it, and
 /// the error says which ([`AppError::PartlyDone`]).
 pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
+    discard_files_as(root, paths, None)
+}
+
+/// [`discard_files`] after a confirmation that showed `shown` ([`WorkingTreeAction::DiscardFiles`]
+/// of the same paths): read again before its first command, and refused with nothing changed
+/// when it would now lose what `shown` did not name (*changed since the question*).
+pub fn discard_files_asked(
+    root: &str,
+    paths: &[String],
+    shown: &WorkingTreePreview,
+) -> AppResult<()> {
+    discard_files_as(root, paths, Some(shown))
+}
+
+/// What [`discard_files`] would do, changing nothing.
+pub(crate) fn discard_files_preview(root: &str, paths: &[String]) -> AppResult<WorkingTreePreview> {
     if paths.is_empty() {
-        return Ok(());
+        return Ok(WorkingTreePreview::default());
     }
+    Ok(plan_discard_files(root, paths)?.guard.preview())
+}
+
+/// What [`discard_files`] reads before its first command.
+struct FilesPlan<'r> {
+    guard: Guard<'r>,
+    has_head: bool,
+    split: Split,
+    /// Whether a tracked folder holding a gitlink has anything else changed.
+    folders_changed: bool,
+}
+
+fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPlan<'r>> {
     let has_head =
         match crate::git::inproc::enabled().then(|| crate::git::inproc_state::head_commit(root)) {
             Some(Ok(head)) => head.is_some(),
@@ -579,12 +658,11 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     guard.keep_repositories_holding(&split.index_files)?;
     let folders_changed =
         changed_besides_gitlinks(root, &split.holding_gitlinks, true, &split.gitlink_paths)?;
-    let (tracked, untracked) = (&split.tracked, &split.untracked);
     // With a commit the tracked files go back to it; before the first, every file of the index
     // under them goes (a gitlink's folder stays).
     let (restored, added) = if has_head {
         let restored = Tracked {
-            pathspecs: tracked,
+            pathspecs: &split.tracked,
             base: Some("HEAD"),
             files: &split.index_files,
             gitlinks: &split.gitlink_paths,
@@ -602,9 +680,34 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     };
     // Before the first commit the tracked folders are cleaned too: their untracked files go to
     // the bin as those of the untracked folders do.
-    guard.before_discarding(restored, added, &cleaned, "Nothing was discarded")?;
-    let binned = guard.binned();
+    guard.plan_discarding(restored, added, &cleaned, "Nothing was discarded")?;
+    Ok(FilesPlan {
+        guard,
+        has_head,
+        split,
+        folders_changed,
+    })
+}
+
+fn discard_files_as(
+    root: &str,
+    paths: &[String],
+    shown: Option<&WorkingTreePreview>,
+) -> AppResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let FilesPlan {
+        mut guard,
+        has_head,
+        split,
+        folders_changed,
+    } = plan_discard_files(root, paths)?;
+    guard.check_asked(shown, "Nothing was discarded")?;
+    let (tracked, untracked) = (&split.tracked, &split.untracked);
     let mut discard = || -> AppResult<()> {
+        guard.bin_planned("Nothing was discarded")?;
+        let binned = guard.binned();
         if !tracked.is_empty() {
             if has_head {
                 guard.restore(Restore::From("HEAD"), tracked)?;
@@ -621,7 +724,7 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
             }
         }
         let removed = guard.clean(Clean::Untracked, untracked)?;
-        let kept = repositories_left(root, &cleaned)?;
+        let kept = guard.nested_repositories();
         let embedded = super::nested::embedded_left(root, paths);
         // What went besides the submodules and embedded repositories given, which `git restore`
         // leaves as they are: a tracked file or folder (not one the guard kept out of the
@@ -886,9 +989,35 @@ impl Discarded {
 /// (`put_back_discarded_submodules_in`, which says why it stayed). Repositories nested in the
 /// folders given are kept and named, as in [`discard_files`].
 pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<Discarded> {
+    discard_unstaged_files_as(root, paths, None)
+}
+
+/// [`discard_unstaged_files`] after a confirmation that showed `shown`
+/// ([`WorkingTreeAction::DiscardUnstagedFiles`] of the same paths): refused with nothing changed
+/// when it would now lose what `shown` did not name.
+pub fn discard_unstaged_files_asked(
+    root: &str,
+    paths: &[String],
+    shown: &WorkingTreePreview,
+) -> AppResult<Discarded> {
+    discard_unstaged_files_as(root, paths, Some(shown))
+}
+
+/// What [`discard_unstaged_files`] would do, changing nothing.
+pub(crate) fn discard_unstaged_files_preview(
+    root: &str,
+    paths: &[String],
+) -> AppResult<WorkingTreePreview> {
     if paths.is_empty() {
-        return Ok(Discarded::default());
+        return Ok(WorkingTreePreview::default());
     }
+    Ok(plan_discard_unstaged_files(root, paths)?.0.preview())
+}
+
+fn plan_discard_unstaged_files<'r>(
+    root: &'r str,
+    paths: &[String],
+) -> AppResult<(Guard<'r>, Split, bool)> {
     let split = split_tracked(root, paths, false)?;
     refuse_nested_repositories(root, paths.len(), &split.untracked)?;
     let mut guard = Guard::new(root);
@@ -897,22 +1026,41 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<Discard
     guard.keep_repositories_holding(&split.index_files)?;
     let folders_changed =
         changed_besides_gitlinks(root, &split.holding_gitlinks, false, &split.gitlink_paths)?;
-    let (tracked, untracked) = (&split.tracked, &split.untracked);
     let restored = Tracked {
-        pathspecs: tracked,
+        pathspecs: &split.tracked,
         base: None,
         files: &split.index_files,
         gitlinks: &split.gitlink_paths,
         // `git restore --worktree` refuses a file in conflict: the bin must not take it first.
         conflicts: Conflicts::Refused,
     };
-    let restored = (!tracked.is_empty()).then_some(restored);
-    guard.before_discarding(restored, Vec::new(), untracked, "Nothing was discarded")?;
+    let restored = (!split.tracked.is_empty()).then_some(restored);
+    guard.plan_discarding(
+        restored,
+        Vec::new(),
+        &split.untracked,
+        "Nothing was discarded",
+    )?;
+    Ok((guard, split, folders_changed))
+}
+
+fn discard_unstaged_files_as(
+    root: &str,
+    paths: &[String],
+    shown: Option<&WorkingTreePreview>,
+) -> AppResult<Discarded> {
+    if paths.is_empty() {
+        return Ok(Discarded::default());
+    }
+    let (mut guard, split, folders_changed) = plan_discard_unstaged_files(root, paths)?;
+    guard.check_asked(shown, "Nothing was discarded")?;
+    guard.bin_planned("Nothing was discarded")?;
     let binned = guard.binned();
+    let (tracked, untracked) = (&split.tracked, &split.untracked);
     let mut discard = || -> AppResult<()> {
         guard.restore(Restore::Worktree, tracked)?;
         let removed = guard.clean(Clean::Untracked, untracked)?;
-        let kept = repositories_left(root, untracked)?;
+        let kept = guard.nested_repositories();
         let embedded = super::nested::embedded_left(root, paths);
         // As in `discard_files`: the submodules and embedded repositories given are nothing
         // discarded by themselves, nor is a folder of nothing but a repository kept, nor what
@@ -950,6 +1098,41 @@ pub fn discard_unstaged_changes(
     root: &str,
     unstaged: &[crate::types::FileChange],
 ) -> AppResult<Discarded> {
+    discard_unstaged_changes_as(root, unstaged, None)
+}
+
+/// [`discard_unstaged_changes`] after a confirmation that showed `shown`
+/// ([`WorkingTreeAction::DiscardUnstagedChanges`] of the same list): refused with nothing
+/// changed when it would now lose what `shown` did not name.
+pub fn discard_unstaged_changes_asked(
+    root: &str,
+    unstaged: &[crate::types::FileChange],
+    shown: &WorkingTreePreview,
+) -> AppResult<Discarded> {
+    discard_unstaged_changes_as(root, unstaged, Some(shown))
+}
+
+/// What [`discard_unstaged_changes`] would do, changing nothing.
+pub(crate) fn discard_unstaged_changes_preview(
+    root: &str,
+    unstaged: &[crate::types::FileChange],
+) -> AppResult<WorkingTreePreview> {
+    Ok(plan_discard_unstaged_changes(root, unstaged)?.0.preview())
+}
+
+/// The files of `unstaged` added with `git add -N`, which leave the index and go.
+fn intent_to_add(unstaged: &[crate::types::FileChange]) -> Vec<String> {
+    unstaged
+        .iter()
+        .filter(|f| matches!(f.status.as_str(), "A" | "R" | "C"))
+        .map(|f| f.path.clone())
+        .collect()
+}
+
+fn plan_discard_unstaged_changes<'r>(
+    root: &'r str,
+    unstaged: &[crate::types::FileChange],
+) -> AppResult<(Guard<'r>, bool)> {
     let whole_tree = [".".to_string()];
     let cleans = unstaged.iter().any(|f| f.status == "?");
     let mut guard = Guard::new(root);
@@ -964,20 +1147,32 @@ pub fn discard_unstaged_changes(
         conflicts: Conflicts::Kept,
     };
     let untracked: &[String] = if cleans { &whole_tree } else { &[] };
-    guard.before_discarding(
+    guard.keep_repositories_under(untracked)?;
+    // A broken repository's files added with `git add -N` are untracked once they leave the
+    // index: read now, before anything runs.
+    guard.keep_repositories_holding(&intent_to_add(unstaged))?;
+    guard.plan_discarding(
         Some(restored),
         Vec::new(),
         untracked,
         "Nothing was discarded",
     )?;
+    guard.also_lost(&intent_to_add(unstaged));
+    Ok((guard, cleans))
+}
+
+fn discard_unstaged_changes_as(
+    root: &str,
+    unstaged: &[crate::types::FileChange],
+    shown: Option<&WorkingTreePreview>,
+) -> AppResult<Discarded> {
+    let whole_tree = [".".to_string()];
+    let (mut guard, cleans) = plan_discard_unstaged_changes(root, unstaged)?;
+    guard.check_asked(shown, "Nothing was discarded")?;
+    guard.bin_planned("Nothing was discarded")?;
     let binned = guard.binned();
     let mut discard = || -> AppResult<()> {
-        let added = |status: &str| matches!(status, "A" | "R" | "C");
-        let intent_to_add: Vec<String> = unstaged
-            .iter()
-            .filter(|f| added(&f.status))
-            .map(|f| f.path.clone())
-            .collect();
+        let intent_to_add = intent_to_add(unstaged);
         if !intent_to_add.is_empty() {
             let unstage = ["rm", "--cached", "-q"];
             for batch in command_line_batches(&literal_pathspecs(&intent_to_add)) {
@@ -1000,10 +1195,8 @@ pub fn discard_unstaged_changes(
         let mut kept = Vec::new();
         let mut removed = false;
         if cleans {
-            // Read once the files added with `-N` left the index, before the clean.
-            guard.keep_repositories_under(&whole_tree)?;
             removed = guard.clean(Clean::Untracked, &whole_tree)?;
-            kept = repositories_left(root, &whole_tree)?;
+            kept = guard.nested_repositories();
         } else if !intent_to_add.is_empty() {
             // No untracked file shown: only the ones that just left the index go.
             guard.clean(Clean::Files, &literal_pathspecs(&intent_to_add))?;
@@ -1061,8 +1254,19 @@ pub(super) fn nul_separated(output: &str) -> Vec<String> {
 /// folders stay, as `git clean -fd` keeps them, and so does an embedded repository at another
 /// commit (`nested::say_embedded_left`): the error says which ([`AppError::PartlyDone`]).
 pub fn discard_all(root: &str) -> AppResult<Discarded> {
+    discard_all_as(root, None)
+}
+
+/// [`discard_all`] after a confirmation that showed `shown` ([`WorkingTreeAction::DiscardAll`]):
+/// refused with nothing changed when it would now lose what `shown` did not name.
+pub fn discard_all_asked(root: &str, shown: &WorkingTreePreview) -> AppResult<Discarded> {
+    discard_all_as(root, Some(shown))
+}
+
+fn discard_all_as(root: &str, shown: Option<&WorkingTreePreview>) -> AppResult<Discarded> {
     let everything = [".".to_string()];
-    let discarded = discard_changes_in(root, true, &everything)?;
+    let discarded =
+        super::working_tree_guard::plan_changes_in(root, true, &everything)?.run(shown)?;
     let embedded = super::nested::embedded_left(root, &everything);
     let binned = discarded.binned();
     let (put_back, anything_else) = super::submodule::put_back_discarded_submodules_in(

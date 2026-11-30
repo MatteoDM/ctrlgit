@@ -790,6 +790,7 @@ fn e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs() {
             match &d.app.prompt_modal {
                 Some(PromptModal::DestructiveConfirm {
                     action: DestructiveAction::ForceUnlockLfs { path, owner },
+                    ..
                 }) => {
                     assert_eq!((path.as_str(), owner.as_str()), ("art/hero.psd", "Alice"));
                 }

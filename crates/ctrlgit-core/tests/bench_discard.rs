@@ -84,3 +84,163 @@ fn bench_discard_all() {
     eprintln!("moved to the stand-in bin: {binned} entries");
     let _ = fs::remove_dir_all(&bin);
 }
+
+/// Changes `modified` tracked files of `root` and makes `untracked` new files in 200 new
+/// folders, plus one file in each of `bench-loose-*`: the state a discard is timed on.
+fn make_changes(root: &Path, modified: usize, untracked: usize) {
+    let tracked = git(root, &["ls-files", "-z"]);
+    let files: Vec<&str> = tracked.split('\0').filter(|f| !f.is_empty()).collect();
+    let step = (files.len() / modified.max(1)).max(1);
+    for file in files.iter().step_by(step).take(modified) {
+        let path = root.join(file);
+        if let Ok(mut text) = fs::read(&path) {
+            text.extend_from_slice(b"\nbench change\n");
+            let _ = fs::write(&path, text);
+        }
+    }
+    for i in 0..untracked {
+        let dir = root.join(format!("bench-untracked/d{}", i % 200));
+        fs::create_dir_all(&dir).expect("folder");
+        fs::write(dir.join(format!("f{i}.txt")), "new\n").expect("file");
+    }
+}
+
+/// What a discard's confirmation costs between the click and the question complete (the guard's
+/// read, `ops::working_tree_preview`, on its thread), and what the discard costs once confirmed
+/// (it reads again before its first command), against the discard without a question: *Discard
+/// all changes*, *Discard all* of the unstaged list and a discard of 20 files and a folder, with
+/// the bin off and on. Each read is timed three times (the median printed) with the git
+/// processes it starts. The repository is changed and cleaned: a clone you can lose.
+///
+/// `CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-core --test bench_discard bench_discard_confirmation -- --ignored --nocapture`
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO, a clone that may be changed"]
+fn bench_discard_confirmation() {
+    use ctrlgit_core::ops::{WorkingTreeAction, working_tree_preview};
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        panic!("set CTRLGIT_BENCH_REPO to a clone you can lose");
+    };
+    let root = Path::new(&repo);
+    let root_str = root.to_string_lossy().to_string();
+    let modified = count("CTRLGIT_BENCH_MODIFIED", 5_000);
+    let untracked = count("CTRLGIT_BENCH_UNTRACKED", 2_000);
+    let rows = || -> Vec<ctrlgit_core::types::FileChange> {
+        git(
+            root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        )
+        .split('\0')
+        .filter(|entry| entry.len() > 3)
+        .map(|entry| ctrlgit_core::types::FileChange {
+            status: if entry.starts_with('?') {
+                "?".to_string()
+            } else {
+                entry[1..2].trim().to_string()
+            },
+            path: entry[3..].to_string(),
+            old_path: None,
+        })
+        .collect()
+    };
+    let median = |mut times: Vec<std::time::Duration>| {
+        times.sort();
+        times[times.len() / 2]
+    };
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        make_changes(root, modified, untracked);
+        let list = rows();
+        let some_files: Vec<String> = list
+            .iter()
+            .filter(|row| row.status != "?")
+            .take(20)
+            .map(|row| row.path.clone())
+            .chain(["bench-untracked/".to_string()])
+            .collect();
+        eprintln!(
+            "bin {}: {} rows ({modified} changed, {untracked} untracked in 200 folders)",
+            if bin { "on" } else { "off" },
+            list.len()
+        );
+        for (name, action) in [
+            ("Discard all changes", WorkingTreeAction::DiscardAll),
+            (
+                "Discard all of the unstaged list",
+                WorkingTreeAction::DiscardUnstagedChanges(list.clone()),
+            ),
+            (
+                "Discard of 20 files and a folder",
+                WorkingTreeAction::DiscardUnstagedFiles(some_files.clone()),
+            ),
+        ] {
+            let mut times = Vec::new();
+            let mut processes = 0;
+            let mut lost = 0;
+            for _ in 0..3 {
+                clear_git_command_log();
+                let started = Instant::now();
+                let preview = working_tree_preview(&root_str, &action).expect("the preview");
+                times.push(started.elapsed());
+                processes = get_git_command_log().len();
+                lost = preview.lost.len();
+            }
+            eprintln!(
+                "  click to the question complete, {name}: {:.1?} (median of 3), {processes} git \
+                 processes, {lost} paths lost",
+                median(times)
+            );
+        }
+        // The discard confirmed: it reads again, then runs.
+        let shown =
+            working_tree_preview(&root_str, &WorkingTreeAction::DiscardAll).expect("the preview");
+        clear_git_command_log();
+        let started = Instant::now();
+        let done = ctrlgit_core::ops::discard_all_asked(&root_str, &shown);
+        let took = started.elapsed();
+        assert!(done.is_ok(), "{done:?}");
+        eprintln!(
+            "  Discard all changes, confirmed: {took:.2?}, {} git processes",
+            get_git_command_log().len()
+        );
+        make_changes(root, modified, untracked);
+        clear_git_command_log();
+        let started = Instant::now();
+        discard_all(&root_str).expect("discard all");
+        eprintln!(
+            "  Discard all changes, no question: {:.2?}, {} git processes",
+            started.elapsed(),
+            get_git_command_log().len()
+        );
+        make_changes(root, modified, untracked);
+        let list = rows();
+        clear_git_command_log();
+        let started = Instant::now();
+        ctrlgit_core::ops::discard_unstaged_changes(&root_str, &list).expect("discard unstaged");
+        eprintln!(
+            "  Discard all of the unstaged list, no question: {:.2?}, {} git processes",
+            started.elapsed(),
+            get_git_command_log().len()
+        );
+        make_changes(root, modified, untracked);
+        let some: Vec<String> = rows()
+            .iter()
+            .filter(|row| row.status != "?")
+            .take(20)
+            .map(|row| row.path.clone())
+            .chain(["bench-untracked/".to_string()])
+            .collect();
+        clear_git_command_log();
+        let started = Instant::now();
+        ctrlgit_core::ops::discard_unstaged_files(&root_str, &some).expect("discard files");
+        eprintln!(
+            "  Discard of 20 files and a folder, no question: {:.2?}, {} git processes",
+            started.elapsed(),
+            get_git_command_log().len()
+        );
+        discard_all(&root_str).expect("clean up");
+        let status = git(root, &["status", "--porcelain"]);
+        assert!(status.is_empty(), "the tree is clean after it: {status}");
+        let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}

@@ -143,7 +143,8 @@ fn e2e_enter_on_a_confirmation_gives_the_safe_answer() {
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::DiscardUnstaged(_)
+                    action: DestructiveAction::DiscardUnstaged(_),
+                    ..
                 })
             ));
             d.key(Key::Enter, Modifiers::NONE);
@@ -756,6 +757,7 @@ fn e2e_the_same_question_is_asked_once_and_focused_each_time() {
                 action: DestructiveAction::DropStash {
                     stash_ref: stash.to_string(),
                 },
+                read: GuardRead::NotAsked,
             };
             d.app.offer_modal(drop("stash@{0}"));
             d.app.offer_modal(drop("stash@{1}"));
