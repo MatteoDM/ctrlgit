@@ -66,6 +66,10 @@ fn main() -> eframe::Result {
     // (ctrlgit_core::launch_env::git_home_to_set).
     #[cfg(windows)]
     ctrlgit_core::launch_env::use_git_s_home_folder();
+    // A `GIT_DIR` or `GIT_WORK_TREE` inherited from whatever started the app would send every git
+    // it starts to that repository, not the one shown (ctrlgit_core::launch_env). After the modes
+    // above: git starts those, and they run nothing of a repository's.
+    ctrlgit_core::launch_env::forget_the_repository_of_the_environment();
 
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::capture();

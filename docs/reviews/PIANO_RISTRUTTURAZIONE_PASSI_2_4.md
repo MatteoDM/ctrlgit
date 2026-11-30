@@ -49,7 +49,7 @@ del 26/11); qui il passo 4 e la parte del passo 2 che vale il suo costo.
 
 | Fase | Ondata | Cosa | File principali | Stato |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | 1 | **Le chiavi che eseguono, complete, e l'ambiente di git pulito**: una tabella con ogni chiave che fa eseguire qualcosa a git o ai programmi che CtrlGit lancia e che leggono la config di git (git-lfs: `lfs.customtransfer.*.path`, `lfs.extension.*.clean/smudge`, `lfs.standalonetransferagent`…; Git Credential Manager: `credential.*`), con la sua classe: *non esegue*; *esegue un comando*, con la regola del valore dove serve (`credential.helper` nome semplice, i filtri LFS esatti, `protocol.*.allow`, `fsmonitor` booleano); *esegue solo se l'utente la chiama* (`alias.*`, tranne quelli che git chiama da solo). Una chiave che né git né quei programmi conoscono non esegue niente. `runs_a_command` diventa la lettura della tabella. Un test lancia `git help --config` del git installato e fallisce su ogni chiave non classificata: è un **pavimento**, non l'elenco completo (in 2.56 mancano `filter.<driver>.process`, `filter.<driver>.required`, `tar.<format>.command`; ci sono `alias.*`, `credential.<url>.*`, `extensions.*`, `bundle.<id>.*`): la tabella tiene a mano le chiavi che l'oracolo non stampa, normalizza i segnaposto (`<name>`, `<driver>`, `<friendly-name>`, `<key-alias>`) e ha righe con `*`; provato con 2.35 e 2.56. **In più**: all'avvio si tolgono dall'ambiente le variabili che spostano il repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), non quelle di config che l'utente può volere; e si verifica dove CtrlGit lancia git in una cartella che potrebbe stare dentro un repository bare nascosto (annidati, cartelle non tracciate) e lì si passa `safe.bareRepository=explicit`, senza rompere l'apertura di un repository bare scelto dall'utente. `safe.bareRepository` passa solo da un aiuto in `git/exec.rs`: se servono cambi nei punti di chiamata di `ops/nested.rs`, `ops/submodule.rs` o `ops/index.rs` (della fase 2), aspettano l'unione dell'ondata 1 | `trust.rs`, una tabella nuova (`trust_keys.rs`), `git/exec.rs` (solo `safe.bareRepository`), `launch_env.rs` o l'avvio in `apps/ctrlgit/src/main.rs`, `tests/trust_keys_cover_git.rs` | da fare |
+| 1 | 1 | **Le chiavi che eseguono, complete, e l'ambiente di git pulito**: una tabella con ogni chiave che fa eseguire qualcosa a git o ai programmi che CtrlGit lancia e che leggono la config di git (git-lfs: `lfs.customtransfer.*.path`, `lfs.extension.*.clean/smudge`, `lfs.standalonetransferagent`…; Git Credential Manager: `credential.*`), con la sua classe: *non esegue*; *esegue un comando*, con la regola del valore dove serve (`credential.helper` nome semplice, i filtri LFS esatti, `protocol.*.allow`, `fsmonitor` booleano); *esegue solo se l'utente la chiama* (`alias.*`, tranne quelli che git chiama da solo). Una chiave che né git né quei programmi conoscono non esegue niente. `runs_a_command` diventa la lettura della tabella. Un test lancia `git help --config` del git installato e fallisce su ogni chiave non classificata: è un **pavimento**, non l'elenco completo (in 2.56 mancano `filter.<driver>.process`, `filter.<driver>.required`, `tar.<format>.command`; ci sono `alias.*`, `credential.<url>.*`, `extensions.*`, `bundle.<id>.*`): la tabella tiene a mano le chiavi che l'oracolo non stampa, normalizza i segnaposto (`<name>`, `<driver>`, `<friendly-name>`, `<key-alias>`) e ha righe con `*`; provato con 2.35 e 2.56. **In più**: all'avvio si tolgono dall'ambiente le variabili che spostano il repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), non quelle di config che l'utente può volere; e si verifica dove CtrlGit lancia git in una cartella che potrebbe stare dentro un repository bare nascosto (annidati, cartelle non tracciate) e lì si passa `safe.bareRepository=explicit`, senza rompere l'apertura di un repository bare scelto dall'utente. `safe.bareRepository` passa solo da un aiuto in `git/exec.rs`: se servono cambi nei punti di chiamata di `ops/nested.rs`, `ops/submodule.rs` o `ops/index.rs` (della fase 2), aspettano l'unione dell'ondata 1 | `trust.rs`, una tabella nuova (`trust_keys.rs`), `git/exec.rs` (solo `safe.bareRepository`), `launch_env.rs` o l'avvio in `apps/ctrlgit/src/main.rs`, `tests/trust_keys_cover_git.rs` | fatta: vedi *Fase 1, fatta* sotto |
 | 2 | 1 | **Il guard leggibile e la conferma dei discard dalla sua lettura**: un'anteprima pubblica, **senza effetti** (oggi il guard legge in parte dopo un `reset` e `before_discarding` sposta prima nel Cestino: l'anteprima calcola tutto prima del primo comando che cambia qualcosa), dice per ogni azione cosa andrebbe perso, cosa resta (repository annidati, rotti, bare, embedded, sottomoduli, file *assume-unchanged* e *skip-worktree*, ignorati) e cosa va nel Cestino. Le azioni con anteprima sono quelle che la fase 3 prova: ogni discard, *Discard All*, checkout con autostash, *Put Back*, *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Il dialogo si apre subito con la lista dello schermo, la lettura del guard su un thread aggiunge ciò che manca, il pulsante distruttivo si accende solo a lettura arrivata (scelta di Matteo; il modello è l'anteprima asincrona che c'è già in `app/submodules.rs`, `SubmoduleDiscardForm.preview`). L'azione rilegge prima del primo comando: se perderebbe qualcosa che l'anteprima non nominava, si ferma prima di toccare l'indice o il Cestino e lo dice (*changed since the question*). Il messaggio finale viene dalla stessa lettura. L'anteprima di *Discard Submodule Changes* smette di elencare i file di un repository rotto che il guard tiene (voce della roadmap) | `ops/working_tree_guard.rs` e chi lo chiama (`ops/index.rs`, `restore.rs`, `stash.rs`, `branch.rs`, `nested.rs`, `submodule.rs`); nella UI le conferme di discard in `app/prompt_modal.rs`, `app.rs` (13 punti), `app/graph_tab.rs` e i test e2e | da fare |
 | 3 | 2 | **Il generatore di invarianti** (scelta di Matteo: nostro, con seme): un generatore senza dipendenze nuove costruisce repository a caso con annidati, rotti, bare, embedded, worktree, sottomoduli spostati e nascosti, file *assume-unchanged* e *skip-worktree*, ignorati, in stage, cartelle al posto di file e viceversa; esegue le azioni con anteprima della fase 2, con il Cestino acceso e spento (un `Mutex` per il flag globale del Cestino). Invariante: nulla che l'anteprima non nomini come perso va perso (istantanea dei byte, `.git` annidati compresi), e il messaggio dice ciò che è successo. Al fallimento stampa il seme e minimizza il caso (toglie elementi finché fallisce ancora). In CI pochi casi (sotto i 30 s); `CTRLGIT_INVARIANT_CASES` e `CTRLGIT_INVARIANT_SEED` per le corse lunghe. Il test fisso di oggi resta | `tests/discard_invariants_generated.rs`, un modulo di costruzione dei repository in `tests/common/` | da fare |
 | 4 | 3 | **Ciò che il generatore trova**: una corsa lunga (almeno 5000 casi su Linux, i numeri nel piano); ogni classe trovata ha il suo caso minimo come test di regressione e la sua correzione nel guard. Se le classi sono troppe per una fase, la fase si divide e Matteo sceglie | `ops/working_tree_guard.rs`, test | da fare |
@@ -101,6 +101,120 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   submodule` (ancora uno script in 2.56, rifiuta `--end-of-options`: lì `--`), `git lfs`, `bisect`
   (uno script in 2.35), `mergetool`/`difftool`; `rev-parse` lo accetta dalla 2.30.
 
+## Fase 1, fatta (30/11/2026)
+
+- **La tabella**: `crates/ctrlgit-core/src/trust_keys.rs`, 800 righe generate dalle chiavi che
+  `git help --config` stampa in Git 2.35.8 e 2.56.0 (1 025 chiavi, unite), più le righe a mano:
+  le chiavi di git che l'oracolo non stampa (`filter.*.process`, `filter.*.required`,
+  `tar.*.command`, `tar.*.remote`, `sendemail.sendmailCmd`, e due più larghe di git:
+  `gpg.*.defaultKeyCommand`, `alias.*.*`), 62 di git-lfs (git-lfs-config(5)) e
+  44 di Git Credential Manager (`docs/configuration.md`). Classi: *non esegue*, *esegue*, *esegue
+  se* (una regola sul valore), *solo se chiamata* (`alias.*`, tranne quelle che git chiama da
+  solo), *controllo suo* (`core.worktree`, `hook.*.event`, `hook.*.enabled`, giudicate in
+  `trust.rs`). `advice.*`, `color.*`, `fsck.*`, `fetch.fsck.*`, `receive.fsck.*` hanno una riga
+  con `*`; `credential`, `http`, `sendemail`, `sideband` sono sezioni con ambito (la chiave con
+  `<url>` o `<identity>` vale come quella senza). `runs_a_command` in `trust.rs` è la lettura della
+  tabella; tutti i test di `repo_trust.rs` e gli unitari di `trust.rs` restano verdi.
+- **Trovate dalla tabella** (contavano come "non esegue" e il repository si apriva senza domanda;
+  ognuna ha un caso nel test `keys_the_review_of_the_table_added_run_commands`, che sul codice di
+  prima fallisce su tutti i 44 casi, 17 dei quali aggiunti dalla contro-revisione): `protocol.ext.allow=user` e `protocol.allow=user` (provato
+  con Git 2.56: un fetch esegue l'URL `ext::`; test con git vero
+  `sec_the_ext_transport_allowed_for_the_user_is_listed_and_runs_on_a_fetch`), `pager.<cmd>` non
+  booleano, `remote.<name>.vcs` con un percorso, `submodule.<name>.url` che inizia con `-`,
+  `submodule.<name>.gitdir` fuori da `.git/modules`, `init.templateDir`, `gc.recentObjectsHook`,
+  `tar.<format>.command`, `sendemail.{toCmd,ccCmd,headerCmd,sendmailCmd}` e `smtpServer` con un
+  percorso, `imap.tunnel`, `instaweb.httpd` e `modulePath`, `browser.<tool>.cmd/path`,
+  `man.<tool>.cmd/path`, `guitool.<name>.cmd`, `lfs.customtransfer.<name>.args` con qualcosa che
+  la shell eseguirebbe, `credential.plaintextStorePath`, `dpapiStorePath`, `gpgPassStorePath` e
+  `cacheOptions` diverse da `--timeout=N` (come `store --file=`). In più `trust.rs` prendeva il
+  `init.templateDir` anche dalla config del repository per riconoscere gli hook "dell'utente": un
+  repository poteva nascondere i suoi hook (test
+  `sec_a_template_folder_the_repository_names_does_not_hide_its_hooks`).
+- **Chiavi messe tra quelle che eseguono senza che la documentazione lo dica chiaro**:
+  `submodule.<name>.gitdir` (git lavorerebbe in una cartella Git che il controllo non legge;
+  quella che Git 2.56 scrive, `.git/modules/<name>`, non conta), `init.templateDir` (è certo che
+  `git init` copia gli hook del modello; non è stato provato se i cloni dei sottomoduli leggano la
+  config locale), `instaweb.modulePath` (moduli di Apache caricati da una cartella scelta),
+  `lfs.customtransfer.<name>.args` (solo quando la shell eseguirebbe qualcosa: git-lfs dà
+  `path args` alla shell). **Messe tra quelle che non eseguono**, con il motivo nella tabella:
+  `credential.trace` di GCM (un file di log; con `traceSecrets` sì, vedi la contro-revisione),
+  `trace2.*Target`, `lfs.storage`, `lfs.standalonetransferagent` (nomina un
+  agente il cui `path` è altrove), `help.browser`/`web.browser`/`man.viewer` (solo nomi di
+  strumenti noti), `uploadpack.packObjectsHook` e `safe.*` (git le legge solo dalla config
+  dell'utente e del sistema).
+- **Il test** `tests/trust_keys_cover_git.rs` lancia `git help --config` del git installato e
+  fallisce su ogni chiave non classificata, con l'elenco; provato con Git 2.35.8, 2.56.0 e quello
+  di sistema (2.56.0), e provato che fallisce togliendo una riga solo di 2.35
+  (`add.interactive.useBuiltin`) e una solo di 2.56 (`gc.recentObjectsHook`). Per un altro git:
+  `PATH=<git>/bin:$PATH cargo test -p ctrlgit-core --test trust_keys_cover_git`.
+- **L'ambiente**: `launch_env::forget_the_repository_of_the_environment` toglie `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+  `GIT_COMMON_DIR`, `GIT_NAMESPACE`, chiamata in `main` dopo i modi askpass/helper/difftool (li
+  avvia git e non eseguono niente di un repository) e prima di ogni thread. `GIT_CONFIG_*`,
+  `GIT_SSH_COMMAND`, `GIT_CEILING_DIRECTORIES` restano. Test `tests/repository_environment.rs`
+  (in un processo figlio).
+- **`safe.bareRepository=explicit`**: in `git_command` (`exec::refuse_hidden_bare_repositories`)
+  quando la cartella in cui git gira (quella di `-C`, se c'è) non ha un `.git`; non per `git
+  config`. Dentro `exec::refusing_bare_repositories` (ambito del thread, come `without_hooks`) lo
+  aggiunge anche dove un `.git` c'è. Test `tests/hidden_bare_repository.rs`: un repository bare
+  messo nell'albero di un altro, con un commit firmato e il suo `gpg.program`, fa eseguire quel
+  programma a un `git log` qualunque; con CtrlGit git lo rifiuta. Provato con Git 2.56: radice,
+  sottomodulo, worktree collegato, cartelle dentro `.git`, push e fetch verso un bare su disco
+  invariati; Git 2.35 ignora la chiave.
+
+- **Contro-revisione** (subagente indipendente, con prove su Git 2.56 e 2.35): ha trovato
+  1. una regressione della prima versione della tabella, le chiavi con una sottosezione scritta
+     vuota (`[diff ""] textconv`, `[filter ""] clean`, `merge..driver`, `hook..command`: git le
+     esegue per l'attributo `diff=`/`filter=`/`merge=`), che il codice di prima contava e la
+     tabella no: ora `split` distingue "nessuna sottosezione" da "vuota" (test
+     `sec_a_driver_under_an_empty_subsection_and_a_conditional_include_are_listed`);
+  2. `help.autoCorrect` che esegue l'ipotesi (`immediate`, `1`, un numero diverso da 0): un fetch
+     di un remoto `foo::bar` esegue l'alias del repository più vicino a `remote-foo`, uno
+     qualunque (test `sec_autocorrect_that_runs_an_alias_in_place_of_a_missing_helper_is_listed`,
+     prova con git vero);
+  3. `includeIf.*.path` (un `onbranch:` vale su un altro ramo e il listing ne lascia fuori il file)
+     e `include.path` fuori dalla cartella Git (un file tracciato cambia con un pull): contate;
+     `include.path` dentro `.git` no (il test esistente su `core.worktree` ne usa uno);
+  4. `credential.traceSecrets` di GCM: contata se non falsa;
+  5. `http.sslVerify=false`, `http.sslCAInfo`, `http.sslCAPath`: le credenziali dell'utente vanno
+     a chi risponde (un proxy scelto dal repository). Scelta mia, come per `store --file=`: non
+     eseguono un comando ma consegnano le credenziali; da togliere se Matteo non le vuole;
+  6. le altre variabili di `git rev-parse --local-env-vars` (`GIT_IMPLICIT_WORK_TREE`,
+     `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE`, `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`,
+     `GIT_PREFIX`, `GIT_INTERNAL_SUPER_PREFIX`), tolte anch'esse; non quelle di config;
+  7. il test che git funzioni dentro `.git` sotto `explicit` vale solo da Git 2.45 (2.38–2.44 le
+     rifiutano): ora ha il controllo di versione.
+  Non corretti, nei punti aperti sotto: il `git credential-manager` di *Cloud accounts*
+  (`hosting/gcm.rs`) e il clone partono fuori da `git_command`.
+
+### Da fare dopo l'unione dell'ondata 1 (file della fase 2)
+
+- `ops/nested.rs` (`head_of`, `read_or_git`, `working_status` nella cartella annidata) e
+  `ops/submodule.rs` dove legge un sottomodulo: un `.git` rotto fa guardare a git la cartella
+  stessa come bare e poi le cartelle sopra, e lì il `.git` c'è, quindi oggi niente `-c`. Avvolgere
+  quelle letture in `git::exec::refusing_bare_repositories(|| …)`. Il test da copiare è
+  `a_folder_with_a_broken_git_folder_is_refused_inside_refusing_bare_repositories`.
+
+### Punti aperti trovati dalla fase 1 (fuori dal suo compito)
+
+- **All'avvio senza un repository**: senza argomento e senza schede salvate, la radice è la
+  cartella corrente (`app.rs`, `std::env::current_dir()`); con una cartella data che
+  `find_repo_root` non riconosce resta quella cartella. `trust_key` dà `None` (niente `.git` lì),
+  quindi nessun controllo di fiducia, e `open_at_startup` lancia git in quella cartella: se è una
+  sottocartella di un repository non fidato git usa la sua config (filtri compresi) senza la
+  domanda. Il caso bare è chiuso da `safe.bareRepository`; quello non bare no. Proposta: non aprire
+  una cartella che non è la radice di un repository (o fare il controllo sulla radice che git
+  trova). Tocca `app.rs`, che la fase 2 cambia: dopo l'unione.
+- Le letture in processo (gix) non conoscono `safe.bareRepository`: è nel ramo gix di *Tolto dal
+  piano*.
+- `hosting/gcm.rs` (il `git credential-manager` dell'accesso con GCM, nella cartella temporanea) e
+  `ops/clone.rs` lanciano git fuori da `git_command`, quindi senza `safe.bareRepository`; git
+  rifiuta comunque un repository di un altro utente (`safe.directory`), e il clone non cerca un
+  repository. Da passare dall'aiuto se si vuole la regola senza eccezioni.
+- Le righe con `*` che non eseguono (`advice.*`, `color.*`, `fsck.*`, e quelle che git stampa
+  già con `*`: `extensions.*`, `feature.*`, `bundle.*.*`, `remotes.*`) non fanno fallire il test
+  su una chiave nuova di quelle sezioni.
+
 ## Domande che le fasi fanno a Matteo invece di indovinare
 
 - Fase 1: se una chiave ha un comportamento che la documentazione non dice chiaro (esegue o no), la
@@ -128,3 +242,9 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   ogni comando, gix e gli hook comparsi dopo, la conferma di stash e autostash e `--end-of-options`
   con un tipo vanno nella roadmap a bassa priorità (sezione *Tolto dal piano*): nessun concorrente le
   fa e le CVE note riguardano l'apertura, che CtrlGit già controlla.
+- 30/11/2026 (Matteo, alla domanda della fase 1 su dove passare `safe.bareRepository=explicit`):
+  "Senza .git": solo dove la cartella in cui git gira non ha un `.git` (un controllo del
+  filesystem per ogni git lanciato), non sempre (arriverebbe agli hook dell'utente via
+  `GIT_CONFIG_PARAMETERS`: un hook che fa `cd repo.git && git …` fallirebbe, provato) e non solo
+  nei punti indicati. Ciò che l'utente vede: una cartella che è essa stessa un repository bare,
+  data all'avvio, dà *cannot use bare repository* invece di aprirsi a metà.

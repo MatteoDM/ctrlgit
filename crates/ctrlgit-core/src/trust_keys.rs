@@ -1,0 +1,1636 @@
+//! Every setting that makes git, or a program git starts that reads git's settings (Git LFS, Git
+//! Credential Manager), run something: one table, read by [`runs_a_command`], which the trust
+//! check ([`crate::trust`]) asks about each setting of a repository's own.
+//!
+//! CtrlGit opens a repository without asking when the check finds nothing in it that runs a
+//! command, so its safety is this table's completeness: the code reviews found keys missing one
+//! at a time (`credential.helper`, `core.worktree`, `pushurl`). The table therefore names every
+//! key, those that run nothing too, and `tests/trust_keys_cover_git.rs` fails on any key the git
+//! installed prints with `git help --config` that is not in it, so a new version of git that adds
+//! a key is noticed. That list is a floor, not the whole: git does not print the keys documented
+//! in other pages (`filter.<driver>.process`, `tar.<format>.command`), nor Git LFS's and Git
+//! Credential Manager's: those rows are kept by hand ([`NOT_LISTED_BY_GIT`], [`GIT_LFS`],
+//! [`GIT_CREDENTIAL_MANAGER`]).
+//!
+//! A pattern is `section.name` or `section.subsection.name`, as git writes keys; `*` stands for
+//! any subsection (or any part of one, `customtransfer.*`) or any name, git's placeholders
+//! (`<name>`, `<driver>`, `<url>`) written as `*`. Sections and names are case-insensitive, as in
+//! git; subsections are compared case-insensitively too, which can only count more keys. When
+//! several rows match a key, the most precise one wins: a name over `*`, then a subsection
+//! written out over a pattern. A key no row matches is one neither git nor those programs know:
+//! it runs nothing.
+//!
+//! Where the documentation does not say clearly whether a key runs something, it is counted
+//! among those that run (the plan `docs/reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`, phase 1,
+//! lists them).
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
+
+/// What git does with a setting's value.
+#[derive(Debug, Clone, Copy)]
+pub enum Class {
+    /// Runs nothing, whatever the value.
+    Nothing,
+    /// Any value that is not empty is a command, a program or a script git runs (or one that
+    /// gets the user's credentials).
+    Runs,
+    /// Runs a command for the values the rule says.
+    RunsIf(fn(&Setting<'_>) -> bool),
+    /// Runs only when the user types it (`alias.*`), except where the rule says git calls it on
+    /// its own.
+    WhenCalled(fn(&Setting<'_>) -> bool),
+    /// Judged by a check of its own in [`crate::trust`], named here, that needs more than the
+    /// one value (the folder it leads to, the other scopes' settings).
+    OwnCheck(&'static str),
+}
+
+/// A setting of the repository, as a rule reads it.
+pub struct Setting<'a> {
+    /// The section, in lower case.
+    pub section: &'a str,
+    /// The subsection as written, empty when there is none or it is written empty.
+    pub subsection: &'a str,
+    /// The name, in lower case.
+    pub name: &'a str,
+    /// The whole key, in lower case.
+    pub key: &'a str,
+    /// The value without the blanks around it.
+    pub value: &'a str,
+    /// The value exactly as written.
+    pub as_written: &'a str,
+}
+
+use Class::{Nothing, OwnCheck, Runs, RunsIf, WhenCalled};
+
+/// Sections whose subsection only says where the setting applies (`credential.<url>.helper`,
+/// `http.<url>.proxy`, `sendemail.<identity>.toCmd`, `sideband.<url>.*`): a key with a subsection
+/// no row names is the key without it. Git Credential Manager reads every `credential.*` key of
+/// its own this way too.
+const SCOPED_SECTIONS: &[&str] = &["credential", "http", "sendemail", "sideband"];
+
+/// Sections where a subsection that reads as an option runs a command, whatever the key: a
+/// remote named `--upload-pack=<command>` reaches git's command line wherever its name does.
+const SUBSECTION_READS_AS_AN_OPTION: &[&str] = &["remote"];
+
+/// Every key `git help --config` prints in Git 2.35 and in Git 2.56 (the minimum recommended and
+/// the latest), and the wildcards that stand for whole sections of messages and colours.
+/// Generated from those lists, then classified by hand; a key a newer git prints goes here.
+#[rustfmt::skip]
+const GIT_KEYS: &[(&str, Class)] = &[
+    ("add.ignoreErrors", Nothing),
+    ("add.interactive.useBuiltin", Nothing),
+    ("advice.*", Nothing),
+    ("alias.*", WhenCalled(rules::git_calls_the_alias)),
+    ("alias.*.command", WhenCalled(rules::git_calls_the_alias)),
+    ("am.keepcr", Nothing),
+    ("am.messageId", Nothing),
+    ("am.threeWay", Nothing),
+    ("apply.ignoreWhitespace", Nothing),
+    ("apply.whitespace", Nothing),
+    ("attr.tree", Nothing),
+    ("author.email", Nothing),
+    ("author.name", Nothing),
+    ("bitmapPseudoMerge.*.decay", Nothing),
+    ("bitmapPseudoMerge.*.maxMerges", Nothing),
+    ("bitmapPseudoMerge.*.pattern", Nothing),
+    ("bitmapPseudoMerge.*.sampleRate", Nothing),
+    ("bitmapPseudoMerge.*.stableSize", Nothing),
+    ("bitmapPseudoMerge.*.stableThreshold", Nothing),
+    ("bitmapPseudoMerge.*.threshold", Nothing),
+    ("blame.blankBoundary", Nothing),
+    ("blame.coloring", Nothing),
+    ("blame.date", Nothing),
+    ("blame.ignoreRevsFile", Nothing),
+    ("blame.markIgnoredLines", Nothing),
+    ("blame.markUnblamableLines", Nothing),
+    ("blame.showEmail", Nothing),
+    ("blame.showRoot", Nothing),
+    ("branch.*.deleteMerged", Nothing),
+    ("branch.*.description", Nothing),
+    ("branch.*.merge", Nothing),
+    ("branch.*.mergeOptions", Nothing),
+    ("branch.*.pushRemote", RunsIf(rules::reads_as_an_option)),
+    ("branch.*.rebase", Nothing),
+    ("branch.*.remote", RunsIf(rules::reads_as_an_option)),
+    ("branch.autoSetupMerge", Nothing),
+    ("branch.autoSetupRebase", Nothing),
+    ("branch.sort", Nothing),
+    ("browser.*.cmd", Runs),
+    ("browser.*.path", Runs),
+    ("bundle.*", Nothing),
+    ("bundle.*.*", Nothing),
+    ("bundle.*.uri", Nothing),
+    ("bundle.heuristic", Nothing),
+    ("bundle.mode", Nothing),
+    ("bundle.version", Nothing),
+    ("checkout.defaultRemote", Nothing),
+    ("checkout.guess", Nothing),
+    ("checkout.thresholdForParallelism", Nothing),
+    ("checkout.workers", Nothing),
+    ("clean.requireForce", Nothing),
+    ("clone.defaultRemoteName", Nothing),
+    ("clone.filterSubmodules", Nothing),
+    ("clone.rejectShallow", Nothing),
+    ("color.*", Nothing),
+    ("color.*.*", Nothing),
+    ("color.advice.hint", Nothing),
+    ("color.blame.highlightRecent", Nothing),
+    ("color.blame.repeatedLines", Nothing),
+    ("color.branch.current", Nothing),
+    ("color.branch.local", Nothing),
+    ("color.branch.plain", Nothing),
+    ("color.branch.remote", Nothing),
+    ("color.branch.reset", Nothing),
+    ("color.branch.upstream", Nothing),
+    ("color.branch.worktree", Nothing),
+    ("color.decorate.branch", Nothing),
+    ("color.decorate.grafted", Nothing),
+    ("color.decorate.HEAD", Nothing),
+    ("color.decorate.remoteBranch", Nothing),
+    ("color.decorate.stash", Nothing),
+    ("color.decorate.tag", Nothing),
+    ("color.diff.commit", Nothing),
+    ("color.diff.context", Nothing),
+    ("color.diff.contextBold", Nothing),
+    ("color.diff.contextDimmed", Nothing),
+    ("color.diff.frag", Nothing),
+    ("color.diff.func", Nothing),
+    ("color.diff.meta", Nothing),
+    ("color.diff.new", Nothing),
+    ("color.diff.newBold", Nothing),
+    ("color.diff.newDimmed", Nothing),
+    ("color.diff.newMoved", Nothing),
+    ("color.diff.newMovedAlternative", Nothing),
+    ("color.diff.newMovedAlternativeDimmed", Nothing),
+    ("color.diff.newMovedDimmed", Nothing),
+    ("color.diff.old", Nothing),
+    ("color.diff.oldBold", Nothing),
+    ("color.diff.oldDimmed", Nothing),
+    ("color.diff.oldMoved", Nothing),
+    ("color.diff.oldMovedAlternative", Nothing),
+    ("color.diff.oldMovedAlternativeDimmed", Nothing),
+    ("color.diff.oldMovedDimmed", Nothing),
+    ("color.diff.plain", Nothing),
+    ("color.diff.whitespace", Nothing),
+    ("color.grep.column", Nothing),
+    ("color.grep.context", Nothing),
+    ("color.grep.filename", Nothing),
+    ("color.grep.function", Nothing),
+    ("color.grep.lineNumber", Nothing),
+    ("color.grep.match", Nothing),
+    ("color.grep.matchContext", Nothing),
+    ("color.grep.matchSelected", Nothing),
+    ("color.grep.selected", Nothing),
+    ("color.grep.separator", Nothing),
+    ("color.interactive.error", Nothing),
+    ("color.interactive.header", Nothing),
+    ("color.interactive.help", Nothing),
+    ("color.interactive.plain", Nothing),
+    ("color.interactive.prompt", Nothing),
+    ("color.interactive.reset", Nothing),
+    ("color.push.error", Nothing),
+    ("color.remote.error", Nothing),
+    ("color.remote.hint", Nothing),
+    ("color.remote.success", Nothing),
+    ("color.remote.warning", Nothing),
+    ("color.status.added", Nothing),
+    ("color.status.branch", Nothing),
+    ("color.status.changed", Nothing),
+    ("color.status.header", Nothing),
+    ("color.status.localBranch", Nothing),
+    ("color.status.noBranch", Nothing),
+    ("color.status.remoteBranch", Nothing),
+    ("color.status.unmerged", Nothing),
+    ("color.status.untracked", Nothing),
+    ("color.status.updated", Nothing),
+    ("color.transport.rejected", Nothing),
+    ("column.branch", Nothing),
+    ("column.clean", Nothing),
+    ("column.status", Nothing),
+    ("column.tag", Nothing),
+    ("column.ui", Nothing),
+    ("commit.cleanup", Nothing),
+    ("commit.gpgSign", Nothing),
+    ("commit.status", Nothing),
+    ("commit.template", Nothing),
+    ("commit.verbose", Nothing),
+    ("commitGraph.changedPaths", Nothing),
+    ("commitGraph.changedPathsVersion", Nothing),
+    ("commitGraph.generationVersion", Nothing),
+    ("commitGraph.maxNewFilters", Nothing),
+    ("commitGraph.readChangedPaths", Nothing),
+    ("committer.email", Nothing),
+    ("committer.name", Nothing),
+    ("completion.commands", Nothing),
+    ("core.abbrev", Nothing),
+    ("core.alternateRefsCommand", Runs),
+    ("core.alternateRefsPrefixes", Nothing),
+    ("core.askPass", Runs),
+    ("core.attributesFile", Nothing),
+    ("core.autocrlf", Nothing),
+    ("core.bare", Nothing),
+    ("core.bigFileThreshold", Nothing),
+    ("core.checkRoundtripEncoding", Nothing),
+    ("core.checkStat", Nothing),
+    ("core.commentChar", Nothing),
+    ("core.commentString", Nothing),
+    ("core.commitGraph", Nothing),
+    ("core.compression", Nothing),
+    ("core.configLockTimeout", Nothing),
+    ("core.createObject", Nothing),
+    ("core.deltaBaseCacheLimit", Nothing),
+    ("core.editor", Runs),
+    ("core.eol", Nothing),
+    ("core.excludesFile", Nothing),
+    ("core.fileMode", Nothing),
+    ("core.filesRefLockTimeout", Nothing),
+    ("core.fsmonitor", RunsIf(rules::not_a_boolean)),
+    ("core.fsmonitorHookVersion", Nothing),
+    ("core.fsync", Nothing),
+    ("core.fsyncMethod", Nothing),
+    ("core.fsyncObjectFiles", Nothing),
+    ("core.gitProxy", Runs),
+    ("core.hideDotFiles", Nothing),
+    ("core.hooksPath", Runs),
+    ("core.ignoreCase", Nothing),
+    ("core.ignoreStat", Nothing),
+    ("core.lockfilePid", Nothing),
+    ("core.logAllRefUpdates", Nothing),
+    ("core.looseCompression", Nothing),
+    ("core.maxTreeDepth", Nothing),
+    ("core.multiPackIndex", Nothing),
+    ("core.notesRef", Nothing),
+    ("core.packedGitLimit", Nothing),
+    ("core.packedGitWindowSize", Nothing),
+    ("core.packedRefsTimeout", Nothing),
+    ("core.pager", Runs),
+    ("core.precomposeUnicode", Nothing),
+    ("core.preferSymlinkRefs", Nothing),
+    ("core.preloadIndex", Nothing),
+    ("core.protectHFS", Nothing),
+    ("core.protectNTFS", Nothing),
+    ("core.quotePath", Nothing),
+    ("core.repositoryFormatVersion", Nothing),
+    ("core.restrictinheritedhandles", Nothing),
+    ("core.safecrlf", Nothing),
+    ("core.sharedRepository", Nothing),
+    ("core.sparseCheckout", Nothing),
+    ("core.sparseCheckoutCone", Nothing),
+    ("core.splitIndex", Nothing),
+    ("core.sshCommand", Runs),
+    ("core.symlinks", Nothing),
+    ("core.trustctime", Nothing),
+    ("core.unsetenvvars", Nothing),
+    ("core.untrackedCache", Nothing),
+    ("core.useReplaceRefs", Nothing),
+    ("core.warnAmbiguousRefs", Nothing),
+    ("core.whitespace", Nothing),
+    ("core.worktree", OwnCheck("working_tree_elsewhere")),
+    ("credential.helper", RunsIf(rules::not_a_plain_credential_helper)),
+    ("credential.interactive", Nothing),
+    ("credential.protectProtocol", Nothing),
+    ("credential.sanitizePrompt", Nothing),
+    ("credential.useHttpPath", Nothing),
+    ("credential.username", Nothing),
+    ("credentialCache.ignoreSIGHUP", Nothing),
+    ("credentialStore.lockTimeoutMS", Nothing),
+    ("diff.*.binary", Nothing),
+    ("diff.*.cachetextconv", Nothing),
+    ("diff.*.command", Runs),
+    ("diff.*.textconv", Runs),
+    ("diff.*.trustExitCode", Nothing),
+    ("diff.*.wordRegex", Nothing),
+    ("diff.*.xfuncname", Nothing),
+    ("diff.algorithm", Nothing),
+    ("diff.autoRefreshIndex", Nothing),
+    ("diff.colorMoved", Nothing),
+    ("diff.colorMovedWS", Nothing),
+    ("diff.context", Nothing),
+    ("diff.dirstat", Nothing),
+    ("diff.dstPrefix", Nothing),
+    ("diff.external", Runs),
+    ("diff.guitool", RunsIf(rules::not_a_tool_name)),
+    ("diff.ignoreSubmodules", Nothing),
+    ("diff.indentHeuristic", Nothing),
+    ("diff.interHunkContext", Nothing),
+    ("diff.mnemonicPrefix", Nothing),
+    ("diff.noPrefix", Nothing),
+    ("diff.orderFile", Nothing),
+    ("diff.relative", Nothing),
+    ("diff.renameLimit", Nothing),
+    ("diff.renames", Nothing),
+    ("diff.srcPrefix", Nothing),
+    ("diff.statGraphWidth", Nothing),
+    ("diff.statNameWidth", Nothing),
+    ("diff.submodule", Nothing),
+    ("diff.suppressBlankEmpty", Nothing),
+    ("diff.tool", RunsIf(rules::not_a_tool_name)),
+    ("diff.trustExitCode", Nothing),
+    ("diff.wordRegex", Nothing),
+    ("diff.wsErrorHighlight", Nothing),
+    ("difftool.*.cmd", Runs),
+    ("difftool.*.path", Runs),
+    ("difftool.guiDefault", Nothing),
+    ("difftool.prompt", Nothing),
+    ("difftool.trustExitCode", Nothing),
+    ("extensions.*", Nothing),
+    ("extensions.objectFormat", Nothing),
+    ("fastimport.unpackLimit", Nothing),
+    ("feature.*", Nothing),
+    ("feature.experimental", Nothing),
+    ("feature.manyFiles", Nothing),
+    ("fetch.all", Nothing),
+    ("fetch.bundleCreationToken", Nothing),
+    ("fetch.bundleURI", Nothing),
+    ("fetch.followRemoteHEAD", Nothing),
+    ("fetch.fsck.*", Nothing),
+    ("fetch.fsckObjects", Nothing),
+    ("fetch.negotiationAlgorithm", Nothing),
+    ("fetch.output", Nothing),
+    ("fetch.parallel", Nothing),
+    ("fetch.prune", Nothing),
+    ("fetch.pruneTags", Nothing),
+    ("fetch.recurseSubmodules", Nothing),
+    ("fetch.showForcedUpdates", Nothing),
+    ("fetch.unpackLimit", Nothing),
+    ("fetch.writeCommitGraph", Nothing),
+    ("filter.*.clean", RunsIf(rules::not_git_lfs_filter)),
+    ("filter.*.smudge", RunsIf(rules::not_git_lfs_filter)),
+    ("format.attach", Nothing),
+    ("format.cc", Nothing),
+    ("format.commitListFormat", Nothing),
+    ("format.coverFromDescription", Nothing),
+    ("format.coverLetter", Nothing),
+    ("format.encodeEmailHeaders", Nothing),
+    ("format.filenameMaxLength", Nothing),
+    ("format.forceInBodyFrom", Nothing),
+    ("format.from", Nothing),
+    ("format.headers", Nothing),
+    ("format.mboxrd", Nothing),
+    ("format.noprefix", Nothing),
+    ("format.notes", Nothing),
+    ("format.numbered", Nothing),
+    ("format.outputDirectory", Nothing),
+    ("format.pretty", Nothing),
+    ("format.signature", Nothing),
+    ("format.signatureFile", Nothing),
+    ("format.signOff", Nothing),
+    ("format.subjectPrefix", Nothing),
+    ("format.suffix", Nothing),
+    ("format.thread", Nothing),
+    ("format.to", Nothing),
+    ("format.useAutoBase", Nothing),
+    ("fsck.*", Nothing),
+    ("fsmonitor.allowRemote", Nothing),
+    ("fsmonitor.socketDir", Nothing),
+    ("gc.*.reflogExpire", Nothing),
+    ("gc.*.reflogExpireUnreachable", Nothing),
+    ("gc.aggressiveDepth", Nothing),
+    ("gc.aggressiveWindow", Nothing),
+    ("gc.auto", Nothing),
+    ("gc.autoDetach", Nothing),
+    ("gc.autoPackLimit", Nothing),
+    ("gc.bigPackThreshold", Nothing),
+    ("gc.cruftPacks", Nothing),
+    ("gc.logExpiry", Nothing),
+    ("gc.maxCruftSize", Nothing),
+    ("gc.packRefs", Nothing),
+    ("gc.pruneExpire", Nothing),
+    ("gc.recentObjectsHook", Runs),
+    ("gc.reflogExpire", Nothing),
+    ("gc.reflogExpireUnreachable", Nothing),
+    ("gc.repackFilter", Nothing),
+    ("gc.repackFilterTo", Nothing),
+    ("gc.rerereResolved", Nothing),
+    ("gc.rerereUnresolved", Nothing),
+    ("gc.worktreePruneExpire", Nothing),
+    ("gc.writeCommitGraph", Nothing),
+    ("gitcvs.allBinary", Nothing),
+    ("gitcvs.commitMsgAnnotation", Nothing),
+    ("gitcvs.dbDriver", Nothing),
+    ("gitcvs.dbName", Nothing),
+    ("gitcvs.dbPass", Nothing),
+    ("gitcvs.dbTableNamePrefix", Nothing),
+    ("gitcvs.dbUser", Nothing),
+    ("gitcvs.enabled", Nothing),
+    ("gitcvs.logFile", Nothing),
+    ("gitcvs.usecrlfattr", Nothing),
+    ("gitweb.avatar", Nothing),
+    ("gitweb.blame", Nothing),
+    ("gitweb.category", Nothing),
+    ("gitweb.description", Nothing),
+    ("gitweb.grep", Nothing),
+    ("gitweb.highlight", Nothing),
+    ("gitweb.owner", Nothing),
+    ("gitweb.patches", Nothing),
+    ("gitweb.pickaxe", Nothing),
+    ("gitweb.remote_heads", Nothing),
+    ("gitweb.showSizes", Nothing),
+    ("gitweb.snapshot", Nothing),
+    ("gitweb.url", Nothing),
+    ("gpg.*.program", Runs),
+    ("gpg.format", Nothing),
+    ("gpg.minTrustLevel", Nothing),
+    ("gpg.program", Runs),
+    ("gpg.ssh.allowedSignersFile", Nothing),
+    ("gpg.ssh.defaultKeyCommand", Runs),
+    ("gpg.ssh.revocationFile", Nothing),
+    ("grep.column", Nothing),
+    ("grep.extendedRegexp", Nothing),
+    ("grep.fallbackToNoIndex", Nothing),
+    ("grep.fullName", Nothing),
+    ("grep.lineNumber", Nothing),
+    ("grep.patternType", Nothing),
+    ("grep.threads", Nothing),
+    ("gui.blamehistoryctx", Nothing),
+    ("gui.commitMsgWidth", Nothing),
+    ("gui.copyBlameThreshold", Nothing),
+    ("gui.diffContext", Nothing),
+    ("gui.displayUntracked", Nothing),
+    ("gui.encoding", Nothing),
+    ("gui.fastCopyBlame", Nothing),
+    ("gui.GCWarning", Nothing),
+    ("gui.matchTrackingBranch", Nothing),
+    ("gui.newBranchTemplate", Nothing),
+    ("gui.pruneDuringFetch", Nothing),
+    ("gui.spellingDictionary", Nothing),
+    ("gui.trustmtime", Nothing),
+    ("guitool.*.argPrompt", Nothing),
+    ("guitool.*.cmd", Runs),
+    ("guitool.*.confirm", Nothing),
+    ("guitool.*.needsFile", Nothing),
+    ("guitool.*.noConsole", Nothing),
+    ("guitool.*.noRescan", Nothing),
+    ("guitool.*.prompt", Nothing),
+    ("guitool.*.revPrompt", Nothing),
+    ("guitool.*.revUnmerged", Nothing),
+    ("guitool.*.title", Nothing),
+    // a condition of `includeIf`, not a key.
+    ("hasconfig:remote.*.url", Nothing),
+    ("help.autoCorrect", RunsIf(rules::autocorrect_runs_the_suggestion)),
+    ("help.browser", Nothing),
+    ("help.format", Nothing),
+    ("help.htmlPath", Nothing),
+    ("hook.*.command", Runs),
+    ("hook.*.enabled", OwnCheck("hooks_set_off_here")),
+    ("hook.*.event", OwnCheck("hooks_set_off_here")),
+    ("hook.*.jobs", Nothing),
+    ("hook.*.parallel", Nothing),
+    ("hook.jobs", Nothing),
+    ("http.cookieFile", Nothing),
+    ("http.curloptResolve", Nothing),
+    ("http.delegation", Nothing),
+    ("http.emptyAuth", Nothing),
+    ("http.extraHeader", Nothing),
+    ("http.followRedirects", Nothing),
+    ("http.keepAliveCount", Nothing),
+    ("http.keepAliveIdle", Nothing),
+    ("http.keepAliveInterval", Nothing),
+    ("http.lowSpeedLimit", Nothing),
+    ("http.lowSpeedTime", Nothing),
+    ("http.maxRequests", Nothing),
+    ("http.maxRetries", Nothing),
+    ("http.maxRetryTime", Nothing),
+    ("http.minSessions", Nothing),
+    ("http.noEPSV", Nothing),
+    ("http.pinnedPubkey", Nothing),
+    ("http.postBuffer", Nothing),
+    ("http.proactiveAuth", Nothing),
+    ("http.proxy", Nothing),
+    ("http.proxyAuthMethod", Nothing),
+    ("http.proxySSLCAInfo", Nothing),
+    ("http.proxySSLCert", Nothing),
+    ("http.proxySSLCertPasswordProtected", Nothing),
+    ("http.proxySSLKey", Nothing),
+    ("http.retryAfter", Nothing),
+    ("http.saveCookies", Nothing),
+    ("http.schannelCheckRevoke", Nothing),
+    ("http.schannelUseSSLCAInfo", Nothing),
+    ("http.sslBackend", Nothing),
+    ("http.sslCAInfo", Runs),
+    ("http.sslCAPath", Runs),
+    ("http.sslCert", Nothing),
+    ("http.sslCertPasswordProtected", Nothing),
+    ("http.sslCertType", Nothing),
+    ("http.sslCipherList", Nothing),
+    ("http.sslKey", Nothing),
+    ("http.sslKeyType", Nothing),
+    ("http.sslTry", Nothing),
+    ("http.sslVerify", RunsIf(rules::a_false_boolean)),
+    ("http.sslVersion", Nothing),
+    ("http.userAgent", Nothing),
+    ("http.version", Nothing),
+    ("i18n.commitEncoding", Nothing),
+    ("i18n.logOutputEncoding", Nothing),
+    ("imap.authMethod", Nothing),
+    ("imap.folder", Nothing),
+    ("imap.host", Nothing),
+    ("imap.pass", Nothing),
+    ("imap.port", Nothing),
+    ("imap.preformattedHTML", Nothing),
+    ("imap.sslverify", Nothing),
+    ("imap.tunnel", Runs),
+    ("imap.user", Nothing),
+    // The file named can change after the question: a tracked file on a pull or a checkout, a
+    // condition (`onbranch:`) that holds only on another branch, whose file the listing leaves
+    // out. A file inside the Git folder, included without a condition, is read with the listing.
+    ("include.path", RunsIf(rules::outside_the_git_folder)),
+    ("includeIf.*.path", Runs),
+    ("index.recordEndOfIndexEntries", Nothing),
+    ("index.recordOffsetTable", Nothing),
+    ("index.skipHash", Nothing),
+    ("index.sparse", Nothing),
+    ("index.threads", Nothing),
+    ("index.version", Nothing),
+    ("init.defaultBranch", Nothing),
+    ("init.defaultObjectFormat", Nothing),
+    ("init.defaultRefFormat", Nothing),
+    ("init.defaultSubmodulePathConfig", Nothing),
+    ("init.templateDir", Runs),
+    ("instaweb.browser", Nothing),
+    ("instaweb.httpd", Runs),
+    ("instaweb.local", Nothing),
+    ("instaweb.modulePath", Runs),
+    ("instaweb.port", Nothing),
+    ("interactive.diffFilter", Runs),
+    ("interactive.singleKey", Nothing),
+    ("log.abbrevCommit", Nothing),
+    ("log.date", Nothing),
+    ("log.decorate", Nothing),
+    ("log.diffMerges", Nothing),
+    ("log.excludeDecoration", Nothing),
+    ("log.follow", Nothing),
+    ("log.graphColors", Nothing),
+    ("log.graphIndent", Nothing),
+    ("log.initialDecorationSet", Nothing),
+    ("log.mailmap", Nothing),
+    ("log.showRoot", Nothing),
+    ("log.showSignature", Nothing),
+    ("lsrefs.unborn", Nothing),
+    ("mailinfo.scissors", Nothing),
+    ("mailmap.blob", Nothing),
+    ("mailmap.file", Nothing),
+    ("maintenance.*.enabled", Nothing),
+    ("maintenance.*.schedule", Nothing),
+    ("maintenance.auto", Nothing),
+    ("maintenance.autoDetach", Nothing),
+    ("maintenance.commit-graph.auto", Nothing),
+    ("maintenance.geometric-repack.auto", Nothing),
+    ("maintenance.geometric-repack.splitFactor", Nothing),
+    ("maintenance.incremental-repack.auto", Nothing),
+    ("maintenance.loose-objects.auto", Nothing),
+    ("maintenance.loose-objects.batchSize", Nothing),
+    ("maintenance.reflog-expire.auto", Nothing),
+    ("maintenance.rerere-gc.auto", Nothing),
+    ("maintenance.strategy", Nothing),
+    ("maintenance.worktree-prune.auto", Nothing),
+    ("man.*.cmd", Runs),
+    ("man.*.path", Runs),
+    ("man.viewer", Nothing),
+    ("merge.*.driver", Runs),
+    ("merge.*.name", Nothing),
+    ("merge.*.recursive", Nothing),
+    ("merge.autoStash", Nothing),
+    ("merge.branchdesc", Nothing),
+    ("merge.conflictStyle", Nothing),
+    ("merge.defaultToUpstream", Nothing),
+    ("merge.directoryRenames", Nothing),
+    ("merge.ff", Nothing),
+    ("merge.guitool", RunsIf(rules::not_a_tool_name)),
+    ("merge.log", Nothing),
+    ("merge.renameLimit", Nothing),
+    ("merge.renames", Nothing),
+    ("merge.renormalize", Nothing),
+    ("merge.stat", Nothing),
+    ("merge.suppressDest", Nothing),
+    ("merge.tool", RunsIf(rules::not_a_tool_name)),
+    ("merge.verbosity", Nothing),
+    ("merge.verifySignatures", Nothing),
+    ("mergetool.*.cmd", Runs),
+    ("mergetool.*.hideResolved", Nothing),
+    ("mergetool.*.layout", Nothing),
+    ("mergetool.*.path", Runs),
+    ("mergetool.*.trustExitCode", Nothing),
+    ("mergetool.guiDefault", Nothing),
+    ("mergetool.hideResolved", Nothing),
+    ("mergetool.keepBackup", Nothing),
+    ("mergetool.keepTemporaries", Nothing),
+    ("mergetool.meld.hasOutput", Nothing),
+    ("mergetool.meld.useAutoMerge", Nothing),
+    ("mergetool.prompt", Nothing),
+    ("mergetool.writeToTemp", Nothing),
+    ("notes.*.mergeStrategy", Nothing),
+    ("notes.displayRef", Nothing),
+    ("notes.mergeStrategy", Nothing),
+    ("notes.rewrite.*", Nothing),
+    ("notes.rewriteMode", Nothing),
+    ("notes.rewriteRef", Nothing),
+    ("pack.allowPackReuse", Nothing),
+    ("pack.compression", Nothing),
+    ("pack.deltaCacheLimit", Nothing),
+    ("pack.deltaCacheSize", Nothing),
+    ("pack.depth", Nothing),
+    ("pack.indexVersion", Nothing),
+    ("pack.island", Nothing),
+    ("pack.islandCore", Nothing),
+    ("pack.packSizeLimit", Nothing),
+    ("pack.preferBitmapTips", Nothing),
+    ("pack.readReverseIndex", Nothing),
+    ("pack.threads", Nothing),
+    ("pack.useBitmapBoundaryTraversal", Nothing),
+    ("pack.useBitmaps", Nothing),
+    ("pack.usePathWalk", Nothing),
+    ("pack.useSparse", Nothing),
+    ("pack.window", Nothing),
+    ("pack.windowMemory", Nothing),
+    ("pack.writeBitmapHashCache", Nothing),
+    ("pack.writeBitmapLookupTable", Nothing),
+    ("pack.writeReverseIndex", Nothing),
+    ("pager.*", RunsIf(rules::not_a_boolean)),
+    ("pretty.*", Nothing),
+    ("promisor.acceptFromServer", Nothing),
+    ("promisor.acceptFromServerUrl", Nothing),
+    ("promisor.advertise", Nothing),
+    ("promisor.checkFields", Nothing),
+    ("promisor.quiet", Nothing),
+    ("promisor.sendFields", Nothing),
+    ("promisor.storeFields", Nothing),
+    ("protocol.*.allow", RunsIf(rules::lets_ext_run)),
+    ("protocol.allow", RunsIf(rules::lets_ext_run)),
+    ("protocol.version", Nothing),
+    ("pull.autoStash", Nothing),
+    ("pull.ff", Nothing),
+    ("pull.octopus", Nothing),
+    ("pull.rebase", Nothing),
+    ("pull.twohead", Nothing),
+    ("push.autoSetupRemote", Nothing),
+    ("push.default", Nothing),
+    ("push.followTags", Nothing),
+    ("push.gpgSign", Nothing),
+    ("push.negotiate", Nothing),
+    ("push.pushOption", Nothing),
+    ("push.recurseSubmodules", Nothing),
+    ("push.useBitmaps", Nothing),
+    ("push.useForceIfIncludes", Nothing),
+    ("rebase.abbreviateCommands", Nothing),
+    ("rebase.autoSquash", Nothing),
+    ("rebase.autoStash", Nothing),
+    ("rebase.backend", Nothing),
+    ("rebase.forkPoint", Nothing),
+    ("rebase.instructionFormat", Nothing),
+    ("rebase.maxLabelLength", Nothing),
+    ("rebase.missingCommitsCheck", Nothing),
+    ("rebase.rebaseMerges", Nothing),
+    ("rebase.rescheduleFailedExec", Nothing),
+    ("rebase.stat", Nothing),
+    ("rebase.updateRefs", Nothing),
+    ("receive.advertiseAtomic", Nothing),
+    ("receive.advertisePushOptions", Nothing),
+    ("receive.autogc", Nothing),
+    ("receive.certNonceSeed", Nothing),
+    ("receive.certNonceSlop", Nothing),
+    ("receive.denyCurrentBranch", Nothing),
+    ("receive.denyDeleteCurrent", Nothing),
+    ("receive.denyDeletes", Nothing),
+    ("receive.denyNonFastForwards", Nothing),
+    ("receive.fsck.*", Nothing),
+    ("receive.fsckObjects", Nothing),
+    ("receive.hideRefs", Nothing),
+    ("receive.keepAlive", Nothing),
+    ("receive.maxInputSize", Nothing),
+    ("receive.procReceiveRefs", Nothing),
+    ("receive.shallowUpdate", Nothing),
+    ("receive.unpackLimit", Nothing),
+    ("receive.updateServerInfo", Nothing),
+    ("reftable.blockSize", Nothing),
+    ("reftable.geometricFactor", Nothing),
+    ("reftable.indexObjects", Nothing),
+    ("reftable.lockTimeout", Nothing),
+    ("reftable.restartInterval", Nothing),
+    ("remote.*.advertisedAs", Nothing),
+    ("remote.*.fetch", Nothing),
+    ("remote.*.followRemoteHEAD", Nothing),
+    ("remote.*.mirror", Nothing),
+    ("remote.*.negotiationInclude", Nothing),
+    ("remote.*.negotiationRestrict", Nothing),
+    ("remote.*.partialclonefilter", Nothing),
+    ("remote.*.promisor", Nothing),
+    ("remote.*.proxy", Nothing),
+    ("remote.*.proxyAuthMethod", Nothing),
+    ("remote.*.prune", Nothing),
+    ("remote.*.pruneTags", Nothing),
+    ("remote.*.push", Nothing),
+    ("remote.*.pushurl", RunsIf(rules::reads_as_an_option)),
+    ("remote.*.receivepack", Runs),
+    ("remote.*.serverOption", Nothing),
+    ("remote.*.skipDefaultUpdate", Nothing),
+    ("remote.*.skipFetchAll", Nothing),
+    ("remote.*.tagOpt", Nothing),
+    ("remote.*.uploadpack", Runs),
+    ("remote.*.url", RunsIf(rules::reads_as_an_option)),
+    ("remote.*.vcs", RunsIf(rules::not_a_plain_name)),
+    ("remote.pushDefault", RunsIf(rules::reads_as_an_option)),
+    ("remotes.*", Nothing),
+    ("repack.cruftDepth", Nothing),
+    ("repack.cruftThreads", Nothing),
+    ("repack.cruftWindow", Nothing),
+    ("repack.cruftWindowMemory", Nothing),
+    ("repack.midxMustContainCruft", Nothing),
+    ("repack.midxNewLayerThreshold", Nothing),
+    ("repack.midxSplitFactor", Nothing),
+    ("repack.packKeptObjects", Nothing),
+    ("repack.updateServerInfo", Nothing),
+    ("repack.useDeltaBaseOffset", Nothing),
+    ("repack.useDeltaIslands", Nothing),
+    ("repack.writeBitmaps", Nothing),
+    ("replay.refAction", Nothing),
+    ("rerere.autoUpdate", Nothing),
+    ("rerere.enabled", Nothing),
+    ("reset.quiet", Nothing),
+    ("revert.reference", Nothing),
+    // git reads it only from the user's and the system's settings.
+    ("safe.bareRepository", Nothing),
+    // git reads it only from the user's and the system's settings.
+    ("safe.directory", Nothing),
+    ("sendemail.aliasesFile", Nothing),
+    ("sendemail.aliasFileType", Nothing),
+    ("sendemail.annotate", Nothing),
+    ("sendemail.bcc", Nothing),
+    ("sendemail.cc", Nothing),
+    ("sendemail.ccCmd", Runs),
+    ("sendemail.chainReplyTo", Nothing),
+    ("sendemail.confirm", Nothing),
+    ("sendemail.envelopeSender", Nothing),
+    ("sendemail.forbidSendmailVariables", Nothing),
+    ("sendemail.from", Nothing),
+    ("sendemail.headerCmd", Runs),
+    ("sendemail.identity", Nothing),
+    ("sendemail.imapSentFolder", Nothing),
+    ("sendemail.mailmap", Nothing),
+    ("sendemail.mailmap.blob", Nothing),
+    ("sendemail.mailmap.file", Nothing),
+    ("sendemail.multiEdit", Nothing),
+    ("sendemail.outlookidfix", Nothing),
+    ("sendemail.signedOffByCc", Nothing),
+    ("sendemail.smtpBatchSize", Nothing),
+    ("sendemail.smtpDomain", Nothing),
+    ("sendemail.smtpEncryption", Nothing),
+    ("sendemail.smtpPass", Nothing),
+    ("sendemail.smtpReloginDelay", Nothing),
+    ("sendemail.smtpServer", RunsIf(rules::a_path)),
+    ("sendemail.smtpServerOption", Nothing),
+    ("sendemail.smtpServerPort", Nothing),
+    ("sendemail.smtpSSLCertPath", Nothing),
+    ("sendemail.smtpSSLClientCert", Nothing),
+    ("sendemail.smtpSSLClientKey", Nothing),
+    ("sendemail.smtpUser", Nothing),
+    ("sendemail.suppressCc", Nothing),
+    ("sendemail.suppressFrom", Nothing),
+    ("sendemail.thread", Nothing),
+    ("sendemail.to", Nothing),
+    ("sendemail.toCmd", Runs),
+    ("sendemail.transferEncoding", Nothing),
+    ("sendemail.useImapOnly", Nothing),
+    ("sendemail.validate", Nothing),
+    ("sendemail.xmailer", Nothing),
+    ("sequence.editor", Runs),
+    ("showBranch.default", Nothing),
+    ("sideband.allowControlCharacters", Nothing),
+    ("sparse.expectFilesOutsideOfPatterns", Nothing),
+    ("splitIndex.maxPercentChange", Nothing),
+    ("splitIndex.sharedIndexExpire", Nothing),
+    ("ssh.variant", Nothing),
+    ("stash.index", Nothing),
+    ("stash.showIncludeUntracked", Nothing),
+    ("stash.showPatch", Nothing),
+    ("stash.showStat", Nothing),
+    ("stash.useBuiltin", Nothing),
+    ("status.aheadBehind", Nothing),
+    ("status.branch", Nothing),
+    ("status.compareBranches", Nothing),
+    ("status.displayCommentPrefix", Nothing),
+    ("status.relativePaths", Nothing),
+    ("status.renameLimit", Nothing),
+    ("status.renames", Nothing),
+    ("status.short", Nothing),
+    ("status.showStash", Nothing),
+    ("status.showUntrackedFiles", Nothing),
+    ("status.submoduleSummary", Nothing),
+    ("submodule.*.active", Nothing),
+    ("submodule.*.branch", Nothing),
+    ("submodule.*.fetchRecurseSubmodules", Nothing),
+    ("submodule.*.gitdir", RunsIf(rules::outside_git_modules)),
+    ("submodule.*.ignore", Nothing),
+    ("submodule.*.update", RunsIf(rules::a_shell_command)),
+    ("submodule.*.url", RunsIf(rules::reads_as_an_option)),
+    ("submodule.active", Nothing),
+    ("submodule.alternateErrorStrategy", Nothing),
+    ("submodule.alternateLocation", Nothing),
+    ("submodule.fetchJobs", Nothing),
+    ("submodule.propagateBranches", Nothing),
+    ("submodule.recurse", Nothing),
+    ("tag.forceSignAnnotated", Nothing),
+    ("tag.gpgSign", Nothing),
+    ("tag.sort", Nothing),
+    ("tar.umask", Nothing),
+    ("trace2.configParams", Nothing),
+    ("trace2.destinationDebug", Nothing),
+    ("trace2.envVars", Nothing),
+    ("trace2.eventBrief", Nothing),
+    ("trace2.eventNesting", Nothing),
+    ("trace2.eventTarget", Nothing),
+    ("trace2.maxFiles", Nothing),
+    ("trace2.normalBrief", Nothing),
+    ("trace2.normalTarget", Nothing),
+    ("trace2.perfBrief", Nothing),
+    ("trace2.perfTarget", Nothing),
+    ("trailer.*.cmd", Runs),
+    ("trailer.*.command", Runs),
+    ("trailer.*.ifexists", Nothing),
+    ("trailer.*.ifmissing", Nothing),
+    ("trailer.*.key", Nothing),
+    ("trailer.*.where", Nothing),
+    ("trailer.ifexists", Nothing),
+    ("trailer.ifmissing", Nothing),
+    ("trailer.separators", Nothing),
+    ("trailer.where", Nothing),
+    ("transfer.advertiseObjectInfo", Nothing),
+    ("transfer.advertiseSID", Nothing),
+    ("transfer.bundleURI", Nothing),
+    ("transfer.credentialsInUrl", Nothing),
+    ("transfer.fsckObjects", Nothing),
+    ("transfer.hideRefs", Nothing),
+    ("transfer.unpackLimit", Nothing),
+    ("uploadarchive.allowUnreachable", Nothing),
+    ("uploadpack.allowAnySHA1InWant", Nothing),
+    ("uploadpack.allowFilter", Nothing),
+    ("uploadpack.allowReachableSHA1InWant", Nothing),
+    ("uploadpack.allowRefInWant", Nothing),
+    ("uploadpack.allowTipSHA1InWant", Nothing),
+    ("uploadpack.hideRefs", Nothing),
+    ("uploadpack.keepAlive", Nothing),
+    // git reads it only from the user's and the system's settings.
+    ("uploadpack.packObjectsHook", Nothing),
+    ("uploadpackfilter.*.allow", Nothing),
+    ("uploadpackfilter.allow", Nothing),
+    ("uploadpackfilter.tree.maxDepth", Nothing),
+    ("url.*.insteadOf", RunsIf(rules::rewrites_to_an_option)),
+    ("url.*.pushInsteadOf", RunsIf(rules::rewrites_to_an_option)),
+    ("user.email", Nothing),
+    ("user.name", Nothing),
+    ("user.signingKey", Nothing),
+    ("user.useConfigOnly", Nothing),
+    ("versionsort.suffix", Nothing),
+    ("web.browser", Nothing),
+    ("worktree.guessRemote", Nothing),
+    ("worktree.useRelativePaths", Nothing),
+];
+
+/// git's own keys that `git help --config` does not print: documented in gitattributes(5),
+/// git-archive(1), git-send-email(1), or kept wider than git's list to stay on the safe side.
+#[rustfmt::skip]
+const NOT_LISTED_BY_GIT: &[(&str, Class)] = &[
+    // gitattributes(5): the long-running filter, run on `git status` as `clean` and `smudge`.
+    ("filter.*.process", RunsIf(rules::not_git_lfs_filter)),
+    ("filter.*.required", Nothing),
+    // git-archive(1).
+    ("tar.*.command", Runs),
+    ("tar.*.remote", Nothing),
+    // git-send-email(1).
+    ("sendemail.sendmailCmd", Runs),
+    // Wider than `gpg.ssh.defaultKeyCommand`, as CtrlGit always counted it.
+    ("gpg.*.defaultKeyCommand", Runs),
+    // Any key of an alias written as a section, as CtrlGit always counted it.
+    ("alias.*.*", WhenCalled(rules::git_calls_the_alias)),
+];
+
+/// Git LFS's keys (git-lfs-config(5), as of 2026-11-30). It reads the repository's own settings,
+/// and from the `.lfsconfig` file in the working tree only a few keys, none of which runs
+/// anything (`lfs.url`, `lfs.pushurl`, `lfs.*.access`, `lfs.fetchinclude`, ...).
+#[rustfmt::skip]
+const GIT_LFS: &[(&str, Class)] = &[
+    // An extension's `clean` and `smudge` run around Git LFS's own filter, so on `git status`
+    // too; a custom transfer agent's `path` runs on a fetch or a push. Wider than those keys
+    // (`lfs.<anything>.path`), as CtrlGit always counted them.
+    ("lfs.*.clean", Runs),
+    ("lfs.*.smudge", Runs),
+    ("lfs.*.path", Runs),
+    // Given to the shell with the agent's path: a repository can make the user's own agent run
+    // a command of its own.
+    ("lfs.customtransfer.*.args", RunsIf(rules::the_shell_would_run_something)),
+    ("lfs.customtransfer.*.concurrent", Nothing),
+    ("lfs.customtransfer.*.direction", Nothing),
+    // Names an agent whose path is set elsewhere (the user's, or a row above).
+    ("lfs.standalonetransferagent", Nothing),
+    ("lfs.*.access", Nothing),
+    ("lfs.*.activitytimeout", Nothing),
+    ("lfs.*.contenttype", Nothing),
+    ("lfs.*.locksverify", Nothing),
+    ("lfs.*.sshtransfer", Nothing),
+    ("lfs.activitytimeout", Nothing),
+    ("lfs.allowincompletepush", Nothing),
+    ("lfs.basictransfersonly", Nothing),
+    ("lfs.cachecredentials", Nothing),
+    ("lfs.concurrenttransfers", Nothing),
+    ("lfs.defaulttokenttl", Nothing),
+    ("lfs.dialtimeout", Nothing),
+    ("lfs.extension.*.priority", Nothing),
+    ("lfs.fetchexclude", Nothing),
+    ("lfs.fetchinclude", Nothing),
+    ("lfs.fetchrecentalways", Nothing),
+    ("lfs.fetchrecentcommitsdays", Nothing),
+    ("lfs.fetchrecentrefsdays", Nothing),
+    ("lfs.fetchrecentremoterefs", Nothing),
+    ("lfs.forceprogress", Nothing),
+    ("lfs.gitprotocol", Nothing),
+    ("lfs.keepalive", Nothing),
+    ("lfs.largefilewarning", Nothing),
+    ("lfs.lockignoredfiles", Nothing),
+    ("lfs.locksverify", Nothing),
+    ("lfs.pathFilterCacheSize", Nothing),
+    ("lfs.pruneoffsetdays", Nothing),
+    ("lfs.pruneremotetocheck", Nothing),
+    ("lfs.pruneverifyremotealways", Nothing),
+    ("lfs.pruneverifyunreachablealways", Nothing),
+    ("lfs.pushurl", Nothing),
+    ("lfs.remote.autodetect", Nothing),
+    ("lfs.remote.searchall", Nothing),
+    ("lfs.repositoryformatversion", Nothing),
+    ("lfs.setlockablereadonly", Nothing),
+    ("lfs.skipdownloaderrors", Nothing),
+    ("lfs.ssh.automultiplex", Nothing),
+    ("lfs.ssh.retries", Nothing),
+    ("lfs.sshtransfer", Nothing),
+    // Where Git LFS keeps the objects: it writes there, runs nothing.
+    ("lfs.storage", Nothing),
+    ("lfs.tlstimeout", Nothing),
+    ("lfs.transfer.*.httpDownloadEncoding", Nothing),
+    ("lfs.transfer.batchSize", Nothing),
+    ("lfs.transfer.enablehrefrewrite", Nothing),
+    ("lfs.transfer.httpDownloadEncoding", Nothing),
+    ("lfs.transfer.maxRetryTime", Nothing),
+    ("lfs.transfer.maxretries", Nothing),
+    ("lfs.transfer.maxretrydelay", Nothing),
+    ("lfs.transfer.maxverifies", Nothing),
+    ("lfs.tustransfers", Nothing),
+    ("lfs.url", Nothing),
+    ("remote.*.lfspushurl", Nothing),
+    ("remote.*.lfsurl", Nothing),
+    ("remote.lfsdefault", Nothing),
+    ("remote.lfspushdefault", Nothing),
+];
+
+/// Git Credential Manager's keys (its `docs/configuration.md`, as of 2026-11-30), each also read
+/// as `credential.<url>.<key>`. None names a program; the folders of its plain-text and
+/// encrypted stores, and the options of git's credential cache, are counted as
+/// `credential.helper = store --file=<file>` is: the user's credentials would go to a file or a
+/// socket the repository chose.
+#[rustfmt::skip]
+const GIT_CREDENTIAL_MANAGER: &[(&str, Class)] = &[
+    ("credential.allowUnsafeRemotes", Nothing),
+    ("credential.allowWindowsAuth", Nothing),
+    ("credential.authority", Nothing),
+    ("credential.autoDetectTimeout", Nothing),
+    ("credential.azreposCredentialType", Nothing),
+    ("credential.azreposManagedIdentity", Nothing),
+    ("credential.azreposServicePrincipal", Nothing),
+    ("credential.azreposServicePrincipalCertificateSendX5C", Nothing),
+    ("credential.azreposServicePrincipalCertificateThumbprint", Nothing),
+    ("credential.azreposServicePrincipalSecret", Nothing),
+    ("credential.azreposUseLegacyClientId", Nothing),
+    ("credential.azreposUseMicrosoftSharedCache", Nothing),
+    ("credential.azreposWorkloadFederation", Nothing),
+    ("credential.azreposWorkloadFederationAssertion", Nothing),
+    ("credential.azreposWorkloadFederationAudience", Nothing),
+    ("credential.azreposWorkloadFederationClientId", Nothing),
+    ("credential.azreposWorkloadFederationManagedIdentity", Nothing),
+    ("credential.azreposWorkloadFederationTenantId", Nothing),
+    ("credential.bitbucketAlwaysRefreshCredentials", Nothing),
+    ("credential.bitbucketAuthModes", Nothing),
+    ("credential.bitbucketDataCenterOAuthClientId", Nothing),
+    ("credential.bitbucketDataCenterOAuthClientSecret", Nothing),
+    ("credential.bitbucketValidateStoredCredentials", Nothing),
+    ("credential.cacheOptions", RunsIf(rules::cache_options_beyond_a_timeout)),
+    ("credential.credentialStore", Nothing),
+    ("credential.debug", Nothing),
+    ("credential.dpapiStorePath", Runs),
+    ("credential.gitHubAccountFiltering", Nothing),
+    ("credential.gitHubAuthModes", Nothing),
+    ("credential.gitLabAuthModes", Nothing),
+    ("credential.gpgPassStorePath", Runs),
+    ("credential.guiPrompt", Nothing),
+    ("credential.guiSoftwareRendering", Nothing),
+    ("credential.httpProxy", Nothing),
+    ("credential.httpsProxy", Nothing),
+    ("credential.msauthFlow", Nothing),
+    ("credential.msauthUseBroker", Nothing),
+    ("credential.msauthUseDefaultAccount", Nothing),
+    ("credential.namespace", Nothing),
+    ("credential.plaintextStorePath", Runs),
+    ("credential.provider", Nothing),
+    // A log file: only with `traceSecrets` does it get the user's secrets.
+    ("credential.trace", Nothing),
+    ("credential.traceMsAuth", Nothing),
+    ("credential.traceSecrets", RunsIf(rules::not_a_false_boolean)),
+];
+
+/// All the rows.
+fn tables() -> [&'static [(&'static str, Class)]; 4] {
+    [GIT_KEYS, NOT_LISTED_BY_GIT, GIT_LFS, GIT_CREDENTIAL_MANAGER]
+}
+
+/// A row's subsection.
+#[derive(Debug, Clone, PartialEq)]
+enum Subsection {
+    /// The key has none.
+    None,
+    /// Any subsection that starts and ends with these (`*` is ("", "")), lower case.
+    Like(String, String),
+    /// Exactly this one, lower case (compared without case).
+    Exactly(String),
+}
+
+struct Row {
+    subsection: Subsection,
+    /// Lower case; `None` for `*`.
+    name: Option<String>,
+    class: Class,
+}
+
+impl Row {
+    fn parse(pattern: &str, class: Class) -> (String, Row) {
+        let lower = pattern.to_ascii_lowercase();
+        let (section, rest) = lower.split_once('.').unwrap_or((lower.as_str(), ""));
+        let (subsection, name) = match rest.rsplit_once('.') {
+            Some((subsection, name)) => (
+                match subsection.split_once('*') {
+                    Some((start, end)) => Subsection::Like(start.to_string(), end.to_string()),
+                    None => Subsection::Exactly(subsection.to_string()),
+                },
+                name,
+            ),
+            None => (Subsection::None, rest),
+        };
+        let row = Row {
+            subsection,
+            name: (name != "*").then(|| name.to_string()),
+            class,
+        };
+        (section.to_string(), row)
+    }
+
+    /// How precisely the row matches `subsection` (as written, `None` when the key has none;
+    /// compared without case) and `name` (lower case): `None` when it does not. A subsection
+    /// written empty (`[diff ""]`, the key `diff..textconv`) is a subsection: git runs its driver
+    /// for the attribute `diff=` (counter-review of phase 1).
+    fn precision(&self, subsection: Option<&str>, name: &str) -> Option<(bool, usize)> {
+        if self.name.as_deref().is_some_and(|own| own != name) {
+            return None;
+        }
+        let written = subsection.unwrap_or_default().as_bytes();
+        let subsection_precision = match &self.subsection {
+            Subsection::None if subsection.is_none() => usize::MAX,
+            Subsection::Exactly(own)
+                if subsection.is_some_and(|written| own.eq_ignore_ascii_case(written)) =>
+            {
+                usize::MAX - 1
+            }
+            Subsection::Like(start, end)
+                if subsection.is_some()
+                    && written.len() >= start.len() + end.len()
+                    && written[..start.len()].eq_ignore_ascii_case(start.as_bytes())
+                    && written[written.len() - end.len()..]
+                        .eq_ignore_ascii_case(end.as_bytes()) =>
+            {
+                start.len() + end.len()
+            }
+            _ => return None,
+        };
+        Some((self.name.is_some(), subsection_precision))
+    }
+}
+
+/// The rows of a section: by name, and those for any name (`advice.*`).
+#[derive(Default)]
+struct SectionRows {
+    by_name: HashMap<String, Vec<Row>, BuildHasherDefault<Fnv>>,
+    any_name: Vec<Row>,
+}
+
+/// FNV-1a: the keys are a few bytes long and the table is fixed, so a lookup costs a few
+/// nanoseconds instead of SipHash's tens (the trust check asks once per setting of a repository
+/// and of each of its submodules).
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+/// The rows by section, made once.
+fn rows_by_section() -> &'static HashMap<String, SectionRows, BuildHasherDefault<Fnv>> {
+    static ROWS: OnceLock<HashMap<String, SectionRows, BuildHasherDefault<Fnv>>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut by_section: HashMap<String, SectionRows, BuildHasherDefault<Fnv>> =
+            HashMap::default();
+        for (pattern, class) in tables().into_iter().flatten() {
+            let (section, row) = Row::parse(pattern, *class);
+            let rows = by_section.entry(section).or_default();
+            match &row.name {
+                Some(name) => rows.by_name.entry(name.clone()).or_default().push(row),
+                None => rows.any_name.push(row),
+            }
+        }
+        by_section
+    })
+}
+
+/// The row for `section` (lower case), `subsection` and `name` (lower case), the most precise.
+fn row_for(section: &str, subsection: Option<&str>, name: &str) -> Option<&'static Row> {
+    let rows = rows_by_section().get(section)?;
+    rows.by_name
+        .get(name)
+        .into_iter()
+        .flatten()
+        .chain(&rows.any_name)
+        .filter_map(|row| row.precision(subsection, name).map(|p| (p, row)))
+        .max_by_key(|(precision, _)| *precision)
+        .map(|(_, row)| row)
+}
+
+/// The class of `key` as the table says it: `None` for a key no row names (it runs nothing).
+fn class_of(section: &str, subsection: Option<&str>, name: &str) -> Option<Class> {
+    row_for(section, subsection, name)
+        .or_else(|| {
+            (subsection.is_some() && SCOPED_SECTIONS.contains(&section))
+                .then(|| row_for(section, None, name))
+                .flatten()
+        })
+        .map(|row| row.class)
+}
+
+/// `key` split as git reads it: the section and the name are the first and last parts, the
+/// subsection everything between them (it may hold dots: `credential.https://h.example.helper`).
+/// The section and the name in lower case, the subsection as written: `None` when the key has
+/// none, `Some("")` when it is written empty (`diff..textconv`).
+fn split(key: &str) -> (Cow<'_, str>, Option<&str>, Cow<'_, str>) {
+    let (section, rest) = key.split_once('.').unwrap_or((key, ""));
+    let (subsection, name) = match rest.rsplit_once('.') {
+        Some((subsection, name)) => (Some(subsection), name),
+        None => (None, rest),
+    };
+    (lower_case(section), subsection, lower_case(name))
+}
+
+/// `text` in lower case, copied only when it is not already: git lists sections and names in
+/// lower case, so the trust check's calls copy nothing.
+fn lower_case(text: &str) -> Cow<'_, str> {
+    if text.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Whether git, Git LFS or Git Credential Manager runs a command because of the setting `key`
+/// (`section.name` or `section.subsection.name`) set to `value` in a repository's own settings.
+/// Keys judged by a check of their own ([`Class::OwnCheck`]) and aliases git does not call by
+/// itself are not counted here.
+pub(crate) fn runs_a_command(key: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (section, subsection, name) = split(key);
+    if SUBSECTION_READS_AS_AN_OPTION.contains(&section.as_ref())
+        && subsection.is_some_and(|written| written.starts_with('-'))
+    {
+        return true;
+    }
+    let lower_key = lower_case(key);
+    let setting = Setting {
+        section: &section,
+        subsection: subsection.unwrap_or_default(),
+        name: &name,
+        key: &lower_key,
+        value: trimmed,
+        as_written: value,
+    };
+    match class_of(&section, subsection, &name) {
+        None | Some(Nothing | OwnCheck(_)) => false,
+        Some(Runs) => true,
+        Some(RunsIf(rule) | WhenCalled(rule)) => rule(&setting),
+    }
+}
+
+/// Whether the table classifies `key`, written as `git help --config` prints it with its
+/// placeholders as `*` (`diff.*.textconv`, `credential.*.*`): the test that the table covers the
+/// git installed asks it.
+pub fn is_classified(key: &str) -> bool {
+    let (section, subsection, name) = split(key);
+    // `credential.<url>.*`: every key of the section, applying to one URL.
+    if subsection == Some("*") && name == "*" && SCOPED_SECTIONS.contains(&section.as_ref()) {
+        return true;
+    }
+    class_of(&section, subsection, &name).is_some()
+}
+
+/// The rules of [`Class::RunsIf`] and [`Class::WhenCalled`].
+mod rules {
+    use super::Setting;
+
+    /// git reads the value as a boolean, or else as a command (`core.fsmonitor`, `pager.<cmd>`).
+    pub(super) fn not_a_boolean(setting: &Setting<'_>) -> bool {
+        !["true", "false", "yes", "no", "on", "off", "1", "0"]
+            .iter()
+            .any(|word| setting.value.eq_ignore_ascii_case(word))
+    }
+
+    /// `help.autoCorrect`: git runs the command it guesses for one it does not know (`git
+    /// remote-<name>` for a URL `<name>::…`, `git credential-<name>`), and the repository's own
+    /// aliases are among the guesses (counter-review of phase 1: a fetch ran an alias
+    /// `xemote-foo`). It runs with `1`, `true`, `on`, `yes`, `immediate` or any number but 0
+    /// (deciseconds to wait; a negative one meant "now" in older versions); not with `0`,
+    /// `false`, `off`, `no`, `show`, `never`, nor `prompt` (git asks on a terminal, which
+    /// CtrlGit's git has not).
+    pub(super) fn autocorrect_runs_the_suggestion(setting: &Setting<'_>) -> bool {
+        let value = setting.value;
+        if ["0", "false", "off", "no", "show", "never", "prompt"]
+            .iter()
+            .any(|word| value.eq_ignore_ascii_case(word))
+        {
+            return false;
+        }
+        value.parse::<i64>() != Ok(0)
+    }
+
+    /// A boolean git reads as false (`http.sslVerify=false`: the server's certificate is not
+    /// checked, and the user's credentials go to whoever answers, a proxy the repository chose
+    /// included).
+    pub(super) fn a_false_boolean(setting: &Setting<'_>) -> bool {
+        ["false", "no", "off", "0"]
+            .iter()
+            .any(|word| setting.value.eq_ignore_ascii_case(word))
+    }
+
+    /// A boolean git or Git Credential Manager may read as true: anything but false
+    /// (`credential.traceSecrets`).
+    pub(super) fn not_a_false_boolean(setting: &Setting<'_>) -> bool {
+        !a_false_boolean(setting)
+    }
+
+    /// `include.path`: relative to the settings file, so inside the Git folder unless it is
+    /// absolute, starts at the home folder or goes up (`..`).
+    pub(super) fn outside_the_git_folder(setting: &Setting<'_>) -> bool {
+        let value = setting.value;
+        value.starts_with(['/', '\\', '~'])
+            || value.as_bytes().get(1) == Some(&b':')
+            || value.split(['/', '\\']).any(|part| part == "..")
+    }
+
+    /// A tool named by a path: git sources that file (`git difftool`, `git mergetool`).
+    pub(super) fn not_a_tool_name(setting: &Setting<'_>) -> bool {
+        !crate::difftool::is_tool_name(setting.value)
+    }
+
+    /// Any filter but Git LFS's exactly as `git lfs install` writes it.
+    pub(super) fn not_git_lfs_filter(setting: &Setting<'_>) -> bool {
+        !(setting.subsection == "lfs" && is_lfs_filter(setting.name, setting.value))
+    }
+
+    /// The Git LFS filter as `git lfs install` writes it.
+    fn is_lfs_filter(name: &str, value: &str) -> bool {
+        let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        match name {
+            "clean" => value == "git-lfs clean -- %f",
+            "smudge" => value == "git-lfs smudge -- %f" || value == "git-lfs smudge --skip -- %f",
+            "process" => {
+                value == "git-lfs filter-process" || value == "git-lfs filter-process --skip"
+            }
+            _ => false,
+        }
+    }
+
+    /// A remote, URL or remote name that reads as an option: wherever it reaches a command line
+    /// (`git push <remote>`, a fetch of the push URL after a refused push), it is
+    /// `--upload-pack=<command>` (code review 2026-11-26, C1). git itself refuses one that starts
+    /// with `-` in some places, not in all.
+    pub(super) fn reads_as_an_option(setting: &Setting<'_>) -> bool {
+        setting.value.starts_with('-')
+    }
+
+    /// `url.<base>.insteadOf = <prefix>`: URLs starting with the prefix become the base, and
+    /// either may read as an option.
+    pub(super) fn rewrites_to_an_option(setting: &Setting<'_>) -> bool {
+        setting.value.starts_with('-') || setting.subsection.trim_start().starts_with('-')
+    }
+
+    /// The `ext::` transport runs its URL as a command: allowed with `always`, and with `user`
+    /// too, since CtrlGit does not set `GIT_PROTOCOL_FROM_USER` (checked with Git 2.56: a fetch
+    /// of an `ext::` URL runs it under `protocol.ext.allow=user`). `protocol.allow` is the
+    /// policy of every protocol without one of its own, `ext` included.
+    pub(super) fn lets_ext_run(setting: &Setting<'_>) -> bool {
+        (setting.subsection.is_empty() || setting.subsection.eq_ignore_ascii_case("ext"))
+            && (setting.value.eq_ignore_ascii_case("always")
+                || setting.value.eq_ignore_ascii_case("user"))
+    }
+
+    /// `submodule.<name>.update = !<command>`.
+    pub(super) fn a_shell_command(setting: &Setting<'_>) -> bool {
+        setting.value.starts_with('!')
+    }
+
+    /// A remote helper named other than by a plain name (`git remote-<vcs>`): a name with a
+    /// slash is a path git runs.
+    pub(super) fn not_a_plain_name(setting: &Setting<'_>) -> bool {
+        !is_plain_name(setting.value)
+    }
+
+    fn is_plain_name(word: &str) -> bool {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+
+    /// `submodule.<name>.gitdir` (Git 2.56, with `extensions.submodulePathConfig`): git writes
+    /// `.git/modules/<name>`; anywhere else, git would work in a Git folder (its settings, its
+    /// hooks) the check did not read.
+    pub(super) fn outside_git_modules(setting: &Setting<'_>) -> bool {
+        let mut parts = setting.value.split(['/', '\\']);
+        let inside = parts.next() == Some(".git")
+            && parts.next() == Some("modules")
+            && parts.clone().next().is_some_and(|first| !first.is_empty())
+            && parts.all(|part| part != "..");
+        !inside
+    }
+
+    /// git runs a helper's line with the shell (`git credential-<line>`, `!<line>`, a path): only
+    /// a plain name is the program of that name (code review 2026-11-26, C2). Only
+    /// `cache --timeout=<seconds>` is taken with an option: `store --file=<file>` and
+    /// `cache --socket=<file>` keep the credentials in a file the repository chose.
+    pub(super) fn not_a_plain_credential_helper(setting: &Setting<'_>) -> bool {
+        let line = setting.as_written;
+        if is_plain_name(line) {
+            return false;
+        }
+        !line.strip_prefix("cache --timeout=").is_some_and(is_number)
+    }
+
+    fn is_number(text: &str) -> bool {
+        !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// Git Credential Manager's `credential.cacheOptions`, given to `git credential-cache`: only
+    /// `--timeout=<seconds>` is taken (a `--socket` chosen by the repository is not).
+    pub(super) fn cache_options_beyond_a_timeout(setting: &Setting<'_>) -> bool {
+        !setting
+            .value
+            .strip_prefix("--timeout=")
+            .is_some_and(is_number)
+    }
+
+    /// `sendemail.smtpServer`: a path is a program git runs as `sendmail`.
+    pub(super) fn a_path(setting: &Setting<'_>) -> bool {
+        setting.value.contains(['/', '\\'])
+    }
+
+    /// A value the shell would run something in: a substitution, a separator, a redirection.
+    pub(super) fn the_shell_would_run_something(setting: &Setting<'_>) -> bool {
+        setting
+            .value
+            .contains(['$', '`', ';', '|', '&', '<', '>', '(', ')', '\n', '\r'])
+    }
+
+    /// The aliases git runs on its own: `git credential-<name>` for a helper, `git
+    /// remote-<name>` for a URL `<name>::…`, and `git lfs` from a hook or a filter, when there is
+    /// no such program (git then runs the alias of that name, the repository's own included).
+    pub(super) fn git_calls_the_alias(setting: &Setting<'_>) -> bool {
+        let key = setting.key;
+        ["alias.credential-", "alias.remote-"]
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+            || key == "alias.lfs"
+            || key.starts_with("alias.lfs.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pattern_is_in_the_table_once() {
+        let mut seen = std::collections::HashSet::new();
+        for (pattern, _) in tables().into_iter().flatten() {
+            assert!(
+                seen.insert(pattern.to_ascii_lowercase()),
+                "{pattern} is in the table twice"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scoped_section_has_no_row_for_any_subsection() {
+        // Such a row would be taken before the key without its subsection: `credential.*.*`
+        // would make `credential.<url>.helper` run nothing.
+        for (pattern, _) in tables().into_iter().flatten() {
+            let (section, subsection, _) = split(pattern);
+            assert!(
+                !(SCOPED_SECTIONS.contains(&section.as_ref())
+                    && subsection.is_some_and(|written| written.contains('*'))),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_most_precise_row_wins() {
+        // A name over `*`; a subsection written out over a pattern.
+        assert!(matches!(
+            class_of("alias", Some("lfs"), "command"),
+            Some(WhenCalled(_))
+        ));
+        assert!(matches!(
+            class_of("lfs", Some("customtransfer.x"), "args"),
+            Some(RunsIf(_))
+        ));
+        assert!(matches!(
+            class_of("lfs", Some("customtransfer.x"), "path"),
+            Some(Runs)
+        ));
+        assert!(matches!(
+            class_of("lfs", Some("transfer"), "maxretries"),
+            Some(Nothing)
+        ));
+        assert!(matches!(
+            class_of("advice", None, "anything"),
+            Some(Nothing)
+        ));
+        assert!(class_of("advice", Some("x"), "y").is_none());
+        assert!(matches!(
+            class_of("color", Some("diff"), "meta"),
+            Some(Nothing)
+        ));
+        // Scoped: the key without its URL.
+        assert!(matches!(
+            class_of("credential", Some("https://h.example"), "helper"),
+            Some(RunsIf(_))
+        ));
+        assert!(matches!(
+            class_of("sendemail", Some("work"), "tocmd"),
+            Some(Runs)
+        ));
+        assert!(class_of("nosuchsection", None, "x").is_none());
+        // A subsection written empty is a subsection, not none (counter-review of phase 1).
+        assert!(matches!(class_of("diff", Some(""), "textconv"), Some(Runs)));
+        assert!(class_of("core", Some(""), "editor").is_none());
+    }
+
+    #[test]
+    fn keys_the_review_of_the_table_added_run_commands() {
+        // Phase 1 of the restructuring plan: keys of git, Git LFS and Git Credential Manager the
+        // hand-written list missed.
+        for (key, value) in [
+            ("protocol.ext.allow", "user"),
+            ("protocol.allow", "user"),
+            ("protocol.EXT.allow", "Always"),
+            ("pager.log", "less; touch pwned"),
+            ("pager.diff", "evil"),
+            ("gc.recentObjectsHook", "evil"),
+            ("init.templateDir", "/tmp/evil-template"),
+            ("remote.origin.vcs", "../evil"),
+            ("remote.origin.vcs", "x/y"),
+            ("tar.tgz.command", "evil"),
+            ("sendemail.toCmd", "evil"),
+            ("sendemail.work.ccCmd", "evil"),
+            ("sendemail.sendmailCmd", "evil"),
+            ("sendemail.smtpServer", "/usr/local/bin/evil"),
+            ("imap.tunnel", "evil"),
+            ("instaweb.httpd", "evil"),
+            ("browser.x.cmd", "evil"),
+            ("man.x.cmd", "evil"),
+            ("guitool.x.cmd", "evil"),
+            ("submodule.lib.url", "--upload-pack=evil"),
+            ("submodule.lib.gitdir", "../elsewhere"),
+            ("submodule.lib.gitdir", "/tmp/other/.git"),
+            ("submodule.lib.gitdir", ".git/modules/../../x"),
+            ("lfs.customtransfer.agent.args", "$(touch pwned)"),
+            ("lfs.customtransfer.agent.args", "x; touch pwned"),
+            ("credential.plaintextStorePath", "/tmp/creds"),
+            (
+                "credential.https://h.example.gpgPassStorePath",
+                "/tmp/creds",
+            ),
+            ("credential.cacheOptions", "--socket=/tmp/s"),
+            ("filter.x.process", "evil"),
+            // Counter-review of phase 1: an empty subsection (`[diff ""]`), which git runs for
+            // the attribute `diff=`.
+            ("diff..textconv", "evil"),
+            ("filter..clean", "evil"),
+            ("filter..smudge", "evil"),
+            ("filter..process", "evil"),
+            ("merge..driver", "evil"),
+            ("hook..command", "evil"),
+            ("remote..uploadpack", "evil"),
+            // Autocorrect runs a guess, an alias of the repository's included.
+            ("help.autoCorrect", "immediate"),
+            ("help.autocorrect", "1"),
+            ("help.autocorrect", "-1"),
+            ("help.autocorrect", "30"),
+            ("help.autocorrect", "true"),
+            // An included file can change after the question.
+            ("include.path", "../shared.gitconfig"),
+            ("include.path", "/etc/elsewhere"),
+            ("include.path", "~/x.cfg"),
+            ("include.path", "C:/x.cfg"),
+            ("include.path", "sub/../../x.cfg"),
+            ("includeIf.onbranch:feature.path", "evil.cfg"),
+            // The user's credentials to whoever answers, or into a log the repository chose.
+            ("http.sslVerify", "false"),
+            ("http.https://h.example.sslVerify", "no"),
+            ("http.sslCAInfo", "/tmp/ca.pem"),
+            ("http.https://h.example.sslCAPath", "/tmp/cas"),
+            ("credential.traceSecrets", "true"),
+        ] {
+            assert!(runs_a_command(key, value), "{key} = {value}");
+        }
+        for (key, value) in [
+            ("protocol.ext.allow", "never"),
+            ("protocol.allow", "never"),
+            ("help.autocorrect", "0"),
+            ("include.path", "inc.cfg"),
+            ("include.path", "config.d/more.cfg"),
+            ("help.autocorrect", "prompt"),
+            ("help.autocorrect", "never"),
+            ("help.autocorrect", "show"),
+            ("help.autocorrect", "false"),
+            ("http.sslVerify", "true"),
+            ("credential.traceSecrets", "false"),
+            ("credential.trace", "/tmp/gcm.log"),
+            ("protocol.file.allow", "user"),
+            ("pager.log", "false"),
+            ("pager.status", "true"),
+            ("remote.origin.vcs", "hg"),
+            ("tar.tgz.remote", "true"),
+            ("sendemail.smtpServer", "smtp.example.com"),
+            ("submodule.lib.gitdir", ".git/modules/lib"),
+            ("submodule.lib.gitdir", ".git/modules/a/b"),
+            ("lfs.customtransfer.agent.args", "--verbose --x=1"),
+            ("credential.provider", "github"),
+            ("credential.cacheOptions", "--timeout=300"),
+            ("lfs.standalonetransferagent", "agent"),
+            ("lfs.storage", "/tmp/lfs"),
+            ("core.worktree", "/elsewhere"),
+            ("hook.x.event", "pre-commit"),
+            ("alias.st", "status"),
+            ("no.such.key", "evil"),
+        ] {
+            assert!(!runs_a_command(key, value), "{key} = {value}");
+        }
+    }
+
+    #[test]
+    fn placeholders_and_wildcards_are_classified() {
+        for key in [
+            "credential.*.*",
+            "http.*.*",
+            "sideband.*.*",
+            "sendemail.*.*",
+            "alias.*",
+            "alias.*.command",
+            "diff.*.textconv",
+            "notes.rewrite.*",
+            "fetch.fsck.*",
+            "advice.addEmbeddedRepo",
+            "color.diff.meta",
+            "hasconfig:remote.*.url",
+        ] {
+            assert!(is_classified(key), "{key}");
+        }
+        for key in [
+            "nosuch.key",
+            "core.noSuchKey",
+            "remote.*.nosuch",
+            "lfs.*.nosuch",
+        ] {
+            assert!(!is_classified(key), "{key}");
+        }
+    }
+}

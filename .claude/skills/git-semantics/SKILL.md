@@ -745,6 +745,18 @@ Tests: `a_cancelled_command_stops_what_outlived_its_parent`,
 
 **Environment.** Anything CtrlGit writes outside the repository (temporary files, helper
 directories) goes in a per-user location and is checked to belong to the user before use.
+`main` removes the variables that move the repository (`GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`,
+`GIT_NAMESPACE`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_*`. A git run in
+a folder with no `.git` gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
+folder that may hide a broken repository wraps its reads in `exec::refusing_bare_repositories`;
+never everywhere, which would reach the user's hooks. Tests: `tests/repository_environment.rs`,
+`tests/hidden_bare_repository.rs`.
+
+**Settings that run commands.** Whether a repository opens without *Trust This Repository?* is
+the table `trust_keys.rs`: every key of git, Git LFS and Git Credential Manager with its class.
+A key whose documentation does not say clearly whether it runs something counts as running;
+`tests/trust_keys_cover_git.rs` fails on a key the installed git prints and the table lacks.
 
 ## 3. Tests
 

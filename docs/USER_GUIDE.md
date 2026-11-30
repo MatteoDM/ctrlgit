@@ -613,6 +613,36 @@ works on: the bin would take the files of the folder opened, not those Git disca
 hooks count as not read, and the repository is asked about without starting Git for it. Your global and
 system settings are yours and never count. *Settings → Git & Identity → Trusted Repositories*
 lists the trusted ones; **Forget** asks again next time (`ctrlgit.security.trustedRepositories`).
+
+Which settings count is one list in CtrlGit that names every setting of Git, Git LFS and Git
+Credential Manager, those that run nothing too, so that none is forgotten: besides those above, a
+pager given as a command (`pager.<command>`), the `ext::` transport allowed with `user` as well as
+`always` (`protocol.ext.allow`, `protocol.allow`: CtrlGit's Git runs it either way), a remote
+helper named by a path (`remote.<name>.vcs`), a submodule's Git folder outside `.git/modules`
+(`submodule.<name>.gitdir`), a template folder set by the repository (`init.templateDir`: its hooks
+no longer count as yours), `gc.recentObjectsHook`, `tar.<format>.command`, the commands of
+`git send-email`, `git imap-send`, `git instaweb`, `git help --web` and `git gui`, a Git LFS
+custom transfer agent's arguments that the shell would run (`lfs.customtransfer.<name>.args`),
+`help.autoCorrect` set to run Git's guess (Git then runs the repository's alias closest to a
+command it does not find), an `include.path` outside the Git folder and any `includeIf` (the file
+can change, or count only on another branch, after the question), `http.sslVerify=false` and a
+certificate authority the repository chose (`http.sslCAInfo`, `http.sslCAPath`), and Git
+Credential Manager's store folders, `credential.cacheOptions` other than `--timeout` and
+`credential.traceSecrets` (your credentials would go where the repository chose). A setting no
+program knows runs nothing.
+
+CtrlGit also leaves out what tells Git which repository to work in, whatever folder it runs in:
+started from a shell or a tool that set `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE` or
+the others `git rev-parse --local-env-vars` lists (but the settings), it removes them, so Git, CtrlGit's own reads and its terminal work in the repository shown (your
+`GIT_CONFIG_*` and `GIT_SSH_COMMAND` stay). And where Git runs in a folder without a `.git` of its
+own (an untracked folder, or a folder given at start that is not a repository's own), CtrlGit
+passes `safe.bareRepository=explicit`, as Git advises: Git then refuses a bare repository it would
+otherwise find there or in a folder above it (a bare repository's files committed into another
+repository, or left in an archive), whose settings the question above never read. A folder that is
+itself a bare repository, given at start, no longer opens half-read: Git says *cannot use bare
+repository*. Working trees, submodules, linked worktrees and pushes to a bare repository on disk
+work as before; Git older than 2.38 ignores the setting.
 A repository inside the one open that is not a submodule (a folder with its own `.git`) is a
 repository of its own: its panel in *Changes* reads its changes only once reading them runs no
 such command (a filter, `core.fsmonitor`, a `post-index-change` hook) or you trusted it (*Open
