@@ -1,6 +1,8 @@
 # Piano: la roadmap in filoni paralleli
 
-Stato: **in corso** (scritto il 15 novembre 2026). Le voci della sezione 1 di `docs/ROADMAP.md`
+Stato: **concluso il 30/11/2026** (scritto il 15 novembre 2026): i filoni A–D sono fatti e uniti
+in `main` il 15/11/2026, rilasciati entro v0.22.0; ciò che la sezione 1 mette *Dopo* è nella
+roadmap, escluso lì per scelta di Matteo o già nel `CHANGELOG.md` (ripristino da Compare, `amend!`). Le voci della sezione 1 di `docs/ROADMAP.md`
 (media e bassa priorità), divise in filoni che toccano parti diverse del codice, ognuno in una
 sessione con il suo worktree e il suo branch. Le tre voci ad alta priorità sono del piano
 [`PIANO_BITBUCKET_PR_REPO_ENORMI.md`](PIANO_BITBUCKET_PR_REPO_ENORMI.md), che la sessione

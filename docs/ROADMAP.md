@@ -5,12 +5,17 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-27 (la chiusura della review
-2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e la ristrutturazione; le verifiche della review
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-30 (la chiusura dei due
+piani ancora aperti; prima, al 2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e la ristrutturazione; le verifiche della review
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
 2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11;
 la chiusura della review 2026-11-25, fase 12 del suo piano: i punti aperti delle fasi 1–10, la sua
 sezione 11, le voci della sua sezione 4 ancora aperte e la passata Windows mai fatta).
+
+Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
+(fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
+(filoni A–D, in `main` dal 15/11). Nessun piano aperto: il prossimo è quello dei passi 2 e 4 della
+ristrutturazione, prima voce di *Alta priorità*.
 
 Review chiusa il 27/11/2026: [`reviews/CODE_REVIEW_2026-11-26.md`](reviews/CODE_REVIEW_2026-11-26.md),
 fasi 1–8 e 5b del piano fatte (con i passi 1 e 3 della ristrutturazione); i suoi test esplorativi sono in
