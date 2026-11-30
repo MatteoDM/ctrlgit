@@ -1,0 +1,130 @@
+# Piano: ristrutturazione, passo 2 ridotto e passo 4 (le chiavi che eseguono, invarianti generati)
+
+Stato: **in corso** (scritto il 30/11/2026, da `f1e84ec`; ridotto lo stesso giorno, vedi *Decisioni
+prese*). È la prima voce di *Alta priorità* di [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione:
+le protezioni in un punto solo": i passi 1 e 3 sono fatti (fasi 2, 4, 5b e 9 del piano della review
+del 26/11); qui il passo 4 e la parte del passo 2 che vale il suo costo.
+
+## Perché
+
+- **Le chiavi che eseguono comandi.** CtrlGit, a differenza di VS Code e JetBrains che spengono git
+  finché il progetto non è fidato, apre senza chiedere un repository che il controllo all'apertura
+  trova "che non esegue niente". La sua sicurezza dipende quindi tutta dalla completezza di quel
+  controllo: `trust.rs` (`runs_a_command`, circa 50 modelli, alcuni con `*`) elenca le chiavi
+  pericolose a mano, e le review le hanno trovate mancanti una alla volta (`credential.helper`,
+  `core.worktree`, `pushurl`). Le CVE dello stesso tipo uscite nel 2025 e 2026 (Zed, TruffleHog,
+  Eclipse Theia, GitLens prima della 14.0.0) sono tutte "git gira all'apertura con una config del
+  repository che esegue un comando". In più CtrlGit non toglie `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_INDEX_FILE` ereditati dall'ambiente (la lettura in process e git vedrebbero repository
+  diversi), e non usa `safe.bareRepository=explicit`, la mitigazione che git raccomanda per i
+  repository bare nascosti in un altro repository.
+- **Invarianti generati.** `tests/discard_invariants.rs` è un caso solo, fisso, scritto a mano: sei
+  azioni con il Cestino acceso e spento, e "ciò che l'utente ha dato" viene da `git status`, non
+  dalla conferma, perché la conferma legge ancora la lista sullo schermo e il `Guard`
+  (`ops/working_tree_guard.rs`) è tutto `pub(crate)`. Mancano sottomoduli spostati e nascosti,
+  *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Le review del 25 e del 26/11
+  hanno trovato critici proprio nel guard, codice solo nostro: un generatore trova la classe, non
+  l'esempio.
+
+## Regole
+
+- Una fase, un commit, nel suo worktree partito da `main`; il commit solo con l'OK di Matteo,
+  nessun push. Le fasi della stessa ondata girano in parallelo e toccano file diversi del core
+  (mai due insieme su `ops/index.rs`, `ops/submodule.rs`, `trust.rs`, `git/exec.rs`: regola della
+  roadmap); la sessione regista le unisce, rilancia `verify` sul codice unito e fa una
+  contro-revisione dell'unione.
+- Ogni correzione ha un test che fallisce sul codice di prima e passa dopo (verificato rimettendo il
+  codice di prima); ogni fase ha la sua contro-revisione con un subagente indipendente.
+- Le skill: `verify` sempre; `git-semantics`, `write-tests`, `performance` (numeri prima e dopo su
+  ogni percorso caldo: l'apertura di un repository, il lancio di git, la conferma dei discard),
+  `feature-completeness` dove una fase cambia ciò che l'utente vede.
+- Finché le fasi 2, 3 e 4 non sono unite, niente funzioni nuove su sottomoduli e repository annidati
+  (regola della roadmap).
+- `CHANGELOG.md` `[Unreleased]`: *Security* per la fase 1, *Changed* per le conferme; la guida
+  utente (`docs/USER_GUIDE.md`, sezioni sulla fiducia e sui discard) nello stesso commit.
+- Versioni di git: minima consigliata 2.35 (`ops/tools.rs`, `RECOMMENDED_GIT`); la fase 1 prova
+  anche con Git 2.35 e con l'ultima (2.56) compilati in una cartella di prova.
+
+## Fasi
+
+| Fase | Ondata | Cosa | File principali | Stato |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | 1 | **Le chiavi che eseguono, complete, e l'ambiente di git pulito**: una tabella con ogni chiave che fa eseguire qualcosa a git o ai programmi che CtrlGit lancia e che leggono la config di git (git-lfs: `lfs.customtransfer.*.path`, `lfs.extension.*.clean/smudge`, `lfs.standalonetransferagent`…; Git Credential Manager: `credential.*`), con la sua classe: *non esegue*; *esegue un comando*, con la regola del valore dove serve (`credential.helper` nome semplice, i filtri LFS esatti, `protocol.*.allow`, `fsmonitor` booleano); *esegue solo se l'utente la chiama* (`alias.*`, tranne quelli che git chiama da solo). Una chiave che né git né quei programmi conoscono non esegue niente. `runs_a_command` diventa la lettura della tabella. Un test lancia `git help --config` del git installato e fallisce su ogni chiave non classificata: è un **pavimento**, non l'elenco completo (in 2.56 mancano `filter.<driver>.process`, `filter.<driver>.required`, `tar.<format>.command`; ci sono `alias.*`, `credential.<url>.*`, `extensions.*`, `bundle.<id>.*`): la tabella tiene a mano le chiavi che l'oracolo non stampa, normalizza i segnaposto (`<name>`, `<driver>`, `<friendly-name>`, `<key-alias>`) e ha righe con `*`; provato con 2.35 e 2.56. **In più**: all'avvio si tolgono dall'ambiente le variabili che spostano il repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), non quelle di config che l'utente può volere; e si verifica dove CtrlGit lancia git in una cartella che potrebbe stare dentro un repository bare nascosto (annidati, cartelle non tracciate) e lì si passa `safe.bareRepository=explicit`, senza rompere l'apertura di un repository bare scelto dall'utente. `safe.bareRepository` passa solo da un aiuto in `git/exec.rs`: se servono cambi nei punti di chiamata di `ops/nested.rs`, `ops/submodule.rs` o `ops/index.rs` (della fase 2), aspettano l'unione dell'ondata 1 | `trust.rs`, una tabella nuova (`trust_keys.rs`), `git/exec.rs` (solo `safe.bareRepository`), `launch_env.rs` o l'avvio in `apps/ctrlgit/src/main.rs`, `tests/trust_keys_cover_git.rs` | da fare |
+| 2 | 1 | **Il guard leggibile e la conferma dei discard dalla sua lettura**: un'anteprima pubblica, **senza effetti** (oggi il guard legge in parte dopo un `reset` e `before_discarding` sposta prima nel Cestino: l'anteprima calcola tutto prima del primo comando che cambia qualcosa), dice per ogni azione cosa andrebbe perso, cosa resta (repository annidati, rotti, bare, embedded, sottomoduli, file *assume-unchanged* e *skip-worktree*, ignorati) e cosa va nel Cestino. Le azioni con anteprima sono quelle che la fase 3 prova: ogni discard, *Discard All*, checkout con autostash, *Put Back*, *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Il dialogo si apre subito con la lista dello schermo, la lettura del guard su un thread aggiunge ciò che manca, il pulsante distruttivo si accende solo a lettura arrivata (scelta di Matteo; il modello è l'anteprima asincrona che c'è già in `app/submodules.rs`, `SubmoduleDiscardForm.preview`). L'azione rilegge prima del primo comando: se perderebbe qualcosa che l'anteprima non nominava, si ferma prima di toccare l'indice o il Cestino e lo dice (*changed since the question*). Il messaggio finale viene dalla stessa lettura. L'anteprima di *Discard Submodule Changes* smette di elencare i file di un repository rotto che il guard tiene (voce della roadmap) | `ops/working_tree_guard.rs` e chi lo chiama (`ops/index.rs`, `restore.rs`, `stash.rs`, `branch.rs`, `nested.rs`, `submodule.rs`); nella UI le conferme di discard in `app/prompt_modal.rs`, `app.rs` (13 punti), `app/graph_tab.rs` e i test e2e | da fare |
+| 3 | 2 | **Il generatore di invarianti** (scelta di Matteo: nostro, con seme): un generatore senza dipendenze nuove costruisce repository a caso con annidati, rotti, bare, embedded, worktree, sottomoduli spostati e nascosti, file *assume-unchanged* e *skip-worktree*, ignorati, in stage, cartelle al posto di file e viceversa; esegue le azioni con anteprima della fase 2, con il Cestino acceso e spento (un `Mutex` per il flag globale del Cestino). Invariante: nulla che l'anteprima non nomini come perso va perso (istantanea dei byte, `.git` annidati compresi), e il messaggio dice ciò che è successo. Al fallimento stampa il seme e minimizza il caso (toglie elementi finché fallisce ancora). In CI pochi casi (sotto i 30 s); `CTRLGIT_INVARIANT_CASES` e `CTRLGIT_INVARIANT_SEED` per le corse lunghe. Il test fisso di oggi resta | `tests/discard_invariants_generated.rs`, un modulo di costruzione dei repository in `tests/common/` | da fare |
+| 4 | 3 | **Ciò che il generatore trova**: una corsa lunga (almeno 5000 casi su Linux, i numeri nel piano); ogni classe trovata ha il suo caso minimo come test di regressione e la sua correzione nel guard. Se le classi sono troppe per una fase, la fase si divide e Matteo sceglie | `ops/working_tree_guard.rs`, test | da fare |
+| 5 | 4 | **Chiusura**: la review mirata del codice cambiato dal `f1e84ec` (Matteo la avvia con `/revisione-completa`), le sue correzioni, la suite Linux nativa su omarchy (push prima), la lista dei passi per Windows, la roadmap (la voce della ristrutturazione chiusa o con ciò che resta), la riga in `docs/reviews/README.md`, poi la release con `/release` | `docs/ROADMAP.md` | da fare |
+
+Ondate: 1 (fasi 1 e 2: fiducia e avvio contro guard e conferme), 2 (3, che ha bisogno
+dell'anteprima della fase 2), 3 (4), 4 (5). Stima, da prendere come tale: le fasi delle ultime
+review sono durate da qualche ora a mezza giornata ciascuna; qui quattro fasi di lavoro, circa due o
+tre giorni, più la review della fase 5.
+
+Fuori dal piano, nella roadmap: le azioni che ricevono la radice del dialogo come argomento e il
+tipo `OpenDialog` (resto del passo 3), *Hard Reset* e i lati di un conflitto fuori dal guard,
+`submodule update` senza `--checkout`, *Deinitialize* con *Force* che non legge prima cosa perde
+(resto del passo 1: la fase 4 li prende solo se il generatore ci trova una perdita), la passata su
+Windows delle review precedenti, e ciò che è stato tolto da questo piano (sezione seguente).
+
+## Tolto dal piano il 30/11/2026, e perché
+
+Nella prima stesura c'erano altre quattro fasi. Matteo le ha tolte dopo una ricerca su cosa fanno
+gli altri client: VS Code (Workspace Trust) e JetBrains (Safe Mode) spengono git finché il
+progetto non è fidato; per Fork, Tower, Sublime Merge e GitKraken Desktop non risulta né un
+controllo della config né una CVE pubblica di questo tipo; nessuno annulla le chiavi a ogni comando,
+e le CVE note riguardano tutte l'apertura, che il controllo di CtrlGit già copre. Vanno nella
+roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovato provando con Git
+2.56, perché serve a chi le riprenderà:
+
+- **Annullare le chiavi a ogni processo git** per un repository non fidato esplicitamente (contro
+  una config cambiata dopo l'apertura). Un valore vuoto spesso non è neutro (`filter.x.clean` vuoto
+  con `required=true` fa fallire il comando, `diff.x.textconv` vuoto dà *cannot run*); alcune chiavi
+  non si annullano con un override (`core.worktree`, letta dal file prima dell'ambiente: serve
+  `GIT_WORK_TREE`; un remoto con un nome che inizia con `-`; `url.<-base>.insteadOf`; i
+  `remote.*.url`/`pushurl` multipli azzerati da un valore vuoto solo da Git 2.46);
+  `askpass::withheld_secrets()` rimette `GIT_CONFIG_COUNT` al conteggio dell'utente; le letture
+  `git config` non vanno annullate; la lettura va fatta con piena fiducia e deve coprire include,
+  `includeIf` (`onbranch:`, `hasconfig:`) e la config dei sottomoduli, perché `GIT_CONFIG_COUNT` passa
+  ai git che girano nei sottomoduli; `config_files_stamp` (`git/inproc.rs`) guarda solo `config` e
+  `config.worktree`.
+- **Gix e gli hook** per lo stesso caso: gix ha solo `open::Options::filter_config_section`, che
+  toglie insieme remoti, upstream, sottomoduli, helper e filtri; i filtri girano sia nel diff
+  (`diff_resource_cache(Mode::ToGit)`) sia nello status; annullare gli hook con un `core.hooksPath`
+  vuoto toglierebbe anche quelli di Git LFS (un push senza gli oggetti LFS).
+- **Stash dell'utente con i non tracciati, pull e rebase con autostash**: chiedere, nominando cosa
+  perderebbero, solo quando qualcosa andrebbe perso (scelta di Matteo, valida quando si riprende).
+  `pull` e `rebase --autostash` mettono da parte solo le modifiche tracciate (`stash create`): lì il
+  rischio sono solo i file *assume-unchanged* e *skip-worktree*. Riusare
+  `working_tree_guard::autostash_refusal`.
+- **`--end-of-options` con un tipo e un controllo** che legge i sorgenti: oggi `not_an_option`
+  (circa 104 chiamate) rifiuta già i valori che iniziano con `-`. Eccezioni da contare: `git
+  submodule` (ancora uno script in 2.56, rifiuta `--end-of-options`: lì `--`), `git lfs`, `bisect`
+  (uno script in 2.35), `mergetool`/`difftool`; `rev-parse` lo accetta dalla 2.30.
+
+## Domande che le fasi fanno a Matteo invece di indovinare
+
+- Fase 1: se una chiave ha un comportamento che la documentazione non dice chiaro (esegue o no), la
+  si mette tra quelle che eseguono e lo si scrive qui; non serve chiedere. Se `safe.bareRepository`
+  cambierebbe ciò che l'utente vede (un repository che prima si apriva), si chiede.
+- Fase 4: se le classi trovate sono più di quante una fase ne regga, quali prima.
+
+## Decisioni prese
+
+- 30/11/2026 (Matteo, alle domande della sessione che ha scritto il piano):
+  - la conferma dei discard si apre subito e si completa con la lettura del guard, il pulsante
+    distruttivo si accende a lettura arrivata ("Dialogo subito, poi completato");
+  - il generatore è nostro, con seme e minimizzazione semplice, nessuna dipendenza nuova ("Nostro,
+    con seme");
+  - lo stash dell'utente con i non tracciati e pull/rebase con autostash, quando si faranno,
+    chiederanno nominando cosa perderebbero ("Chiedi, nominando cosa perde");
+  - la neutralizzazione a ogni comando, scelta in un primo momento ("Neutralizza a ogni comando"),
+    è stata tolta subito dopo (punto seguente).
+- 30/11/2026, dopo la contro-revisione del piano (subagente, con prove su Git 2.56): `git help
+  --config` è un pavimento e non l'elenco; l'anteprima del guard è senza effetti; i file
+  *skip-worktree* entrano nel guard e nel generatore.
+- 30/11/2026 (Matteo, "Sì, riducilo", dopo la ricerca sui concorrenti): il piano si riduce alle
+  fasi che valgono il loro costo: la tabella completa delle chiavi (con l'ambiente di git pulito e
+  `safe.bareRepository`), il guard leggibile, il generatore e ciò che trova. La neutralizzazione a
+  ogni comando, gix e gli hook comparsi dopo, la conferma di stash e autostash e `--end-of-options`
+  con un tipo vanno nella roadmap a bassa priorità (sezione *Tolto dal piano*): nessun concorrente le
+  fa e le CVE note riguardano l'apertura, che CtrlGit già controlla.

@@ -14,8 +14,8 @@ sezione 11, le voci della sua sezione 4 ancora aperte e la passata Windows mai f
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
-(filoni A–D, in `main` dal 15/11). Nessun piano aperto: il prossimo è quello dei passi 2 e 4 della
-ristrutturazione, prima voce di *Alta priorità*.
+(filoni A–D, in `main` dal 15/11). Il piano aperto è quello dei passi 2 e 4 della ristrutturazione, prima voce di *Alta
+priorità*: [`reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md).
 
 Review chiusa il 27/11/2026: [`reviews/CODE_REVIEW_2026-11-26.md`](reviews/CODE_REVIEW_2026-11-26.md),
 fasi 1–8 e 5b del piano fatte (con i passi 1 e 3 della ristrutturazione); i suoi test esplorativi sono in
@@ -80,18 +80,21 @@ Tra parentesi, i client che ce l'hanno.
      (la nota dei repository rotti e bare e dei file *assume-unchanged* è solo nel messaggio
      finale); *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che
      fa git, cioè cancella un repository rotto o bare in una cartella non tracciata e sovrascrive
-     un file *assume-unchanged* senza salvarlo: da decidere se fermarlo come l'autostash; `reset
+     un file *assume-unchanged* senza salvarlo: Matteo ha deciso il 30/11/2026 di chiedere, nominando
+     cosa perderebbe (voce "Fiducia oltre il controllo all'apertura" in *Bassa priorità*); `reset
      --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo;
      `git submodule update` senza `--checkout` (le azioni dell'utente, il lato di un conflitto di
      sottomodulo) nemmeno; *Deinitialize* con *Force* non legge prima cosa perde (un repository
      incorporato non tracciato nel sottomodulo va con la sua storia, come con git), e l'anteprima
      di *Discard Submodule Changes* elenca i file di un repository rotto che il guard poi tiene;
      `git/inproc.rs` legge il `gitdir:` di un annidato con `trim`, git solo senza i fine riga.
-  2. **Fiducia a lista bianca**: per un repository non fidato git gira con le chiavi che eseguono
-     comandi neutralizzate (`-c` o l'ambiente), invece di elencare quelle pericolose
-     (`credential.helper`, `core.worktree`, `pushurl` sono arrivate una alla volta); ogni argomento
-     che viene dalla config o da `.gitmodules` passa dopo `--end-of-options`, con un controllo che
-     lo fa rispettare.
+  2. **Fiducia a lista bianca**, ridotto il 30/11/2026: la tabella completa delle chiavi che
+     eseguono comandi (con `git help --config` come pavimento), l'ambiente di git pulito
+     (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` ereditati) e `safe.bareRepository`: fase 1 del
+     piano [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md).
+     **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
+     ogni comando le chiavi che eseguono per un repository non fidato, e `--end-of-options` per ogni
+     argomento che viene dalla config o da `.gitmodules` con un controllo che lo fa rispettare.
   3. **Dialoghi legati al loro repository** — *fatto il 27/11/2026* (fase 4 del piano della review
      del 26/11): il dialogo a schermo e quelli in coda portano la radice in cui si sono aperti
      (`prompt_modal_root`, `pending_modal` con la radice, `bind_dialog`); un cambio di repository
@@ -116,13 +119,13 @@ Tra parentesi, i client che ce l'hanno.
      parte); le domande del repository lasciato sono nominate anche quando nessun altro lo
      sostituisce subito. **Resta**: ogni finestra nuova va aggiunta a mano a quella funzione (non
      c'è un tipo comune "finestra con radice" che lo imponga).
-  4. **Test di invarianti generati**: repository fatti a caso con annidati, rotti, bare,
+  4. **Test di invarianti generati** (stesso piano, fasi 2, 3, 4): repository fatti a caso con annidati, rotti, bare,
      sottomoduli spostati e nascosti, file *assume-unchanged*, ignorati e in stage; ogni discard,
      stash, checkout con autostash e *Put Back*, con il Cestino acceso e spento; l'invariante è che
      nessun repository e nessuna modifica non elencata nella conferma vada persa, e che il messaggio
      dica ciò che è successo. Trova la classe, non l'esempio.
 
-  Finché i passi 1 e 4 non ci sono, niente funzioni nuove su sottomoduli e repository annidati, e
+  Finché il passo 4 non c'è (fasi 2, 3 e 4 del piano), niente funzioni nuove su sottomoduli e repository annidati, e
   le fasi in parallelo non toccano gli stessi file del core (`ops/index.rs`, `ops/submodule.rs`,
   `trust.rs`): le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva.
 
@@ -301,6 +304,17 @@ Sicurezza e flusso:
   processi: named pipe o socket).
 
 ### Bassa priorità
+
+- [ ] **Fiducia oltre il controllo all'apertura** (tolto il 30/11/2026 dal piano
+  [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md), che nella sezione
+  *Tolto dal piano* tiene i dettagli tecnici trovati provando con Git 2.56): annullare a ogni processo
+  git le chiavi che eseguono comandi per un repository non fidato esplicitamente, contro una config
+  cambiata dopo l'apertura; gix senza filtri e gli hook comparsi dopo per lo stesso caso; lo stash
+  dell'utente con i non tracciati e pull/rebase con autostash che chiedono, nominando cosa
+  perderebbero, solo quando qualcosa andrebbe perso; `--end-of-options` con un tipo e un controllo
+  che legge i sorgenti. Bassa perché nessun concorrente lo fa (VS Code e JetBrains spengono git
+  finché il progetto non è fidato; Fork, Tower, Sublime Merge, GitKraken non controllano la config)
+  e le CVE note di questo tipo riguardano l'apertura, che CtrlGit già controlla.
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
   quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):
