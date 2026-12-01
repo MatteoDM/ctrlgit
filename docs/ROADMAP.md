@@ -5,7 +5,8 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-30 (la chiusura dei due
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-12-01 (la chiusura della review
+2026-12-01 e del piano della ristrutturazione; prima, al 2026-11-30: la chiusura dei due
 piani ancora aperti; prima, al 2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e la ristrutturazione; le verifiche della review
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
 2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11;
@@ -14,8 +15,15 @@ sezione 11, le voci della sua sezione 4 ancora aperte e la passata Windows mai f
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
-(filoni A–D, in `main` dal 15/11). Il piano aperto è quello dei passi 2 e 4 della ristrutturazione, prima voce di *Alta
-priorità*: [`reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md).
+(filoni A–D, in `main` dal 15/11).
+
+Review e piano chiusi il 01/12/2026: [`reviews/CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md),
+fasi 1–5 e 4b del suo piano fatte (la 4b: due difetti nati dall'unione delle fasi parallele), i suoi test
+esplorativi in [`reviews/CODE_REVIEW_2026-12-01_tests/`](reviews/CODE_REVIEW_2026-12-01_tests/README.md); con lei
+si chiude [`reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) (passi 2
+e 4 della ristrutturazione). Ciò che resta di tutti e due: la voce della ristrutturazione in *Alta priorità*,
+*Punti aperti della review 2026-12-01* in *Bassa priorità* e la voce Windows e macOS della sezione 2. Nessun
+piano aperto.
 
 Review chiusa il 27/11/2026: [`reviews/CODE_REVIEW_2026-11-26.md`](reviews/CODE_REVIEW_2026-11-26.md),
 fasi 1–8 e 5b del piano fatte (con i passi 1 e 3 della ristrutturazione); i suoi test esplorativi sono in
@@ -108,6 +116,10 @@ Tra parentesi, i client che ce l'hanno.
      **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
      ogni comando le chiavi che eseguono per un repository non fidato, e `--end-of-options` per ogni
      argomento che viene dalla config o da `.gitmodules` con un controllo che lo fa rispettare.
+     **Completato dalla review 2026-12-01 (fase 1)**: il controllo legge ciò che git usa davvero
+     (un `.git` che git non prende fa chiedere e git non usa mai il repository sopra; i gitlink
+     senza `.gitmodules` e le Git directory sotto `modules/`; `help.autocorrect` effettivo;
+     `core.hooksPath` globale relativo; i file di `.git` letti senza aspettare una FIFO).
   3. **Dialoghi legati al loro repository** — *fatto il 27/11/2026* (fase 4 del piano della review
      del 26/11): il dialogo a schermo e quelli in coda portano la radice in cui si sono aperti
      (`prompt_modal_root`, `pending_modal` con la radice, `bind_dialog`); un cambio di repository
@@ -136,11 +148,16 @@ Tra parentesi, i client che ce l'hanno.
      sottomoduli spostati e nascosti, file *assume-unchanged*, ignorati e in stage; ogni discard,
      stash, checkout con autostash e *Put Back*, con il Cestino acceso e spento; l'invariante è che
      nessun repository e nessuna modifica non elencata nella conferma vada persa, e che il messaggio
-     dica ciò che è successo. Trova la classe, non l'esempio.
+     dica ciò che è successo. Trova la classe, non l'esempio. **Fatto il 01/12/2026** (fasi 3 e 4
+     del piano, chiuso con la review 2026-12-01): `tests/discard_invariants_generated.rs`, fuori
+     dalla suite normale (`#[ignore]`, a mano con `CTRLGIT_INVARIANT_CASES`); le classi che trova e
+     non sono corrette sono in *Bassa priorità*.
 
-  Finché il passo 4 non c'è (fasi 2, 3 e 4 del piano), niente funzioni nuove su sottomoduli e repository annidati, e
-  le fasi in parallelo non toccano gli stessi file del core (`ops/index.rs`, `ops/submodule.rs`,
-  `trust.rs`): le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva.
+  Il passo 4 c'è dal 01/12/2026, quindi le funzioni nuove su sottomoduli e repository annidati non sono
+  più ferme. Resta la regola delle fasi in parallelo, che non toccano gli stessi file del core
+  (`ops/index.rs`, `ops/submodule.rs`, `trust.rs`, `ops/working_tree_guard.rs`), e della contro-revisione
+  dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
+  quella del 01/12 altri due (F1, F2 della review).
 
 Le tre voci di questa sezione (Bitbucket nelle PR e nella CI, creare la PR nell'app, status in
 process sui repository enormi) sono fatte con il piano
@@ -343,7 +360,9 @@ Sicurezza e flusso:
     quello che fa git; la decisione di Matteo è rimandata;
   - 4, `a-skip-worktree-pathspec-fails-git-restore-after-the-rest` (`0x170fee68965a7194`): un
     restore dato un file *Skip Worktree* fallisce dopo aver scritto gli altri file, e dice solo
-    l'errore di git;
+    l'errore di git. Ristretta il 01/12/2026 (review 2026-12-01, fase 3, M1): il restore di un
+    file *Skip Worktree* che git rifiuterebbe è rifiutato prima di toccare il Cestino; il filtro vale
+    solo per il discard verso `HEAD` di una cartella data intera, che solo l'API fa;
   - 5, `the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches`
     (`0x860b7016dedda19f`): l'autostash non rifiuta un file *Skip Worktree* cambiato che il ramo
     cambia, e finisce in un errore invece di "fatto in parte";
@@ -382,6 +401,41 @@ Sicurezza e flusso:
   - con `sparse.expectFilesOutsideOfPatterns=true` la lettura in processo dei file marcati
     (`locally_ignored_files`) lascia fuori tutti i *Skip Worktree*, quindi un restore di uno di
     loro non lo mette nel Cestino (letto con git sì).
+
+- [ ] **Punti aperti della review 2026-12-01** (sezione 12 di
+  [`CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md), dai rapporti delle fasi; le due
+  domande sui sottomoduli sono in *Trovati dalla fase 4* qui sopra):
+  - fiducia (fase 1): la domanda compare ora anche su repository normali, com'è giusto, ma va vista
+    nell'uso: un `help.autocorrect` globale che esegue il suggerimento con alias locali; un
+    `core.hooksPath` globale relativo (`.githooks`, `.husky`) dove il repository traccia hook; Git
+    directory rimaste sotto `.git/modules/` o repository incorporati con hook propri. Un sottomodulo
+    o un annidato con il `.git` rotto ora fa fallire le letture invece di leggere il repository sopra;
+  - sottomoduli (fase 2): con `submodule.recurse=true` `git submodule update --checkout` sposta anche i
+    sottomoduli annidati e ne riscrive i file ignorati senza nominarli (la correzione è `-c
+    submodule.recurse=false` in `ops/working_tree_guard.rs`); con il Cestino spento un file salvato
+    nella cartella di un sottomodulo non estratto dopo la lettura di *Delete This Submodule…* va senza
+    essere nominato (come per un sottomodulo estratto); non misurato: a Cestino spento il dialogo di
+    *Discard Submodule Changes* fa un `git ls-files --ignored` per ogni blocco di righe di comando, una
+    riga per file sotto una cartella ignorata grande, e l'anteprima è clonata a ogni frame; il
+    generatore non ha ancora la forma del sottomodulo non estratto con file nella cartella né quella
+    della cartella ignorata riscritta;
+  - discard e restore (fase 3): un file valido che contiene `�` alla lettera nasconde un nome non
+    UTF-8 con la stessa lettura (B1, da decidere sui byte); un repository annidato in una cartella con
+    nome non UTF-8 fa rifiutare il discard anche se git lo terrebbe; domanda a Cestino spento e
+    Cestino acceso dopo: il discard rifiuta con *changed since the question* (già così prima); il
+    restore e *Undo Stash Apply* leggono il Cestino al momento in cui girano (B2 copre i discard e i
+    dialoghi dei sottomoduli); M1 su *Undo Stash Apply* (un file aggiunto dallo stash e poi marcato
+    *Skip Worktree*), teorico; un `.git` vuoto sopra un file tracciato fa rifiutare il discard già
+    nella domanda; M4 e B4 non toccano *Discard all changes* del grafo;
+  - lista in processo (fase 4): una riga `?? path` per un percorso dell'indice non marcato o *Skip
+    Worktree* (un annidato al posto di un file tracciato, un link o un file al posto di un gitlink),
+    che git non mostra; un `.gitignore` *Skip Worktree* diventato cartella letto dall'indice; solo
+    Linux con `core.ignoreCase=true`, un file tracciato `cfg` e un `Cfg` non tracciato dove c'era la
+    cartella di un file marcato mostrano `?? Cfg`; alcuni ritorni a git inutili (sicuri, più lenti):
+    un `.gitignore` marcato che non è un file, una cartella di soli file marcati sostituita da un link
+    con `ignoreCase=false`, una cartella di soli gitlink marcati;
+  - unione (fase 4b): nessun test e2e controlla che *Discard Submodule Changes*, *Delete This
+    Submodule…* e *Deinitialize* passino al loro job il Cestino che hanno detto (il core sì).
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
   quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):
@@ -490,6 +544,31 @@ Quello che i test automatici non vedono e che non si è potuto provare: servono 
 sistemi che mancavano. I passi dettagliati sono in
 [`reviews/VERIFICHE_MANUALI.md`](reviews/VERIFICHE_MANUALI.md).
 
+- [ ] **Windows e macOS: la ristrutturazione e la review 2026-12-01** (sezione 11 della
+  [review](reviews/CODE_REVIEW_2026-12-01.md) e *Da provare su Windows* del
+  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)); lì sono passati solo clippy e i test di Linux:
+  - `cargo test -p ctrlgit-core --test trust_keys_cover_git` con Git for Windows: le chiavi sue che
+    `git help --config` stampa e la tabella non ha vanno aggiunte a `GIT_FOR_WINDOWS`;
+    `tests/hidden_bare_repository.rs`, `tests/repo_trust_what_git_takes.rs` e il remote locale di
+    `repo_trust.rs`;
+  - un remote locale scritto in un'altra forma assoluta dello stesso posto (unità mappata `Z:\repo`
+    con URL `\\server\share\repo\x`, nomi brevi 8.3 come `C:\PROGRA~1`): il confronto è sul testo e
+    non combaciano; se costa poco, `GetFinalPathNameByHandle` sul working tree;
+  - il controllo di fiducia: il kill del lanciatore `git.exe` dopo 10 s potrebbe lasciare vivo il git
+    vero; su un repository SHA-256 enorme il ripiego `git ls-files` per i gitlink potrebbe superare i
+    10 s e dare un *could not be read* falso;
+  - con l'antivirus: il costo della sonda del `.git` prima di ogni processo git (13 µs su Linux) e
+    la latenza della domanda dei discard (20–100 ms su Linux);
+  - il generatore: `cargo test -p ctrlgit-core --test discard_invariants_generated` con Git for
+    Windows e il suo tempo (15 casi in CI, da tarare sotto i 30 s), poi
+    `CTRLGIT_INVARIANT_CASES=300`; da guardare il link (un file che nomina la cartella),
+    `git submodule add` con `C:\…`, `core.autocrlf`, la cancellazione delle cartelle dei casi. Lo
+    stesso su macOS (50 casi in CI);
+  - la lista in processo con file *Assume Unchanged* (M5, B3) e i nomi degli hook senza maiuscole
+    (M6) con `core.ignoreCase` vero di Windows e macOS, provati su Linux;
+  - nella finestra vera: le domande di *Discard Submodule Changes* e *Delete This Submodule…* che
+    nominano i file, il conteggio *N file(s), M of them in repositories that stay*, il pulsante spento
+    del discard dei soli file di un repository tenuto (provati con i test e2e).
 - [ ] **Windows: *Discard* con il Cestino su migliaia di file** (piano
   [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md), sezione 5): *Discard all*
   con *Move discarded files to the Recycle Bin* su un clone con 1 000, 5 000 e 20 000 file modificati; il
