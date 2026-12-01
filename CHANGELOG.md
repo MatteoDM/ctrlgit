@@ -75,9 +75,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for it first. A discard whose files are all those of a bare or broken repository it keeps says
   so in its question, with the button off, instead of *Nothing was discarded* after the click;
   *Discard all* of the unstaged list counts those files apart (*24 file(s), 18 of them in
-  repositories that stay*). *Discard Changes…*, *Discard all* and *Discard all changes*,
-  confirmed after a question that said *to the Trash*, use the Trash even if the setting was
-  turned off before they ran. With the bin off, a discard that
+  repositories that stay*). *Discard Changes…*, *Discard all*, *Discard all changes*,
+  *Discard Submodule Changes*, *Delete This Submodule…* and *Deinitialize*, confirmed after a
+  question that said *to the Trash*, use the Trash even if the setting was turned off before they
+  ran. On Linux and macOS, a repository inside the working tree whose `.git/objects` git may not
+  enter (an archive extracted without the search permission) is kept out of a discard,
+  as other repositories git would delete with the folder are: its `.git` was deleted
+  for good. With the bin off, a discard that
   would delete an untracked file or folder whose name is not valid UTF-8 is refused, as it is
   with the bin on: CtrlGit can't tell such a name from another saved after the question.
 

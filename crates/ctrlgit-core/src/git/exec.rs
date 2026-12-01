@@ -1971,6 +1971,19 @@ pub(crate) fn dot_git_of(folder: &Path) -> DotGit {
 /// there that CtrlGit does not read (over 1 MiB, not UTF-8, a FIFO), so the common directory is
 /// not known. No file is waited on: a `HEAD` that is a FIFO is no `HEAD`.
 pub(crate) fn git_directory(gitdir: &Path) -> Option<bool> {
+    git_directory_entering(gitdir, git_may_enter)
+}
+
+/// Whether `gitdir` has the shape of a Git directory: [`git_directory`] with `objects` and `refs`
+/// folders whether or not git may enter them. What the guard keeps out of a clean as a bare
+/// repository: one git does not take for a repository because it may not enter `objects` is
+/// still one, and `git clean -fd` would delete what it can of it (counter-review of the merge of
+/// review 2026-12-01).
+pub(crate) fn git_directory_shape(gitdir: &Path) -> Option<bool> {
+    git_directory_entering(gitdir, Path::is_dir)
+}
+
+fn git_directory_entering(gitdir: &Path, may_enter: fn(&Path) -> bool) -> Option<bool> {
     let head = gitdir.join("HEAD");
     let head_valid = match std::fs::symlink_metadata(&head) {
         Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&head)
@@ -2003,7 +2016,7 @@ pub(crate) fn git_directory(gitdir: &Path) -> Option<bool> {
     } else {
         gitdir.to_path_buf()
     };
-    Some(git_may_enter(&common.join("objects")) && git_may_enter(&common.join("refs")))
+    Some(may_enter(&common.join("objects")) && may_enter(&common.join("refs")))
 }
 
 /// Whether git's `access(path, X_OK)` passes, as `is_git_directory` asks it of `objects` and

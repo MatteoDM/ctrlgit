@@ -44,7 +44,13 @@ use super::index::{
     literal_pathspecs, name_not_utf8, nul_separated, refuse_names_not_utf8,
 };
 use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
+// Git's `is_git_directory`, the rule git checks before it takes a `.git` for a repository: one
+// rule for the trust check, the folder git runs in and the guard, so that what the guard keeps is
+// what git keeps (counter-review of the merge of review 2026-12-01, F1: the guard's own copy did
+// not ask for the search permission on `objects` and `refs`, so a repository git deletes went
+// unnamed).
 use super::*;
+use crate::git::exec::git_directory;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Given to every `restore` and `checkout` that discards or restores: with `submodule.recurse=true`
@@ -2072,54 +2078,14 @@ pub(crate) fn repositories_holding(root: &str, files: &[String]) -> AppResult<Ve
     Ok(found)
 }
 
-/// Whether `gitdir` is a Git directory as git's `is_git_directory` sees one: a `HEAD` that is a
-/// `refs/…` link, a `ref: refs/…` or an object id (its first 255 bytes, as git's
-/// `validate_headref`), and `objects` and `refs` in its common directory (its `commondir`, for a
-/// worktree's). `None` when that can't be told: a `commondir` there but not read (larger than
-/// 1 MiB, a FIFO: git would read it whole, or wait), so the common directory is not known. No
-/// file is waited on.
-fn git_directory(gitdir: &Path) -> Option<bool> {
-    use std::io::Read;
-    let head = gitdir.join("HEAD");
-    let head_valid = match std::fs::symlink_metadata(&head) {
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&head)
-            .is_ok_and(|target| target.to_string_lossy().starts_with("refs/")),
-        Ok(_) => crate::contained::open_regular(&head, true).is_ok_and(|(file, _)| {
-            let mut bytes = Vec::with_capacity(255);
-            if file.take(255).read_to_end(&mut bytes).is_err() {
-                return false;
-            }
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let symbolic = text
-                .strip_prefix("ref:")
-                // git's `isspace`: space, tab and line breaks only.
-                .is_some_and(|name| {
-                    name.trim_start_matches([' ', '\t', '\n', '\r'])
-                        .starts_with("refs/")
-                });
-            let hex = text.chars().take_while(char::is_ascii_hexdigit).count();
-            symbolic || hex >= 40
-        }),
-        Err(_) => false,
-    };
-    if !head_valid {
-        return Some(false);
-    }
-    let commondir = gitdir.join("commondir");
-    let common = if commondir.exists() {
-        let text = crate::git::gitdir::read_small_text(&commondir)?;
-        gitdir.join(text.trim_end_matches(['\n', '\r']))
-    } else {
-        gitdir.to_path_buf()
-    };
-    Some(common.join("objects").is_dir() && common.join("refs").is_dir())
-}
-
-/// Whether `gitdir` is a bare repository (or a Git directory) CtrlGit keeps out of a clean: a Git
-/// directory ([`git_directory`]), or one that may be (its `commondir` not read): kept when in
-/// doubt.
+/// Whether `gitdir` is a bare repository (or a Git directory) CtrlGit keeps out of a clean: the
+/// shape of a Git directory ([`crate::git::exec::git_directory_shape`]), or one that may be (its
+/// `commondir` not read): kept when in doubt.
 fn is_git_directory(gitdir: &Path) -> bool {
-    git_directory(gitdir) != Some(false)
+    // Its shape, not git's search permission: a bare repository git may not enter is no
+    // repository to git, and `git clean -fd` would delete its `HEAD` and refs (counter-review of
+    // the merge of review 2026-12-01).
+    crate::git::exec::git_directory_shape(gitdir) != Some(false)
 }
 
 /// Whether a folder whose entries named `HEAD`, `objects`, `refs` or `packed-refs` are `names`

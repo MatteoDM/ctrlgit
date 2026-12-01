@@ -36,8 +36,10 @@ thread_local! {
 /// Runs `discard`, a discard confirmed after a question that said its files go to the bin, with
 /// the bin on whatever the setting is now (code review 2026-12-01, B2: the setting turned off
 /// between the question and the discard, which waited behind another job, deleted for good what
-/// the question said went to the bin). Only on this thread, and only for `discard`.
-pub(crate) fn with_the_bin_as_asked<T>(asked_the_bin: bool, discard: impl FnOnce() -> T) -> T {
+/// the question said went to the bin). Only on this thread, and only for `discard`. The submodule
+/// dialogs (*Discard Submodule Changes*, *Delete This Submodule…*, *Deinitialize*) say the bin as
+/// they draw it, and their jobs run in it (counter-review of the merge of review 2026-12-01, F2).
+pub fn with_the_bin_as_asked<T>(asked_the_bin: bool, discard: impl FnOnce() -> T) -> T {
     if !asked_the_bin {
         return discard();
     }

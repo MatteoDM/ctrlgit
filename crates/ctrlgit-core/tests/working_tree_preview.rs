@@ -1215,3 +1215,155 @@ fn a_restore_refuses_a_file_with_both_marks_with_the_reads_in_process_or_not() {
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
+
+/// Counter-review of the merge of review 2026-12-01, F1: the guard had its own copy of git's
+/// `is_git_directory`, without the search permission phase 1 added to the trust check's. A nested
+/// repository whose `.git/objects` git may not enter is no repository to git: `git clean -fd`
+/// deletes its `.git` with the folder. The guard took it for one git keeps, named only its work
+/// files, and the discard deleted `HEAD`, `config`, `refs` and the rest for good. Now the guard
+/// keeps it, as it keeps any repository git would delete.
+#[cfg(unix)]
+#[test]
+fn a_nested_repository_git_may_not_enter_is_kept_out_of_a_discard() {
+    use std::os::unix::fs::PermissionsExt;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [true, false] {
+        let area = Area::new("unsearchable");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "a.txt", "a\n");
+        commit_all(&repo, "base");
+        let nested = repo.join("nested");
+        init(&nested);
+        write(&nested, "work.txt", "nested work\n");
+        commit_all(&nested, "nested");
+        write(&nested, "unsaved.txt", "nested untracked\n");
+        let objects = nested.join(".git/objects");
+        fs::set_permissions(&objects, fs::Permissions::from_mode(0o644)).unwrap();
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let root = repo.to_str().unwrap();
+        let shown = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("preview");
+        let done = ctrlgit_core::ops::discard_all_asked(root, &shown);
+        fs::set_permissions(&objects, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            shown.kept.iter().any(|kept| kept.path == "nested/"),
+            "bin {bin}: the preview keeps the repository: {shown:?}"
+        );
+        assert!(
+            nested.join(".git/HEAD").is_file() && nested.join("work.txt").is_file(),
+            "bin {bin}: the discard deleted the nested repository: {done:?}"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Counter-review of the merge of review 2026-12-01, F2: *Delete This Submodule…* of a submodule
+/// not checked out said the files of its folder go to the bin, then the setting was turned off
+/// while the job waited behind another, and `git rm -f` deleted them for good. The dialog's job
+/// runs with the bin as the dialog said it (`trash::with_the_bin_as_asked`), as the discards do
+/// since B2; so do *Discard Submodule Changes* and *Deinitialize*.
+#[test]
+fn deleting_a_submodule_not_checked_out_uses_the_bin_its_dialog_said() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let area = Area::new("delete_as_asked");
+    let library = area.0.join("lib");
+    init(&library);
+    write(&library, "lib.c", "int lib;\n");
+    commit_all(&library, "lib");
+    let origin = area.0.join("origin");
+    init(&origin);
+    write(&origin, "a.txt", "a\n");
+    commit_all(&origin, "a");
+    git(
+        &origin,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    git(&origin, &["commit", "-qm", "lib"]);
+    let top = area.0.join("top");
+    git(
+        &area.0,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            top.to_str().unwrap(),
+        ],
+    );
+    write(&top, "lib/notes-f2.txt", "mine, in no commit (F2)\n");
+    let root = top.to_str().unwrap();
+
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let lost = ctrlgit_core::ops::submodule_uncommitted(root, "lib").unwrap();
+    assert_eq!(lost.not_checked_out, ["lib/notes-f2.txt"]);
+    // What the dialog does at the click: the bin as it said it.
+    let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
+    // The setting turned off while the job waits behind another.
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+        ctrlgit_core::ops::delete_submodule(root, "lib", "lib", false)
+    })
+    .expect("delete");
+    assert!(!top.join("lib").exists());
+    assert!(
+        binned_contents().contains(&b"mine, in no commit (F2)\n".to_vec()),
+        "the dialog said the bin; the file was deleted for good"
+    );
+    assert!(!ctrlgit_core::trash::discards_go_to_trash());
+}
+
+/// Counter-review of the fix of F1: a bare repository in the working tree whose `objects` git may
+/// not enter (after `git gc`, so no loose objects to tell it by) is still kept out of a discard,
+/// with the bin on and off: git does not take it for a repository, and `git clean -fd` would
+/// delete its `HEAD`, `config` and `packed-refs`. The guard keeps a bare repository by its shape,
+/// not by git's search permission.
+#[cfg(unix)]
+#[test]
+fn a_bare_repository_git_may_not_enter_is_kept_out_of_a_discard() {
+    use std::os::unix::fs::PermissionsExt;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        let area = Area::new("bare_unsearchable");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "a.txt", "a\n");
+        commit_all(&repo, "base");
+        let bare = repo.join("remote.git");
+        git(
+            &area.0,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                repo.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        git(&bare, &["gc", "-q", "--prune=now"]);
+        let objects = bare.join("objects");
+        fs::set_permissions(&objects, fs::Permissions::from_mode(0o644)).unwrap();
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let root = repo.to_str().unwrap();
+        let shown = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("preview");
+        let done = ctrlgit_core::ops::discard_all_asked(root, &shown);
+        let head = bare.join("HEAD").is_file();
+        let refs = bare.join("packed-refs").is_file();
+        fs::set_permissions(&objects, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            shown.kept.iter().any(|kept| kept.path == "remote.git/"),
+            "bin {bin}: the preview keeps the bare repository: {shown:?}"
+        );
+        assert!(
+            head && refs,
+            "bin {bin}: the bare repository lost HEAD or refs: {done:?}"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
