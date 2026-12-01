@@ -849,9 +849,13 @@ fn sec_autocorrect_that_runs_an_alias_in_place_of_a_missing_helper_is_listed() {
     git(&repo, &["config", "alias.xemote-foo", "!touch pwned"]);
     assert!(listed(&repo).is_empty(), "{:?}", listed(&repo));
     git(&repo, &["config", "help.autocorrect", "immediate"]);
+    // The alias too, as git may run it (code review 2026-12-01, A1).
     assert_eq!(
         listed(&repo),
-        [("help.autocorrect".to_string(), "immediate".to_string())]
+        [
+            ("alias.xemote-foo".to_string(), "!touch pwned".to_string()),
+            ("help.autocorrect".to_string(), "immediate".to_string())
+        ]
     );
 
     #[cfg(unix)]

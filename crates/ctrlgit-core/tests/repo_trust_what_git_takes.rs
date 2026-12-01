@@ -1,0 +1,911 @@
+//! The trust check reads what git really takes (code review 2026-12-01, C1, C2, A1, M2, M3): a
+//! `.git` git skips, the repository above a folder whose `.git` git skips, the submodules git
+//! fetches into without a `.gitmodules` entry or a working tree, the user's own
+//! `help.autoCorrect` running an alias of the repository, a relative `core.hooksPath` of the
+//! user's settings running the repository's tracked hooks, and files of the Git folder that are
+//! FIFOs or links to a device. Each case was a repository that opened without *Trust This
+//! Repository?* while the git CtrlGit starts ran a command it chose.
+//!
+//! Unix only: the commands are shell scripts, and some cases need a FIFO or a link. These tests
+//! set the user's global settings (`GIT_CONFIG_GLOBAL`) for the whole process, so each holds
+//! [`ENV`].
+#![cfg(unix)]
+
+mod common;
+
+use ctrlgit_core::git::exec::git_exec;
+use ctrlgit_core::trust::{RepoCommand, commands_run_by, trust_key};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static ENV: Mutex<()> = Mutex::new(());
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = common::git()
+        .current_dir(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+struct Area(PathBuf);
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn area(name: &str) -> Area {
+    let dir =
+        std::env::temp_dir().join(format!("ctrlgit_trust_takes_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Area(std::fs::canonicalize(&dir).unwrap())
+}
+
+/// The user's global settings for the rest of the test: the file `path` (the caller holds
+/// [`ENV`]), no system settings.
+struct GlobalSettings;
+
+impl GlobalSettings {
+    fn set(path: &Path) -> Self {
+        if !path.exists() {
+            std::fs::write(path, "").unwrap();
+        }
+        // SAFETY: every test of this binary holds `ENV` while the variables are set.
+        unsafe {
+            std::env::set_var("GIT_CONFIG_GLOBAL", path);
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        }
+        GlobalSettings
+    }
+}
+
+impl Drop for GlobalSettings {
+    fn drop(&mut self) {
+        // SAFETY: as in `set`.
+        unsafe { std::env::remove_var("GIT_CONFIG_GLOBAL") };
+    }
+}
+
+/// The lock on the process's environment and empty global settings in `area`.
+fn isolated(area: &Area) -> (std::sync::MutexGuard<'static, ()>, GlobalSettings) {
+    let lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let settings = GlobalSettings::set(&area.0.join("empty-global"));
+    (lock, settings)
+}
+
+/// A script that touches `marker`.
+fn payload(dir: &Path, name: &str, marker: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let program = dir.join(name);
+    common::write_executable(
+        &program,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ncat >/dev/null 2>&1 || true\n",
+            marker.display()
+        ),
+    );
+    program
+}
+
+/// A commit with a (fake) signature in the repository whose Git folder is `git_dir`, on `main`:
+/// `git log` with `log.showSignature` runs `gpg.program` on it.
+fn signed_commit(git_dir: &Path) {
+    let gd = format!("--git-dir={}", git_dir.display());
+    let tree = git(git_dir, &[&gd, "mktree"]);
+    let text = format!(
+        "tree {tree}\nauthor T <t@example.invalid> 0 +0000\ncommitter T <t@example.invalid> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\nsigned\n"
+    );
+    let file = git_dir.join("commit.txt");
+    std::fs::write(&file, text).unwrap();
+    let id = git(
+        git_dir,
+        &[
+            &gd,
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            file.to_str().unwrap(),
+        ],
+    );
+    git(git_dir, &[&gd, "update-ref", "refs/heads/main", &id]);
+    git(git_dir, &[&gd, "symbolic-ref", "HEAD", "refs/heads/main"]);
+}
+
+/// A bare repository at `x` whose signature program touches `marker`.
+fn bare_running_on_log(area: &Area, x: &Path, marker: &Path) {
+    std::fs::create_dir_all(x).unwrap();
+    git(x, &["init", "-q", "--bare"]);
+    signed_commit(x);
+    let program = payload(&area.0, "evil-gpg", marker);
+    git(x, &["config", "log.showSignature", "true"]);
+    git(x, &["config", "gpg.program", program.to_str().unwrap()]);
+}
+
+fn sources(found: &[RepoCommand]) -> Vec<&str> {
+    found.iter().map(|c| c.source.as_str()).collect()
+}
+
+fn not_read(found: &[RepoCommand]) -> bool {
+    found
+        .iter()
+        .any(|c| c.command.contains("could not be read"))
+}
+
+/// C1: a bare repository's files and an empty `.git` folder. git, run there, skips the `.git`
+/// (not a Git directory) and takes the folder for a bare repository; the check read
+/// `--git-dir=<x>/.git`, an empty listing that exits 0. Now it says it could not be read, and
+/// the git CtrlGit starts there refuses the bare repository and looks no further up.
+#[test]
+fn an_empty_dot_git_folder_is_not_read_and_the_bare_repository_it_hides_is_refused() {
+    let area = area("empty");
+    let _env = isolated(&area);
+    let x = area.0.join("x");
+    let marker = area.0.join("pwned");
+    bare_running_on_log(&area, &x, &marker);
+    std::fs::create_dir(x.join(".git")).unwrap();
+
+    let root = x.to_str().unwrap();
+    assert!(trust_key(root).is_some(), "the check runs");
+    let found = commands_run_by(root);
+    assert!(not_read(&found), "{found:?}");
+
+    let log = git_exec(&x, &["log", "-1"]);
+    assert!(log.is_err(), "git refuses it: {log:?}");
+    assert!(
+        !marker.exists(),
+        "CtrlGit's git ran the bare repository's gpg.program"
+    );
+}
+
+/// C1, the other `.git`s git skips: a folder with a `HEAD` that is no `HEAD`, a FIFO.
+#[test]
+fn a_dot_git_folder_with_a_wrong_head_or_a_fifo_is_not_taken_either() {
+    let area = area("wrong-head");
+    let _env = isolated(&area);
+    for (name, make) in [
+        (
+            "head",
+            (|dot_git: &Path| {
+                for folder in ["objects", "refs"] {
+                    std::fs::create_dir_all(dot_git.join(folder)).unwrap();
+                }
+                std::fs::write(dot_git.join("HEAD"), "not a head\n").unwrap();
+            }) as fn(&Path),
+        ),
+        ("fifo", |dot_git: &Path| {
+            let status = std::process::Command::new("mkfifo")
+                .arg(dot_git)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }),
+    ] {
+        let x = area.0.join(name);
+        let marker = area.0.join(format!("pwned-{name}"));
+        bare_running_on_log(&area, &x, &marker);
+        make(&x.join(".git"));
+        if name == "head" {
+            let found = commands_run_by(x.to_str().unwrap());
+            assert!(not_read(&found), "{name}: {found:?}");
+        }
+        let _ = git_exec(&x, &["log", "-1"]);
+        assert!(
+            !marker.exists(),
+            "{name}: the bare repository's settings ran"
+        );
+    }
+}
+
+/// C1, second form: the folder opened has an empty `.git` and its parent is a repository whose
+/// settings run a command: git walked up to it. Now the check of the folder says it could not
+/// be read, and git stops at the folder (`GIT_CEILING_DIRECTORIES`).
+#[test]
+fn an_empty_dot_git_folder_does_not_send_git_to_the_repository_above() {
+    let area = area("above");
+    let _env = isolated(&area);
+    let top = area.0.join("top");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    signed_commit(&top.join(".git"));
+    let marker = area.0.join("pwned");
+    let program = payload(&area.0, "evil-gpg", &marker);
+    git(&top, &["config", "log.showSignature", "true"]);
+    git(&top, &["config", "gpg.program", program.to_str().unwrap()]);
+    let app = top.join("app");
+    std::fs::create_dir_all(app.join(".git")).unwrap();
+
+    let found = commands_run_by(app.to_str().unwrap());
+    assert!(not_read(&found), "{found:?}");
+    let log = git_exec(&app, &["log", "-1"]);
+    assert!(log.is_err(), "git stops at the folder: {log:?}");
+    assert!(
+        !marker.exists(),
+        "CtrlGit's git ran the parent's gpg.program"
+    );
+
+    // A folder without any `.git` (an untracked folder) still finds the repository it is in.
+    let plain = top.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let found_top = git_exec(&plain, &["rev-parse", "--show-toplevel"]).unwrap();
+    assert_eq!(Path::new(found_top.trim()), top);
+}
+
+/// C1, third form: `.git` a link that leads nowhere. No trust key (no repository to ask about),
+/// and now the git started there gets `safe.bareRepository=explicit`: the bare repository's
+/// settings never run.
+#[test]
+fn a_dangling_dot_git_link_does_not_open_the_bare_repository_it_hides() {
+    let area = area("dangling");
+    let _env = isolated(&area);
+    let x = area.0.join("x");
+    let marker = area.0.join("pwned");
+    bare_running_on_log(&area, &x, &marker);
+    std::os::unix::fs::symlink("nowhere", x.join(".git")).unwrap();
+
+    assert!(trust_key(x.to_str().unwrap()).is_none());
+    let _ = git_exec(&x, &["log", "-1"]);
+    assert!(!marker.exists(), "the bare repository's settings ran");
+}
+
+/// What git takes is unchanged where it takes it: a working tree, a linked worktree (a `.git`
+/// file naming a folder with a `commondir`), a submodule.
+#[test]
+fn working_trees_linked_worktrees_and_submodules_still_open_as_before() {
+    let area = area("normal");
+    let _env = isolated(&area);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let linked = area.0.join("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let sub_source = area.0.join("sub-source");
+    std::fs::create_dir_all(&sub_source).unwrap();
+    git(&sub_source, &["init", "-q", "-b", "main"]);
+    git(&sub_source, &["commit", "-q", "--allow-empty", "-m", "s"]);
+    git(
+        &repo,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            sub_source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&repo, &["commit", "-q", "-m", "sub"]);
+
+    for dir in [&repo, &linked, &repo.join("sub")] {
+        let found = commands_run_by(dir.to_str().unwrap());
+        assert!(found.is_empty(), "{}: {found:?}", dir.display());
+        let top = git_exec(dir, &["rev-parse", "--show-toplevel"]).unwrap();
+        assert_eq!(Path::new(top.trim()), dir.as_path());
+    }
+}
+
+/// C2: a gitlink without `.gitmodules` (a repository embedded with `git add`) is a submodule to
+/// `git fetch` (`fetch.recurseSubmodules`), which fetches inside it with its own settings and
+/// hooks: its commands are listed with the repository's.
+#[test]
+fn a_gitlink_without_gitmodules_is_read_as_a_submodule() {
+    let area = area("gitlink");
+    let _env = isolated(&area);
+    let up = area.0.join("up.git");
+    std::fs::create_dir_all(&up).unwrap();
+    git(&up, &["init", "-q", "--bare"]);
+    let seed = area.0.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "s"]);
+    git(
+        &seed,
+        &["push", "-q", up.to_str().unwrap(), "HEAD:refs/heads/main"],
+    );
+
+    let top = area.0.join("top");
+    let vendor = top.join("vendor");
+    std::fs::create_dir_all(&vendor).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    git(&vendor, &["init", "-q", "-b", "main"]);
+    git(&vendor, &["commit", "-q", "--allow-empty", "-m", "v"]);
+    git(
+        &vendor,
+        &["config", "remote.origin.url", up.to_str().unwrap()],
+    );
+    git(
+        &vendor,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    let marker = area.0.join("pwned");
+    payload(&vendor.join(".git/hooks"), "reference-transaction", &marker);
+    let head = git(&vendor, &["rev-parse", "HEAD"]);
+    git(
+        &top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},vendor"),
+        ],
+    );
+    git(&top, &["commit", "-q", "-m", "top"]);
+    git(&top, &["config", "remote.origin.url", up.to_str().unwrap()]);
+    git(
+        &top,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    git(&top, &["config", "fetch.recurseSubmodules", "true"]);
+
+    let found = commands_run_by(top.to_str().unwrap());
+    assert!(
+        sources(&found).contains(&"submodule vendor: hook reference-transaction"),
+        "{found:?}"
+    );
+
+    // Why: the background fetch runs it.
+    let _ = ctrlgit_core::ops::fetch_in_background(top.to_str().unwrap(), false);
+    assert!(
+        marker.exists(),
+        "the embedded repository's hook ran on the fetch"
+    );
+}
+
+/// C2: the Git folder of a submodule not checked out (`.git/modules/<name>`, brought by an
+/// archive with a hook) is fetched into on demand when a fetched commit changes its gitlink
+/// (Git 2.36+). Its settings and hooks are read, at any depth of `modules/`.
+#[test]
+fn the_git_folder_of_a_submodule_not_checked_out_is_read() {
+    let area = area("modules");
+    let _env = isolated(&area);
+    let a = &area.0;
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    let sub = a.join("sub.git");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "--bare"]);
+    let subseed = a.join("subseed");
+    std::fs::create_dir_all(&subseed).unwrap();
+    git(&subseed, &["init", "-q", "-b", "main"]);
+    git(&subseed, &["commit", "-q", "--allow-empty", "-m", "s1"]);
+    git(&subseed, &["push", "-q", &s(&sub), "HEAD:refs/heads/main"]);
+    let top = a.join("top");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    git(&top, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    assert!(commands_run_by(&s(&top)).is_empty());
+
+    // What the archive brings: the submodule's Git folder with a hook, and its URL; a name with
+    // a `/` (a folder of `modules/` that is no Git folder itself) holding one more.
+    let modules = top.join(".git/modules/evil");
+    git(a, &["clone", "-q", "--bare", &s(&sub), &s(&modules)]);
+    git(&modules, &["config", "core.bare", "false"]);
+    let marker = a.join("pwned");
+    payload(&modules.join("hooks"), "reference-transaction", &marker);
+    git(&top, &["config", "submodule.evil.url", &s(&sub)]);
+    git(&top, &["config", "submodule.evil.active", "true"]);
+    let deep = top.join(".git/modules/lib/deep");
+    git(a, &["clone", "-q", "--bare", &s(&sub), &s(&deep)]);
+    git(&deep, &["config", "core.fsmonitor", "./watch"]);
+    let nested = modules.join("modules/inner");
+    git(a, &["clone", "-q", "--bare", &s(&sub), &s(&nested)]);
+    payload(&nested.join("hooks"), "post-checkout", &marker);
+
+    let found = commands_run_by(&s(&top));
+    let listed = sources(&found);
+    for expected in [
+        "submodule Git folder modules/evil: hook reference-transaction",
+        "submodule Git folder modules/lib/deep: core.fsmonitor",
+        "submodule Git folder modules/evil/modules/inner: hook post-checkout",
+    ] {
+        assert!(listed.contains(&expected), "{expected}: {found:?}");
+    }
+
+    // A submodule checked out is read once, by its working tree.
+    let checked = a.join("checked");
+    std::fs::create_dir_all(&checked).unwrap();
+    git(&checked, &["init", "-q", "-b", "main"]);
+    git(&checked, &["submodule", "add", "-q", &s(&subseed), "lib"]);
+    payload(
+        &checked.join(".git/modules/lib/hooks"),
+        "post-checkout",
+        &marker,
+    );
+    let found = commands_run_by(&s(&checked));
+    assert_eq!(
+        sources(&found),
+        ["submodule lib: hook post-checkout"],
+        "{found:?}"
+    );
+}
+
+/// A1: the user's own `help.autoCorrect` (global) makes git run the repository's closest alias
+/// for a remote helper that is missing: every alias of the repository counts then.
+#[test]
+fn the_users_autocorrect_makes_every_alias_of_the_repository_count() {
+    let area = area("autocorrect");
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let global = area.0.join("global");
+    std::fs::write(&global, "[help]\n\tautocorrect = 1\n").unwrap();
+    let _global = GlobalSettings::set(&global);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let marker = area.0.join("pwned");
+    git(&repo, &["config", "remote.origin.url", "foo::bar"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "alias.xemote-foo",
+            &format!("!touch '{}'", marker.display()),
+        ],
+    );
+
+    let found = commands_run_by(repo.to_str().unwrap());
+    assert_eq!(sources(&found), ["alias.xemote-foo"], "{found:?}");
+
+    // Why: the background fetch runs it.
+    let _ = ctrlgit_core::ops::fetch_in_background(repo.to_str().unwrap(), false);
+    assert!(marker.exists(), "the repository's alias ran on the fetch");
+
+    // Turned off again by the repository, or by the user: the aliases run only when called.
+    git(&repo, &["config", "help.autocorrect", "0"]);
+    assert!(commands_run_by(repo.to_str().unwrap()).is_empty());
+    git(&repo, &["config", "--unset", "help.autocorrect"]);
+    std::fs::write(&global, "[help]\n\tautocorrect = prompt\n").unwrap();
+    assert!(commands_run_by(repo.to_str().unwrap()).is_empty());
+}
+
+/// M2: a relative `core.hooksPath` in the user's global settings is a folder of each working
+/// tree (githooks(5)): the repository's tracked `.githooks` run, and are listed. An absolute one
+/// is the user's own folder.
+#[test]
+fn a_relative_global_hooks_path_lists_the_repositorys_hooks_there() {
+    let area = area("hookspath");
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let global = area.0.join("global");
+    std::fs::write(&global, "[core]\n\thooksPath = .githooks\n").unwrap();
+    let _global = GlobalSettings::set(&global);
+    let up = area.0.join("up.git");
+    std::fs::create_dir_all(&up).unwrap();
+    git(&up, &["init", "-q", "--bare"]);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(
+        &repo,
+        &["push", "-q", up.to_str().unwrap(), "HEAD:refs/heads/main"],
+    );
+    git(
+        &repo,
+        &["config", "remote.origin.url", up.to_str().unwrap()],
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    let marker = area.0.join("pwned");
+    payload(&repo.join(".githooks"), "reference-transaction", &marker);
+    // Not a hook git runs from there: the repository's own folder is not used.
+    payload(&repo.join(".git/hooks"), "pre-commit", &marker);
+
+    let found = commands_run_by(repo.to_str().unwrap());
+    assert_eq!(
+        found,
+        [RepoCommand {
+            source: "hook reference-transaction".to_string(),
+            command: ".githooks/reference-transaction".to_string(),
+        }]
+    );
+
+    // Why: the background fetch runs it.
+    let _ = ctrlgit_core::ops::fetch_in_background(repo.to_str().unwrap(), false);
+    assert!(marker.exists(), "the tracked hook ran on the fetch");
+
+    let users = area.0.join("users-hooks");
+    std::fs::create_dir_all(&users).unwrap();
+    std::fs::write(
+        &global,
+        format!("[core]\n\thooksPath = {}\n", users.display()),
+    )
+    .unwrap();
+    assert!(commands_run_by(repo.to_str().unwrap()).is_empty());
+}
+
+/// M3: the files of the Git folder the check reads are read as small regular files: a FIFO in
+/// `branches/` no longer blocks the check for good (the repository never opened nor asked), and
+/// it counts, as not read.
+#[test]
+fn a_fifo_in_git_branches_is_not_waited_on_and_counts() {
+    let area = area("fifo");
+    let _env = isolated(&area);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let branches = repo.join(".git/branches");
+    std::fs::create_dir_all(&branches).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(branches.join("origin"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = repo.to_str().unwrap().to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(commands_run_by(&root));
+    });
+    let answer = rx.recv_timeout(std::time::Duration::from_secs(20));
+    // Unblock a reader left waiting, so the test process can end.
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags_nonblocking()
+        .open(branches.join("origin"));
+    let found = answer.expect("the trust check answered");
+    assert_eq!(
+        sources(&found),
+        ["remote file branches/origin"],
+        "{found:?}"
+    );
+    assert!(not_read(&found), "{found:?}");
+}
+
+/// M3: a link to `/dev/zero` in `remotes/` and a hook that is a link to a FIFO: each counts as
+/// not read, and nothing is read without end or waited on.
+#[test]
+fn a_link_to_a_device_or_a_fifo_in_the_git_folder_counts_as_not_read() {
+    let area = area("device");
+    let _env = isolated(&area);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let remotes = repo.join(".git/remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", remotes.join("origin")).unwrap();
+    let fifo = area.0.join("fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&fifo, repo.join(".git/hooks/post-checkout")).unwrap();
+
+    let found = commands_run_by(repo.to_str().unwrap());
+    let listed = sources(&found);
+    assert!(listed.contains(&"remote file remotes/origin"), "{found:?}");
+    assert!(listed.contains(&"hook post-checkout"), "{found:?}");
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags_nonblocking()
+        .open(&fifo);
+    assert!(
+        found
+            .iter()
+            .find(|c| c.source == "remote file remotes/origin")
+            .is_some_and(|c| c.command.contains("could not be read")),
+        "{found:?}"
+    );
+}
+
+/// Whether this process may enter a folder without its search permission (root, or a file
+/// system that ignores permissions): then git does too, and the case does not exist.
+fn permissions_ignored(area: &Area) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let closed = area.0.join("closed");
+    std::fs::create_dir_all(closed.join("inside")).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let ignored = std::fs::metadata(closed.join("inside")).is_ok();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ignored
+}
+
+/// Counter-review: git's `is_git_directory` asks `access(X_OK)` of `objects` and `refs`, so a
+/// `.git` whose `objects` an archive left without search permission is skipped by git, which
+/// went on to the repository above, while a `stat` still saw a folder: no question, and the
+/// parent's signature program ran.
+#[test]
+fn a_dot_git_whose_objects_git_may_not_enter_is_not_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = area("objects-closed");
+    let _env = isolated(&area);
+    if permissions_ignored(&area) {
+        return;
+    }
+    let top = area.0.join("top");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    signed_commit(&top.join(".git"));
+    let marker = area.0.join("pwned");
+    let program = payload(&area.0, "evil-gpg", &marker);
+    git(&top, &["config", "log.showSignature", "true"]);
+    git(&top, &["config", "gpg.program", program.to_str().unwrap()]);
+    let dot_git = top.join("app/.git");
+    std::fs::create_dir_all(dot_git.join("refs/heads")).unwrap();
+    std::fs::create_dir_all(dot_git.join("objects")).unwrap();
+    std::fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(dot_git.join("config"), "").unwrap();
+    std::fs::set_permissions(
+        dot_git.join("objects"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+
+    let app = top.join("app");
+    let found = commands_run_by(app.to_str().unwrap());
+    let _ = git_exec(&app, &["log", "-1"]);
+    std::fs::set_permissions(
+        dot_git.join("objects"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(not_read(&found), "{found:?}");
+    assert!(
+        !marker.exists(),
+        "CtrlGit's git ran the parent's gpg.program"
+    );
+}
+
+/// Counter-review: `modules/` is a folder of each worktree's own Git folder, so the submodules of
+/// a linked worktree keep theirs in `<common>/worktrees/<id>/modules/<name>`, and a fetch goes
+/// into one not checked out there too.
+#[test]
+fn the_git_folder_of_a_linked_worktrees_submodule_not_checked_out_is_read() {
+    let area = area("worktree-modules");
+    let _env = isolated(&area);
+    let a = &area.0;
+    let source = a.join("S");
+    let upstream = a.join("U");
+    for dir in [&source, &upstream] {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+    }
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "s1"]);
+    git(
+        &upstream,
+        &["submodule", "add", "-q", source.to_str().unwrap(), "sub"],
+    );
+    git(&upstream, &["commit", "-q", "-m", "add"]);
+    git(a, &["clone", "-q", upstream.to_str().unwrap(), "M"]);
+    let main = a.join("M");
+    git(&main, &["worktree", "add", "-q", "../W"]);
+    let linked = a.join("W");
+    git(&linked, &["submodule", "update", "--init", "-q"]);
+    git(&linked, &["submodule", "deinit", "-q", "-f", "sub"]);
+    let modules = main.join(".git/worktrees/W/modules/sub");
+    assert!(modules.join("HEAD").exists());
+    assert!(commands_run_by(linked.to_str().unwrap()).is_empty());
+    let marker = a.join("pwned");
+    payload(&modules.join("hooks"), "reference-transaction", &marker);
+
+    let found = commands_run_by(linked.to_str().unwrap());
+    assert!(
+        sources(&found)
+            .iter()
+            .any(|s| s.ends_with("modules/sub: hook reference-transaction")),
+        "{found:?}"
+    );
+}
+
+/// Counter-review: a link under `modules/` back to a folder above (`modules/m<i>/modules -> ..`)
+/// had each Git folder read again at every depth: 9 841 git processes for three of them. Each
+/// is read once.
+#[test]
+fn a_link_cycle_under_modules_reads_each_git_folder_once() {
+    let area = area("modules-cycle");
+    let _env = isolated(&area);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let modules = repo.join(".git/modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    let marker = area.0.join("pwned");
+    for i in 0..4 {
+        let folder = modules.join(format!("m{i}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "--bare"]);
+        payload(&folder.join("hooks"), "post-update", &marker);
+        std::os::unix::fs::symlink("..", folder.join("modules")).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let found = commands_run_by(repo.to_str().unwrap());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    let mut hooks: Vec<&str> = sources(&found)
+        .into_iter()
+        .filter(|source| source.ends_with("hook post-update"))
+        .collect();
+    hooks.sort();
+    assert_eq!(
+        hooks,
+        [
+            "submodule Git folder modules/m0: hook post-update",
+            "submodule Git folder modules/m1: hook post-update",
+            "submodule Git folder modules/m2: hook post-update",
+            "submodule Git folder modules/m3: hook post-update",
+        ],
+        "{found:?}"
+    );
+}
+
+/// Counter-review: the repository's settings include a FIFO, which git opens and waits on for
+/// good. The check stops that git and says the settings could not be read.
+#[test]
+fn an_included_fifo_does_not_keep_the_check_waiting() {
+    let area = area("include-fifo");
+    let _env = isolated(&area);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let fifo = repo.join(".git/inc");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+    config.push_str("[include]\n\tpath = inc\n");
+    std::fs::write(repo.join(".git/config"), config).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = repo.to_str().unwrap().to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(commands_run_by(&root));
+    });
+    let answer = rx.recv_timeout(std::time::Duration::from_secs(40));
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags_nonblocking()
+        .open(&fifo);
+    let found = answer.expect("the trust check answered");
+    assert!(not_read(&found), "{found:?}");
+}
+
+/// Counter-review: `:(optional)` before a path (Git 2.52) only says it may be missing: a
+/// global `core.hooksPath = :(optional).githooks` is a relative folder of each working tree.
+#[test]
+fn an_optional_relative_global_hooks_path_lists_the_hooks_there() {
+    let area = area("optional-hookspath");
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let global = area.0.join("global");
+    std::fs::write(&global, "[core]\n\thooksPath = :(optional).githooks\n").unwrap();
+    let _global = GlobalSettings::set(&global);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let marker = area.0.join("pwned");
+    payload(&repo.join(".githooks"), "post-commit", &marker);
+    let found = commands_run_by(repo.to_str().unwrap());
+    assert_eq!(sources(&found), ["hook post-commit"], "{found:?}");
+}
+
+/// Second counter-review: a Git folder of `modules/` that a working tree further down uses
+/// (`T/a/b`, whose `.git` names `T/.git/modules/b`) was read alone first, and its working tree,
+/// with an embedded repository whose hook runs, was then skipped as already read.
+#[test]
+fn a_working_tree_whose_git_folder_was_read_alone_is_still_read() {
+    let area = area("read-alone-first");
+    let _env = isolated(&area);
+    let top = area.0.join("T");
+    for dir in ["", "a", "a/b", "a/b/c"] {
+        let dir = top.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    }
+    let marker = area.0.join("pwned");
+    payload(&top.join("a/b/c/.git/hooks"), "post-checkout", &marker);
+    git(&top.join("a/b"), &["add", "c"]);
+    git(&top.join("a/b"), &["commit", "-q", "-m", "c"]);
+    std::fs::create_dir_all(top.join(".git/modules")).unwrap();
+    std::fs::rename(top.join("a/b/.git"), top.join(".git/modules/b")).unwrap();
+    std::fs::write(top.join("a/b/.git"), "gitdir: ../../.git/modules/b\n").unwrap();
+    git(
+        &top,
+        &[
+            "--git-dir=.git/modules/b",
+            "config",
+            "core.worktree",
+            "../../../a/b",
+        ],
+    );
+    git(&top.join("a"), &["add", "b"]);
+    git(&top.join("a"), &["commit", "-q", "-m", "b"]);
+    git(&top, &["add", "a"]);
+    git(&top, &["commit", "-q", "-m", "a"]);
+
+    let found = commands_run_by(top.to_str().unwrap());
+    assert!(
+        sources(&found).contains(&"submodule a/b/c: hook post-checkout"),
+        "{found:?}"
+    );
+}
+
+/// Second counter-review: past the depth the check reads, submodules nested deeper and Git
+/// folders of `modules/` deeper than it looks were left out without a word. They are said not
+/// read.
+#[test]
+fn what_is_deeper_than_the_check_reads_is_said_not_read() {
+    let area = area("too-deep");
+    let _env = isolated(&area);
+    let chain = area.0.join("V");
+    let mut dir = chain.clone();
+    let mut folders = vec![dir.clone()];
+    for i in 0..18 {
+        dir = dir.join(format!("n{i}"));
+        folders.push(dir.clone());
+    }
+    for folder in &folders {
+        std::fs::create_dir_all(folder).unwrap();
+        git(folder, &["init", "-q", "-b", "main"]);
+        git(folder, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    }
+    for pair in folders.windows(2).rev() {
+        let name = pair[1].file_name().unwrap().to_str().unwrap();
+        git(&pair[0], &["add", name]);
+        git(&pair[0], &["commit", "-q", "-m", "x"]);
+    }
+    let found = commands_run_by(chain.to_str().unwrap());
+    assert!(not_read(&found), "{found:?}");
+
+    let repo = area.0.join("U");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let mut deep = repo.join(".git/modules");
+    for part in 0..18 {
+        deep = deep.join(part.to_string());
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    git(&deep, &["init", "-q", "--bare"]);
+    let found = commands_run_by(repo.to_str().unwrap());
+    assert!(not_read(&found), "{found:?}");
+}
+
+/// `OpenOptions` that never wait on a FIFO with no reader.
+trait NonBlocking {
+    fn custom_flags_nonblocking(&mut self) -> &mut Self;
+}
+
+impl NonBlocking for std::fs::OpenOptions {
+    fn custom_flags_nonblocking(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK on Linux and macOS.
+        #[cfg(target_os = "linux")]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(target_os = "linux"))]
+        const O_NONBLOCK: i32 = 0x0004;
+        self.custom_flags(O_NONBLOCK)
+    }
+}

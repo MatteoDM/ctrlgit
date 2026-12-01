@@ -208,9 +208,10 @@ fn working_trees_submodules_worktrees_and_local_bare_remotes_work_as_before() {
 }
 
 /// A folder whose `.git` git cannot use (an empty folder, a half-copied clone) and that holds a
-/// bare repository's files itself: git skips the `.git` and takes the folder. A `.git` is there,
-/// so nothing is added by default; [`refusing_bare_repositories`] is for the callers that run
-/// git in such a folder (nested repositories).
+/// bare repository's files itself: git skips the `.git` and takes the folder. A `.git` git skips
+/// is no `.git` (code review 2026-12-01, C1): the bare repository is refused by every git
+/// CtrlGit starts there, inside [`refusing_bare_repositories`] (for the callers that run git in
+/// such a folder, nested repositories) and outside it.
 #[test]
 fn a_folder_with_a_broken_git_folder_is_refused_inside_refusing_bare_repositories() {
     if !knows_safe_bare_repository() {
@@ -221,19 +222,20 @@ fn a_folder_with_a_broken_git_folder_is_refused_inside_refusing_bare_repositorie
     std::fs::create_dir_all(&folder).unwrap();
     git(&folder, &["init", "-q", "--bare"]);
     std::fs::create_dir_all(folder.join(".git")).unwrap();
-    let taken = git_exec(&folder, &["rev-parse", "--is-bare-repository"]).expect("taken");
-    assert_eq!(taken.trim(), "true");
-    let refused =
-        refusing_bare_repositories(|| git_exec(&folder, &["rev-parse", "--is-bare-repository"]));
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|e| e.to_string().contains("cannot use bare repository")),
-        "{refused:?}"
-    );
-    // Only on the thread, only inside.
-    assert!(git_exec(&folder, &["rev-parse", "--is-bare-repository"]).is_ok());
+    let refused_by = |read: AppResultString| {
+        assert!(
+            read.as_ref()
+                .is_err_and(|e| e.to_string().contains("cannot use bare repository")),
+            "{read:?}"
+        );
+    };
+    refused_by(refusing_bare_repositories(|| {
+        git_exec(&folder, &["rev-parse", "--is-bare-repository"])
+    }));
+    refused_by(git_exec(&folder, &["rev-parse", "--is-bare-repository"]));
 }
+
+type AppResultString = ctrlgit_core::error::AppResult<String>;
 
 /// The submodules' read (`read_submodules`) asks git for the HEAD of a submodule moved off its
 /// recorded commit, in its folder: a submodule whose `.git` git cannot use, with a bare
