@@ -110,9 +110,12 @@ Tra parentesi, i client che ce l'hanno.
      *fatta il 30/11/2026* (anche `GIT_CONFIG` tolto all'avvio, e un push verso un repository arrivato
      con quello aperto conta come comando). Le letture git dentro un sottomodulo o un annidato con un
      `.git` rotto sono dentro `refusing_bare_repositories` dal 01/12/2026 (fase 4 del piano; quelle
-     in processo, gix, no: il ramo gix di *Tolto dal piano*). **Resta dopo l'unione** (sezione *Punti
-     aperti trovati dalla fase 1* del piano): l'avvio su una cartella che non è la radice di un
-     repository, che salta il controllo di fiducia.
+     in processo, gix, no: il ramo gix di *Tolto dal piano*). L'avvio su una cartella che non è la
+     radice di un repository, che saltava il controllo di fiducia, è chiuso il 01/12/2026 (`438761a`,
+     `d1d423c`: la cartella data o quella corrente risale al repository che la contiene, e il
+     controllo si fa lì; fuori da un repository si apre la schermata iniziale). **Resta, basso**:
+     un remote locale scritto `~utente/x` che porta dentro il working tree non conta come "questo
+     repository" (git espande `~`; serve conoscere il percorso, sezione *Fase 1, fatta* del piano).
      **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
      ogni comando le chiavi che eseguono per un repository non fidato, e `--end-of-options` per ogni
      argomento che viene dalla config o da `.gitmodules` con un controllo che lo fa rispettare.
