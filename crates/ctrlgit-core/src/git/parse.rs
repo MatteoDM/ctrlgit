@@ -1389,9 +1389,22 @@ pub fn read_submodules(
     look_inside: bool,
     known: Option<&HashMap<String, String>>,
 ) -> Vec<Submodule> {
+    read_submodules_and_unlisted(root, working, look_inside, known).0
+}
+
+/// [`read_submodules`], and the paths `.gitmodules` declares that it leaves out for having no
+/// gitlink, sorted: a refresh watches their rows in the list of changes, so that a gitlink
+/// staged there again (`git add` in a terminal) brings the submodule back on the next tick.
+/// From the same read of `.gitmodules`.
+pub(crate) fn read_submodules_and_unlisted(
+    root: &str,
+    working: &WorkingState,
+    look_inside: bool,
+    known: Option<&HashMap<String, String>>,
+) -> (Vec<Submodule>, Vec<String>) {
     use std::path::Path;
     if !Path::new(root).join(".gitmodules").exists() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     // Every full refresh reads these: in process when possible, a `git` process costs a
@@ -1401,7 +1414,7 @@ pub fn read_submodules(
 
     let mut declared = parse_gitmodules_output(&config_out);
     if declared.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     // What `git status` looks at: `submodule.<name>.ignore`, else `diff.ignoreSubmodules`, and
     // no untracked files when the parent hides them.
@@ -1436,8 +1449,10 @@ pub fn read_submodules(
     let (parent_remotes, root_dirs) = (&parent_remotes, &root_dirs);
 
     // Every gitlink recorded in the parent's HEAD, in as few `ls-tree` as fit on a command line
-    // when it can't be read in process.
+    // when it can't be read in process. `gitlinks_read` is false when one of those failed (no
+    // `HEAD` yet, among others): what has no gitlink can't be told then.
     let paths: Vec<&str> = declared.values().map(|d| d.path.as_str()).collect();
+    let mut gitlinks_read = true;
     let recorded_by_path = in_process
         .then(|| {
             crate::git::inproc_state::gitlinks(root, &paths)
@@ -1454,8 +1469,9 @@ pub fn read_submodules(
             for batch in crate::git::exec::command_line_runs(&pathspecs) {
                 let mut args = vec!["ls-tree", "-z", "HEAD", "--"];
                 args.extend(batch.iter().map(String::as_str));
-                if let Ok(output) = crate::git::exec::git_exec(root, &args) {
-                    recorded.extend(parse_gitlink_hashes(&output));
+                match crate::git::exec::git_exec(root, &args) {
+                    Ok(output) => recorded.extend(parse_gitlink_hashes(&output)),
+                    Err(_) => gitlinks_read = false,
                 }
             }
             recorded
@@ -1493,9 +1509,32 @@ pub fn read_submodules(
             args.extend(staged);
             crate::git::exec::git_exec(root, &args)
                 .map(|output| parse_staged_gitlinks(&output))
-                .unwrap_or_default()
+                .unwrap_or_else(|_| {
+                    gitlinks_read = false;
+                    HashMap::new()
+                })
         }
     };
+    // As git takes it, an entry of `.gitmodules` is a submodule only with a gitlink: a section
+    // left there after a commit removed the gitlink (`git rm --cached`) is listed by neither
+    // `git submodule status` nor VS Code nor Fork, and `git submodule update -- <path>` fails on
+    // it ("did not match any file(s) known to git"). Kept: a gitlink in `HEAD`, one staged (a
+    // submodule added and not committed yet, in `working.staged`), one in conflict. When a read
+    // of the gitlinks failed, every entry stays, as before.
+    let mut unlisted: Vec<String> = Vec::new();
+    if gitlinks_read {
+        declared.retain(|_, d| {
+            let kept = recorded_by_path.contains_key(&d.path)
+                || staged_links.contains_key(&d.path)
+                || conflicted_paths.contains(d.path.as_str());
+            if !kept {
+                unlisted.push(d.path.clone());
+            }
+            kept
+        });
+        unlisted.sort();
+        unlisted.dedup();
+    }
 
     let mut result: Vec<Submodule> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(declared.len());
@@ -1655,7 +1694,7 @@ pub fn read_submodules(
     });
 
     result.sort_by(|a, b| a.path.cmp(&b.path));
-    result
+    (result, unlisted)
 }
 
 /// Parses `git ls-files -s -z` output into gitlink path -> staged commit (stage 0 only).

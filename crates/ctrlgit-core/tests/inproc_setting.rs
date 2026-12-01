@@ -103,6 +103,18 @@ fn turning_in_process_reads_off_sends_every_read_and_cache_through_git() {
     )
     .unwrap();
     git(&dir, &["add", "-A"]);
+    // Its gitlink, as `git submodule add` records it: without one, an entry of `.gitmodules` is
+    // no submodule, to git as to CtrlGit.
+    let first = git(&dir, &["rev-parse", "HEAD"]);
+    git(
+        &dir,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},lib", first.trim()),
+        ],
+    );
     git(&dir, &["commit", "-qm", "second"]);
     let root = dir.to_str().unwrap();
     let hash = git(&dir, &["rev-parse", "HEAD"]);
@@ -868,6 +880,19 @@ fn a_submodule_url_that_differs_is_found_alike_with_the_setting_off() {
             "https://host.invalid/old.git",
         ],
     );
+    // Their gitlinks, staged as `git submodule add` leaves them: without one, an entry of
+    // `.gitmodules` is no submodule, to git as to CtrlGit.
+    for path in ["lib", "Third Party/x"] {
+        git(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{},{path}", "1".repeat(40)),
+            ],
+        );
+    }
     let drift = || {
         let mut submodules = detect_submodules(root);
         submodules.sort_by(|a, b| a.name.cmp(&b.name));
