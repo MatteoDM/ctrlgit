@@ -73,6 +73,11 @@ fn init(repo: &Path) {
     git(repo, &["config", "user.email", "tests@example.invalid"]);
     git(repo, &["config", "core.autocrlf", "false"]);
     git(repo, &["config", "commit.gpgsign", "false"]);
+    // No maintenance started by a commit, in the background: its `maintenance.lock` in a nested
+    // repository's `.git` came and went while a test compared the working tree before and after
+    // a preview.
+    git(repo, &["config", "maintenance.auto", "false"]);
+    git(repo, &["config", "gc.auto", "0"]);
 }
 
 fn commit_all(repo: &Path, message: &str) {
@@ -1530,5 +1535,467 @@ fn a_bare_repository_git_may_not_enter_is_kept_out_of_a_discard() {
             "bin {bin}: the bare repository lost HEAD or refs: {done:?}"
         );
     }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The shapes of a sparse checkout ([`sparse_with_a_marked_file_present`]): cone or not, and in
+/// cone mode with a sparse index or not.
+const SPARSE_SHAPES: [(bool, bool); 3] = [(true, false), (true, true), (false, false)];
+
+/// A sparse checkout with two tracked files that carry the Skip Worktree bit in the index file
+/// and are on disk, changed: `deep/a/cfg.txt`, inside the patterns and marked by hand (or from
+/// CtrlGit's menu), and `out/far.txt`, outside them and written by the user. git (2.36 and
+/// later) takes each for an ordinary file while it is there: it clears the bit in memory and
+/// lists it changed (` M`). Read here as the app reads, without the optional locks: the index
+/// file keeps the bit.
+fn sparse_with_a_marked_file_present(area: &Area, cone: bool, sparse_index: bool) -> PathBuf {
+    let repo = area.0.join("repo");
+    init(&repo);
+    for name in [
+        "d/x.txt",
+        "deep/a/cfg.txt",
+        "kept/other.txt",
+        "out/far.txt",
+        "top.txt",
+    ] {
+        write(&repo, name, "committed\n");
+    }
+    commit_all(&repo, "base");
+    write(&repo, "deep/a/cfg.txt", "second\n");
+    commit_all(&repo, "second");
+    if cone {
+        let index = if sparse_index {
+            "--sparse-index"
+        } else {
+            "--no-sparse-index"
+        };
+        git(
+            &repo,
+            &[
+                "sparse-checkout",
+                "set",
+                "--cone",
+                index,
+                "d",
+                "deep",
+                "kept",
+            ],
+        );
+    } else {
+        git(
+            &repo,
+            &["sparse-checkout", "set", "--no-cone", "/*", "!/out/"],
+        );
+    }
+    git(&repo, &["config", "advice.sparseIndexExpanded", "false"]);
+    assert!(!repo.join("out").exists(), "the patterns leave out/ out");
+    git(
+        &repo,
+        &["update-index", "--skip-worktree", "deep/a/cfg.txt"],
+    );
+    write(&repo, "deep/a/cfg.txt", "mine\n");
+    write(&repo, "out/far.txt", "mine too\n");
+    assert_eq!(
+        git(&repo, &["--no-optional-locks", "status", "--porcelain"]),
+        " M deep/a/cfg.txt\n M out/far.txt\n"
+    );
+    assert_eq!(marks(&repo), "S deep/a/cfg.txt\nS out/far.txt\n");
+    repo
+}
+
+/// The marks of the two files as the index file holds them: git's read of a sparse checkout
+/// clears the bit of a file on disk unless told it expects files outside the patterns.
+fn marks(repo: &Path) -> String {
+    git(
+        repo,
+        &[
+            "-c",
+            "sparse.expectFilesOutsideOfPatterns=true",
+            "ls-files",
+            "-v",
+            "--",
+            "deep/a/cfg.txt",
+            "out/far.txt",
+        ],
+    )
+}
+
+/// What the two files of [`sparse_with_a_marked_file_present`] hold, their marks in the index
+/// file and `git status`.
+fn sparse_after(repo: &Path) -> (String, String, String, String) {
+    let read = |path: &str| {
+        fs::read_to_string(repo.join(path)).unwrap_or_else(|error| format!("<{:?}>", error.kind()))
+    };
+    (
+        read("deep/a/cfg.txt"),
+        read("out/far.txt"),
+        marks(repo),
+        git(repo, &["--no-optional-locks", "status", "--porcelain"]),
+    )
+}
+
+/// Code review 2026-12-01b, A2: in a sparse checkout, a file the index file marks Skip Worktree
+/// but that is on disk and changed is one git lists and discards as any other (with the bin off
+/// `git checkout` writes the committed version and the mark goes). With the bin on the bin took
+/// it first, the mark counted again once it was gone, and `git checkout -- .` left it out:
+/// *Discard all changes* said done, the tracked file was missing and `git status` was clean.
+/// Now every discard makes the index file say what git said before the bin takes anything: the
+/// same result with the bin on and off, in every shape of sparse checkout, read in process or
+/// not, and the local versions in the bin.
+#[test]
+fn a_sparse_checkouts_file_on_disk_is_discarded_with_the_bin_as_without_it() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let expected = (
+        "second\n".to_string(),
+        "committed\n".to_string(),
+        "H deep/a/cfg.txt\nH out/far.txt\n".to_string(),
+        String::new(),
+    );
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        for (cone, sparse_index) in SPARSE_SHAPES {
+            for bin in [false, true] {
+                let what = format!(
+                    "in process {in_process}, cone {cone}, sparse index {sparse_index}, bin {bin}"
+                );
+                ctrlgit_core::trash::set_discard_to_trash(bin);
+                let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+                let area = Area::new("sparse_all");
+                let repo = sparse_with_a_marked_file_present(&area, cone, sparse_index);
+                let root = repo.to_str().unwrap();
+                let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+                assert!(preview.loses("deep/a/cfg.txt"), "{what}: {preview:#?}");
+                assert!(preview.loses("out/far.txt"), "{what}: {preview:#?}");
+                let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+                assert!(done.is_ok(), "{what}: {done:?}");
+                assert_eq!(sparse_after(&repo), expected, "{what}");
+                let binned = binned_contents();
+                for local in ["mine\n", "mine too\n"] {
+                    assert_eq!(
+                        binned.contains(&local.as_bytes().to_vec()),
+                        bin,
+                        "{what}: {local:?} in the bin"
+                    );
+                }
+            }
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// A2 on the other paths: the row's *Discard* (back to `HEAD`), the discard of its unstaged
+/// changes, *Discard all* of the unstaged list, and a restore from `HEAD`. With the bin on, git
+/// refused the file the bin had just taken ("did not match any file(s) known to git"); now each
+/// writes the committed version as with the bin off.
+#[test]
+fn every_discard_of_a_sparse_checkouts_file_on_disk_puts_it_back_with_the_bin_on() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let paths = vec!["deep/a/cfg.txt".to_string(), "out/far.txt".to_string()];
+    let expected = (
+        "second\n".to_string(),
+        "committed\n".to_string(),
+        "H deep/a/cfg.txt\nH out/far.txt\n".to_string(),
+        String::new(),
+    );
+    let ways = [
+        "discard files",
+        "discard unstaged files",
+        "discard unstaged changes",
+        "restore from HEAD",
+    ];
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        for (cone, sparse_index) in SPARSE_SHAPES {
+            for way in ways {
+                for bin in [false, true] {
+                    let what = format!(
+                        "{way}: in process {in_process}, cone {cone}, sparse index \
+                         {sparse_index}, bin {bin}"
+                    );
+                    ctrlgit_core::trash::set_discard_to_trash(bin);
+                    let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+                    let area = Area::new("sparse_files");
+                    let repo = sparse_with_a_marked_file_present(&area, cone, sparse_index);
+                    let root = repo.to_str().unwrap();
+                    let rows: Vec<FileChange> = paths
+                        .iter()
+                        .map(|path| FileChange {
+                            status: "M".to_string(),
+                            path: path.clone(),
+                            old_path: None,
+                        })
+                        .collect();
+                    let done = match way {
+                        "discard files" => ctrlgit_core::ops::discard_files(root, &paths),
+                        "discard unstaged files" => {
+                            ctrlgit_core::ops::discard_unstaged_files(root, &paths).map(|_| ())
+                        }
+                        "discard unstaged changes" => {
+                            ctrlgit_core::ops::discard_unstaged_changes(root, &rows).map(|_| ())
+                        }
+                        _ => ctrlgit_core::ops::restore_files_from(root, "HEAD", &paths, false)
+                            .map(|_| ()),
+                    };
+                    assert!(done.is_ok(), "{what}: {done:?}");
+                    assert_eq!(sparse_after(&repo), expected, "{what}");
+                    assert_eq!(
+                        binned_contents().contains(&b"mine\n".to_vec()),
+                        bin,
+                        "{what}: the local version in the bin"
+                    );
+                }
+            }
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// A2: only what the bin takes loses its mark. A file the patterns leave out (not on disk)
+/// keeps it through *Discard all changes* with the bin on, in every shape, while the file on disk
+/// beside it is put back.
+#[test]
+fn a_sparse_checkouts_files_left_out_keep_their_mark_through_discard_all() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for (cone, sparse_index) in SPARSE_SHAPES {
+        let what = format!("cone {cone}, sparse index {sparse_index}");
+        let area = Area::new("sparse_left_out");
+        let repo = sparse_with_a_marked_file_present(&area, cone, sparse_index);
+        fs::remove_dir_all(repo.join("out")).unwrap();
+        write(&repo, "top.txt", "changed\n");
+        let root = repo.to_str().unwrap();
+        let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        assert!(!preview.loses("out/far.txt"), "{what}: {preview:#?}");
+        let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+        assert!(done.is_ok(), "{what}: {done:?}");
+        let (cfg, far, marks, status) = sparse_after(&repo);
+        assert_eq!(
+            (cfg.as_str(), far.as_str(), status.as_str()),
+            ("second\n", "<NotFound>", ""),
+            "{what}"
+        );
+        assert_eq!(marks, "H deep/a/cfg.txt\nS out/far.txt\n", "{what}");
+        assert_eq!(
+            fs::read_to_string(repo.join("top.txt")).unwrap(),
+            "committed\n"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Code review 2026-12-01b, B1: a submodule's gitlink marked Assume Unchanged with a staged
+/// commit. *Discard all changes* takes the staged commit back (`git reset` rewrites the entry)
+/// and the mark went with it: `577b0d7` marks a file again after the reset, and the guard's diff
+/// never lists a gitlink. Now the gitlink is marked again too, with the bin on and off, read in
+/// process or not: the staged commit goes, the mark and the commit the submodule is at stay.
+#[test]
+fn a_marked_gitlink_with_a_staged_commit_keeps_its_mark_through_discard_all() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        for bin in [false, true] {
+            let what = format!("in process {in_process}, bin {bin}");
+            ctrlgit_core::trash::set_discard_to_trash(bin);
+            let area = Area::new("marked_gitlink");
+            let upstream = area.0.join("upstream");
+            init(&upstream);
+            write(&upstream, "x", "one\n");
+            commit_all(&upstream, "one");
+            let repo = area.0.join("repo");
+            init(&repo);
+            write(&repo, "a.txt", "committed\n");
+            commit_all(&repo, "base");
+            git(
+                &repo,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    upstream.to_str().unwrap(),
+                    "sub",
+                ],
+            );
+            git(&repo, &["commit", "-qm", "submodule"]);
+            let sub = repo.join("sub");
+            git(&sub, &["config", "user.name", "CtrlGit Tests"]);
+            git(&sub, &["config", "user.email", "tests@example.invalid"]);
+            git(&sub, &["config", "commit.gpgsign", "false"]);
+            write(&sub, "x", "two\n");
+            commit_all(&sub, "two");
+            let checked_out = git(&sub, &["rev-parse", "HEAD"]);
+            git(&repo, &["add", "sub"]);
+            git(&repo, &["update-index", "--assume-unchanged", "sub"]);
+            write(&repo, "a.txt", "changed\n");
+            let root = repo.to_str().unwrap();
+            let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+            let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+            assert!(done.is_ok(), "{what}: {done:?}");
+            assert_eq!(git(&repo, &["ls-files", "-v", "sub"]), "h sub\n", "{what}");
+            assert_eq!(
+                git(&repo, &["diff", "--cached", "--name-only"]),
+                "",
+                "{what}: the staged commit stayed"
+            );
+            // As a file marked so keeps its local version (C4), the submodule stays at the commit
+            // it is at: the question named it kept, and git, told to assume it unchanged, lists
+            // nothing. (The submodules of the index are read in process only.)
+            assert!(
+                !in_process
+                    || preview
+                        .kept
+                        .iter()
+                        .any(|kept| kept.path == "sub/" && kept.why == KeptWhy::Submodule),
+                "{what}: {preview:#?}"
+            );
+            assert_eq!(git(&sub, &["rev-parse", "HEAD"]), checked_out, "{what}");
+            assert_eq!(git(&repo, &["status", "--porcelain"]), "", "{what}");
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "committed\n"
+            );
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// A2 costs no git process outside a sparse checkout: *Discard all changes* with the bin on, a
+/// file marked Skip Worktree by hand and changed beside a changed file, reads the configuration
+/// in process and never asks git for the marks nor unmarks anything (`bench_discard`: the same
+/// commands as before on 25 000 files).
+#[test]
+fn outside_a_sparse_checkout_the_bin_asks_git_nothing_more() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("not_sparse");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "a.txt", "committed\n");
+    write(&repo, "skipped.cfg", "committed\n");
+    commit_all(&repo, "base");
+    git(&repo, &["update-index", "--skip-worktree", "skipped.cfg"]);
+    write(&repo, "skipped.cfg", "local\n");
+    write(&repo, "a.txt", "changed\n");
+    let root = repo.to_str().unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+    ctrlgit_core::clear_git_command_log();
+    let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    assert!(done.is_ok(), "{done:?}");
+    let commands: Vec<String> = ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.repo_path == root)
+        .map(|entry| entry.command)
+        .collect();
+    assert!(
+        commands.iter().any(|command| command.contains("reset")),
+        "the discard's own commands are read: {commands:#?}"
+    );
+    assert!(
+        commands.iter().all(|command| !command.contains("sparse")
+            && !command.contains("--no-skip-worktree")
+            && !command.contains("config")),
+        "{commands:#?}"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "committed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("skipped.cfg")).unwrap(),
+        "local\n"
+    );
+    assert_eq!(
+        git(&repo, &["ls-files", "-v", "skipped.cfg"]),
+        "S skipped.cfg\n"
+    );
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Counter-review of A2's fix: a file the patterns leave out with a staged change is not on disk,
+/// keeps its mark and stays out, as with git's `reset --hard`: *Discard all changes* takes the
+/// staged change back and writes nothing outside the patterns, with the bin on as off, read in
+/// process or not. Only a file the bin takes from the disk loses its mark.
+#[test]
+fn a_staged_change_of_a_file_left_out_stays_out_with_the_bin_on() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        for bin in [false, true] {
+            let what = format!("in process {in_process}, bin {bin}");
+            ctrlgit_core::trash::set_discard_to_trash(bin);
+            let area = Area::new("sparse_staged_out");
+            let repo = area.0.join("repo");
+            init(&repo);
+            write(&repo, "d/x.txt", "committed\n");
+            write(&repo, "out/far.txt", "one\n");
+            write(&repo, "top.txt", "committed\n");
+            commit_all(&repo, "base");
+            write(&repo, "out/far.txt", "two\n");
+            commit_all(&repo, "two");
+            git(&repo, &["sparse-checkout", "set", "--cone", "d"]);
+            git(&repo, &["reset", "-q", "--soft", "HEAD~1"]);
+            assert!(!repo.join("out").exists());
+            write(&repo, "top.txt", "changed\n");
+            let root = repo.to_str().unwrap();
+            let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+            let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+            assert!(done.is_ok(), "{what}: {done:?}");
+            assert!(!repo.join("out/far.txt").exists(), "{what}: written");
+            assert_eq!(
+                git(
+                    &repo,
+                    &[
+                        "-c",
+                        "sparse.expectFilesOutsideOfPatterns=true",
+                        "ls-files",
+                        "-v",
+                        "out/far.txt"
+                    ]
+                ),
+                "S out/far.txt\n",
+                "{what}"
+            );
+            assert_eq!(
+                git(&repo, &["diff", "--cached", "--name-only"]),
+                "",
+                "{what}"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("top.txt")).unwrap(),
+                "committed\n"
+            );
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Counter-review of A2's fix: another git at work (its `index.lock`) in a sparse checkout is
+/// CtrlGit's refusal, said before anything is touched, as outside one: the marks are cleared
+/// only once the checks of the bin passed.
+#[test]
+fn another_git_at_work_refuses_a_sparse_discard_before_any_mark_changes() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("sparse_locked");
+    let repo = sparse_with_a_marked_file_present(&area, true, false);
+    let root = repo.to_str().unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+    fs::write(repo.join(".git/index.lock"), "").unwrap();
+    let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    fs::remove_file(repo.join(".git/index.lock")).unwrap();
+    assert!(
+        matches!(&done, Err(AppError::Refused(why)) if why.contains("another git")),
+        "{done:?}"
+    );
+    assert_eq!(marks(&repo), "S deep/a/cfg.txt\nS out/far.txt\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("deep/a/cfg.txt")).unwrap(),
+        "mine\n"
+    );
     ctrlgit_core::trash::set_discard_to_trash(false);
 }

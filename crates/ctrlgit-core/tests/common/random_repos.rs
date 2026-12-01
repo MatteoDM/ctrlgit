@@ -271,7 +271,7 @@ impl ActionSpec {
     ];
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Case {
     pub seed: u64,
     pub bin: bool,
@@ -279,6 +279,44 @@ pub struct Case {
     /// Whether the discards of files are also given the rows no element owns (`.gitmodules`).
     pub rest: bool,
     pub elements: Vec<Element>,
+    /// A sparse checkout around the elements, or none.
+    pub sparse: Option<Sparse>,
+}
+
+/// A sparse checkout whose patterns take in every element (code review 2026-12-01b, A2: the
+/// shape the generator did not build). git (2.36 and later) clears the Skip Worktree bit of a
+/// file it finds on disk as it reads the index, and lists that file as any other: each file
+/// marked Skip Worktree ([`Change::SkipWorktree`]) is then a changed file whose bit only the
+/// index file keeps, as CtrlGit reads without writing the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sparse {
+    /// Cone mode (the top folders of `main` and `target`), or the patterns `/*`.
+    pub cone: bool,
+    /// A sparse index (cone mode only).
+    pub index: bool,
+    /// A committed file the patterns leave out ([`SPARSE_OUTSIDE`]), written by the user.
+    pub outside: bool,
+}
+
+/// The committed file a sparse checkout leaves out, which the user writes ([`Sparse::outside`]):
+/// no element owns it.
+pub const SPARSE_OUTSIDE: &str = "sparse-out/far.txt";
+
+/// As derived, with `sparse` only when there is one: a seed without a sparse checkout prints the
+/// case it printed before the field was added (the plan's seeds, `PINNED`).
+impl std::fmt::Debug for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut case = f.debug_struct("Case");
+        case.field("seed", &self.seed)
+            .field("bin", &self.bin)
+            .field("action", &self.action)
+            .field("rest", &self.rest)
+            .field("elements", &self.elements);
+        if let Some(sparse) = &self.sparse {
+            case.field("sparse", sparse);
+        }
+        case.finish()
+    }
 }
 
 impl Case {
@@ -370,12 +408,26 @@ impl Case {
                 pick: Pick::Rows,
             });
         }
+        // From numbers of its own: the rest of a seed's case is what it was before the sparse
+        // checkout came (2026-12-01), and `CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed
+        // before then the case it stood for.
+        let mut form = Rng::new(seed ^ 0x5BA2_5E00_0000_0A2A);
+        let sparse_on = std::env::var("CTRLGIT_INVARIANT_SPARSE").map_or(true, |v| v != "off");
+        let sparse = (form.chance(25) && sparse_on).then(|| {
+            let cone = form.chance(70);
+            Sparse {
+                cone,
+                index: cone && form.chance(50),
+                outside: form.chance(50),
+            }
+        });
         Case {
             seed,
             bin,
             action,
             rest,
             elements,
+            sparse,
         }
     }
 }
@@ -631,6 +683,9 @@ pub fn build(case: &Case, area: &Path) -> Built {
     let elements = &case.elements;
 
     // The first commit: every element's committed files.
+    if case.sparse.is_some_and(|sparse| sparse.outside) {
+        write(&root, SPARSE_OUTSIDE, "committed, left out\n");
+    }
     for element in elements {
         let stem = element.stem();
         let id = element.id;
@@ -796,6 +851,53 @@ pub fn build(case: &Case, area: &Path) -> Built {
     }
     if gitlinks {
         git(&root, &["commit", "-qm", "gitlinks"]);
+    }
+
+    // The sparse checkout: before the working tree, which it would leave alone anyway.
+    if let Some(sparse) = case.sparse {
+        git(&root, &["config", "advice.sparseIndexExpanded", "false"]);
+        let left_out = SPARSE_OUTSIDE.split('/').next().expect("a folder");
+        if sparse.cone {
+            // The elements' folders, committed or not yet (a file staged later goes there), and
+            // every folder `main` and `target` have.
+            let mut folders: std::collections::BTreeSet<String> = FOLDERS
+                .iter()
+                .filter_map(|folder| folder.split('/').next())
+                .filter(|folder| !folder.is_empty())
+                .map(str::to_string)
+                .collect();
+            for branch in ["main", "target"] {
+                // Trees only: a gitlink at the top is no folder to git's cone.
+                for line in git(&root, &["ls-tree", branch]).lines() {
+                    if let Some((meta, folder)) = line.split_once('\t')
+                        && meta.split(' ').nth(1) == Some("tree")
+                        && folder != left_out
+                    {
+                        folders.insert(folder.to_string());
+                    }
+                }
+            }
+            let mut args = vec!["sparse-checkout", "set", "--cone"];
+            args.push(if sparse.index {
+                "--sparse-index"
+            } else {
+                "--no-sparse-index"
+            });
+            args.extend(folders.iter().map(String::as_str));
+            git(&root, &args);
+        } else {
+            let exclude = format!("!/{left_out}/");
+            git(
+                &root,
+                &[
+                    "sparse-checkout",
+                    "set",
+                    "--no-cone",
+                    "/*",
+                    exclude.as_str(),
+                ],
+            );
+        }
     }
 
     // The working tree.
@@ -1022,6 +1124,40 @@ pub fn build(case: &Case, area: &Path) -> Built {
                 let _ = ctrlgit_core::ops::stash_apply(root.to_str().expect("UTF-8"), "stash@{0}");
             }
             _ => {}
+        }
+    }
+
+    // In a sparse checkout every git that wrote the index since a file was marked cleared its
+    // mark (it was on disk): marked again, as the user's own `update-index` leaves it, with git
+    // told to leave the other marks as they are; and the file the patterns leave out written.
+    if let Some(sparse) = case.sparse {
+        let mut marked: Vec<String> = elements
+            .iter()
+            .filter(|element| {
+                matches!(
+                    element.kind,
+                    Kind::Tracked {
+                        change: Change::SkipWorktree,
+                        ..
+                    }
+                )
+            })
+            .map(Element::path)
+            .collect();
+        if sparse.outside {
+            write(&root, SPARSE_OUTSIDE, "mine, outside the patterns\n");
+            marked.push(SPARSE_OUTSIDE.to_string());
+        }
+        if !marked.is_empty() {
+            let mut args = vec![
+                "-c",
+                "sparse.expectFilesOutsideOfPatterns=true",
+                "update-index",
+                "--skip-worktree",
+                "--",
+            ];
+            args.extend(marked.iter().map(String::as_str));
+            git(&root, &args);
         }
     }
     built

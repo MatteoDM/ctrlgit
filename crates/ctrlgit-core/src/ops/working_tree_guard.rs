@@ -412,6 +412,8 @@ impl<'r> Guard<'r> {
         let mut exact_set: HashSet<String> = HashSet::new();
         let mut assumed_given = Vec::new();
         let mut written_over: Vec<String> = Vec::new();
+        // Gitlinks at another commit (staged, for one marked Assume Unchanged).
+        let mut gitlinks_moved: Vec<String> = Vec::new();
         if let Some(tracked) = &tracked {
             refuse_names_not_utf8(self.root, tracked.pathspecs).map_err(refused)?;
             // The gitlinks among the paths given are known: a folder with a `.git` among them
@@ -492,6 +494,7 @@ impl<'r> Guard<'r> {
                 }
                 written.extend(written_by(&diff, tracked.conflicts));
                 changed = diff.changed;
+                gitlinks_moved = diff.gitlinks_moved;
                 // Deleted from the index but still a file or a link on disk (a deletion staged
                 // with `git rm --cached`, an ignored `.env` say): the restore to `HEAD` writes
                 // the committed version over it (the counter-review of the restructuring's
@@ -543,13 +546,16 @@ impl<'r> Guard<'r> {
             // Of those, the ones marked Assume Unchanged the diff lists have a staged change (git
             // takes their working tree for the index's): a `git reset` drops their mark (the
             // screen tests of 2026-12-01), which goes back on after it. No read of its own.
-            // A file the index adds is no longer in it after the reset (it goes, as added).
+            // A file the index adds is no longer in it after the reset (it goes, as added). A
+            // gitlink marked so with a staged commit too (code review 2026-12-01b, B1): the diff
+            // lists it at the index's commit, which the reset takes back.
             if tracked.base.is_some()
                 && let Some(assumed) = &self.assumed
             {
                 let added_set: HashSet<&str> = added.iter().map(String::as_str).collect();
                 self.assumed_staged = changed
                     .iter()
+                    .chain(&gitlinks_moved)
                     .filter(|file| {
                         marked.contains(*file)
                             && assumed.contains(*file)
@@ -689,7 +695,10 @@ impl<'r> Guard<'r> {
         if self.to_bin.is_empty() {
             return Ok(());
         }
-        self.binned |= move_to_bin(self.root, &self.to_bin, nothing_done)?;
+        let root = self.root;
+        self.binned |= move_to_bin_then(root, &self.to_bin, nothing_done, |files| {
+            unmark_what_git_takes_for_any_file(root, files, nothing_done)
+        })?;
         Ok(())
     }
 
@@ -1443,6 +1452,10 @@ struct WorktreeDiff {
     /// Gitlinks (a submodule, an embedded repository) whose folder is a file or a link now: git
     /// deletes it to make the folder (code review 2026-11-26, section 13, counter-review of 9a).
     gitlinks_in_the_way: Vec<String>,
+    /// Gitlinks at another commit than `base` (of the index's, for one marked *Assume
+    /// Unchanged*): never a change to restore (a checkout does not move a submodule), but a
+    /// `git reset` rewrites the entry of one whose staged commit differs, and drops its mark.
+    gitlinks_moved: Vec<String>,
 }
 
 /// The files under `pathspecs` whose working tree differs from `base` (`HEAD`), or from the
@@ -1462,6 +1475,7 @@ fn worktree_diff(
         deleted: Vec::new(),
         unmerged: Vec::new(),
         gitlinks_in_the_way: Vec::new(),
+        gitlinks_moved: Vec::new(),
     };
     for batch in command_line_batches(pathspecs) {
         let mut args = vec![
@@ -1494,6 +1508,9 @@ fn worktree_diff(
                 _ if old == "160000" && new != "160000" && new != "000000" => {
                     &mut diff.gitlinks_in_the_way
                 }
+                _ if old == "160000" && new == "160000" && !only_deleted => {
+                    &mut diff.gitlinks_moved
+                }
                 _ if old == "160000" || new == "160000" => continue,
                 Some('D') => &mut diff.deleted,
                 Some(_) if only_deleted => continue,
@@ -1508,6 +1525,7 @@ fn worktree_diff(
         &mut diff.deleted,
         &mut diff.unmerged,
         &mut diff.gitlinks_in_the_way,
+        &mut diff.gitlinks_moved,
     ] {
         list.sort_unstable();
         list.dedup();
@@ -1791,6 +1809,80 @@ fn locally_marked_files(root: &str) -> AppResult<(BTreeSet<String>, BTreeSet<Str
         }
     }
     Ok((assumed, skipped))
+}
+
+/// Makes the index file say what git said of `files`, the files on disk the bin is about to take
+/// (code review 2026-12-01b, A2). In a sparse checkout git clears the Skip Worktree bit of a file
+/// it finds on disk as it reads the index, and lists and discards that file as any other;
+/// CtrlGit's reads leave the index file as it is (`GIT_OPTIONAL_LOCKS=0`), so the bit is still
+/// there, and once the bin took the file it counts again: `git checkout -- .` left the file out
+/// and a checkout of its path failed. `git update-index --no-skip-worktree` of those files first,
+/// what git's own discard writes with the bin off. Only files on disk: one that is not keeps its
+/// bit, as git keeps it (a staged change of a file the patterns leave out stays out). Outside a
+/// sparse checkout no process: one read of the configuration and of the index in process (with
+/// in-process reads off, one `git config`); in one, one `git update-index` when such a file is
+/// among them.
+fn unmark_what_git_takes_for_any_file(
+    root: &str,
+    files: &[String],
+    nothing_done: &str,
+) -> AppResult<()> {
+    let marked = skip_worktree_git_clears(root, files)?;
+    if marked.is_empty() {
+        return Ok(());
+    }
+    run_or_one_by_one(root, &["update-index", "--no-skip-worktree"], &marked).map_err(|error| {
+        AppError::GitError(format!(
+            "{nothing_done}: {}",
+            super::partial::git_message(&error).trim()
+        ))
+    })
+}
+
+/// The files among `paths` (from the top, what the bin takes) whose entry in the index file has
+/// the Skip Worktree bit, in a sparse checkout whose git clears it from a file it finds on disk
+/// ([`crate::git::inproc_state::skip_worktree_in_index_file`]); none elsewhere. In process; else
+/// one `git config` and, in such a sparse checkout, one `git ls-files -v` per command line with
+/// git told to keep the bits as the file has them.
+fn skip_worktree_git_clears(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
+    if crate::git::inproc::enabled()
+        && let Ok(read) = crate::git::inproc_state::skip_worktree_in_index_file(root, paths)
+    {
+        return Ok(read.unwrap_or_default());
+    }
+    let on = |key: &str| {
+        git_exec(root, &["config", "--type=bool", "--get", key])
+            .is_ok_and(|value| value.trim() == "true")
+    };
+    if !on("core.sparseCheckout") || on("sparse.expectFilesOutsideOfPatterns") {
+        return Ok(Vec::new());
+    }
+    let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut marked = Vec::new();
+    for batch in command_line_batches(&literal_pathspecs(paths)) {
+        let mut args = vec![
+            "-c",
+            "sparse.expectFilesOutsideOfPatterns=true",
+            "ls-files",
+            "-v",
+            "-z",
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        let out = git_exec_bytes(root, &args)?;
+        for entry in out
+            .split(|&b| b == 0)
+            .filter(|entry| entry.len() >= 3 && entry[1] == b' ')
+        {
+            let path = String::from_utf8_lossy(&entry[2..]);
+            if entry[0].eq_ignore_ascii_case(&b's') && wanted.contains(path.as_ref()) {
+                marked.push(path.into_owned());
+            }
+        }
+    }
+    marked.sort_unstable();
+    marked.dedup();
+    Ok(marked)
 }
 
 /// Runs `git <command> -- <paths>` in as few commands as fit; when one fails (a path vanished
@@ -2959,6 +3051,17 @@ fn untracked_listing(
 /// anything to move. When the bin refuses them the error starts with `nothing_done` and names
 /// what it took before it refused ([`bin_refused`]).
 pub(crate) fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> AppResult<bool> {
+    move_to_bin_then(root, files, nothing_done, |_| Ok(()))
+}
+
+/// [`move_to_bin`], running `before` on the files it is about to take (those on disk), once the
+/// checks that refuse it passed: an error there moves nothing.
+fn move_to_bin_then(
+    root: &str,
+    files: &[String],
+    nothing_done: &str,
+    before: impl FnOnce(&[String]) -> AppResult<()>,
+) -> AppResult<bool> {
     // Only what is there, reached without a link: a folder of the path replaced by a link to
     // another place would send that place's file to the bin (git itself refuses a path beyond a
     // link). One look at the disk per file and per folder above it, each folder once.
@@ -2986,6 +3089,7 @@ pub(crate) fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> A
     }
     refuse_a_working_tree_elsewhere(root, nothing_done)?;
     refuse_while_git_is_at_work(root, nothing_done)?;
+    before(files)?;
     let full: Vec<std::path::PathBuf> = files
         .iter()
         .map(|file| Path::new(root).join(file))
