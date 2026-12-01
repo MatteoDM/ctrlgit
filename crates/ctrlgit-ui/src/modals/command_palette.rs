@@ -56,6 +56,10 @@ pub enum PickKind {
     SyncSubmoduleUrl,
     /// The submodule deleted.
     DeleteSubmodule,
+    /// The submodule opened (initialized first when it is not checked out).
+    OpenSubmodule,
+    /// The submodule deinitialized.
+    DeinitSubmodule,
     /// The nested repository (an untracked folder that is a repository of its own) opened.
     OpenNestedRepository,
     /// The nested repository added as a submodule.
@@ -93,6 +97,8 @@ pub struct PaletteContext {
     pub has_submodules: bool,
     /// A submodule has uncommitted changes or is not at its recorded commit.
     pub changed_submodules: bool,
+    /// A submodule is checked out, which *Deinitialize Submodule…* can empty.
+    pub checked_out_submodules: bool,
     /// An untracked folder of the changes is a Git repository of its own.
     pub nested_repositories: bool,
     /// Git uses another URL than `.gitmodules` gives for a submodule.
@@ -306,8 +312,10 @@ pub enum PaletteCommand {
     SyncAllSubmodules,
     UpdateAllSubmodules,
     EditSubmodule,
+    OpenSubmodule,
     DiscardSubmoduleChanges,
     SyncSubmoduleUrl,
+    DeinitSubmodule,
     DeleteSubmodule,
     OpenNestedRepository,
     AddNestedAsSubmodule,
@@ -526,8 +534,10 @@ impl PaletteCommand {
         PaletteCommand::PruneWorktrees,
         PaletteCommand::AddSubmodule,
         PaletteCommand::EditSubmodule,
+        PaletteCommand::OpenSubmodule,
         PaletteCommand::DiscardSubmoduleChanges,
         PaletteCommand::SyncSubmoduleUrl,
+        PaletteCommand::DeinitSubmodule,
         PaletteCommand::DeleteSubmodule,
         PaletteCommand::OpenNestedRepository,
         PaletteCommand::AddNestedAsSubmodule,
@@ -732,6 +742,8 @@ impl PaletteCommand {
             PaletteCommand::DiscardSubmoduleChanges => "Git: Discard Submodule Changes…",
             PaletteCommand::SyncSubmoduleUrl => "Git: Sync Submodule URL with .gitmodules…",
             PaletteCommand::DeleteSubmodule => "Git: Delete Submodule…",
+            PaletteCommand::OpenSubmodule => "Git: Open Submodule…",
+            PaletteCommand::DeinitSubmodule => "Git: Deinitialize Submodule…",
             PaletteCommand::OpenNestedRepository => "Git: Open Nested Repository…",
             PaletteCommand::AddNestedAsSubmodule => "Git: Add Nested Repository as Submodule…",
             PaletteCommand::AddWorktree => "Git: Add Worktree…",
@@ -1080,6 +1092,8 @@ impl PaletteCommand {
             SyncAllSubmodules
             | UpdateAllSubmodules
             | EditSubmodule
+            | OpenSubmodule
+            | DeinitSubmodule
             | DeleteSubmodule
             | DiscardSubmoduleChanges
             | SyncSubmoduleUrl
@@ -1087,6 +1101,7 @@ impl PaletteCommand {
             {
                 Some("No submodules")
             }
+            DeinitSubmodule if !c.checked_out_submodules => Some("No submodule is checked out"),
             OpenNestedRepository | AddNestedAsSubmodule if !c.nested_repositories => {
                 Some("No folder of the changes is a Git repository of its own")
             }
@@ -1244,10 +1259,11 @@ impl PaletteCommand {
             OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
             EditSubmodule | AddNestedAsSubmodule => Codicon::Stack,
+            OpenSubmodule => Codicon::Repo,
             OpenNestedRepository => Codicon::Repo,
             DiscardSubmoduleChanges => Codicon::Discard,
             SyncSubmoduleUrl => Codicon::Refresh,
-            DeleteSubmodule | RemoveWorktree => Codicon::Trash,
+            DeleteSubmodule | DeinitSubmodule | RemoveWorktree => Codicon::Trash,
             OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
             ApplyPatch => Codicon::DiffUnified,
@@ -2006,6 +2022,7 @@ mod tests {
             has_stashes: true,
             has_submodules: true,
             changed_submodules: true,
+            checked_out_submodules: true,
             nested_repositories: true,
             drifting_submodules: true,
             removable_worktrees: true,

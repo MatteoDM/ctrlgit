@@ -1399,16 +1399,16 @@ fn e2e_submodule_add_deinit_and_sync() {
         assert!(d.has("Update all"), "expected Update all quick button");
 
         // 4. Open Deinit Submodule modal
-        d.app.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
-            path: "deps/child".to_string(),
-            force: false,
+        d.app.open_deinit_submodule("deps/child");
+        d.run_until("the deinit dialog's read", |app| {
+            matches!(&app.prompt_modal, Some(PromptModal::DeinitSubmodule(form)) if form.lost.is_some())
         });
         d.settle();
         assert!(
             d.has("Deinitialize Submodule"),
             "expected Deinitialize Submodule modal title"
         );
-        assert!(d.has("Force (--force - discard uncommitted changes in submodule)"));
+        assert!(d.has("Force (--force: delete its uncommitted work too)"));
 
         // Close deinit modal
         d.click_label("Cancel");

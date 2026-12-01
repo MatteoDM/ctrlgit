@@ -12,6 +12,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- ***Git: Open Submodule…* and *Git: Deinitialize Submodule…* in the command palette**, as the
+  submodule's menu has them: the second step lists the submodules (*Deinitialize* only those
+  checked out, and says so when none is); one not checked out is initialized first, as *Initialize
+  and Open This Submodule* does.
+
 ### Changed
 - **A discard's confirmation says what the list does not show, and the discard does only what
   it said.** *Discard Changes…*, *Discard* of a selection or a folder, *Discard all* of the
@@ -36,8 +42,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (*Initialize and Open This Submodule*, in its menu and in *Edit Submodule*). With no clone of
   it yet and files of yours in its folder it runs nothing and the status bar names them: it ran
   `git submodule update --init` unsaid, and git refused with *destination path … already exists
-  and is not an empty directory … Failed to clone a second time*. With its clone still there
-  (deinitialized), git checks it out beside those files, as before.
+  and is not an empty directory … Failed to clone a second time*.
+- ***Initialize* and *Update* never write over files of yours in the folder of a submodule not
+  checked out.** With its clone still in the Git directory (a submodule deinitialized), `git
+  submodule update` checks it out there with `checkout -f`: a file of yours with the name of one
+  of the submodule's was written over, with no word and nothing in the bin. *Initialize*,
+  *Initialize and Open This Submodule*, *Update All Submodules*, *Update from Its Remote Branch*,
+  the update after a checkout and the keeping of a submodule's side in a conflict now run nothing
+  while such a folder holds anything, and name what it holds, to move elsewhere first.
 - **Every arrow that opens and closes something does it the way the sidebar's sections do.** The
   ▼ before *Unstaged Files*, *Staged Files*, *Locally Ignored Files* and *Conflicts* in the
   changes panel, and before *Conflicted Files*, *Resolved Files*, *Staged Files* and *Unstaged
@@ -92,8 +104,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Update* no longer fails on it.** A commit that took the gitlink out (`git rm --cached`) and
   left its section in `.gitmodules` made the sidebar show it as not initialized, and *Update*
   stopped with *pathspec ':(literal)…' did not match any file(s) known to git*. As in git, VS Code
-  and Fork, an entry of `.gitmodules` is a submodule only with a gitlink: in the last commit,
-  staged (a submodule added and not committed yet) or in conflict.
+  and Fork, an entry of `.gitmodules` is a submodule only with a gitlink in the index (one added
+  and not committed yet too) or in conflict: one taken out of the index only (`git rm --cached`,
+  not committed yet) leaves the list as well, and comes back once staged again.
 - **A file marked *Assume Unchanged* or *Skip Worktree* with a staged change is no longer lost by
   *Discard all changes* with the bin on.** The bin took it, then the discard left it out of what
   it put back, so it was gone from the folder (in the bin). It now stays as it is, as the
@@ -124,6 +137,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   said only *Discard in submodule '…' failed: '…/broken/' stayed*. A repository the discard never
   reaches (its untracked files kept) no longer turns the result into a failure, and one it keeps
   is said after what was done.
+- ***Deinitialize Submodule…* says what it deletes, and puts it in the bin first.** Its dialog was a
+  fixed text, and with *Force* the submodule's changed and untracked files were deleted for good,
+  also with *Move discarded files to the bin* on. It now reads the submodule when it opens and
+  counts what no commit holds (changed, untracked and ignored files, those marked *Assume
+  Unchanged* or *Skip Worktree* with changes, in the submodules nested in it too), saying where it
+  goes: to the bin first when discards go there (git deletes the ignored ones even without
+  *Force*), deleted otherwise. Without *Force*, a submodule git refuses (uncommitted work, or
+  another commit checked out or staged than the one recorded) is said to be refused, before
+  anything goes to the bin, and its button stays off. *Delete This Submodule…* of a submodule checked out puts the same work in
+  the bin first too, and its dialog says so.
 - **Deleting a submodule that is not checked out names the files you put in its folder**, which
   no list shows: *Delete This Submodule…* said only that the folder goes, and `git rm -f` deleted
   them, never to the bin. The dialog now names them, as going to the bin when discards go there

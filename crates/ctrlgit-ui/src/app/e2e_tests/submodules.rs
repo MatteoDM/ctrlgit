@@ -466,13 +466,14 @@ fn e2e_delete_submodule_takes_it_out_and_stages_the_change() {
             // What it holds is read when the dialog opens, from the files.
             d.run_until("what the submodule holds", |app| app.reads_pending == 0);
             d.settle();
+            let drawn = d.visible_labels().join("\n");
             assert!(
-                d.has_text_starting_with(&format!(
-                    "{} Its uncommitted work is lost: 1 changed",
+                drawn.lines().any(|line| line.starts_with(&format!(
+                    "{} What no commit holds goes with its folder, ",
                     Codicon::Warning.glyph()
-                )),
-                "{:?}",
-                d.visible_labels()
+                )) && line
+                    .contains(": 1 changed and 0 untracked file(s)")),
+                "{drawn}"
             );
             assert_eq!(
                 d.toggled("Also delete its clone (commits found only there are lost)"),
@@ -519,13 +520,14 @@ fn e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost() 
             assert_eq!(d.dialog_title().as_deref(), Some("Delete Submodule"));
             d.run_until("what the submodule holds", |app| app.reads_pending == 0);
             d.settle();
+            let drawn = d.visible_labels().join("\n");
             assert!(
-                d.has_text_starting_with(&format!(
-                    "{} Its uncommitted work is lost: 1 changed and 1 untracked file(s).",
+                drawn.lines().any(|line| line.starts_with(&format!(
+                    "{} What no commit holds goes with its folder, ",
                     Codicon::Warning.glyph()
-                )),
-                "{:?}",
-                d.visible_labels()
+                )) && line
+                    .ends_with(": 1 changed and 1 untracked file(s).")),
+                "{drawn}"
             );
             d.click_label("Cancel");
             assert!(f.parent.join("deps/lib/notes.txt").is_file());
@@ -2896,41 +2898,206 @@ fn e2e_opening_a_submodule_not_checked_out_with_files_in_its_folder_says_what_to
     );
 }
 
-/// A submodule deinitialized, with files of the user's put in its folder since: its clone is
-/// still in `.git/modules`, so git checks it out beside them, cloning nothing, and *Initialize
-/// and Open This Submodule* does run it (counter-review: the check for an empty folder refused it
-/// too, saying something false).
+/// A submodule deinitialized (its clone left in `.git/modules`), then a file of the user's saved
+/// in its folder under the name of one it tracks: `git submodule update --init` would check the
+/// submodule out over it with `checkout -f`, with no word and nothing in the bin (code review
+/// 2026-12-01b, C2). *Initialize and Open This Submodule* and *Initialize* refuse it on the click,
+/// run no git, and name the files; they stay as they are.
 #[test]
-fn e2e_a_deinitialized_submodule_with_files_in_its_folder_still_opens() {
+fn e2e_initialize_never_writes_over_a_users_file_named_like_a_tracked_one() {
     run_isolated!(
-        "e2e_a_deinitialized_submodule_with_files_in_its_folder_still_opens",
+        "e2e_initialize_never_writes_over_a_users_file_named_like_a_tracked_one",
         |area| {
             let f = fixture(area);
             git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
             assert!(f.parent.join(".git/modules/deps/lib").is_dir());
-            fs::write(f.parent.join("deps/lib/notes.txt"), "mine\n").unwrap();
+            fs::write(f.parent.join("deps/lib/lib.txt"), "my own notes\n").unwrap();
             fs::write(f.parent.join("change.txt"), "a change\n").unwrap();
             let mut d = Driver::open(&f.parent);
-            d.run_until("the submodule", |app| {
+            d.run_until("the submodule, not checked out", |app| {
                 submodule(app, "deps/lib").is_some_and(|s| !s.initialized)
             });
             d.settle();
-            d.click_label("Submodule actions: deps/lib");
+            for entry in [
+                "\u{E256} Initialize and Open This Submodule",
+                "\u{E20C} Initialize deps/lib",
+            ] {
+                d.click_label("Submodule actions: deps/lib");
+                d.settle();
+                let before = ctrlgit_core::get_git_command_log().len();
+                d.click_label(entry);
+                d.settle();
+                let ran: Vec<String> = ctrlgit_core::get_git_command_log()[before..]
+                    .iter()
+                    .map(|entry| entry.command.clone())
+                    .filter(|command| command.contains("submodule"))
+                    .collect();
+                assert!(ran.is_empty(), "{entry}: no git submodule run: {ran:?}");
+                assert_eq!(d.dialog_title(), None);
+                let status = status_text(&d.app);
+                assert!(
+                    status.contains("not checked out") && status.contains("lib.txt"),
+                    "{entry}: {status}"
+                );
+                assert!(!f.parent.join("deps/lib/.git").exists(), "{entry}");
+                assert_eq!(
+                    fs::read_to_string(f.parent.join("deps/lib/lib.txt")).unwrap(),
+                    "my own notes\n",
+                    "{entry}"
+                );
+                assert!(!d.app.repo_root.ends_with("lib"), "{}", d.app.repo_root);
+            }
+        }
+    );
+}
+
+/// Code review 2026-12-01b, M2: *Deinitialize Submodule…* reads what `git submodule deinit`
+/// deletes with the folder when it opens and names it before the click: without *Force* it says
+/// git refuses and its button stays off; with it, where the work goes. With the bin on the
+/// changed file goes there first, and the status bar says so; with it off, it is deleted, as the
+/// dialog said.
+fn deinitialize_names_the_work_and_bins_it_as_said(area: &Path, bin: bool) {
+    let f = fixture(area);
+    let parent = canonical_path(&f.parent).unwrap();
+    let sub = parent.join("deps/lib");
+    fs::write(sub.join("lib.txt"), "MY LOCAL SECRET\n").unwrap();
+    let config = CtrlGitConfig {
+        discard_to_trash: bin,
+        ..test_config()
+    };
+    let mut d = Driver::open_with_config(&parent, config);
+    d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+    d.settle();
+    d.app.open_deinit_submodule("deps/lib");
+    d.run_until("what the submodule holds", |app| {
+        matches!(&app.prompt_modal, Some(PromptModal::DeinitSubmodule(form)) if form.lost.is_some())
+    });
+    d.settle();
+    assert_eq!(d.dialog_title().as_deref(), Some("Deinitialize Submodule"));
+    let warning = Codicon::Warning.glyph();
+    let drawn = d.visible_labels().join("\n");
+    assert!(
+        drawn.contains(&format!(
+            "{warning} It has uncommitted work (1 changed and 0 untracked file(s)), which git \
+             refuses to delete without Force."
+        )),
+        "{drawn}"
+    );
+    d.click_label("Deinitialize Submodule");
+    d.settle();
+    assert!(sub.join(".git").exists(), "the button is off without Force");
+    assert_eq!(
+        fs::read_to_string(sub.join("lib.txt")).unwrap(),
+        "MY LOCAL SECRET\n"
+    );
+
+    d.click_label("Force (--force: delete its uncommitted work too)");
+    d.settle();
+    let bin_name = ctrlgit_core::trash::bin_name();
+    let fate = if bin {
+        format!("to the {bin_name} first")
+    } else {
+        "deleted for good".to_string()
+    };
+    let drawn = d.visible_labels().join("\n");
+    assert!(
+        drawn.contains(&format!(
+            "{warning} What no commit holds goes with its folder, {fate}: 1 changed and 0 \
+             untracked file(s)."
+        )),
+        "{drawn}"
+    );
+    d.click_label("Deinitialize Submodule");
+    d.run_until("the submodule deinitialized", |app| {
+        submodule(app, "deps/lib").is_some_and(|s| !s.initialized)
+    });
+    d.settle();
+    assert!(!sub.join("lib.txt").exists());
+    let status = status_text(&d.app);
+    assert!(
+        status.starts_with("Deinitialized submodule 'deps/lib'"),
+        "{status}"
+    );
+    assert_eq!(
+        status.contains(&format!("what its folder held is in the {bin_name}")),
+        bin,
+        "{status}"
+    );
+    assert_eq!(secret_in_the_bin(area), bin, "bin {bin}");
+}
+
+#[test]
+fn e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on() {
+    run_isolated!(
+        "e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on",
+        |area| deinitialize_names_the_work_and_bins_it_as_said(area, true)
+    );
+}
+
+#[test]
+fn e2e_deinitialize_names_the_work_and_deletes_it_with_the_bin_off() {
+    run_isolated!(
+        "e2e_deinitialize_names_the_work_and_deletes_it_with_the_bin_off",
+        |area| deinitialize_names_the_work_and_bins_it_as_said(area, false)
+    );
+}
+
+/// Code review 2026-12-01b, B12: *Git: Open Submodule…* and *Git: Deinitialize Submodule…* in the
+/// palette, as the submodule's menu has them: the second step lists the submodules (only those
+/// checked out for *Deinitialize*), and goes the same way as the menu.
+#[test]
+fn e2e_a_submodule_is_opened_and_deinitialized_from_the_palette() {
+    run_isolated!(
+        "e2e_a_submodule_is_opened_and_deinitialized_from_the_palette",
+        |area| {
+            let f = fixture(area);
+            let parent = canonical_path(&f.parent).unwrap();
+            let mut d = Driver::open(&parent);
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
             d.settle();
-            d.click_label("\u{E256} Initialize and Open This Submodule");
-            d.run_until("the submodule checked out", |_| {
-                f.parent.join("deps/lib/.git").exists()
+            let context = d.app.palette_context();
+            assert_eq!(PaletteCommand::OpenSubmodule.unavailable(&context), None);
+            assert_eq!(PaletteCommand::DeinitSubmodule.unavailable(&context), None);
+
+            d.app
+                .execute_palette_command(PaletteCommand::DeinitSubmodule);
+            d.settle();
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::DeinitSubmodule)
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("what the submodule holds", |app| {
+                matches!(&app.prompt_modal, Some(PromptModal::DeinitSubmodule(form)) if form.lost.is_some())
             });
             d.settle();
             assert!(
-                !status_text(&d.app).starts_with("Not opened"),
-                "{}",
-                status_text(&d.app)
+                d.has("It holds nothing that its commit does not: nothing is lost."),
+                "{:?}",
+                d.visible_labels()
             );
+            d.click_label("Deinitialize Submodule");
+            d.run_until("the submodule deinitialized", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| !s.initialized)
+            });
+            d.settle();
+            let context = d.app.palette_context();
             assert_eq!(
-                fs::read_to_string(f.parent.join("deps/lib/notes.txt")).unwrap(),
-                "mine\n"
+                PaletteCommand::DeinitSubmodule.unavailable(&context),
+                Some("No submodule is checked out")
             );
+
+            d.app.execute_palette_command(PaletteCommand::OpenSubmodule);
+            d.settle();
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::OpenSubmodule)
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the submodule initialized and opened", |app| {
+                app.repo_root.ends_with("lib")
+            });
+            assert!(parent.join("deps/lib/.git").exists());
         }
     );
 }

@@ -323,6 +323,14 @@ pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> 
     let literal_path = format!(":(literal){path}");
     if let Some((mode, object_id)) = stage_entries.get(&stage) {
         if mode == "160000" {
+            // Its update checks it out with `checkout -f` when it is not checked out: never over
+            // files of the user's in its folder (code review 2026-12-01b, C2).
+            super::submodule::refuse_files_where_git_checks_out(
+                root,
+                Some(&[path.to_string()]),
+                false,
+                false,
+            )?;
             git_exec(
                 root,
                 &[
@@ -362,6 +370,12 @@ pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<()> {
     };
     let literal_path = format!(":(literal){path}");
     if mode == "160000" {
+        super::submodule::refuse_files_where_git_checks_out(
+            root,
+            Some(&[path.to_string()]),
+            false,
+            false,
+        )?;
         git_exec(
             root,
             &[

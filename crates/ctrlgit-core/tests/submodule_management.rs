@@ -3445,7 +3445,7 @@ fn deleting_a_submodule_counts_its_ignored_and_assume_unchanged_files() {
             untracked: 0,
             ignored: 2,
             assumed: 2,
-            not_checked_out: Vec::new(),
+            ..Default::default()
         }
     );
     assert!(lost.any());
@@ -3684,4 +3684,186 @@ fn the_ignored_file_written_over_is_named_without_case_where_git_ignores_it() {
     git(&sub, &["config", "core.ignorecase", "true"]);
     let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
     assert_eq!(shown.ignored_written_over, ["config.json"]);
+}
+
+/// C2 of code review 2026-12-01b: a submodule deinitialized keeps its clone in `.git/modules`,
+/// and `git submodule update` then checks it out into its folder with `checkout -f`, writing the
+/// recorded commit's `lib.txt` over the user's file of that name with no word. Every update
+/// CtrlGit runs (*Initialize* and *Initialize and Open This Submodule*, *Update All*, *Update
+/// from Its Remote Branch*, the update after a checkout) refuses a folder that holds anything,
+/// before git runs, naming what is there (Matteo, 2026-12-01: refuse, with or without the clone).
+#[test]
+fn an_update_never_checks_a_submodule_out_over_files_in_its_folder() {
+    let f = Fixture::new("update_over_files");
+    let parent = root(&f.parent);
+    ctrlgit_core::ops::deinit_submodule(parent, "deps/lib", true).expect("deinit");
+    assert!(!f.sub().join(".git").exists());
+    assert!(
+        ctrlgit_core::ops::submodule_clone_dir(parent, "deps/lib")
+            .unwrap()
+            .is_some(),
+        "the clone is kept"
+    );
+    std::fs::write(f.sub().join("lib.txt"), "MY OWN lib.txt, never committed\n").unwrap();
+    std::fs::write(f.sub().join("notes.txt"), "mine\n").unwrap();
+    let mine = || {
+        assert_eq!(
+            std::fs::read_to_string(f.sub().join("lib.txt")).unwrap(),
+            "MY OWN lib.txt, never committed\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.sub().join("notes.txt")).unwrap(),
+            "mine\n"
+        );
+        assert!(!f.sub().join(".git").exists(), "not checked out");
+    };
+    let refused = |what: &str, done: ctrlgit_core::AppResult<()>| {
+        let Err(ctrlgit_core::AppError::Refused(why)) = &done else {
+            panic!("{what}: {done:?}");
+        };
+        assert!(
+            why.contains("'deps/lib/lib.txt'") && why.contains("'deps/lib/notes.txt'"),
+            "{what}: {why}"
+        );
+        assert!(why.starts_with("Nothing was updated"), "{what}: {why}");
+        mine();
+    };
+    let path = ["deps/lib".to_string()];
+    refused("Initialize", update_submodules(parent, Some(&path), true));
+    refused("Update All", update_submodules(parent, None, true));
+    refused(
+        "from its remote",
+        ctrlgit_core::ops::update_submodule_from_remote(parent, "deps/lib", false),
+    );
+    // Deinitialized, git's update after a checkout skips it: nothing to refuse.
+    ctrlgit_core::ops::update_submodules_after_checkout(parent, true).expect("skipped");
+    mine();
+    // Initialized again (`git submodule init`), the update after a checkout would take it.
+    git(&f.parent, &["submodule", "init", "-q", "--", "deps/lib"]);
+    refused(
+        "after a checkout",
+        ctrlgit_core::ops::update_submodules_after_checkout(parent, true),
+    );
+
+    // Its folder emptied, it is checked out as before.
+    std::fs::remove_file(f.sub().join("lib.txt")).unwrap();
+    std::fs::remove_file(f.sub().join("notes.txt")).unwrap();
+    update_submodules(parent, Some(&path), true).expect("initialize");
+    assert_eq!(
+        std::fs::read_to_string(f.sub().join("lib.txt")).unwrap(),
+        "v1\n"
+    );
+}
+
+/// C2, the other ways: without its clone (a clone made without `--recurse-submodules`) the
+/// refusal is CtrlGit's too, before git refuses in its own words; `submodule.<name>.active=false`
+/// does not keep `--init` away (it sets it back to `true`), so it refuses all the same; a
+/// submodule nested in one checked out is looked at with a recursive update.
+#[test]
+fn an_update_refuses_files_without_a_clone_and_looks_only_where_git_goes() {
+    let area = TestArea::new("update_over_files_no_clone");
+    let top = clone_with_a_submodule_not_checked_out(&area);
+    std::fs::write(top.join("lib/lib.c"), "mine\n").unwrap();
+    let done = update_submodules(root(&top), None, true);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(why)) if why.contains("'lib/lib.c'")),
+        "{done:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(top.join("lib/lib.c")).unwrap(),
+        "mine\n"
+    );
+    git(&top, &["config", "submodule.lib.active", "false"]);
+    let done = update_submodules(root(&top), None, true);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(why)) if why.contains("'lib/lib.c'")),
+        "{done:?}"
+    );
+
+    // Nested: `outer` checked out, its `inner` deinitialized with a file of the user's there.
+    let inner = area.repo("inner-origin");
+    commit_file(&inner, "in.txt", "inner\n", "inner");
+    let outer = area.repo("outer-origin");
+    commit_file(&outer, "out.txt", "outer\n", "outer");
+    git(&outer, &["submodule", "add", "-q", root(&inner), "inner"]);
+    git(&outer, &["commit", "-qm", "inner"]);
+    let parent = area.repo("parent");
+    commit_file(&parent, "p.txt", "p\n", "p");
+    git(&parent, &["submodule", "add", "-q", root(&outer), "outer"]);
+    git(&parent, &["commit", "-qm", "outer"]);
+    git(
+        &parent,
+        &["submodule", "update", "--init", "--recursive", "-q"],
+    );
+    let nested = parent.join("outer");
+    git(&nested, &["submodule", "deinit", "-q", "--", "inner"]);
+    std::fs::write(nested.join("inner/in.txt"), "mine\n").unwrap();
+    let done = update_submodules(root(&parent), None, true);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(why)) if why.contains("'outer/inner/in.txt'")),
+        "{done:?}"
+    );
+    update_submodules(root(&parent), None, false).expect("not recursive: inner is not reached");
+    assert_eq!(
+        std::fs::read_to_string(nested.join("inner/in.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
+/// Counter-review of code review 2026-12-01b, C2: `git submodule update --recursive` checks a
+/// submodule out at its recorded commit first, then goes through that commit's gitlinks: a
+/// nested submodule only the recorded commit has (deinitialized there, its clone kept) is checked
+/// out over a file of the user's in its folder. And a `.gitmodules` deleted from the disk does
+/// not stop git, which reads it from the index: the submodule is still updated. Both refused.
+#[test]
+fn a_recursive_update_looks_at_the_submodules_of_the_commit_it_checks_out_first() {
+    let area = TestArea::new("update_nested_moved");
+    let inner = area.repo("inner");
+    commit_file(&inner, "a.txt", "fromB\n", "b1");
+    let outer = area.repo("outer");
+    commit_file(&outer, "x.txt", "a\n", "x0");
+    git(&outer, &["submodule", "add", "-q", root(&inner), "b"]);
+    git(&outer, &["commit", "-qm", "with b"]);
+    let with_b = head(&outer);
+    git(&outer, &["rm", "-q", "b"]);
+    git(&outer, &["commit", "-qm", "without b"]);
+    let without_b = head(&outer);
+    git(&outer, &["revert", "--no-edit", "HEAD"]);
+    let recorded = head(&outer);
+    let parent = area.repo("parent");
+    commit_file(&parent, "p.txt", "p\n", "p");
+    git(&parent, &["submodule", "add", "-q", root(&outer), "a"]);
+    git(&parent, &["commit", "-qm", "a"]);
+    let a = parent.join("a");
+    configure(&a);
+    git(&a, &["checkout", "-q", &with_b]);
+    git(&a, &["submodule", "update", "--init", "-q"]);
+    git(&a, &["submodule", "deinit", "-q", "--", "b"]);
+    git(&a, &["checkout", "-q", &without_b]);
+    std::fs::create_dir_all(a.join("b")).unwrap();
+    std::fs::write(a.join("b/a.txt"), "MINE\n").unwrap();
+    assert_ne!(head(&a), recorded);
+    let done = update_submodules(root(&parent), None, true);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(why)) if why.contains("'a/b/a.txt'")),
+        "{done:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.join("b/a.txt")).unwrap(),
+        "MINE\n"
+    );
+
+    // `.gitmodules` gone from the disk of the submodule at its recorded commit: git still
+    // updates its submodule from the index's.
+    git(&a, &["checkout", "-q", &recorded]);
+    std::fs::remove_file(a.join(".gitmodules")).unwrap();
+    let done = update_submodules(root(&parent), None, true);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(why)) if why.contains("'a/b/a.txt'")),
+        "{done:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.join("b/a.txt")).unwrap(),
+        "MINE\n"
+    );
 }

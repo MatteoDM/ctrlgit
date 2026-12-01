@@ -24,8 +24,9 @@ pub struct WorkingTreePreview {
     pub lost: Vec<String>,
     /// Of [`Self::lost`], what *Move discarded files to the bin* puts there before git runs, as
     /// the bin is handed it (a folder without its `/`); empty with the bin off, or for an action
-    /// that never uses it (*Put Back*, the checkout's autostash, `deinit` of a submodule checked
-    /// out).
+    /// that never uses it (*Put Back*, the checkout's autostash). For `deinit` of a submodule
+    /// checked out, what of its folder neither a commit nor its clone holds (its changes, its
+    /// untracked, ignored and *Assume Unchanged* files), under the folder `lost` names.
     pub to_trash: Vec<String>,
     /// Of [`Self::lost`], what stands where git writes one of its files (a folder where a file
     /// goes, ending in `/`; a file where a folder goes) and goes to the bin first: no row of a

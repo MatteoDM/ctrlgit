@@ -6,6 +6,7 @@ use super::*;
 /// records: `git submodule update` without `--init`, so a submodule left out on purpose (a large
 /// optional one) is not cloned.
 pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResult<()> {
+    refuse_files_where_git_checks_out(root, None, false, recursive)?;
     let mut args = vec!["submodule", "update"];
     if recursive {
         args.push("--recursive");
@@ -17,6 +18,7 @@ pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResul
 /// `git submodule update --init [--recursive] [-- <paths>]`, each path a `:(literal)` pathspec:
 /// a submodule at `lib[1]` is not a pattern that also updates `lib1`.
 pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
+    refuse_files_where_git_checks_out(root, paths, true, recursive)?;
     let mut args = vec!["submodule", "update", "--init"];
     if recursive {
         args.push("--recursive");
@@ -28,6 +30,233 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
     }
     submodule_update_step(root, &args, None)?;
     Ok(())
+}
+
+/// Refuses, before git runs, a `git submodule update` (with `--init` when `init`, of `paths` or of
+/// every submodule) that would check a submodule out into a folder holding files of the user's.
+/// A submodule not checked out (no `.git` in its folder) whose clone is still in the Git
+/// directory (deinitialized, or left by a checkout that went without it) is checked out there
+/// with git's `checkout -f`: a file of the user's with the name of one of the recorded commit's
+/// is written over, with no word and nothing in the bin (code review 2026-12-01b, C2). Without
+/// a clone git refuses such a folder itself, after the click. So any entry in the folder refuses
+/// the update, with or without a clone (Matteo, 2026-12-01): the refusal names them, to move
+/// elsewhere first.
+///
+/// The submodules looked at are those git would update ([`files_where_git_checks_out`]): with
+/// `init`, every gitlink (of `paths`, when given): `git submodule init` sets
+/// `submodule.<name>.active=true` on each one it initializes, an inactive one too (checked with
+/// git 2.56). Without `init`, only those git takes for active as `is_submodule_active` does
+/// (`submodule.<name>.active`, else `submodule.active`, else a `submodule.<name>.url`), as its
+/// update skips the others. With `recursive`, the same inside each submodule checked out, at any
+/// depth up to [`crate::git::parse::NESTED_SUBMODULE_DEPTH`], with the gitlinks of the commit git
+/// checks it out at first. A read of the index (in process) per repository, of `.gitmodules` and
+/// the configuration without `init`, a look at each submodule's folder, and a `git ls-tree` for a
+/// submodule git moves to another commit. A nested submodule of a recorded commit not fetched
+/// yet (git fetches it during the update) is not seen.
+pub(crate) fn refuse_files_where_git_checks_out(
+    root: &str,
+    paths: Option<&[String]>,
+    init: bool,
+    recursive: bool,
+) -> AppResult<()> {
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    files_where_git_checks_out(root, "", paths, init, recursive, 0, None, &mut found);
+    if found.is_empty() {
+        return Ok(());
+    }
+    let submodules: Vec<String> = found.iter().map(|(path, _)| path.clone()).collect();
+    let files: Vec<&String> = found.iter().flat_map(|(_, files)| files).collect();
+    let (which, holds) = match submodules.as_slice() {
+        [one] => (
+            format!("submodule '{one}' is not checked out, and its folder holds"),
+            "it",
+        ),
+        _ => {
+            let names: Vec<&String> = submodules.iter().collect();
+            (
+                format!(
+                    "submodules {} are not checked out, and their folders hold",
+                    super::working_tree_guard::quoted_names(&names)
+                ),
+                "them",
+            )
+        }
+    };
+    Err(AppError::Refused(format!(
+        "Nothing was updated: {which} files of yours ({}), which git would write over where \
+         the submodule has a file of the same name. Move {holds} elsewhere first, then try again \
+         (Delete This Submodule… names them too).",
+        super::working_tree_guard::quoted_names(&files)
+    )))
+}
+
+/// [`refuse_files_where_git_checks_out`] in the repository at `root`, whose paths start with
+/// `prefix` from the top one: each submodule found with what its folder holds (paths from the
+/// top), in `found`. `moved_to`, for a submodule whose update first checks out another commit
+/// than its HEAD: that commit, whose gitlinks its own update then goes through.
+///
+/// The submodules are the gitlinks git's update goes through: those of the index (git's
+/// `module_list`, whatever `.gitmodules` on disk says: git reads it from the index or `HEAD`
+/// when the file is gone), and those of `moved_to`. `.gitmodules` on disk only gives the names
+/// an update without `--init` needs; a gitlink it does not name counts as taken (counter-review
+/// of code review 2026-12-01b, C2: a nested submodule declared only by the commit git checks out
+/// first, or a `.gitmodules` deleted from the disk, let git write over a file).
+#[allow(clippy::too_many_arguments)]
+fn files_where_git_checks_out(
+    root: &str,
+    prefix: &str,
+    paths: Option<&[String]>,
+    init: bool,
+    recursive: bool,
+    depth: usize,
+    moved_to: Option<&str>,
+    found: &mut Vec<(String, Vec<String>)>,
+) {
+    let indexed = index_gitlinks_with_ids(root);
+    let mut links: Vec<(String, Option<String>)> = match paths {
+        Some(paths) => paths
+            .iter()
+            .map(|path| {
+                let id = indexed
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map(|(_, id)| id.clone());
+                (path.clone(), id)
+            })
+            .collect(),
+        None => indexed.into_iter().map(|(p, id)| (p, Some(id))).collect(),
+    };
+    if let Some(commit) = moved_to {
+        for (path, id) in tree_gitlinks(root, commit) {
+            match links.iter_mut().find(|(p, _)| *p == path) {
+                Some(link) => link.1 = Some(id),
+                None => links.push((path, Some(id))),
+            }
+        }
+    }
+    if links.is_empty() {
+        return;
+    }
+    // Which ones git takes without `--init`: `submodule.<name>.active`, else `submodule.active`,
+    // else whether it is initialized. A name, configuration or pathspec CtrlGit can't read or
+    // match counts as taken: a refusal too many, never a file written over.
+    let declared = if init {
+        Vec::new()
+    } else {
+        crate::git::parse::declared_names_and_paths(root)
+    };
+    let config = (!init && !declared.is_empty())
+        .then(|| {
+            let names: Vec<&str> = declared.iter().map(|(name, _)| name.as_str()).collect();
+            crate::git::parse::submodule_config(root, &names, false, true)
+        })
+        .flatten();
+    let taken = |path: &str| -> bool {
+        if init {
+            return true;
+        }
+        let (Some(config), Some((name, _))) = (
+            &config,
+            declared.iter().find(|(_, declared)| declared == path),
+        ) else {
+            return true;
+        };
+        let own = config.active.get(name).map(String::as_str);
+        if own.is_none() && config.active_specs.is_empty() {
+            return config.urls.contains_key(name);
+        }
+        crate::git::submodule_url::is_active(own, &config.active_specs, path) != Some(false)
+    };
+    for (path, id) in &links {
+        if !crate::git::parse::is_path_inside(path) || !taken(path) {
+            continue;
+        }
+        let folder = Path::new(root).join(path);
+        if folder.join(".git").exists() {
+            if recursive && depth < crate::git::parse::NESTED_SUBMODULE_DEPTH {
+                let sub = folder.to_string_lossy().into_owned();
+                let moved = id
+                    .as_deref()
+                    .filter(|id| head_of(&sub).as_deref() != Some(*id));
+                files_where_git_checks_out(
+                    &sub,
+                    &format!("{prefix}{path}/"),
+                    None,
+                    init,
+                    recursive,
+                    depth + 1,
+                    moved,
+                    found,
+                );
+            }
+            continue;
+        }
+        let held = not_checked_out_contents(root, path);
+        if !held.is_empty() {
+            found.push((
+                format!("{prefix}{path}"),
+                held.into_iter()
+                    .map(|entry| format!("{prefix}{entry}"))
+                    .collect(),
+            ));
+        }
+    }
+}
+
+/// Every gitlink of the index at `root` at stage 0, `(path, commit)`: in process, else one `git
+/// ls-files -s`; empty when neither can read it.
+fn index_gitlinks_with_ids(root: &str) -> Vec<(String, String)> {
+    if crate::git::inproc::enabled()
+        && let Ok(links) = crate::git::inproc_state::index_gitlinks_with_ids(root)
+    {
+        return links;
+    }
+    git_exec(root, &["ls-files", "-s", "-z"])
+        .map(|out| gitlinks_listed(&out, "0"))
+        .unwrap_or_default()
+}
+
+/// The gitlinks of `commit`'s tree in the repository at `root`, `(path, commit)`: one `git
+/// ls-tree -r`; empty when the commit is not there yet (the update fetches it).
+fn tree_gitlinks(root: &str, commit: &str) -> Vec<(String, String)> {
+    git_exec(root, &["ls-tree", "-r", "-z", commit])
+        .map(|out| gitlinks_listed(&out, "commit"))
+        .unwrap_or_default()
+}
+
+/// The `160000` entries of `git ls-files -s -z` (`<mode> <id> <stage>\t<path>`, `second` the
+/// stage wanted) or `git ls-tree -z` (`<mode> commit <id>\t<path>`, `second` = `commit`).
+fn gitlinks_listed(out: &str, second: &str) -> Vec<(String, String)> {
+    out.split('\0')
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let mut fields = meta.split(' ');
+            if fields.next()? != "160000" {
+                return None;
+            }
+            let (a, b) = (fields.next()?, fields.next()?);
+            let id = if second == "commit" {
+                (a == "commit").then_some(b)?
+            } else {
+                (b == second).then_some(a)?
+            };
+            Some((path.to_string(), id.to_string()))
+        })
+        .collect()
+}
+
+/// The commit checked out in the repository at `root`, `None` on an unborn branch or when it
+/// can't be read.
+fn head_of(root: &str) -> Option<String> {
+    if crate::git::inproc::enabled()
+        && let Ok(head) = crate::git::inproc_state::head_commit(root)
+    {
+        return head;
+    }
+    git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"])
+        .ok()
+        .map(|out| out.trim().to_string())
+        .filter(|out| !out.is_empty())
 }
 
 /// `path` as a pathspec that names that one path: `lib[1]` or `*` match nothing else (code
@@ -129,17 +358,43 @@ fn lexically_normal(path: &str) -> String {
 
 /// Deinitializes a submodule: `git submodule deinit [-f] -- :(literal)<path>`.
 /// git deletes the submodule's files, the ignored ones and those marked *Assume Unchanged* even
-/// without `force` ([`super::working_tree_guard::deinit_submodule`]). One not checked out whose
-/// folder holds files: `force` deletes them, after they went to the bin when discards go there
-/// (code review 2026-12-01, C4).
+/// without `force` ([`super::working_tree_guard::deinit_submodule`]). With the bin on, what it
+/// deletes that neither a commit nor its clone holds goes there first ([`bin_work_deinit_deletes`]:
+/// code review 2026-12-01b, M2); without `force`, a submodule with uncommitted changes or
+/// untracked files is refused before anything is moved, as git would refuse it. One not checked
+/// out whose folder holds files: `force` deletes them, after they went to the bin when discards
+/// go there (code review 2026-12-01, C4).
 pub fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
-    let binned = if force {
-        bin_not_checked_out(root, path, "The submodule was not deinitialized")?
+    let nothing_done = "The submodule was not deinitialized";
+    let binned = if !Path::new(root).join(path).join(".git").exists() {
+        if force {
+            bin_not_checked_out(root, path, nothing_done)?
+        } else {
+            Vec::new()
+        }
     } else {
-        Vec::new()
+        super::working_tree_guard::absorb_git_dirs(root, path)?;
+        bin_work_deinit_deletes(root, path, force, nothing_done)?
     };
     super::working_tree_guard::deinit_submodule(root, path, force)
         .map_err(|error| after_binning(&binned, error))
+}
+
+/// Whether `git submodule deinit` without `--force` refuses the submodule at `path`, as git
+/// decides it: for one checked out, git's own `git rm -qn` (its uncommitted work, but also a HEAD
+/// other than the commit the index records, or a commit staged for it: counter-review of code
+/// review 2026-12-01b, M2); for one not checked out, files in its folder. One git command. Not
+/// asked of a submodule holding a `.git` folder, which `git rm -n` moves to the Git directory
+/// even as a dry run: `false` then (the action moves it first, then asks).
+pub fn deinit_needs_force(root: &str, path: &str) -> bool {
+    let sub = Path::new(root).join(path);
+    if !sub.join(".git").exists() {
+        return !not_checked_out_contents(root, path).is_empty();
+    }
+    if sub.join(".git").is_dir() {
+        return false;
+    }
+    git_exec(root, &["rm", "-q", "-n", "--", &literal(path)]).is_err()
 }
 
 /// Synchronizes submodules' remote URL configuration: `git submodule sync [--recursive] [-- <paths>]`.
@@ -162,6 +417,7 @@ pub fn sync_submodules(root: &str, paths: Option<&[String]>, recursive: bool) ->
 /// shows the submodule as changed, to commit when wanted.
 pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> AppResult<()> {
     not_an_option(path, "submodule path")?;
+    refuse_files_where_git_checks_out(root, Some(&[path.to_string()]), true, recursive)?;
     let mut args = vec!["submodule", "update", "--init", "--remote"];
     if recursive {
         args.push("--recursive");
@@ -828,8 +1084,12 @@ pub struct SubmoduleWorkLost {
     pub untracked: usize,
     /// Its ignored files and folders (a folder counted once), which no list shows.
     pub ignored: usize,
-    /// Its files marked *Assume Unchanged* with local changes, which no list shows either.
+    /// Its files marked *Assume Unchanged* or *Skip Worktree* with local changes, which no list
+    /// shows either.
     pub assumed: usize,
+    /// What the folders of the submodules nested in it that are not checked out hold (each
+    /// entry), which `deinit` deletes with its folder (code review 2026-12-01b, M2).
+    pub nested_not_checked_out: usize,
     /// When it is not checked out: what its folder holds all the same (files the user put
     /// there, a build's output), which no list shows and the deletion takes with the folder
     /// ([`not_checked_out_contents`]; code review 2026-12-01, C4).
@@ -839,7 +1099,8 @@ pub struct SubmoduleWorkLost {
 impl SubmoduleWorkLost {
     /// Whether anything at all is lost.
     pub fn any(&self) -> bool {
-        self.changed + self.untracked + self.ignored + self.assumed > 0
+        self.changed + self.untracked + self.ignored + self.assumed + self.nested_not_checked_out
+            > 0
             || !self.not_checked_out.is_empty()
     }
 }
@@ -912,6 +1173,122 @@ fn bin_not_checked_out(root: &str, path: &str, nothing_done: &str) -> AppResult<
     Ok(if moved { handed } else { Vec::new() })
 }
 
+/// What `git submodule deinit` of the submodule checked out at `path` deletes with its folder that
+/// neither a commit nor its clone in the Git directory holds, paths from the top of `root`, sorted,
+/// each as the bin is handed it (a folder whole, without its `/`, and nothing under it): its changed
+/// tracked files and its untracked files (also those `status.showUntrackedFiles=no` hides, and a
+/// repository of its own inside it, whole), its ignored files and folders, its files marked
+/// *Assume Unchanged* with changes, in it and in the submodules nested in it checked out, and
+/// what the folder of a nested one not checked out holds. Without `force`, `None` when git
+/// refuses it then ([`deinit_needs_force`]: uncommitted changes, untracked files, another commit
+/// checked out or staged). A few git commands
+/// per repository checked out in it; read on a thread (the confirmation's, the action's).
+fn work_deinit_deletes(root: &str, path: &str, force: bool) -> AppResult<Option<Vec<String>>> {
+    crate::git::exec::refusing_bare_repositories(|| {
+        let sub = Path::new(root).join(path);
+        let mut found = SubmoduleDiscardPreview::default();
+        collect_uncommitted(&sub, "", &mut found, &mut Default::default(), 0, true)?;
+        let mut work: Vec<String> = found
+            .changed
+            .into_iter()
+            .chain(found.untracked)
+            .chain(found.kept_repositories)
+            .collect();
+        if !force && (!work.is_empty() || deinit_needs_force(root, path)) {
+            return Ok(None);
+        }
+        // Every repository checked out in it, for what no list shows.
+        let mut pending = vec![(sub.clone(), String::new(), 0)];
+        while let Some((repo, prefix, depth)) = pending.pop() {
+            let repo_root = repo.to_string_lossy().into_owned();
+            let ignored = git_exec(
+                &repo_root,
+                &[
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                ],
+            )?;
+            work.extend(
+                ignored
+                    .split('\0')
+                    .filter(|file| !file.is_empty())
+                    .map(|file| format!("{prefix}{file}")),
+            );
+            work.extend(
+                super::working_tree_guard::marked_with_changes_on_disk(&repo_root)?
+                    .into_iter()
+                    .map(|file| format!("{prefix}{file}")),
+            );
+            if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH
+                && repo.join(".gitmodules").exists()
+            {
+                for (nested, _) in
+                    crate::git::parse::declared_submodules(&repo_root, false).unwrap_or_default()
+                {
+                    let folder = repo.join(&nested);
+                    if folder.join(".git").exists() {
+                        pending.push((folder, format!("{prefix}{nested}/"), depth + 1));
+                    } else {
+                        work.extend(
+                            not_checked_out_contents(&repo_root, &nested)
+                                .into_iter()
+                                .map(|entry| format!("{prefix}{entry}")),
+                        );
+                    }
+                }
+            }
+        }
+        let mut work: Vec<String> = work
+            .into_iter()
+            .map(|file| format!("{path}/{}", file.trim_end_matches('/')))
+            .collect();
+        work.sort();
+        work.dedup();
+        // A folder going whole takes what is under it: named once.
+        let all: std::collections::HashSet<String> = work.iter().cloned().collect();
+        work.retain(|file| {
+            !file
+                .match_indices('/')
+                .any(|(at, _)| all.contains(&file[..at]))
+        });
+        Ok(Some(work))
+    })
+}
+
+/// With the bin on, moves what `git submodule deinit` of the submodule checked out at `path`
+/// would delete for good ([`work_deinit_deletes`]) to the bin, before it runs (code review
+/// 2026-12-01b, M2): what went, as handed. Without `force`, a submodule with uncommitted changes
+/// or untracked files is refused first, as git would refuse it, with nothing moved. A refusal of
+/// the bin starts with `nothing_done`.
+fn bin_work_deinit_deletes(
+    root: &str,
+    path: &str,
+    force: bool,
+    nothing_done: &str,
+) -> AppResult<Vec<String>> {
+    if !crate::trash::discards_go_to_trash() {
+        return Ok(Vec::new());
+    }
+    let Some(work) = work_deinit_deletes(root, path, force)? else {
+        return Err(uncommitted_refusal(path));
+    };
+    refuse_bin_names_not_utf8(root, &work, nothing_done)?;
+    let moved = super::working_tree_guard::move_to_bin(root, &work, nothing_done)?;
+    Ok(if moved { work } else { Vec::new() })
+}
+
+/// Why `git submodule deinit` without `--force` refuses the submodule at `path`.
+fn uncommitted_refusal(path: &str) -> AppError {
+    AppError::Refused(format!(
+        "Submodule '{path}' has uncommitted changes, untracked files or another commit than the \
+         one recorded here, which git submodule deinit refuses to delete without --force."
+    ))
+}
+
 /// An error of git after [`bin_not_checked_out`] moved `binned` to the bin: said with them, so
 /// the user knows where the files went (the counter-review of code review 2026-12-01, phase 2).
 fn after_binning(binned: &[String], error: AppError) -> AppError {
@@ -980,6 +1357,9 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
                 let nested = repo.join(&path);
                 if nested.join(".git").exists() {
                     pending.push((nested, depth + 1));
+                } else {
+                    lost.nested_not_checked_out +=
+                        not_checked_out_contents(&repo_root, &path).len();
                 }
             }
         }
@@ -1443,7 +1823,8 @@ fn read_discard_submodule_preview(
 /// goes whole (`path/`, with its ignored files, those marked *Assume Unchanged*, and a repository
 /// of its own inside it with its history; its own history stays in the parent's Git directory).
 /// Without `force` git refuses a submodule with changed or untracked files, said as the refusal.
-/// For a submodule that is not checked out, what its folder holds all the same
+/// With the bin on, what of it neither a commit nor its clone holds goes there first, in
+/// `to_trash` ([`work_deinit_deletes`]). For a submodule that is not checked out, what its folder holds all the same
 /// ([`not_checked_out_contents`]): `deinit -f` deletes it (with the bin on it goes there first),
 /// and git refuses without `force` (code review 2026-12-01, C4); nothing for an empty folder.
 pub(crate) fn deinit_preview(
@@ -1478,17 +1859,23 @@ pub(crate) fn deinit_preview(
             ..WorkingTreePreview::default()
         });
     }
-    if !force {
-        let lost = submodule_uncommitted(root, path)?;
-        if lost.changed + lost.untracked > 0 {
-            return Ok(WorkingTreePreview::refused(format!(
-                "Submodule '{path}' has uncommitted changes or untracked files, which git \
-                 submodule deinit refuses to delete without --force."
-            )));
-        }
-    }
+    // What it deletes for good, which goes to the bin first when discards go there (code review
+    // 2026-12-01b, M2).
+    let Some(work) = work_deinit_deletes(root, path, force)? else {
+        return Ok(WorkingTreePreview::refused(
+            match uncommitted_refusal(path) {
+                AppError::Refused(why) => why,
+                other => other.to_string(),
+            },
+        ));
+    };
     Ok(WorkingTreePreview {
         lost: vec![format!("{}/", path.trim_end_matches('/'))],
+        to_trash: if crate::trash::discards_go_to_trash() {
+            work
+        } else {
+            Vec::new()
+        },
         ..WorkingTreePreview::default()
     })
 }
@@ -2391,13 +2778,18 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     let pathspec = literal(path);
     // Not checked out, what its folder holds is deleted by `git rm -f`: in the bin first when
     // discards go there, as its confirmation said (code review 2026-12-01, C4).
+    // Checked out, what `deinit -f` deletes for good goes there first too (code review
+    // 2026-12-01b, M2; Matteo, 2026-12-01).
+    let nothing_done = format!("Submodule '{path}' was not deleted");
     let binned = if initialized {
-        Vec::new()
+        super::working_tree_guard::absorb_git_dirs(root, path)?;
+        bin_work_deinit_deletes(root, path, true, &nothing_done)?
     } else {
-        bin_not_checked_out(root, path, &format!("Submodule '{path}' was not deleted"))?
+        bin_not_checked_out(root, path, &nothing_done)?
     };
     if initialized {
-        super::working_tree_guard::deinit_submodule(root, path, true)?;
+        super::working_tree_guard::deinit_submodule(root, path, true)
+            .map_err(|error| after_binning(&binned, error))?;
     }
     git_exec(root, &["rm", "-f", "-q", "--", &pathspec])
         .map_err(|error| after_binning(&binned, error))?;

@@ -332,10 +332,7 @@ pub enum PromptModal {
         /// remote) is said before Add.
         existing: Option<Box<ctrlgit_core::ops::NestedRepository>>,
     },
-    DeinitSubmoduleConfirm {
-        path: String,
-        force: bool,
-    },
+    DeinitSubmodule(Box<super::submodules::SubmoduleDeinitForm>),
     EditSubmodule(Box<super::submodules::SubmoduleEditor>),
     DiscardSubmodule(Box<super::submodules::SubmoduleDiscardForm>),
     DeleteSubmodule(Box<super::submodules::SubmoduleDeleteForm>),
@@ -1878,7 +1875,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             ctrlgit_core::ForgeProvider::None => "Pull Requests",
         },
         PromptModal::AddSubmodule { .. } => "Add Submodule",
-        PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
+        PromptModal::DeinitSubmodule(_) => "Deinitialize Submodule",
         PromptModal::EditSubmodule(_) => "Edit Submodule",
         PromptModal::DiscardSubmodule(_) => "Discard Submodule Changes",
         PromptModal::DeleteSubmodule(_) => "Delete Submodule",
@@ -1979,6 +1976,7 @@ fn waiting_for_its_read(m: &PromptModal) -> bool {
     match m {
         PromptModal::DiscardSubmodule(form) => form.preview.is_none(),
         PromptModal::DeleteSubmodule(form) => form.lost.is_none(),
+        PromptModal::DeinitSubmodule(form) => form.lost.is_none(),
         PromptModal::DestructiveConfirm {
             read: GuardRead::Reading(_),
             ..
@@ -4407,48 +4405,8 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::DeinitSubmoduleConfirm { path, force } => {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "Deinitialize submodule '{}'?\n\nThis unbinds the submodule from the working tree and removes its checked-out files from disk, its ignored files and the files marked Assume Unchanged in it too, even without Force (git does not count them as changes). The repository's registration in .gitmodules and history in .git/modules remain intact.",
-                                    path
-                                ))
-                                .color(text_secondary())
-                            ).wrap()
-                        );
-                        ui.add_space(8.0);
-                        ui.add(crate::toggles::CheckBox::new(force, "Force (--force - discard uncommitted changes in submodule)"));
-
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if safe_choice(ui, "Cancel", focus_now) {
-                                close = true;
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = egui::Button::new(
-                                    egui::RichText::new("Deinitialize Submodule")
-                                        .font(font_small())
-                                        .color(danger())
-                                )
-                                .fill(egui::Color32::TRANSPARENT);
-
-                                if ui.add(btn).clicked() {
-                                    let p = path.clone();
-                                    let f = *force;
-                                    // The bin as it was when the button was clicked, for the files
-                                    // of a submodule not checked out that `deinit -f` deletes
-                                    // (counter-review of the merge of review 2026-12-01, F2).
-                                    let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
-                                    *run = DialogRun::job(queue(format!("Deinitializing submodule '{p}'"), None, move |root| {
-                                        ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || ctrlgit_core::ops::deinit_submodule(root, &p, f))
-                                            .map(|_| format!("Deinitialized submodule '{p}'"))
-                                            .map_err(|e| format!("Failed to deinitialize submodule: {e}"))
-                                    }));
-                                    close = true;
-                                }
-                            });
-                        });
+                    PromptModal::DeinitSubmodule(form) => {
+                        super::submodules::render_deinit_submodule(ui, form, focus_now, run, &mut close);
                     }
                     PromptModal::LocallyIgnoredFiles { filter, files } => {
                         ui.label(

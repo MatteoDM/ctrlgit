@@ -806,3 +806,191 @@ fn a_deletion_git_refuses_after_the_bin_took_the_files_says_where_they_went() {
     );
     assert_eq!(in_the_bin("notes-c4r.txt"), ["mine, in no commit\n"]);
 }
+
+/// A parent recording a submodule `lib` checked out, with work of every kind in it: a changed
+/// tracked file, an untracked one, an ignored one and one marked *Assume Unchanged* with a
+/// change; and a clean tracked file. Names end with `tag`: `(parent, library)`.
+fn checked_out_with_work(tag: &str) -> (TestRepo, TestRepo) {
+    let library = TestRepo::new();
+    library.write(&format!("changed-{tag}.txt"), "committed\n");
+    library.write(&format!("clean-{tag}.txt"), "clean\n");
+    library.write(&format!("assumed-{tag}.txt"), "committed\n");
+    library.write(".gitignore", "*.log\n");
+    git(library.path(), &["add", "-A"]);
+    git(library.path(), &["commit", "-qm", "lib"]);
+    let parent = TestRepo::new();
+    parent.write("root.txt", "root\n");
+    git(parent.path(), &["add", "-A"]);
+    git(parent.path(), &["commit", "-qm", "root"]);
+    git(
+        parent.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.root(),
+            "lib",
+        ],
+    );
+    git(parent.path(), &["commit", "-qm", "add lib"]);
+    let sub = parent.path().join("lib");
+    git(&sub, &["config", "core.autocrlf", "false"]);
+    parent.write(&format!("lib/changed-{tag}.txt"), "edited\n");
+    parent.write(&format!("lib/untracked-{tag}.txt"), "untracked\n");
+    parent.write(&format!("lib/ignored-{tag}.log"), "ignored\n");
+    git(
+        &sub,
+        &[
+            "update-index",
+            "--assume-unchanged",
+            &format!("assumed-{tag}.txt"),
+        ],
+    );
+    parent.write(&format!("lib/assumed-{tag}.txt"), "assumed, edited\n");
+    (parent, library)
+}
+
+/// M2 of code review 2026-12-01b, with the bin on: `deinit -f` of a submodule checked out puts
+/// in the bin, before git deletes the folder, what neither a commit nor its clone holds (its
+/// changed, untracked, ignored and *Assume Unchanged* files), as its preview says; a clean
+/// tracked file is not binned (its clone has it). Without `--force` git refuses a submodule with
+/// changes: refused before anything is moved. Without changes it still deletes the ignored
+/// files: they go to the bin first.
+#[test]
+fn deinit_of_a_checked_out_submodule_bins_its_work_first() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_with_work("m2d");
+    let preview = |force| {
+        ctrlgit_core::ops::working_tree_preview(
+            parent.root(),
+            &ctrlgit_core::ops::WorkingTreeAction::Deinit {
+                path: "lib".to_string(),
+                force,
+            },
+        )
+        .unwrap()
+    };
+    assert!(preview(false).refusal.is_some());
+    let done = ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(_))),
+        "{done:?}"
+    );
+    assert!(in_the_bin("ignored-m2d.log").is_empty(), "nothing moved");
+    assert!(parent.path().join("lib/ignored-m2d.log").exists());
+
+    let shown = preview(true);
+    assert_eq!(shown.lost, ["lib/"]);
+    assert_eq!(
+        shown.to_trash,
+        [
+            "lib/assumed-m2d.txt",
+            "lib/changed-m2d.txt",
+            "lib/ignored-m2d.log",
+            "lib/untracked-m2d.txt"
+        ]
+    );
+    ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", true).expect("deinit -f");
+    assert!(!parent.path().join("lib/changed-m2d.txt").exists());
+    assert_eq!(in_the_bin("changed-m2d.txt"), ["edited\n"]);
+    assert_eq!(in_the_bin("untracked-m2d.txt"), ["untracked\n"]);
+    assert_eq!(in_the_bin("ignored-m2d.log"), ["ignored\n"]);
+    assert_eq!(in_the_bin("assumed-m2d.txt"), ["assumed, edited\n"]);
+    assert!(in_the_bin("clean-m2d.txt").is_empty(), "its clone has it");
+
+    // Without changes, only ignored files: `deinit` without `--force` deletes them, binned first.
+    let (parent, _library) = checked_out_with_work("m2e");
+    let sub = parent.path().join("lib");
+    git(&sub, &["checkout", "-q", "--", "."]);
+    git(
+        &sub,
+        &["update-index", "--no-assume-unchanged", "assumed-m2e.txt"],
+    );
+    git(&sub, &["checkout", "-q", "--", "."]);
+    fs::remove_file(sub.join("untracked-m2e.txt")).unwrap();
+    assert_eq!(preview_of(&parent, false).to_trash, ["lib/ignored-m2e.log"]);
+    ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false).expect("deinit");
+    assert_eq!(in_the_bin("ignored-m2e.log"), ["ignored\n"]);
+}
+
+fn preview_of(parent: &TestRepo, force: bool) -> ctrlgit_core::ops::WorkingTreePreview {
+    ctrlgit_core::ops::working_tree_preview(
+        parent.root(),
+        &ctrlgit_core::ops::WorkingTreeAction::Deinit {
+            path: "lib".to_string(),
+            force,
+        },
+    )
+    .unwrap()
+}
+
+/// M2 for *Delete This Submodule…* (Matteo, 2026-12-01): the `deinit -f` it runs on a submodule
+/// checked out bins the same work first.
+#[test]
+fn deleting_a_checked_out_submodule_bins_its_work_first() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_with_work("m2x");
+    ctrlgit_core::ops::delete_submodule(parent.root(), "lib", "lib", false).expect("delete");
+    assert!(!parent.path().join("lib").exists());
+    assert_eq!(in_the_bin("changed-m2x.txt"), ["edited\n"]);
+    assert_eq!(in_the_bin("untracked-m2x.txt"), ["untracked\n"]);
+    assert_eq!(in_the_bin("ignored-m2x.log"), ["ignored\n"]);
+    assert_eq!(in_the_bin("assumed-m2x.txt"), ["assumed, edited\n"]);
+    assert!(in_the_bin("clean-m2x.txt").is_empty());
+}
+
+/// Counter-review of code review 2026-12-01b, M2: a file marked *Skip Worktree* with local
+/// changes, which no status lists, goes with `deinit` too (even without `--force`): in the bin
+/// first, and counted by the dialog's read.
+#[test]
+fn deinit_bins_a_skip_worktree_file_with_local_changes() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_with_work("m2s");
+    let sub = parent.path().join("lib");
+    git(&sub, &["checkout", "-q", "--", "."]);
+    git(
+        &sub,
+        &["update-index", "--no-assume-unchanged", "assumed-m2s.txt"],
+    );
+    git(&sub, &["checkout", "-q", "--", "."]);
+    fs::remove_file(sub.join("untracked-m2s.txt")).unwrap();
+    fs::remove_file(sub.join("ignored-m2s.log")).unwrap();
+    git(&sub, &["update-index", "--skip-worktree", "clean-m2s.txt"]);
+    parent.write("lib/clean-m2s.txt", "skipped, edited\n");
+    let lost = ctrlgit_core::ops::submodule_uncommitted(parent.root(), "lib").unwrap();
+    assert_eq!(lost.assumed, 1, "{lost:?}");
+    assert_eq!(preview_of(&parent, false).to_trash, ["lib/clean-m2s.txt"]);
+    ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false).expect("deinit");
+    assert_eq!(in_the_bin("clean-m2s.txt"), ["skipped, edited\n"]);
+}
+
+/// Counter-review of code review 2026-12-01b, M2: git's `deinit` without `--force` also refuses a
+/// submodule at another commit than the one recorded (`git rm -qn`): refused before its ignored
+/// files go to the bin, never binned and then refused by git.
+#[test]
+fn deinit_without_force_of_a_moved_submodule_is_refused_before_the_bin() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_with_work("m2m");
+    let sub = parent.path().join("lib");
+    git(&sub, &["checkout", "-q", "--", "."]);
+    git(
+        &sub,
+        &["update-index", "--no-assume-unchanged", "assumed-m2m.txt"],
+    );
+    git(&sub, &["checkout", "-q", "--", "."]);
+    fs::remove_file(sub.join("untracked-m2m.txt")).unwrap();
+    git(&sub, &["config", "user.name", "T"]);
+    git(&sub, &["config", "user.email", "t@example.invalid"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    assert!(ctrlgit_core::ops::deinit_needs_force(parent.root(), "lib"));
+    assert!(preview_of(&parent, false).refusal.is_some());
+    let done = ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false);
+    assert!(
+        matches!(&done, Err(ctrlgit_core::AppError::Refused(_))),
+        "{done:?}"
+    );
+    assert!(in_the_bin("ignored-m2m.log").is_empty(), "nothing binned");
+    assert!(sub.join("ignored-m2m.log").exists());
+}

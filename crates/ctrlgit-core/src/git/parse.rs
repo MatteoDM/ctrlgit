@@ -1184,6 +1184,18 @@ pub(crate) fn config_z_entries(output: &str) -> impl Iterator<Item = (&str, &str
         .filter_map(|entry| entry.split_once('\n'))
 }
 
+/// The submodules the working tree's `.gitmodules` at `root` declares inside it, `(name, path)`,
+/// sorted by path; empty when it can't be read. Whether each has a gitlink is not looked at.
+pub(crate) fn declared_names_and_paths(root: &str) -> Vec<(String, String)> {
+    let mut declared: Vec<(String, String)> =
+        parse_gitmodules_output(&gitmodules_listing(root, false).unwrap_or_default())
+            .into_iter()
+            .map(|(name, declared)| (name, declared.path))
+            .collect();
+    declared.sort_by(|a, b| a.1.cmp(&b.1));
+    declared
+}
+
 /// [`gitmodules_listing`] by submodule name; the ones without a path are left out.
 fn parse_gitmodules_output(output: &str) -> HashMap<String, Declared> {
     let mut declared: HashMap<String, Declared> = HashMap::new();
@@ -1477,10 +1489,12 @@ pub(crate) fn read_submodules_and_unlisted(
             recorded
         });
 
+    // A rename's old path too: its gitlink left the index there (`git mv` with `.gitmodules`
+    // not changed).
     let staged_paths: HashSet<&str> = working
         .staged
         .iter()
-        .map(|file| file.path.as_str())
+        .flat_map(|file| std::iter::once(file.path.as_str()).chain(file.old_path.as_deref()))
         .collect();
     let changed_paths: HashSet<&str> = working
         .staged
@@ -1515,16 +1529,19 @@ pub(crate) fn read_submodules_and_unlisted(
                 })
         }
     };
-    // As git takes it, an entry of `.gitmodules` is a submodule only with a gitlink: a section
-    // left there after a commit removed the gitlink (`git rm --cached`) is listed by neither
-    // `git submodule status` nor VS Code nor Fork, and `git submodule update -- <path>` fails on
-    // it ("did not match any file(s) known to git"). Kept: a gitlink in `HEAD`, one staged (a
-    // submodule added and not committed yet, in `working.staged`), one in conflict. When a read
-    // of the gitlinks failed, every entry stays, as before.
+    // As git takes it, an entry of `.gitmodules` is a submodule only with a gitlink in the index:
+    // a section left there after the gitlink left it (`git rm --cached`, committed or not) is
+    // listed by neither `git submodule status` nor VS Code nor Fork, and `git submodule update --
+    // <path>` fails on it ("did not match any file(s) known to git"). Kept: a gitlink of the index
+    // (one in `HEAD` with nothing staged at its path, one staged: a submodule added and not
+    // committed yet, a new commit), one in conflict. A path staged with no gitlink in the index
+    // (a deletion staged, `D sub`) leaves, though `HEAD` still has it (code review 2026-12-01b,
+    // M1). When a read of the gitlinks failed, every entry stays, as before.
     let mut unlisted: Vec<String> = Vec::new();
     if gitlinks_read {
         declared.retain(|_, d| {
-            let kept = recorded_by_path.contains_key(&d.path)
+            let kept = (recorded_by_path.contains_key(&d.path)
+                && !staged_paths.contains(d.path.as_str()))
                 || staged_links.contains_key(&d.path)
                 || conflicted_paths.contains(d.path.as_str());
             if !kept {
