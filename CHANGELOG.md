@@ -34,9 +34,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   it put back, so it was gone from the folder (in the bin). It now stays as it is, as the
   question says.
 - **A file whose deletion is staged but that is still in the folder goes to the bin before a
-  discard writes the committed version over it** (*Discard all changes*, or a discard of its
-  folder back to the last commit): an ignored `.env` taken out of the index with `git rm
-  --cached`, say. The question names it.
+  discard writes the committed version over it** (*Discard all changes*): an ignored `.env` taken
+  out of the index with `git rm --cached`, say. The question names it.
 - **The list of changes shows a file whose deletion is staged but that is still in the folder as
   untracked too** (`git rm --cached`), as `git status` does: it showed only the deletion.
 - **The list of changes shows the untracked files of a folder whose tracked files are all marked
@@ -70,20 +69,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for good.
 - **A restore that git refuses for a file marked *Skip Worktree* is refused before anything is
   touched.** When the revision has no other version of the file than the index's (or none), git
-  leaves the file and refuses the restore: the bin had already taken it, so it was missing from
-  the folder and no list showed it. The status bar now says why, and to turn *Skip Worktree* off
-  for it first. A discard whose files are all those of a bare or broken repository it keeps says
-  so in its question, with the button off, instead of *Nothing was discarded* after the click;
-  *Discard all* of the unstaged list counts those files apart (*24 file(s), 18 of them in
-  repositories that stay*). *Discard Changes…*, *Discard all*, *Discard all changes*,
-  *Discard Submodule Changes*, *Delete This Submodule…* and *Deinitialize*, confirmed after a
-  question that said *to the Trash*, use the Trash even if the setting was turned off before they
-  ran. On Linux and macOS, a repository inside the working tree whose `.git/objects` git may not
-  enter (an archive extracted without the search permission) is kept out of a discard,
-  as other repositories git would delete with the folder are: its `.git` was deleted
-  for good. With the bin off, a discard that
-  would delete an untracked file or folder whose name is not valid UTF-8 is refused, as it is
-  with the bin on: CtrlGit can't tell such a name from another saved after the question.
+  leaves the file and refuses the restore: with the bin on, the bin had already taken it, so it
+  was missing from the folder and no list showed it. The status bar now says why, and to turn
+  *Skip Worktree* off for it first.
+- **A discard of the unstaged list (a row, a selection, *Discard all*) whose files are all in a
+  bare or broken repository it keeps says so in its question, with the button off.** The list
+  shows such a repository's files
+  (`remote.git/hooks/…`): the question said the repository stays, the button was on, and the
+  click ended in *Nothing was discarded*.
+- **A discard of the unstaged list counts apart the files in repositories that stay**
+  (*Discard all the unstaged changes (24 file(s), 18 of them in repositories that stay)?*): it
+  counted the files of a bare repository it keeps as files it discards. A discard of a selection
+  counts them the same way.
+- **A discard confirmed after a question that said *to the Trash* uses the Trash even if the
+  setting is turned off before it runs**: every discard of files of the unstaged list (a row, a
+  selection, a folder, *Discard all*), *Discard all changes*, *Discard Submodule Changes…*,
+  *Delete This Submodule…* and *Deinitialize Submodule…*. Turned off
+  while the discard waited behind another job, the setting had the files deleted for good.
+- **On Linux and macOS, a repository inside the working tree whose `.git/objects` or `.git/refs`
+  git may not enter is kept out of a discard** (an archive extracted without the search
+  permission), as other repositories git would delete with the folder are: git does not take it
+  for a repository, and `git clean` deleted what it could of its `.git` (its `HEAD`, settings and
+  hooks) for good.
+- **With the bin off, a discard that would delete an untracked file or folder whose name is not
+  valid UTF-8 is refused** (Linux), as it is with the bin on: two such names can read the same,
+  and the discard deleted one saved after the question that the question never named.
 
 ### Security
 - **The settings that run commands are one complete list.** Whether a repository opens without
@@ -97,10 +107,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   path, `submodule.<name>.gitdir` outside `.git/modules`, `init.templateDir`,
   `gc.recentObjectsHook`, `tar.<format>.command`, the commands of `git send-email`, `imap-send`,
   `instaweb`, `help --web` and `git gui`, Git LFS custom transfer arguments the shell would run,
-  and Git Credential Manager's store folders and cache options. Also counted now:
-  `help.autoCorrect` set to run its guess (a fetch of a remote whose helper is missing ran the
-  repository's closest alias), an `include.path` outside the Git folder and any `includeIf`
-  (their file can change, or be left out of the listing, after the question),
+  and Git Credential Manager's store folders and cache options. Also counted now: the
+  repository's `help.autoCorrect` set to run its guess (a fetch of a remote whose helper is
+  missing ran the repository's closest alias), an `include.path` outside the Git folder and any
+  `includeIf` (their file can change, or be left out of the listing, after the question),
   `http.sslVerify=false` and a certificate authority the repository chose (`http.sslCAInfo`,
   `sslCAPath`: your credentials to whoever answers), a cookie file the repository chose
   (`http.cookieFile`, which Git rewrites), Git Credential Manager's `credential.traceSecrets` and
@@ -114,7 +124,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_CONFIG` or the others Git lists as the repository's
   own (`git rev-parse --local-env-vars`), CtrlGit sent every Git it starts to that repository while
   showing another (with `GIT_CONFIG`, every repository was asked about as unreadable); it now
-  removes them when it starts. `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` stay.
+  removes them from its environment before it opens its window. `GIT_CONFIG_PARAMETERS` and
+  `GIT_CONFIG_COUNT` stay.
 - **A bare repository hidden in a folder is refused.** Where Git runs in a folder with no `.git`
   of its own (an untracked folder, a folder given at start), CtrlGit passes
   `safe.bareRepository=explicit`: a bare repository's files committed into another repository no
@@ -125,14 +136,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   use bare repository* instead of opening half-read.
 - **The trust check reads what Git really uses.** A repository opened without *Trust This
   Repository?* while Git ran a command it chose: a folder whose `.git` Git skips (an empty
-  folder, a link that leads nowhere, a FIFO) and that is a bare repository itself, or that sits
+  folder, a link that leads nowhere, a FIFO, a `HEAD` Git refuses, or on Linux and macOS an
+  `objects` or `refs` folder Git may not enter) and that is a bare repository itself, or that sits
   in another repository (Git used the bare repository's settings, or the ones above); a
   repository embedded with `git add` and no `.gitmodules` entry, and the Git folder of a
   submodule not checked out (`.git/modules/…`), both of which a fetch goes into; your own
   `help.autoCorrect` running an alias of the repository; your own relative `core.hooksPath`
   running the hooks the repository tracks; and a FIFO in the Git folder, which kept the
-  repository from opening or asking. Such a `.git` is now said not read, and Git refuses the bare
-  repository and does not look above that folder; the submodules, aliases and hooks are listed
+  repository from opening or asking. Each of these now asks the question, for a repository that
+  otherwise looks ordinary: such a `.git` is said not read, and Git refuses the bare repository
+  and does not look above that folder; the submodules, aliases and hooks are listed
   in the question; a file that cannot be read safely is listed as not read. On Windows and macOS
   a hook named in other capitals (`POST-INDEX-CHANGE`), which Git runs there, is listed too.
 
