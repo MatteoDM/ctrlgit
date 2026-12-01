@@ -376,3 +376,87 @@ fn a_submodule_whose_git_folder_is_broken_is_not_read_as_a_bare_repository_by_it
         "the bare repository in the submodule's folder was read: {read:?}"
     );
 }
+
+/// What CtrlGit says it will not open as a bare repository (screen tests of 2026-12-01, defect
+/// 2) is one git takes for a bare repository: not a working tree, not a folder in one, not the
+/// Git folder of a working tree, a linked worktree or a submodule, which git does not call bare
+/// (`git rev-parse --is-bare-repository` says `false` there).
+#[test]
+fn only_a_bare_repository_is_named_as_one() {
+    use ctrlgit_core::git::discover::is_bare_repository;
+    let area = area("named");
+    let bare = area.0.join("server.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    assert!(is_bare_repository(&bare));
+
+    let repo = area.0.join("repo");
+    repository(&repo);
+    git(&repo, &["worktree", "add", "-q", "../wt"]);
+    let sub_source = area.0.join("sub-source");
+    repository(&sub_source);
+    git(
+        &repo,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            sub_source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let git_folders = [
+        repo.join(".git"),
+        repo.join(".git/worktrees/wt"),
+        repo.join(".git/modules/sub"),
+    ];
+    for folder in [&repo, &repo.join("sub"), &area.0.join("wt")]
+        .into_iter()
+        .chain(&git_folders)
+    {
+        assert!(folder.is_dir(), "{}", folder.display());
+        assert!(!is_bare_repository(folder), "{}", folder.display());
+    }
+    for folder in &git_folders {
+        assert_eq!(
+            git(folder, &["rev-parse", "--is-bare-repository"]),
+            "false",
+            "{}",
+            folder.display()
+        );
+    }
+}
+
+/// A folder in a working tree's `.git` gives that working tree, never a repository of its own
+/// opened without the trust question its working tree asks (counter-review of the screen tests
+/// of 2026-12-01); a submodule's Git folder gives the submodule, as git finds it.
+#[test]
+fn a_folder_in_a_git_folder_gives_its_working_tree() {
+    use ctrlgit_core::git::discover::find_repo_root;
+    let area = area("in-git-folder");
+    let repo = area.0.join("repo");
+    repository(&repo);
+    let sub_source = area.0.join("sub-source");
+    repository(&sub_source);
+    git(
+        &repo,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            sub_source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap();
+    for folder in [repo.join(".git"), repo.join(".git/refs/heads")] {
+        let found = find_repo_root(&folder).map(|root| canonical(&root));
+        assert_eq!(found, Some(canonical(&repo)), "{}", folder.display());
+    }
+    let found = find_repo_root(&repo.join(".git/modules/sub")).map(|root| canonical(&root));
+    assert_eq!(found, Some(canonical(&repo.join("sub"))));
+    // A folder in no repository still gives none.
+    let plain = area.0.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!(find_repo_root(&plain), None);
+}

@@ -1238,21 +1238,41 @@ impl CtrlGitApp {
         let limit = config.initial_load_commits as usize;
 
         // A folder inside a repository (Explorer's "Open in CtrlGit" on a subfolder) opens the
-        // repository: a probe when it is the repository's own folder, else one git.
+        // repository: a probe when it is the repository's own folder, else one git. A bare
+        // repository is said and not opened: it has no working tree, and git refuses it.
+        let mut bare_given = None;
         let given = initial_repo
             .as_ref()
             .and_then(|p| canonical_path(p).ok())
-            .map(|p| {
+            .and_then(|p| {
+                if ctrlgit_core::git::discover::is_bare_repository(&p) {
+                    bare_given = Some(repo_tabs::bare_repository_not_opened(&p));
+                    return None;
+                }
                 let root = ctrlgit_core::git::discover::find_repo_root(&p)
                     .and_then(|root| canonical_path(&root).ok())
                     .unwrap_or(p);
-                root.to_string_lossy().to_string()
+                Some(root.to_string_lossy().to_string())
             });
-        let startup = repo_tabs::startup_tabs(given, &config, |repo| {
-            std::path::Path::new(repo).join(".git").exists()
-        });
+        let startup = repo_tabs::startup_tabs(given, &config, repo_tabs::has_dot_git);
         let root_str = startup.active.unwrap_or_else(|| {
+            // A folder given and not opened (not there, a bare repository) leaves the first
+            // screen and the reason, not the folder CtrlGit was started in shown in its place.
+            if initial_repo.is_some() {
+                return String::new();
+            }
+            // The repository the folder is in, as for a folder given: a subfolder or a folder in
+            // `.git` opened as a repository of its own, with no trust question, while git there
+            // ran the settings of the repository above (counter-review of the screen tests of
+            // 2026-12-01). One git, only when nothing else opens.
             std::env::current_dir()
+                .ok()
+                .filter(|d| !ctrlgit_core::git::discover::is_bare_repository(d))
+                .map(|d| {
+                    ctrlgit_core::git::discover::find_repo_root(&d)
+                        .and_then(|root| canonical_path(&root).ok())
+                        .unwrap_or(d)
+                })
                 .map(|d| d.to_string_lossy().to_string())
                 .unwrap_or_default()
         });
@@ -1272,7 +1292,8 @@ impl CtrlGitApp {
         let not_found = initial_repo
             .as_ref()
             .filter(|path| canonical_path(path).is_err())
-            .map(|path| format!("Not opened, not found: {}", path.display()));
+            .map(|path| format!("Not opened, not found: {}", path.display()))
+            .or(bare_given);
         let not_reopened = match (not_found, not_reopened) {
             (Some(missing), Some(skipped)) => Some(format!("{missing}. {skipped}")),
             (missing, skipped) => missing.or(skipped),
@@ -1281,7 +1302,7 @@ impl CtrlGitApp {
         // Saved tabs are repositories: not the folder CtrlGit was started in when it is none.
         config.open_repo_tabs = open_repo_tabs
             .iter()
-            .filter(|tab| std::path::Path::new(tab).join(".git").exists())
+            .filter(|tab| repo_tabs::has_dot_git(tab))
             .cloned()
             .collect();
         let blame_options = (
@@ -1290,7 +1311,7 @@ impl CtrlGitApp {
         );
         let diff_collapse_unchanged = config.flow_diff_collapse_unchanged;
         set_collapse_unchanged(diff_collapse_unchanged);
-        if std::path::Path::new(&root_str).join(".git").exists() {
+        if repo_tabs::has_dot_git(&root_str) {
             config.last_opened_repo = Some(root_str.clone());
         }
 

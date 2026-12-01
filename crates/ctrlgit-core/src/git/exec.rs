@@ -1087,10 +1087,11 @@ fn git_command(
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
     let command = git_subcommand(str_args);
-    if command != Some("config") {
+    let config = command == Some("config");
+    if !config {
         ignore_fsmonitor(&mut cmd);
-        refuse_hidden_bare_repositories(&mut cmd, repo_path, str_args);
     }
+    refuse_hidden_bare_repositories(&mut cmd, repo_path, str_args, !config);
     let mut without_hooks = false;
     if command.is_some_and(|command| {
         (hooks_skipped_on_this_thread() && command != "config")
@@ -1889,12 +1890,21 @@ pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
 /// not the one CtrlGit shows. A folder with no `.git` at all (an untracked folder) still finds
 /// the repository it is in. A few probes of the folder per git started (the folder of `-C` when
 /// the command names one; five `stat`s and a read of `HEAD` in a working tree), never a process.
-/// Not for `git config`, which runs nothing of a repository's and would list the `-c` as a
-/// setting.
-fn refuse_hidden_bare_repositories(cmd: &mut Command, repo_path: &Path, args: &[&str]) {
+/// `git config` (`with_setting` false) gets the limit above the folder but not the `-c`, which it
+/// would list as a setting: it runs nothing of a repository's, but what it reads there is what
+/// CtrlGit runs (the diff tool's `difftool.<tool>.cmd`), and without the limit it read the
+/// settings of the repository above a folder trusted with such a `.git` (screen tests of
+/// 2026-12-01, defect 1). Every `git config`, of the user's settings too: which repository one
+/// reads is git's parsing of its options, which a security check does not repeat.
+fn refuse_hidden_bare_repositories(
+    cmd: &mut Command,
+    repo_path: &Path,
+    args: &[&str],
+    with_setting: bool,
+) {
     let folder = folder_git_runs_in(repo_path, args);
     let dot_git = dot_git_of(&folder);
-    if bare_repositories_refused_on_this_thread() || dot_git != DotGit::Taken {
+    if with_setting && (bare_repositories_refused_on_this_thread() || dot_git != DotGit::Taken) {
         cmd.arg("-c").arg("safe.bareRepository=explicit");
     }
     if dot_git == DotGit::Skipped {
@@ -2276,6 +2286,42 @@ mod tests {
         ] {
             assert_eq!(args_of(args), *args, "{args:?}");
         }
+    }
+
+    /// Every `git config` in a folder whose `.git` git skips stops at that folder
+    /// (`GIT_CEILING_DIRECTORIES`), of the user's settings too, and none gets the `-c` it would
+    /// list as a setting (screen tests of 2026-12-01, defect 1).
+    #[test]
+    fn every_git_config_is_limited_to_a_folder_whose_dot_git_git_skips() {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_config_limit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        for args in [
+            &["config", "-z", "--get-regexp", "^diff"][..],
+            &["config", "--local", "--get", "core.bare"],
+            &["config", "get", "user.name"],
+            &["config", "--global", "--list"],
+            &["-c", "a.b=c", "config", "--file", "x.cfg", "--list"],
+        ] {
+            let cmd = git_command(Path::new("git"), &dir, args, &[], false);
+            assert!(
+                !cmd.get_args()
+                    .any(|arg| arg == "safe.bareRepository=explicit"),
+                "{args:?}"
+            );
+            assert!(
+                cmd.get_envs()
+                    .any(|(key, value)| key == "GIT_CEILING_DIRECTORIES" && value.is_some()),
+                "{args:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

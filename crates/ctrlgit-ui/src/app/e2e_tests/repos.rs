@@ -1046,6 +1046,212 @@ fn e2e_a_folder_given_at_startup_that_is_not_there_is_said() {
     );
 }
 
+/// A bare repository given at startup, or picked in File > Open Repository, is not opened: git
+/// refuses it where CtrlGit runs it (`safe.bareRepository=explicit`), and it opened half-read,
+/// its graph shown by the in-process reader over "Working tree clean", the refusals only in the
+/// Git Console (screen tests of 2026-12-01, defect 2). It is said, with what to do instead.
+#[test]
+fn e2e_a_bare_repository_given_at_startup_is_said_and_not_opened() {
+    run_isolated!(
+        "e2e_a_bare_repository_given_at_startup_is_said_and_not_opened",
+        |area| {
+            let bare = area.join("server.git");
+            fs::create_dir_all(&bare).unwrap();
+            git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+            let bare = fs::canonicalize(&bare).unwrap();
+            let shown = bare.to_string_lossy().into_owned();
+
+            let mut app = CtrlGitApp::started(
+                &egui::Context::default(),
+                Some(bare.clone()),
+                CtrlGitConfig::default(),
+            );
+            // Nothing else to open: the first screen, never the folder CtrlGit started in.
+            assert_eq!(
+                app.repo_root, "",
+                "the bare repository or another folder was opened"
+            );
+            assert!(
+                !app.open_repo_tabs.contains(&shown),
+                "{:?}",
+                app.open_repo_tabs
+            );
+            let status = app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("Not opened: ")
+                        && m.contains("server.git")
+                        && m.contains("bare repository")
+                        && m.contains("Clone")),
+                "{status:?}"
+            );
+
+            app.status_message = None;
+            app.open_picked_folder(&bare);
+            assert_ne!(app.repo_root, shown);
+            let status = app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("Not opened: ")
+                        && m.contains("bare repository")),
+                "{status:?}"
+            );
+        }
+    );
+}
+
+/// A folder given at startup whose `.git` is a link that leads nowhere, or a file that names no
+/// Git folder, asks *Trust This Repository?* with its settings said not read, as an empty `.git`
+/// folder does: it opened half-read without a question (screen tests of 2026-12-01, defect 3).
+#[cfg(unix)]
+#[test]
+fn e2e_a_dot_git_that_leads_nowhere_asks_before_opening() {
+    run_isolated!(
+        "e2e_a_dot_git_that_leads_nowhere_asks_before_opening",
+        |area| {
+            for name in ["dangling", "gitfile"] {
+                let x = area.join(name);
+                fs::create_dir_all(&x).unwrap();
+                if name == "dangling" {
+                    std::os::unix::fs::symlink("nowhere", x.join(".git")).unwrap();
+                } else {
+                    fs::write(x.join(".git"), "gitdir: nowhere\n").unwrap();
+                }
+                let x = fs::canonicalize(&x).unwrap();
+                let mut app = CtrlGitApp::started(
+                    &egui::Context::default(),
+                    Some(x.clone()),
+                    CtrlGitConfig::default(),
+                );
+                assert_ne!(app.repo_root, x.to_string_lossy(), "{name}: opened unasked");
+                let asked = match &app.prompt_modal {
+                    Some(PromptModal::TrustRepository { path, commands, .. }) => {
+                        *path == x.to_string_lossy()
+                            && commands
+                                .iter()
+                                .any(|c| c.command.contains("could not be read"))
+                    }
+                    _ => false,
+                };
+                assert!(asked, "{name}: no question naming its settings not read");
+                // *Trust and Open* opens it, as a trusted empty `.git` folder: never "no longer
+                // a Git repository" for a link that is there.
+                let Some(PromptModal::TrustRepository { key, .. }) = app.prompt_modal.take() else {
+                    unreachable!()
+                };
+                app.config.trusted_repositories.push(key);
+                app.open_repository_now(x.to_string_lossy().into_owned());
+                assert_eq!(
+                    app.repo_root,
+                    x.to_string_lossy(),
+                    "{name}: not opened once trusted"
+                );
+            }
+        }
+    );
+}
+
+/// A trusted folder whose `.git` is a link that leads nowhere keeps its tab and is the last
+/// repository at the next start, as a trusted empty `.git` folder: `Path::exists` follows the
+/// link, and the tab was dropped as "no longer a Git repository" (review of the merge of the
+/// screen-test fixes of 2026-12-01).
+#[cfg(unix)]
+#[test]
+fn e2e_a_trusted_dot_git_that_leads_nowhere_keeps_its_tab_at_the_next_start() {
+    run_isolated!(
+        "e2e_a_trusted_dot_git_that_leads_nowhere_keeps_its_tab_at_the_next_start",
+        |area| {
+            let other = fixture_repo(area);
+            let other = fs::canonicalize(&other)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let x = area.join("dangling");
+            fs::create_dir_all(&x).unwrap();
+            std::os::unix::fs::symlink("nowhere", x.join(".git")).unwrap();
+            let x = fs::canonicalize(&x).unwrap().to_string_lossy().into_owned();
+            let key = ctrlgit_core::trust::trust_key(&x).expect("asked about");
+            let config = CtrlGitConfig {
+                trusted_repositories: vec![key],
+                open_repo_tabs: vec![other.clone()],
+                reopen_tabs_at_startup: true,
+                ..CtrlGitConfig::default()
+            };
+
+            let first =
+                CtrlGitApp::started(&egui::Context::default(), Some(x.clone().into()), config);
+            assert_eq!(first.repo_root, x, "trusted, it opens");
+            assert_eq!(first.config.open_repo_tabs, [other.clone(), x.clone()]);
+            assert_eq!(first.config.last_opened_repo.as_deref(), Some(x.as_str()));
+
+            let again = CtrlGitApp::started(&egui::Context::default(), None, first.config.clone());
+            assert_eq!(again.repo_root, x, "the last repository at the next start");
+            assert_eq!(again.open_repo_tabs, [other, x]);
+            let status = again.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                !status.is_some_and(|m| m.contains("no longer a Git repository")),
+                "its tab was dropped"
+            );
+        }
+    );
+}
+
+/// A repository's `.git` (or a folder in it) given at startup opens its working tree, through
+/// the trust question that working tree asks: it opened as a repository of its own, with no
+/// question, and git there ran the repository's settings (counter-review of the screen tests of
+/// 2026-12-01).
+#[test]
+fn e2e_a_git_folder_given_at_startup_opens_its_working_tree_through_the_trust_question() {
+    run_isolated!(
+        "e2e_a_git_folder_given_at_startup_opens_its_working_tree_through_the_trust_question",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "core.fsmonitor", "echo"]);
+            let repo = fs::canonicalize(&repo).unwrap();
+            for given in [repo.join(".git"), repo.join(".git/refs")] {
+                let app = CtrlGitApp::started(
+                    &egui::Context::default(),
+                    Some(given.clone()),
+                    CtrlGitConfig::default(),
+                );
+                assert_eq!(app.repo_root, "", "{}: opened unasked", given.display());
+                let asked = match &app.prompt_modal {
+                    Some(PromptModal::TrustRepository { path, .. }) => {
+                        *path == repo.to_string_lossy()
+                    }
+                    _ => false,
+                };
+                assert!(
+                    asked,
+                    "{}: no question for its working tree",
+                    given.display()
+                );
+            }
+
+            // Started with nothing to open from a folder of the repository (`cd repo/dir &&
+            // ctrlgit` the first time): the same. The child runs this test alone.
+            for folder in [repo.join("dir"), repo.join(".git")] {
+                std::env::set_current_dir(&folder).unwrap();
+                let app =
+                    CtrlGitApp::started(&egui::Context::default(), None, CtrlGitConfig::default());
+                assert_eq!(app.repo_root, "", "{}: opened unasked", folder.display());
+                let asked = matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::TrustRepository { path, .. }) if *path == repo.to_string_lossy()
+                );
+                assert!(
+                    asked,
+                    "{}: no question for its repository",
+                    folder.display()
+                );
+            }
+            std::env::set_current_dir(area).unwrap();
+        }
+    );
+}
+
 /// The Repositories view of the sidebar, opened over the repository `repo`.
 fn open_repositories_view(d: &mut Driver) {
     d.app.sidebar_state.show_repo_manager = true;

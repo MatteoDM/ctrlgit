@@ -634,7 +634,15 @@ that its own settings do not show:
   `HEAD` Git refuses, or, on Linux and macOS, an `objects` or `refs` folder Git may not enter):
   Git would skip it and use the folder itself as a bare repository, or the repository above it.
   The question says its settings could not be read; trusted anyway, Git refuses the bare
-  repository there and never looks above that folder.
+  repository there and never looks above that folder. The `git config` CtrlGit runs there does
+  not look above it either, but it still reads the settings of a bare repository in the folder
+  itself (a commit template, a proxy for avatars); what would run from them (the diff tool) goes
+  through Git, which refuses it. A `.git` file that names no Git folder asks the same way: Git
+  stops at it with an error, and CtrlGit cannot read what it would use.
+- **A repository's `.git` given at start** (`ctrlgit repo/.git`, or a folder in it), or a
+  subfolder of a repository or its `.git` that CtrlGit is started in with nothing else to open
+  (`cd repo/src && ctrlgit` the first time): CtrlGit opens the working tree it belongs to, with
+  the question that working tree asks, never the folder as a repository of its own.
 
 A file of the Git folder that cannot be read safely (a FIFO, a link to a device) is
 listed as not read, and on Windows and macOS a hook whose name is written in other capitals
@@ -673,8 +681,9 @@ own (an untracked folder, or a folder given at start that is not a repository's 
 passes `safe.bareRepository=explicit`, as Git advises: Git then refuses a bare repository it would
 otherwise find there or in a folder above it (a bare repository's files committed into another
 repository, or left in an archive), whose settings the question above never read. A folder that is
-itself a bare repository, given at start, no longer opens half-read: Git says *cannot use bare
-repository*. Working trees, submodules, linked worktrees and pushes to a bare repository on disk
+itself a bare repository, given at start or picked in *File > Open Repository*, is not opened:
+it has no working tree to show, and the status bar says so (*Not opened: a bare repository…*) and
+to clone it, then open the clone. Working trees, submodules, linked worktrees and pushes to a bare repository on disk
 work as before; Git older than 2.38 ignores the setting.
 A repository inside the one open that is not a submodule (a folder with its own `.git`) is a
 repository of its own: its panel in *Changes* reads its changes only once reading them runs no

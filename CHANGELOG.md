@@ -132,22 +132,30 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   longer have their settings run by Git, and a submodule whose `.git` is broken is no longer
   read as one, by the list of submodules, by *Discard Submodule Changes* and by the dialog that
   deletes a submodule, nor is a nested repository whose `.git` is broken, by its panel and by
-  *Stage*. A folder that is itself a bare repository, given at start, now fails with *cannot
-  use bare repository* instead of opening half-read.
+  *Stage*. A folder that is itself a bare repository, given at start, is no longer opened
+  half-read (its graph over *Working tree clean*, Git's refusals only in the Git Console):
+  CtrlGit says it is a bare repository, with no working tree to show, and to clone it to work on
+  it, and shows the last repository or the first screen. *File > Open Repository* says the same
+  instead of *is not a Git repository*.
 - **The trust check reads what Git really uses.** A repository opened without *Trust This
   Repository?* while Git ran a command it chose: a folder whose `.git` Git skips (an empty
   folder, a link that leads nowhere, a FIFO, a `HEAD` Git refuses, or on Linux and macOS an
   `objects` or `refs` folder Git may not enter) and that is a bare repository itself, or that sits
-  in another repository (Git used the bare repository's settings, or the ones above); a
+  in another repository (Git used the bare repository's settings, or the ones above; once
+  the folder was trusted, the `git config` that reads the diff tool read the ones above too); a
   repository embedded with `git add` and no `.gitmodules` entry, and the Git folder of a
   submodule not checked out (`.git/modules/…`), both of which a fetch goes into; your own
   `help.autoCorrect` running an alias of the repository; your own relative `core.hooksPath`
-  running the hooks the repository tracks; and a FIFO in the Git folder, which kept the
-  repository from opening or asking. Each of these now asks the question, for a repository that
-  otherwise looks ordinary: such a `.git` is said not read, and Git refuses the bare repository
-  and does not look above that folder; the submodules, aliases and hooks are listed
-  in the question; a file that cannot be read safely is listed as not read. On Windows and macOS
-  a hook named in other capitals (`POST-INDEX-CHANGE`), which Git runs there, is listed too.
+  running the hooks the repository tracks; a FIFO in the Git folder, which kept the
+  repository from opening or asking; and a repository's `.git`, or a folder in it, given at
+  start, or a subfolder of a repository or its `.git` that CtrlGit was started in with nothing
+  else to open, which opened as a repository of its own. Each of these now asks the question,
+  for a repository that otherwise looks ordinary: such a `.git` is said not read, and so is a
+  `.git` file that names no Git folder, and Git refuses the bare repository and does not look
+  above that folder (nor does `git config`); a `.git` or a subfolder opens its working tree,
+  which is asked about as usual; the submodules, aliases and hooks are listed in the question; a
+  file that cannot be read safely is listed as not read. On Windows and macOS a hook named in
+  other capitals (`POST-INDEX-CHANGE`), which Git runs there, is listed too.
 
 ## [0.26.0] - 2026-11-28
 

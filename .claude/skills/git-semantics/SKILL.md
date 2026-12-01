@@ -761,8 +761,16 @@ directories) goes in a per-user location and is checked to belong to the user be
 `GIT_NAMESPACE`, `GIT_CONFIG` and the rest of `git rev-parse --local-env-vars`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`. A git run in
 a folder with no `.git` gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
 folder that may hide a broken repository wraps its reads in `exec::refusing_bare_repositories`;
-never everywhere, which would reach the user's hooks. Tests: `tests/repository_environment.rs`,
-`tests/hidden_bare_repository.rs`.
+never everywhere, which would reach the user's hooks. A folder whose `.git` git skips also gets
+`GIT_CEILING_DIRECTORIES`, `git config` included (only the variable: it would list the `-c` as a
+setting, and the diff tool CtrlGit runs is read with it), of the user's settings too: a
+security check never depends on parsing git's options. A bare repository given at start or
+picked to open is said, never opened (`discover::is_bare_repository`), a folder in a working
+tree's `.git` opens that working tree (`discover::find_repo_root`, also for the folder CtrlGit
+was started in), and a `.git` that leads to no
+Git folder asks to be trusted (`trust::trust_key`). Tests: `tests/repository_environment.rs`,
+`tests/hidden_bare_repository.rs`, `tests/repo_trust_what_git_takes.rs`,
+`e2e_a_bare_repository_given_at_startup_is_said_and_not_opened`.
 
 **Settings that run commands.** Whether a repository opens without *Trust This Repository?* is
 the table `trust_keys.rs`: every key of git, Git LFS and Git Credential Manager with its class.

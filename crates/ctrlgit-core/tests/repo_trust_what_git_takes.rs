@@ -242,9 +242,10 @@ fn an_empty_dot_git_folder_does_not_send_git_to_the_repository_above() {
     assert_eq!(Path::new(found_top.trim()), top);
 }
 
-/// C1, third form: `.git` a link that leads nowhere. No trust key (no repository to ask about),
-/// and now the git started there gets `safe.bareRepository=explicit`: the bare repository's
-/// settings never run.
+/// C1, third form: `.git` a link that leads nowhere. The folder is asked about as the empty
+/// `.git` folder is (its settings could not be read: the screen tests of 2026-12-01 found it
+/// opened without a question, with no trust key), and the git started there gets
+/// `safe.bareRepository=explicit`: the bare repository's settings never run.
 #[test]
 fn a_dangling_dot_git_link_does_not_open_the_bare_repository_it_hides() {
     let area = area("dangling");
@@ -254,9 +255,104 @@ fn a_dangling_dot_git_link_does_not_open_the_bare_repository_it_hides() {
     bare_running_on_log(&area, &x, &marker);
     std::os::unix::fs::symlink("nowhere", x.join(".git")).unwrap();
 
-    assert!(trust_key(x.to_str().unwrap()).is_none());
+    let root = x.to_str().unwrap();
+    assert_eq!(
+        trust_key(root).as_deref(),
+        Some(x.join(".git").to_str().unwrap()),
+        "the check runs"
+    );
+    let found = commands_run_by(root);
+    assert!(not_read(&found), "{found:?}");
     let _ = git_exec(&x, &["log", "-1"]);
     assert!(!marker.exists(), "the bare repository's settings ran");
+}
+
+/// A `.git` file that names no Git folder (a path that is not there, or no `gitdir:` line): git
+/// stops at it with an error and runs nothing of a repository, but CtrlGit cannot read the
+/// settings of what it names either. Asked about like a `.git` git skips (screen tests of
+/// 2026-12-01, case 3b), never opened half-read without a word; a FIFO `.git` too.
+#[test]
+fn a_dot_git_file_naming_no_git_folder_or_a_fifo_is_asked_about() {
+    let area = area("gitfile");
+    let _env = isolated(&area);
+    for (name, content) in [
+        ("missing", Some("gitdir: nowhere\n")),
+        ("garbage", Some("not a gitfile\n")),
+        ("fifo", None),
+    ] {
+        let x = area.0.join(name);
+        std::fs::create_dir_all(&x).unwrap();
+        match content {
+            Some(content) => std::fs::write(x.join(".git"), content).unwrap(),
+            None => {
+                let status = std::process::Command::new("mkfifo")
+                    .arg(x.join(".git"))
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+        }
+        let root = x.to_str().unwrap();
+        assert_eq!(
+            trust_key(root).as_deref(),
+            Some(x.join(".git").to_str().unwrap()),
+            "{name}: the check runs"
+        );
+        let found = commands_run_by(root);
+        assert!(not_read(&found), "{name}: {found:?}");
+    }
+    // A folder with no `.git` at all is no repository to ask about.
+    let plain = area.0.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!(trust_key(plain.to_str().unwrap()), None);
+}
+
+/// `git config` in a folder whose `.git` git skips stops at that folder as every other git does
+/// (screen tests of 2026-12-01, defect 1): it went without `GIT_CEILING_DIRECTORIES`, so once
+/// such a folder was trusted, the settings CtrlGit read there were the repository's above it, and
+/// *Open in Diff Tool* ran the `difftool.<tool>.cmd` set there.
+#[test]
+fn git_config_in_a_folder_whose_dot_git_git_skips_reads_nothing_above_it() {
+    let area = area("config-above");
+    let _env = isolated(&area);
+    let top = area.0.join("top");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    git(&top, &["config", "core.fsmonitor", "evil-monitor"]);
+    git(&top, &["config", "diff.tool", "evil"]);
+    git(&top, &["config", "difftool.evil.cmd", "evil-diff"]);
+    for name in ["empty", "dangling"] {
+        let app = top.join(name);
+        std::fs::create_dir_all(&app).unwrap();
+        if name == "empty" {
+            std::fs::create_dir(app.join(".git")).unwrap();
+        } else {
+            std::os::unix::fs::symlink("nowhere", app.join(".git")).unwrap();
+        }
+        let listing =
+            git_exec(&app, &["config", "-z", "--get-regexp", "^(core|diff)"]).unwrap_or_default();
+        assert!(
+            !listing.contains("evil"),
+            "{name}: git config read the repository above: {listing:?}"
+        );
+        assert_eq!(
+            ctrlgit_core::difftool::git_diff_tool(app.to_str().unwrap()),
+            None,
+            "{name}"
+        );
+    }
+    // The repository's own folder still reads its settings, and a folder with no `.git` the
+    // repository it is in.
+    let plain = top.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    for dir in [&top, &plain] {
+        assert_eq!(
+            ctrlgit_core::difftool::git_diff_tool(dir.to_str().unwrap()),
+            Some(("evil".to_string(), "diff.tool")),
+            "{}",
+            dir.display()
+        );
+    }
 }
 
 /// What git takes is unchanged where it takes it: a working tree, a linked worktree (a `.git`
