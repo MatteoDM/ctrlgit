@@ -56,15 +56,43 @@ pub(crate) fn top_bar_zone<R>(
 }
 
 /// Width of one primary tab: icon, label and optional badge.
-pub(super) fn tab_item_width(ui: &egui::Ui, label: &str, has_badge: bool) -> f32 {
+/// `badge`: the count drawn on it, none or 0 for no badge.
+pub(super) fn tab_item_width(ui: &egui::Ui, label: &str, badge: Option<usize>) -> f32 {
     let padding_x = 8.0;
     let text_w = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_body(), egui::Color32::WHITE)
         .size()
         .x;
-    let badge_w = if has_badge { 24.0 } else { 0.0 };
+    let badge_w = badge
+        .filter(|count| *count > 0)
+        .map_or(0.0, |count| BADGE_GAP + badge_width(ui, count));
     14.0 + 6.0 + text_w + badge_w + padding_x * 2.0
+}
+
+/// Between a tab's label and its count.
+const BADGE_GAP: f32 = 6.0;
+
+/// The text of a tab's count: the number up to 9 999, then `9999+` (the list's title says it
+/// whole).
+fn badge_text(count: usize) -> String {
+    if count > 9_999 {
+        "9999+".to_string()
+    } else {
+        count.to_string()
+    }
+}
+
+/// The width of a tab's count pill: its text with room on each side, at least a circle. It was a
+/// fixed 20 points, and from four digits the number came out of it and touched the label
+/// ("Changes1600", screen tests of 2026-12-01).
+fn badge_width(ui: &egui::Ui, count: usize) -> f32 {
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(badge_text(count), font_small(), egui::Color32::WHITE)
+        .size()
+        .x;
+    (text_w + 10.0).max(20.0)
 }
 
 pub(crate) fn render_tab_item(
@@ -121,8 +149,7 @@ fn paint_tab_item(
     let padding = vec2(8.0, 4.0);
     let icon_size = 14.0;
     let font = font_body();
-    let has_badge = badge.map(|c| c > 0).unwrap_or(false);
-    let total_w = tab_item_width(ui, label, has_badge);
+    let total_w = tab_item_width(ui, label, badge);
     let total_h = match style {
         TabStyle::Pill => 24.0,
         TabStyle::Folder => ui.available_height().max(24.0),
@@ -184,10 +211,11 @@ fn paint_tab_item(
         if let Some(count) = badge
             && count > 0
         {
-            let count_str = count.to_string();
+            let count_str = badge_text(count);
+            let width = badge_width(ui, count);
             let b_rect = Rect::from_min_size(
-                pos2(rect.right() - padding.x - 20.0, rect.center().y - 8.0),
-                vec2(20.0, 16.0),
+                pos2(rect.right() - padding.x - width, rect.center().y - 8.0),
+                vec2(width, 16.0),
             );
             ui.painter()
                 .rect_filled(b_rect, CornerRadius::same(8), accent());
@@ -201,4 +229,18 @@ fn paint_tab_item(
         }
     }
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::badge_text;
+
+    /// Up to 9 999 the count is said whole; beyond, it stops growing the tab.
+    #[test]
+    fn a_tab_count_is_whole_up_to_four_digits() {
+        assert_eq!(badge_text(7), "7");
+        assert_eq!(badge_text(9_999), "9999");
+        assert_eq!(badge_text(10_000), "9999+");
+        assert_eq!(badge_text(150_000), "9999+");
+    }
 }

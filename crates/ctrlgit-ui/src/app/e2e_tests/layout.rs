@@ -980,3 +980,37 @@ fn e2e_the_submodule_push_question_with_many_submodules_fits_the_narrowest_windo
         }
     );
 }
+
+/// The count on the *Changes* tab of the title bar fits its pill whatever its digits: the pill was
+/// 20 points wide and the tab kept 24 for it, so from four digits the number came out of the pill
+/// and touched the label ("Changes1600", seen in the real window on 2026-12-01). Up to 9 999 the
+/// number is said whole; beyond, "9999+" (the list's title says it whole).
+#[test]
+fn e2e_the_changes_count_keeps_clear_of_its_label_with_many_digits() {
+    run_isolated!(
+        "e2e_the_changes_count_keeps_clear_of_its_label_with_many_digits",
+        |area| {
+            let repo = fixture_repo(area);
+            for n in 0..1599 {
+                fs::write(repo.join(format!("new-{n:04}.txt")), "new\n").expect("write");
+            }
+            let mut d = Driver::open(&repo);
+            d.run_until("1600 changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.changes == 1600)
+            });
+            d.step(Vec::new());
+            let label = text_rect(&d, "Changes");
+            let count = text_rect(&d, "1600");
+            assert!(
+                count.left() >= label.right() + 4.0,
+                "the count {count:?} runs into the label {label:?}"
+            );
+            assert!(
+                (count.center().y - label.center().y).abs() < 2.0,
+                "on the label's line"
+            );
+        }
+    );
+}

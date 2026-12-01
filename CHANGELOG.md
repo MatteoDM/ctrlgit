@@ -29,6 +29,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository among the submodule's untracked files, which it keeps: it names the repository.
 
 ### Fixed
+- **The count on the *Changes* tab fits its pill.** From four digits the number came out of the
+  pill and touched the label (*Changes1600*): the pill now takes the number's width, and the tab
+  keeps room for it. Past 9 999 it reads *9999+*; the list's title says the count whole.
+- ***Open This Submodule* on a submodule not checked out says that it initializes it first**
+  (*Initialize and Open This Submodule*, in its menu and in *Edit Submodule*). With no clone of
+  it yet and files of yours in its folder it runs nothing and the status bar names them: it ran
+  `git submodule update --init` unsaid, and git refused with *destination path … already exists
+  and is not an empty directory … Failed to clone a second time*. With its clone still there
+  (deinitialized), git checks it out beside those files, as before.
 - **Every arrow that opens and closes something does it the way the sidebar's sections do.** The
   ▼ before *Unstaged Files*, *Staged Files*, *Locally Ignored Files* and *Conflicts* in the
   changes panel, and before *Conflicted Files*, *Resolved Files*, *Staged Files* and *Unstaged

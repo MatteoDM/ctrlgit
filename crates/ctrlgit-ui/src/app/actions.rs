@@ -314,6 +314,37 @@ impl CtrlGitApp {
                         .strip_prefix(&self.repo_root)
                         .map(|r| r.to_string_lossy().replace('\\', "/"))
                         .unwrap_or_else(|_| full_path.clone());
+                    // git clones a submodule only into an empty folder: with files of the
+                    // user's there it refused in its own words, after the click (screen tests
+                    // of 2026-12-01). Said before, and nothing runs; one look at the folder,
+                    // on the click. Not when its clone is still there (deinitialized, or a
+                    // checkout that went without it and came back): git then checks it out
+                    // beside those files, cloning nothing (counter-review).
+                    let name = self.repo_state.as_ref().and_then(|state| {
+                        state
+                            .submodules
+                            .iter()
+                            .find(|sub| sub.path == rel_str)
+                            .map(|sub| sub.name.clone())
+                    });
+                    let no_clone = name.is_some_and(|name| {
+                        matches!(
+                            ctrlgit_core::ops::submodule_clone_dir(&self.repo_root, &name),
+                            Ok(None)
+                        )
+                    });
+                    if let Some(names) = no_clone
+                        .then(|| files_in_folder(std::path::Path::new(&full_path)))
+                        .flatten()
+                    {
+                        self.set_status(format!(
+                            "Not opened: submodule '{rel_str}' is not checked out, and its \
+                             folder holds files of yours ({names}): git checks a submodule out \
+                             only into an empty folder. Move them elsewhere first (Delete This \
+                             Submodule… names them too)"
+                        ));
+                        return;
+                    }
                     let follow_up = Some(JobFollowUp::OpenRepository {
                         path: full_path.clone(),
                     });
@@ -1908,6 +1939,35 @@ fn check_out_first(root: &str, name: &str, what: &str) -> Result<(), String> {
             }
         }
     }
+}
+
+/// The names in `folder`, a submodule's not checked out, said in a sentence (`a.txt`, `b/`, three
+/// at most and how many more), or `None` when it is empty or not there: git clones a submodule
+/// only into an empty folder. One `read_dir`, on a click.
+fn files_in_folder(folder: &std::path::Path) -> Option<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                format!("{name}/")
+            } else {
+                name
+            }
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort();
+    let more = names.len().saturating_sub(3);
+    names.truncate(3);
+    let mut said = names.join(", ");
+    if more > 0 {
+        said.push_str(&format!(" and {more} more"));
+    }
+    Some(said)
 }
 
 #[cfg(test)]
