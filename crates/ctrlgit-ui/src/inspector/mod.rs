@@ -168,6 +168,13 @@ pub enum InspectorAction {
     RevealInFolder(String),
 }
 
+/// The ids under which the changes panel keeps whether its sections are open
+/// (`disclosure::section_title`): one for every repository, like the sidebar's sections.
+pub(crate) const CONFLICTS_SECTION: &str = "inspector-conflicts-section";
+pub(crate) const UNSTAGED_SECTION: &str = "inspector-unstaged-section";
+pub(crate) const STAGED_SECTION: &str = "inspector-staged-section";
+pub(crate) const IGNORED_SECTION: &str = "inspector-locally-ignored-section";
+
 pub struct InspectorState {
     pub tree_mode: bool,
     pub diff_mode: DiffMode,
@@ -1416,19 +1423,34 @@ pub fn render_inspector(
                     // the scroll bar, in the same place with few files or many.
                     panel_kit::keep_clear_of_scroll_bar(ui);
                     if !repo.working.conflicts.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "▼ Conflicts ({})",
-                                    repo.working.conflicts.len()
-                                ))
-                                .font(font_body())
-                                .strong()
-                                .color(conflict()),
-                            );
-                        });
+                        let reveal = state.scroll_to_selected
+                            && selected_path.is_some_and(|path| {
+                                repo.working.conflicts.iter().any(|file| file.path == path)
+                            });
+                        let conflicts_open = ui
+                            .horizontal(|ui| {
+                                crate::disclosure::section_title(
+                                    ui,
+                                    egui::Id::unique(CONFLICTS_SECTION),
+                                    egui::RichText::new(format!(
+                                        "Conflicts ({})",
+                                        repo.working.conflicts.len()
+                                    ))
+                                    .font(font_body())
+                                    .strong(),
+                                    conflict(),
+                                    true,
+                                    reveal,
+                                )
+                            })
+                            .inner;
+                        // Closed, its rows are not drawn.
+                        let shown = if conflicts_open { repo.working.conflicts.len() } else { 0 };
+                        if reveal && !conflicts_open {
+                            state.scroll_to_selected = false;
+                        }
                         let keep = None;
-                        panel_kit::rows_in_view(ui, repo.working.conflicts.len(), crate::theme::list_row_h(), keep, |ui, index| {
+                        panel_kit::rows_in_view(ui, shown, crate::theme::list_row_h(), keep, |ui, index| {
                             let file = &repo.working.conflicts[index];
                             let is_selected = selected_path == Some(file.path.as_str());
                             let (row_rect, response) = ui.allocate_exact_size(
@@ -1508,6 +1530,11 @@ pub fn render_inspector(
                     }
 
                     // Section 1: Unstaged Changes Header
+                    let reveal = state.scroll_to_selected
+                        && unstaged_selected_path.is_some_and(|path| {
+                            repo.working.unstaged.iter().any(|file| file.path == path)
+                        });
+                    let mut unstaged_open = true;
                     ui.horizontal(|ui| {
                         let unstaged_count = repo.working.unstaged.len();
                         let avail_w = ui.available_width();
@@ -1622,14 +1649,13 @@ pub fn render_inspector(
                                             unstaged_count,
                                             ui.available_width(),
                                         );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(title)
-                                                    .font(font_body())
-                                                    .color(warning())
-                                                    .strong(),
-                                            )
-                                            .truncate(),
+                                        unstaged_open = crate::disclosure::section_title(
+                                            ui,
+                                            egui::Id::unique(UNSTAGED_SECTION),
+                                            egui::RichText::new(title).font(font_body()).strong(),
+                                            warning(),
+                                            true,
+                                            reveal,
                                         );
                                     },
                                 );
@@ -1639,7 +1665,13 @@ pub fn render_inspector(
 
                     ui.add_space(2.0);
 
-                    if repo.working.unstaged.is_empty() {
+                    if !unstaged_open {
+                        // Closed: only its header, as the sidebar's sections. Closed with the
+                        // file stepped to in it, by a click: the click wins.
+                        if reveal {
+                            state.scroll_to_selected = false;
+                        }
+                    } else if repo.working.unstaged.is_empty() {
                         if repo.working.staged.is_empty() {
                             panel_kit::empty_note(
                                 ui,
@@ -2007,6 +2039,11 @@ pub fn render_inspector(
                     ui.add_space(4.0);
 
                     // Section 2: Staged Changes Header
+                    let reveal = state.scroll_to_selected
+                        && staged_selected_path.is_some_and(|path| {
+                            repo.working.staged.iter().any(|file| file.path == path)
+                        });
+                    let mut staged_open = true;
                     ui.horizontal(|ui| {
                         let staged_count = repo.working.staged.len();
                         let avail_w = ui.available_width();
@@ -2093,14 +2130,13 @@ pub fn render_inspector(
                                             staged_count,
                                             ui.available_width(),
                                         );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(title)
-                                                    .font(font_body())
-                                                    .color(success())
-                                                    .strong(),
-                                            )
-                                            .truncate(),
+                                        staged_open = crate::disclosure::section_title(
+                                            ui,
+                                            egui::Id::unique(STAGED_SECTION),
+                                            egui::RichText::new(title).font(font_body()).strong(),
+                                            success(),
+                                            true,
+                                            reveal,
                                         );
                                     },
                                 );
@@ -2110,7 +2146,12 @@ pub fn render_inspector(
 
                     ui.add_space(2.0);
 
-                    if repo.working.staged.is_empty() {
+                    if !staged_open {
+                        // Closed: only its header.
+                        if reveal {
+                            state.scroll_to_selected = false;
+                        }
+                    } else if repo.working.staged.is_empty() {
                         // The next step while there is something to stage; nothing to add
                         // to "Working tree clean" above otherwise.
                         if !repo.working.unstaged.is_empty() {
@@ -2414,7 +2455,7 @@ pub fn render_inspector(
                         // The button on the right, the title in what is left of the row: a row
                         // wider than the panel makes egui move the panel's left edge, and the
                         // graph is then drawn over the inspector.
-                        ui.allocate_ui_with_layout(
+                        let ignored_open = ui.allocate_ui_with_layout(
                             vec2(ui.available_width(), crate::theme::list_row_h()),
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -2426,25 +2467,27 @@ pub fn render_inspector(
                                     requested_action = Some(InspectorAction::ClearAllLocallyIgnored);
                                 }
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    let title = format!("▼ Locally Ignored Files ({})", ignored_count);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(title)
-                                                .font(font_body())
-                                                .color(purple())
-                                                .strong(),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
+                                    let title = format!("Locally Ignored Files ({})", ignored_count);
+                                    crate::disclosure::section_title(
+                                        ui,
+                                        egui::Id::unique(IGNORED_SECTION),
+                                        egui::RichText::new(title).font(font_body()).strong(),
+                                        purple(),
+                                        true,
+                                        false,
+                                    )
+                                })
+                                .inner
                             },
-                        );
+                        )
+                        .inner;
 
                         ui.add_space(2.0);
 
                         // Only the rows in view are drawn: a monorepo can mark 100 000 files.
                         let assumed = repo.working.assume_unchanged.len();
-                        panel_kit::rows_in_view(ui, ignored_count, crate::theme::list_row_h(), None, |ui, index| {
+                        let shown = if ignored_open { ignored_count } else { 0 };
+                        panel_kit::rows_in_view(ui, shown, crate::theme::list_row_h(), None, |ui, index| {
                             let (path, is_assumed) = match repo.working.assume_unchanged.get(index) {
                                 Some(path) => (path, true),
                                 None => (&repo.working.skip_worktree[index - assumed], false),
@@ -3583,21 +3626,28 @@ pub(crate) fn nested_repository_menu(
     action
 }
 
-/// A section's titles, longest first: "▼ Unstaged Files (n)", "▼ Unstaged (n)", "▼ (n)".
+/// A section's titles, longest first: "Unstaged Files (n)", "Unstaged (n)", "(n)". Each is
+/// drawn after the section's arrow (`disclosure::section_title`).
 fn section_titles(name: &str, count: usize) -> [String; 3] {
     [
-        format!("▼ {name} Files ({count})"),
-        format!("▼ {name} ({count})"),
-        format!("▼ ({count})"),
+        format!("{name} Files ({count})"),
+        format!("{name} ({count})"),
+        format!("({count})"),
     ]
 }
 
-/// The longest of a section's titles that fits `width`, measured: the title beside its buttons.
+/// How wide a section's title is drawn with its arrow, measured.
+fn titled_width(ui: &Ui, title: &str) -> f32 {
+    crate::disclosure::arrow_width(ui) + crate::fit::text_width(ui, title, font_body())
+}
+
+/// The longest of a section's titles that fits `width` with its arrow, measured: the title
+/// beside its buttons.
 fn section_title(ui: &Ui, name: &str, count: usize, width: f32) -> String {
     let [full, medium, short] = section_titles(name, count);
     [full, medium]
         .into_iter()
-        .find(|title| crate::fit::text_width(ui, title, font_body()) <= width)
+        .find(|title| titled_width(ui, title) <= width)
         .unwrap_or(short)
 }
 
@@ -3643,8 +3693,9 @@ impl HeaderButtons {
 
     /// The buttons of a header `width` wide beside the title of section `name`, from `sets`
     /// (widest first, the last one the set that gives way: a selection's buttons left out). The
-    /// first in words that leaves room for "▼ Unstaged Files (n)", else for "▼ Unstaged (n)";
-    /// else the first that leaves room for "▼ (n)"; else the last set. The title then takes what
+    /// first in words that leaves room for the arrow and "Unstaged Files (n)", else for the arrow
+    /// and "Unstaged (n)"; else the first that leaves room for the arrow and "(n)"; else the last
+    /// set. The title then takes what
     /// is left (`section_title`).
     fn first_fitting(ui: &Ui, mut sets: Vec<Self>, name: &str, count: usize, width: f32) -> Self {
         let fallback = sets.pop().expect("a set of labels to fall back on");
@@ -3652,7 +3703,7 @@ impl HeaderButtons {
         let widths: Vec<f32> = sets.iter().map(|set| set.width(ui)).collect();
         let rooms: Vec<f32> = section_titles(name, count)
             .iter()
-            .map(|title| width - crate::fit::text_width(ui, title, font_body()) - gap)
+            .map(|title| width - titled_width(ui, title) - gap)
             .collect();
         let fits = |index: usize, room: f32| widths[index] <= room;
         let in_words = rooms[..2]

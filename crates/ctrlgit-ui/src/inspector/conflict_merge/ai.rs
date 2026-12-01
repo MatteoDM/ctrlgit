@@ -543,8 +543,15 @@ pub(super) fn render_ai_summary(
     let total = state.ai.notes.len();
     let (mut next, mut reset, mut open) = (false, false, state.ai.list_open);
     ui.horizontal_wrapped(|ui| {
-        let arrow = if open { "▾" } else { "▸" };
-        open ^= ui.small_button(format!("{arrow} AI: {answered} of {total} answered")).clicked();
+        // Opened and closed as the sidebar's sections are: the arrow and the title.
+        crate::disclosure::toggle_title(
+            ui,
+            ui.make_persistent_id("merge-ai-answers-toggle"),
+            egui::RichText::new(format!("AI: {answered} of {total} answered")),
+            text_primary(),
+            &mut open,
+            false,
+        );
         if waiting == 0 {
             ui.colored_label(text_dim(), "all reviewed");
         } else {

@@ -33,6 +33,7 @@ fn bench_graph_navigation() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     let started = std::time::Instant::now();
     let first_parent = d.app.first_parent_history();
@@ -481,6 +482,7 @@ fn bench_compare_navigation() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
@@ -711,6 +713,7 @@ fn bench_workflows() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     let started = std::time::Instant::now();
     d.run_until("the history", |app| {
@@ -852,6 +855,7 @@ fn bench_code_diff() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
@@ -1034,6 +1038,7 @@ fn bench_conflicts() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     let started = std::time::Instant::now();
     d.run_until("the conflicts", |app| {
@@ -1266,6 +1271,7 @@ fn bench_sidebar() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
@@ -1352,6 +1358,7 @@ fn bench_markdown() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing

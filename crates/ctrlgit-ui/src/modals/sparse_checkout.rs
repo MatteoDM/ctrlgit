@@ -361,7 +361,9 @@ impl SparseCheckoutWindow {
                                             Codicon::ChevronRight
                                         };
                                         let hint = if open { "Close" } else { "Open" };
-                                        if codicon_icon_button(ui, icon, 12.0, hint).clicked() {
+                                        let arrow = codicon_icon_button(ui, icon, 12.0, hint);
+                                        crate::disclosure::hand_over(&arrow);
+                                        if arrow.clicked() {
                                             toggled_expand = Some(folder.path.clone());
                                         }
                                     } else {

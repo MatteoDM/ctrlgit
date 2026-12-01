@@ -29,6 +29,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository among the submodule's untracked files, which it keeps: it names the repository.
 
 ### Fixed
+- **Every arrow that opens and closes something does it the way the sidebar's sections do.** The
+  ▼ before *Unstaged Files*, *Staged Files*, *Locally Ignored Files* and *Conflicts* in the
+  changes panel, and before *Conflicted Files*, *Resolved Files*, *Staged Files* and *Unstaged
+  Files* in the merge conflicts panel, was only drawn: a click did nothing and the list could not
+  be closed. Each is now an arrow that turns, and a click on it or on the title closes or opens
+  the list, with the hand over them and the arrow lit; the list's buttons (*Stage all*, *Discard
+  all*, *Unstage all*, *Restore all*, *Mark all resolved*) still act without closing it, and what
+  is left to do (*All conflicts resolved*) stays said. A list stays as you left it for the
+  session; in the changes panel it opens again when `↑` / `↓` or `Space` step to one of its
+  files. In the tree of the changes and of a commit's files, a click on a folder's arrow closed
+  the folder for one frame and opened it again (only its name worked): the arrow now opens and
+  closes it too, and the arrow of a folder of the sidebar's branches lights up like the others. The hand now shows over the arrows of the sidebar's sections, of the sparse
+  checkout's folders, over a category of the Repositories view and over a file's header in
+  *Compare*, all of which open and close with a click; the AI's answers in the merge tool open and
+  close from an arrow and a title like the others, no longer from a button.
 - **The + and − at the end of a row of the changes lists are no longer under the scroll bar.** In
   a list long enough to scroll, the bar came up over the end of the rows when the pointer neared
   it and took the click meant for + (*Stage*) or − (*Unstage*): the list jumped instead. A strip

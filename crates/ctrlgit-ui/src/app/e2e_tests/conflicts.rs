@@ -47,7 +47,7 @@ fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
             for label in [
                 "Merge Conflicts",
                 "Merging incoming into main",
-                "▼ Conflicted Files (1)",
+                "Conflicted Files (1)",
                 "Commit and Merge",
                 "Abort Merge",
             ] {
@@ -86,7 +86,7 @@ fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
                     && !app.is_refreshing
             });
             d.settle();
-            assert!(d.has("▼ Resolved Files (1)"), "{:?}", d.visible_labels());
+            assert!(d.has("Resolved Files (1)"), "{:?}", d.visible_labels());
 
             d.app.inspector_state.operation_summary = "Merge incoming, keeping its line".into();
             d.app.inspector_state.operation_description = "B's line was kept.".into();

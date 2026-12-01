@@ -383,6 +383,8 @@ struct Driver {
     clock: f64,
     /// The text the app last put on the clipboard (Ctrl+C, a Copy menu entry).
     copied: Option<String>,
+    /// The pointer's shape the last frame asked for.
+    cursor: egui::CursorIcon,
 }
 
 impl Driver {
@@ -458,6 +460,7 @@ impl Driver {
             tessellate: false,
             clock: 0.0,
             copied: None,
+            cursor: egui::CursorIcon::Default,
         };
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
@@ -512,6 +515,7 @@ impl Driver {
             eframe::App::ui(app, ui, frame);
         });
         output.textures_delta.clear();
+        self.cursor = output.platform_output.cursor_icon;
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 self.copied = Some(text.clone());
@@ -2163,6 +2167,7 @@ mod repo_management;
 mod repos;
 mod restore;
 mod rewrite;
+mod sections;
 mod settings;
 mod ssh;
 mod stash;
