@@ -328,6 +328,37 @@ Sicurezza e flusso:
   finché il progetto non è fidato; Fork, Tower, Sublime Merge, GitKraken non controllano la config)
   e le CVE note di questo tipo riguardano l'apertura, che CtrlGit già controlla.
 
+- [ ] **Classi del generatore di invarianti non prese dalla fase 4** (01/12/2026, scelta di Matteo:
+  la fase 4 del [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) prende solo le classi 2, 7,
+  10, 11). Ognuna ha il suo filtro con lo stesso nome in `KNOWN` di
+  `crates/ctrlgit-core/tests/discard_invariants_generated.rs`, e il suo caso minimo nel piano,
+  *Fase 3: com'è andata*; il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
+  CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_KNOWN=fail` (comando in `docs/DEVELOPMENT.md`):
+  - 1, `submodule-put-back-writes-over-an-ignored-file` (`0x4f105aa64dd59803`): un discard che
+    rimette un sottomodulo al commit registrato riscrive un suo file ignorato, senza nominarlo né
+    metterlo nel Cestino;
+  - 3, `checkout-writes-over-an-ignored-file-the-target-has` (`0x5b7317ce61feb`): il checkout
+    (anche dopo l'autostash) scrive sopra un file ignorato dell'utente dove il ramo ha un file. Fa
+    quello che fa git; la decisione di Matteo è rimandata;
+  - 4, `a-skip-worktree-pathspec-fails-git-restore-after-the-rest` (`0x170fee68965a7194`): un
+    restore dato un file *Skip Worktree* fallisce dopo aver scritto gli altri file, e dice solo
+    l'errore di git;
+  - 5, `the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches`
+    (`0x860b7016dedda19f`): l'autostash non rifiuta un file *Skip Worktree* cambiato che il ramo
+    cambia, e finisce in un errore invece di "fatto in parte";
+  - 6, `an-assumed-file-with-a-staged-change-given-twice-is-kept-and-lost` (`0x5ce97caccce26332`,
+    solo API): un file *Assume Unchanged* con una modifica in stage, dato con la sua riga e con la
+    cartella, è detto tenuto e perso, e va;
+  - 8, `everything-stayed-said-as-the-other-changes-discarded` (`0x812aaa4377cc131`): un discard in
+    cui tutto resta dice *Discarded the other changes* invece di *Nothing was discarded*;
+  - 9, `an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row` (`0xdef67a5356d58fd`): a Cestino
+    acceso un file ignorato dove git rimette una cartella va nel Cestino, nominato dalla conferma ma
+    in nessuna riga. Fa quello che fa git (e il disegno di R1/R2); la decisione di Matteo è
+    rimandata;
+  - 12, `a-moved-submodule-with-a-broken-git-loses-its-files` (`0x35cd862575dca3bd`): *Discard All*
+    con un sottomodulo spostato con `git mv` e il `.git` rotto cancella i file alla nuova posizione,
+    senza nominarli.
+
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
   quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):
   - un file *assume-unchanged* con una modifica in stage resta in stage dopo il discard della sua
