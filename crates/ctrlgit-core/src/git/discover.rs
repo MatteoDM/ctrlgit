@@ -152,6 +152,36 @@ pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
     working_tree_of_git_folder(path)
 }
 
+/// Whether `path` may be in a repository: it is in a `.git`, or it or a folder above it has a
+/// `.git` (of any kind). When not, git there could only answer "not a git repository", and is
+/// not asked. One `lstat` per folder up to the root, no process.
+pub fn may_be_in_a_repository(path: &Path) -> bool {
+    dot_git_component(path).is_some() || path.ancestors().any(has_dot_git)
+}
+
+fn has_dot_git(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(".git")).is_ok()
+}
+
+/// The working tree to open for `path`, given at startup or the folder CtrlGit started in: the
+/// folder itself when it has a `.git` of its own, whatever it leads to (one that leads nowhere
+/// asks the trust question, not "not a repository"); else the repository [`find_repo_root`] finds
+/// above it, or `path` as given when git does not say (git missing, a repository it refuses as
+/// someone else's, a ceiling): opened, git's own answer is shown. A folder in no repository (the
+/// home folder, the `/` a launcher starts in, a folder given to open) gives `None` and runs no
+/// git ([`may_be_in_a_repository`]).
+pub fn repository_to_open(path: &Path) -> Option<PathBuf> {
+    // A file given (`ctrlgit repo/README.md`): the folder it is in, where git can start.
+    let path = match path.parent() {
+        Some(folder) if path.is_file() => folder,
+        _ => path,
+    };
+    if has_dot_git(path) {
+        return Some(path.to_path_buf());
+    }
+    may_be_in_a_repository(path).then(|| find_repo_root(path).unwrap_or_else(|| path.to_path_buf()))
+}
+
 /// Derives a display name for the repository from its folder name.
 fn get_repo_name(path: &Path) -> String {
     path.file_name()
@@ -162,8 +192,91 @@ fn get_repo_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::simplify_verbatim_path;
-    use std::path::PathBuf;
+    use super::{may_be_in_a_repository, repository_to_open, simplify_verbatim_path};
+    use std::path::{Path, PathBuf};
+
+    /// A folder of its own under the temporary directory, removed at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "ctrlgit_discover_{name}_{}_{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create a folder");
+            Self(super::canonical_path(&path).expect("canonical"))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git_commands_in(folder: &Path) -> usize {
+        crate::git::exec::get_git_command_log()
+            .iter()
+            .filter(|entry| Path::new(&entry.repo_path).starts_with(folder))
+            .count()
+    }
+
+    /// A folder in no repository (the home folder, the `/` a launcher starts in) is not one, and
+    /// git is not asked there: it could only fail (first start, 2026-12-01).
+    #[test]
+    fn a_folder_in_no_repository_is_none_and_runs_no_git() {
+        let plain = Folder::new("plain");
+        let inner = plain.0.join("a/b");
+        std::fs::create_dir_all(&inner).unwrap();
+        for folder in [&plain.0, &inner] {
+            assert!(!may_be_in_a_repository(folder), "{}", folder.display());
+            assert_eq!(repository_to_open(folder), None, "{}", folder.display());
+        }
+        assert_eq!(
+            git_commands_in(&plain.0),
+            0,
+            "git ran in a folder in no repository"
+        );
+    }
+
+    /// A folder's own `.git`, whatever it leads to, opens the folder (a `.git` that names nothing
+    /// asks the trust question); a subfolder opens the working tree above it.
+    #[test]
+    fn a_dot_git_opens_its_folder_and_a_subfolder_its_working_tree() {
+        let area = Folder::new("dot_git");
+        let named_nothing = area.0.join("odd");
+        std::fs::create_dir_all(&named_nothing).unwrap();
+        std::fs::write(named_nothing.join(".git"), "gitdir: nowhere\n").unwrap();
+        assert_eq!(
+            repository_to_open(&named_nothing),
+            Some(named_nothing.clone())
+        );
+
+        let repo = area.0.join("repo");
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repo)
+            .output()
+            .expect("git init");
+        assert!(
+            init.status.success(),
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let found = repository_to_open(&repo.join("src/deep")).expect("the working tree");
+        assert_eq!(super::canonical_path(&found).unwrap(), repo);
+        // A file of it opens it too, not the file as a repository.
+        std::fs::write(repo.join("src/deep/a.txt"), "a\n").unwrap();
+        let found = repository_to_open(&repo.join("src/deep/a.txt")).expect("the working tree");
+        assert_eq!(super::canonical_path(&found).unwrap(), repo);
+        assert!(may_be_in_a_repository(&repo.join(".git/refs")));
+    }
 
     #[test]
     fn verbatim_windows_paths_become_plain_paths() {

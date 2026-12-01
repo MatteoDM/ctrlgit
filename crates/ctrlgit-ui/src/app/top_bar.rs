@@ -133,6 +133,10 @@ impl CtrlGitApp {
                                     self.open_clone_dialog();
                                     crate::popup::close(ui);
                                 }
+                                if ui.button("Create New Repository…").clicked() {
+                                    self.open_init_dialog();
+                                    crate::popup::close(ui);
+                                }
                                 let recent: Vec<String> = self
                                     .config
                                     .recent_repos
@@ -508,15 +512,20 @@ impl CtrlGitApp {
                                     self.sidebar_state.show_repo_manager =
                                         !self.sidebar_state.show_repo_manager;
                                 }
-                                ui.label(
-                                    egui::RichText::new("›")
-                                        .font(font_small())
-                                        .color(text_dim()),
-                                );
+                                if self.repo_state.is_some() {
+                                    ui.label(
+                                        egui::RichText::new("›")
+                                            .font(font_small())
+                                            .color(text_dim()),
+                                    );
+                                }
                             }
+                            // No repository read (none open, the first screen): no branch, not
+                            // a "HEAD" that is no repository's.
                             let branch_color = if in_operation { warning() } else { success() };
                             let branch_room = ui.available_width() - 8.0;
-                            if let Some(chip) = crate::fit::chip_within(
+                            if self.repo_state.is_some()
+                                && let Some(chip) = crate::fit::chip_within(
                                 ui,
                                 Some(Codicon::GitBranch),
                                 &current_branch,

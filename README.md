@@ -289,7 +289,7 @@ Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/
 ```bash
 cargo run -p ctrlgit -- /path/to/git/repository
 ```
-*If no path is specified, CtrlGit opens the current working directory.*
+*If no path is specified, CtrlGit opens the last opened repository, else the repository the current directory is in, else its first screen (open, clone or create a repository).*
 
 ### Production (Optimized Release Build)
 ```bash
