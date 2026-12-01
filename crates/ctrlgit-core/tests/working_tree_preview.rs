@@ -882,3 +882,336 @@ fn a_link_and_an_unreadable_folder_in_a_folder_that_goes_whole_are_named_as_entr
     );
     assert!(!repo.join("venv").exists());
 }
+
+/// Every file the tests' bin holds, by content.
+fn binned_contents() -> Vec<Vec<u8>> {
+    snapshot(&ctrlgit_core::trash::stand_in_folder())
+        .into_values()
+        .collect()
+}
+
+/// Code review 2026-12-01, M1: a restore of a file marked Skip Worktree from a revision that has
+/// it as the index has it (or lacks it): git keeps the mark and refuses the whole command ("did
+/// not match any file(s) known to git") with nothing changed, while the class 7 fix had put the
+/// file in the bin first, where it stayed, missing from the folder and listed nowhere. Now the
+/// preview and the restore refuse before anything is touched, with the bin on and off, given
+/// alone or with another file; a revision with another version of it still writes it, the local
+/// version in the bin.
+#[test]
+fn a_restore_git_refuses_for_a_skip_worktree_file_is_refused_before_the_bin_takes_it() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [true, false] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("restore_skip_worktree");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "x.txt", "committed\n");
+        write(&repo, "other.txt", "other\n");
+        commit_all(&repo, "base");
+        write(&repo, "gone.txt", "added later\n");
+        write(&repo, "x.txt", "committed, second version\n");
+        commit_all(&repo, "second");
+        git(
+            &repo,
+            &["update-index", "--skip-worktree", "x.txt", "gone.txt"],
+        );
+        let local = format!("local work, marked Skip Worktree, bin {bin}\n");
+        write(&repo, "x.txt", &local);
+        write(&repo, "gone.txt", &local);
+        write(&repo, "other.txt", "other, changed\n");
+        let root = repo.to_str().unwrap();
+        // `HEAD` has `x.txt` as the index has it; `HEAD~1` lacks `gone.txt`.
+        let cases: [(&str, &[&str], bool, &str); 4] = [
+            ("HEAD", &["x.txt"], false, "'x.txt'"),
+            ("HEAD", &["other.txt", "x.txt"], false, "'x.txt'"),
+            ("HEAD~1", &["gone.txt"], true, "'gone.txt'"),
+            ("HEAD~1", &["gone.txt", "other.txt"], true, "'gone.txt'"),
+        ];
+        for (rev, paths, remove_if_absent, named) in cases {
+            let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+            let before = state(&repo);
+            let preview = working_tree_preview(
+                root,
+                &WorkingTreeAction::Restore {
+                    rev: rev.to_string(),
+                    paths: paths.clone(),
+                    remove_if_absent,
+                },
+            )
+            .expect("the preview");
+            let refusal = preview.refusal.clone().unwrap_or_default();
+            assert!(
+                refusal.contains(named) && refusal.contains("Skip Worktree"),
+                "bin {bin}, {rev} {paths:?}: not refused in the preview: {preview:#?}"
+            );
+            let done = ctrlgit_core::ops::restore_files_from(root, rev, &paths, remove_if_absent);
+            assert!(
+                matches!(&done, Err(AppError::Refused(why)) if why.starts_with("Nothing was restored") && why.contains(named)),
+                "bin {bin}, {rev} {paths:?}: {done:?}"
+            );
+            assert_eq!(state(&repo), before, "bin {bin}, {rev} {paths:?}: touched");
+        }
+        let one = ctrlgit_core::ops::restore_file_from(root, "HEAD", "x.txt", false);
+        assert!(
+            matches!(one, Err(AppError::Refused(_))),
+            "bin {bin}: {one:?}"
+        );
+        assert_eq!(fs::read_to_string(repo.join("x.txt")).unwrap(), local);
+        assert!(git(&repo, &["ls-files", "-v", "x.txt"]).starts_with("S "));
+        assert!(
+            !binned_contents().contains(&local.clone().into_bytes()),
+            "bin {bin}: the local version went to the bin"
+        );
+        // `HEAD~1` has another version of `x.txt`: git writes it and takes the mark off, the
+        // local version in the bin first (the class 7 fix).
+        let done = ctrlgit_core::ops::restore_files_from(root, "HEAD~1", &["x.txt".into()], false);
+        assert!(done.is_ok(), "bin {bin}: {done:?}");
+        assert_eq!(
+            fs::read_to_string(repo.join("x.txt")).unwrap(),
+            "committed\n"
+        );
+        assert_eq!(
+            binned_contents().contains(&local.clone().into_bytes()),
+            bin,
+            "bin {bin}: the local version and the bin"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Code review 2026-12-01, M4: a discard of rows that are all files of a bare or broken
+/// repository the guard keeps (the list shows them with `--untracked-files=all`) loses nothing:
+/// its preview is a refusal that says why, as for a nested repository, and so is the discard
+/// itself, with nothing touched; with another file beside them it goes on.
+#[test]
+fn a_discard_of_only_a_kept_repositorys_files_is_refused_in_its_preview() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("only_kept");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "a.txt", "a\n");
+        commit_all(&repo, "base");
+        git(&repo, &["init", "-q", "--bare", "remote.git"]);
+        let broken = repo.join("junk/.git");
+        fs::create_dir_all(broken.join("objects")).unwrap();
+        write(&repo, "junk/work.txt", "inside the broken repository\n");
+        let root = repo.to_str().unwrap();
+        let rows = unstaged_rows(&repo);
+        let kept_rows: Vec<String> = rows
+            .iter()
+            .map(|row| row.path.clone())
+            .filter(|path| path.starts_with("remote.git/") || path.starts_with("junk/"))
+            .collect();
+        assert!(
+            kept_rows.contains(&"remote.git/HEAD".to_string()),
+            "{kept_rows:?}"
+        );
+        let kept_files: Vec<FileChange> = rows
+            .iter()
+            .filter(|row| kept_rows.contains(&row.path))
+            .cloned()
+            .collect();
+        let actions = [
+            WorkingTreeAction::DiscardUnstagedFiles(vec!["remote.git/HEAD".into()]),
+            WorkingTreeAction::DiscardUnstagedFiles(kept_rows.clone()),
+            WorkingTreeAction::DiscardFiles(vec!["junk/work.txt".into()]),
+            WorkingTreeAction::DiscardUnstagedChanges(kept_files.clone()),
+        ];
+        for action in &actions {
+            let before = state(&repo);
+            let preview = working_tree_preview(root, action).expect("the preview");
+            let refusal = preview.refusal.clone().unwrap_or_default();
+            assert!(
+                refusal.starts_with("Nothing was discarded")
+                    && refusal.contains("CtrlGit does not delete repositories"),
+                "bin {bin}, {action:?}: {preview:#?}"
+            );
+            let done = match action {
+                WorkingTreeAction::DiscardUnstagedFiles(paths) => {
+                    ctrlgit_core::ops::discard_unstaged_files(root, paths).map(|_| ())
+                }
+                WorkingTreeAction::DiscardFiles(paths) => {
+                    ctrlgit_core::ops::discard_files(root, paths)
+                }
+                WorkingTreeAction::DiscardUnstagedChanges(rows) => {
+                    ctrlgit_core::ops::discard_unstaged_changes(root, rows).map(|_| ())
+                }
+                _ => unreachable!(),
+            };
+            assert!(
+                matches!(&done, Err(AppError::Refused(why)) if *why == refusal),
+                "bin {bin}, {action:?}: {done:?}"
+            );
+            assert_eq!(state(&repo), before, "bin {bin}, {action:?}: touched");
+        }
+        // Beside a file that goes, the discard goes on and the repositories stay.
+        write(&repo, "loose.txt", "untracked\n");
+        let mut with_loose = kept_rows.clone();
+        with_loose.push("loose.txt".into());
+        let preview = working_tree_preview(
+            root,
+            &WorkingTreeAction::DiscardUnstagedFiles(with_loose.clone()),
+        )
+        .expect("the preview");
+        assert_eq!(preview.refusal, None, "bin {bin}");
+        assert_eq!(preview.lost, ["loose.txt"], "bin {bin}");
+        let done = ctrlgit_core::ops::discard_unstaged_files_asked(root, &with_loose, &preview);
+        assert!(
+            matches!(done, Err(AppError::PartlyDone(_))),
+            "bin {bin}: {done:?}"
+        );
+        assert!(!repo.join("loose.txt").exists());
+        assert!(repo.join("remote.git/HEAD").is_file() && repo.join("junk/work.txt").is_file());
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Code review 2026-12-01, B1: with the bin off, *Discard all changes* of an untracked folder
+/// holding a file whose name is not UTF-8 is refused before it runs, as it is with the bin on:
+/// the read names such a file with `�`, so a second one saved after the question read the same
+/// and was deleted unnamed. A folder whose name is not UTF-8 is refused too.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_the_bin_off_a_name_not_utf8_the_clean_would_delete_refuses_the_discard() {
+    use std::os::unix::ffi::OsStrExt;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("not_utf8");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "top.txt", "top\n");
+    commit_all(&repo, "base");
+    write(&repo, "dir/a.txt", "untracked\n");
+    let first = repo
+        .join("dir")
+        .join(std::ffi::OsStr::from_bytes(b"\xff.txt"));
+    fs::write(&first, "the first\n").unwrap();
+    let root = repo.to_str().unwrap();
+    let before = state(&repo);
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("the preview");
+    let refusal = preview.refusal.clone().unwrap_or_default();
+    assert!(refusal.contains("not valid UTF-8"), "{preview:#?}");
+    let done = ctrlgit_core::ops::discard_all(root);
+    assert!(matches!(done, Err(AppError::Refused(_))), "{done:?}");
+    assert_eq!(state(&repo), before, "touched");
+    assert!(first.exists());
+    // The same for the rows of the folder, and for a folder named so.
+    let rows = vec!["dir/a.txt".to_string(), "dir/\u{FFFD}.txt".to_string()];
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardUnstagedFiles(rows))
+        .expect("the preview");
+    assert!(preview.refusal.is_some(), "{preview:#?}");
+    fs::remove_file(&first).unwrap();
+    let folder = repo.join("dir").join(std::ffi::OsStr::from_bytes(b"\xfe"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("in.txt"), "in a folder named so\n").unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("the preview");
+    assert!(
+        preview
+            .refusal
+            .as_deref()
+            .is_some_and(|why| why.contains("not valid UTF-8")),
+        "{preview:#?}"
+    );
+    assert!(ctrlgit_core::ops::discard_all(root).is_err());
+    assert!(folder.join("in.txt").is_file());
+    // Renamed, it goes.
+    fs::rename(&folder, repo.join("dir/renamed")).unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("the preview");
+    assert_eq!(preview.refusal, None);
+    ctrlgit_core::ops::discard_all_asked(root, &preview).expect("the discard");
+    assert!(!repo.join("dir").exists());
+}
+
+/// Code review 2026-12-01, B2: a discard confirmed after a question that said its files go to
+/// the bin moves them there even when the setting was turned off before it ran (it waited behind
+/// another job). The other way round (asked with the bin off, the bin on since) is left to the
+/// setting: the files go to the bin, or the check refuses when the bin changes what goes (what
+/// stands in git's way), as before.
+#[test]
+fn a_discard_uses_the_bin_its_question_said() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for which in 0..4 {
+        let area = Area::new("bin_as_asked");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "a.txt", "a\n");
+        commit_all(&repo, "base");
+        let edit = format!("my edit {which}\n");
+        let new = format!("my new file {which}\n");
+        write(&repo, "a.txt", &edit);
+        write(&repo, "new.txt", &new);
+        let root = repo.to_str().unwrap();
+        let paths = vec!["a.txt".to_string(), "new.txt".to_string()];
+        let rows = unstaged_rows(&repo);
+        let action = match which {
+            0 => WorkingTreeAction::DiscardAll,
+            1 => WorkingTreeAction::DiscardFiles(paths.clone()),
+            2 => WorkingTreeAction::DiscardUnstagedFiles(paths.clone()),
+            _ => WorkingTreeAction::DiscardUnstagedChanges(rows.clone()),
+        };
+        ctrlgit_core::trash::set_discard_to_trash(true);
+        let shown = working_tree_preview(root, &action).expect("the preview");
+        assert_eq!(shown.to_trash, ["a.txt", "new.txt"], "{action:?}");
+        assert!(shown.said_the_bin());
+        ctrlgit_core::trash::set_discard_to_trash(false);
+        let binned = match which {
+            0 => ctrlgit_core::ops::discard_all_asked(root, &shown).map(|done| done.binned),
+            1 => ctrlgit_core::ops::discard_files_asked(root, &paths, &shown).map(|()| true),
+            2 => ctrlgit_core::ops::discard_unstaged_files_asked(root, &paths, &shown)
+                .map(|done| done.binned),
+            _ => ctrlgit_core::ops::discard_unstaged_changes_asked(root, &rows, &shown)
+                .map(|done| done.binned),
+        };
+        assert!(matches!(binned, Ok(true)), "{action:?}: {binned:?}");
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+        assert!(!repo.join("new.txt").exists());
+        let contents = binned_contents();
+        assert!(
+            contents.contains(&edit.into_bytes()) && contents.contains(&new.into_bytes()),
+            "{action:?}: not in the bin"
+        );
+        assert!(
+            !ctrlgit_core::trash::discards_go_to_trash(),
+            "the setting is back as it was"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Counter-review of the fix of M1 (code review 2026-12-01): a file marked both Skip Worktree and
+/// Assume Unchanged (`git ls-files -v` tags it `s`) is refused as one marked Skip Worktree alone,
+/// with the reads in process and through git (where `s` was read as Assume Unchanged only, and
+/// the bin took the file before git refused). Every test of this file holds `BIN`, which keeps
+/// the switch of the in-process reads to this one.
+#[test]
+fn a_restore_refuses_a_file_with_both_marks_with_the_reads_in_process_or_not() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        let area = Area::new("both_marks");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "x.txt", "committed\n");
+        commit_all(&repo, "base");
+        git(&repo, &["update-index", "--skip-worktree", "x.txt"]);
+        git(&repo, &["update-index", "--assume-unchanged", "x.txt"]);
+        assert!(git(&repo, &["ls-files", "-v", "x.txt"]).starts_with("s "));
+        let local = format!("local work, both marks, in process {in_process}\n");
+        write(&repo, "x.txt", &local);
+        let root = repo.to_str().unwrap();
+        let before = state(&repo);
+        let paths = vec!["x.txt".to_string()];
+        let done = ctrlgit_core::ops::restore_files_from(root, "HEAD", &paths, false);
+        ctrlgit_core::git::inproc::set_enabled(true);
+        assert!(
+            matches!(&done, Err(AppError::Refused(why)) if why.contains("Skip Worktree")),
+            "in process {in_process}: {done:?}"
+        );
+        assert_eq!(state(&repo), before, "in process {in_process}: touched");
+        assert!(!binned_contents().contains(&local.into_bytes()));
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}

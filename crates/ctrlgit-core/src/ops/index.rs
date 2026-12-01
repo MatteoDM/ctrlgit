@@ -608,13 +608,16 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
 
 /// [`discard_files`] after a confirmation that showed `shown` ([`WorkingTreeAction::DiscardFiles`]
 /// of the same paths): read again before its first command, and refused with nothing changed
-/// when it would now lose what `shown` did not name (*changed since the question*).
+/// when it would now lose what `shown` did not name (*changed since the question*). When `shown`
+/// said its files go to the bin, they do, whatever the setting is now.
 pub fn discard_files_asked(
     root: &str,
     paths: &[String],
     shown: &WorkingTreePreview,
 ) -> AppResult<()> {
-    discard_files_as(root, paths, Some(shown))
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        discard_files_as(root, paths, Some(shown))
+    })
 }
 
 /// What [`discard_files`] would do, changing nothing.
@@ -681,6 +684,7 @@ fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPla
     // Before the first commit the tracked folders are cleaned too: their untracked files go to
     // the bin as those of the untracked folders do.
     guard.plan_discarding(restored, added, &cleaned, "Nothing was discarded")?;
+    guard.refuse_when_every_row_stays(paths)?;
     Ok(FilesPlan {
         guard,
         has_head,
@@ -994,13 +998,15 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<Discard
 
 /// [`discard_unstaged_files`] after a confirmation that showed `shown`
 /// ([`WorkingTreeAction::DiscardUnstagedFiles`] of the same paths): refused with nothing changed
-/// when it would now lose what `shown` did not name.
+/// when it would now lose what `shown` did not name; to the bin when `shown` said so.
 pub fn discard_unstaged_files_asked(
     root: &str,
     paths: &[String],
     shown: &WorkingTreePreview,
 ) -> AppResult<Discarded> {
-    discard_unstaged_files_as(root, paths, Some(shown))
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        discard_unstaged_files_as(root, paths, Some(shown))
+    })
 }
 
 /// What [`discard_unstaged_files`] would do, changing nothing.
@@ -1041,6 +1047,7 @@ fn plan_discard_unstaged_files<'r>(
         &split.untracked,
         "Nothing was discarded",
     )?;
+    guard.refuse_when_every_row_stays(paths)?;
     Ok((guard, split, folders_changed))
 }
 
@@ -1103,13 +1110,15 @@ pub fn discard_unstaged_changes(
 
 /// [`discard_unstaged_changes`] after a confirmation that showed `shown`
 /// ([`WorkingTreeAction::DiscardUnstagedChanges`] of the same list): refused with nothing
-/// changed when it would now lose what `shown` did not name.
+/// changed when it would now lose what `shown` did not name; to the bin when `shown` said so.
 pub fn discard_unstaged_changes_asked(
     root: &str,
     unstaged: &[crate::types::FileChange],
     shown: &WorkingTreePreview,
 ) -> AppResult<Discarded> {
-    discard_unstaged_changes_as(root, unstaged, Some(shown))
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        discard_unstaged_changes_as(root, unstaged, Some(shown))
+    })
 }
 
 /// What [`discard_unstaged_changes`] would do, changing nothing.
@@ -1158,6 +1167,8 @@ fn plan_discard_unstaged_changes<'r>(
         "Nothing was discarded",
     )?;
     guard.also_lost(&intent_to_add(unstaged));
+    let rows: Vec<String> = unstaged.iter().map(|file| file.path.clone()).collect();
+    guard.refuse_when_every_row_stays(&rows)?;
     Ok((guard, cleans))
 }
 
@@ -1258,9 +1269,10 @@ pub fn discard_all(root: &str) -> AppResult<Discarded> {
 }
 
 /// [`discard_all`] after a confirmation that showed `shown` ([`WorkingTreeAction::DiscardAll`]):
-/// refused with nothing changed when it would now lose what `shown` did not name.
+/// refused with nothing changed when it would now lose what `shown` did not name; to the bin
+/// when `shown` said so.
 pub fn discard_all_asked(root: &str, shown: &WorkingTreePreview) -> AppResult<Discarded> {
-    discard_all_as(root, Some(shown))
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || discard_all_as(root, Some(shown)))
 }
 
 fn discard_all_as(root: &str, shown: Option<&WorkingTreePreview>) -> AppResult<Discarded> {

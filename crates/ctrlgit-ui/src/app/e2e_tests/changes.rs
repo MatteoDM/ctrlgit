@@ -5002,3 +5002,142 @@ fn e2e_a_guard_read_answered_after_its_dialog_closed_is_dropped() {
         },
     );
 }
+
+/// Code review 2026-12-01, M4: a discard whose rows are only files of a bare repository the
+/// list shows (`remote.git/HEAD`) loses nothing: its question says why with the button off, as
+/// for a nested repository, instead of a button on and then *Discard failed: Nothing was
+/// discarded*. A click on the button does nothing.
+#[test]
+fn e2e_a_discard_of_only_a_kept_repositorys_files_is_refused_in_the_question() {
+    run_isolated!(
+        "e2e_a_discard_of_only_a_kept_repositorys_files_is_refused_in_the_question",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                area,
+                &[
+                    "init",
+                    "-q",
+                    "--bare",
+                    repo.join("remote.git").to_str().unwrap(),
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("the bare repository's files listed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .any(|f| f.path == "remote.git/HEAD")
+                })
+            });
+            d.settle();
+            let hooks: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .working
+                .unstaged
+                .iter()
+                .filter(|f| f.path.starts_with("remote.git/hooks/"))
+                .map(|f| f.path.clone())
+                .collect();
+            for action in [
+                DestructiveAction::DiscardFiles(vec!["remote.git/HEAD".into()]),
+                DestructiveAction::DiscardFiles(hooks),
+            ] {
+                let label = prompt_modal::destructive_question(&action).1;
+                d.app.request_destructive(action.clone());
+                d.settle();
+                let refusal = match &d.app.prompt_modal {
+                    Some(PromptModal::DestructiveConfirm {
+                        read: GuardRead::Read(Ok(read)),
+                        ..
+                    }) => read.preview.refusal.clone(),
+                    other => panic!("not read: {other:?}"),
+                };
+                let refusal = refusal.unwrap_or_else(|| panic!("{action:?}: not refused"));
+                assert!(
+                    refusal.starts_with(
+                        "Nothing was discarded: 'remote.git/' stayed: it is a bare Git repository"
+                    ),
+                    "{refusal}"
+                );
+                assert!(d.has_text_starting_with("Nothing was discarded: 'remote.git/'"));
+                assert_eq!(d.enabled(label), Some(false), "{action:?}");
+                d.click_label(label);
+                d.settle();
+                assert!(d.app.prompt_modal.is_some(), "{action:?}: the button ran");
+                d.click_label("Cancel");
+                d.settle();
+            }
+            assert!(repo.join("remote.git/HEAD").is_file());
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n"
+            );
+        }
+    );
+}
+
+/// Code review 2026-12-01, B4: *Discard all the unstaged changes* counts apart the rows in a
+/// repository the discard keeps (a bare repository's files the list shows), once the read is
+/// here; the rest goes and the repository stays.
+#[test]
+fn e2e_discard_all_of_the_list_counts_apart_the_files_of_a_repository_that_stays() {
+    run_isolated!(
+        "e2e_discard_all_of_the_list_counts_apart_the_files_of_a_repository_that_stays",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                area,
+                &[
+                    "init",
+                    "-q",
+                    "--bare",
+                    repo.join("remote.git").to_str().unwrap(),
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("the bare repository's files listed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .any(|f| f.path == "remote.git/HEAD")
+                })
+            });
+            d.settle();
+            let files = d.app.repo_state.as_ref().unwrap().working.unstaged.clone();
+            let kept = files
+                .iter()
+                .filter(|f| f.path.starts_with("remote.git/"))
+                .count();
+            assert!(kept > 1 && kept < files.len(), "{files:?}");
+            d.app
+                .request_destructive(DestructiveAction::DiscardUnstaged(files.clone()));
+            d.settle();
+            let counted = format!(
+                "Discard all the unstaged changes ({} file(s), {kept} of them in repositories that stay)?",
+                files.len()
+            );
+            assert!(
+                d.has_text_starting_with(&counted),
+                "{counted}: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard unstaged changes");
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "bee\n");
+            assert!(repo.join("remote.git/HEAD").is_file());
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Discarded the other changes"),
+                "{status}"
+            );
+        }
+    );
+}

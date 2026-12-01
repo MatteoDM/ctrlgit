@@ -547,6 +547,9 @@ impl<'r> Guard<'r> {
                 .iter()
                 .map(|pathspec| plain(pathspec).to_string()),
         );
+        if !bin {
+            refuse_cleaned_names_not_utf8(self.root, &cleaned, nothing_done)?;
+        }
         self.folder_files
             .extend(std::mem::take(&mut cleaned.inside));
         self.also_kept
@@ -687,6 +690,24 @@ impl<'r> Guard<'r> {
             Some(shown) => shown.check_still(&self.preview(), nothing_done),
             None => Ok(()),
         }
+    }
+
+    /// Refuses, before anything runs, a discard of `rows` (paths from the top, as the list shows
+    /// them) that loses nothing and leaves every row as it is: each one in a repository the guard
+    /// keeps (a bare or broken one, whose files the list shows), or what stands where git writes
+    /// a file and stays. The question then says why with its button off, as for a nested
+    /// repository, instead of a discard that ends in "Nothing was discarded" (code review
+    /// 2026-12-01, M4); the refusal is the sentence that end would say ([`Outcome::say`]).
+    /// Nothing to look at when the read loses anything.
+    pub(crate) fn refuse_when_every_row_stays(&self, rows: &[String]) -> AppResult<()> {
+        if !self.lost.is_empty()
+            || (self.kept.is_empty() && self.blocked.is_empty())
+            || rows.is_empty()
+            || !rows.iter().all(|row| self.leaves(plain(row)))
+        {
+            return Ok(());
+        }
+        self.outcome().say(self.root, Ok(()), &[], false)
     }
 
     /// Adds `paths` (from the top) to what the action throws away, as the action knows it: the
@@ -890,6 +911,7 @@ impl<'r> Guard<'r> {
         if paths.is_empty() {
             return Ok(());
         }
+        self.refuse_skip_worktree_git_keeps(rev, paths, nothing_done)?;
         let mut listed = super::restore::uncommitted_paths(self.root, paths)?;
         listed.extend(self.assumed_given(&literal_pathspecs(paths))?);
         // `git restore --staged --worktree` writes over a file marked Skip Worktree too, and
@@ -930,6 +952,76 @@ impl<'r> Guard<'r> {
         drop_nested(&mut files);
         self.to_bin = files;
         Ok(())
+    }
+
+    /// Refuses a restore from `rev` of a file of `paths` (given exactly) that is marked *Skip
+    /// Worktree* when `rev` has no other version of it than the index's (the same blob and mode,
+    /// or none): git then keeps the index entry with its mark, leaves the file out of the restore
+    /// and refuses the whole command ("did not match any file(s) known to git") with nothing
+    /// changed; read here, before the bin takes the file (code review 2026-12-01, M1: the class 7
+    /// fix put it in the bin, then git refused). git writes over such a file, and takes the mark
+    /// off, only when `rev` has another version of it, which goes on. This is git's own answer,
+    /// said before anything is touched: `--ignore-skip-worktree-bits` would write over what the
+    /// user marked to keep (with the bin off, with no question). The files marked are read with
+    /// those marked *Assume Unchanged* ([`Guard::assumed`]); one `git diff-index` only when one is
+    /// given.
+    fn refuse_skip_worktree_git_keeps(
+        &mut self,
+        rev: &str,
+        paths: &[String],
+        nothing_done: &str,
+    ) -> AppResult<()> {
+        self.assumed()?;
+        let skipped = self.skipped.as_ref().expect("read with the assumed files");
+        let marked: Vec<String> = paths
+            .iter()
+            .filter(|path| skipped.contains(path.as_str()))
+            .cloned()
+            .collect();
+        if marked.is_empty() {
+            return Ok(());
+        }
+        // The files whose version in `rev` differs from the index's (`M`, `T`): git writes them.
+        // One that `rev` lacks is `A`, as is one the index adds.
+        let mut written = HashSet::new();
+        for batch in command_line_batches(&literal_pathspecs(&marked)) {
+            let mut args = vec![
+                "diff-index",
+                "--cached",
+                "-z",
+                "--name-status",
+                "--no-renames",
+                rev,
+                "--",
+            ];
+            args.extend(batch.iter().map(String::as_str));
+            let output = git_exec(self.root, &args)?;
+            let mut fields = output.split('\0');
+            while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+                if matches!(status, "M" | "T") {
+                    written.insert(path.to_string());
+                }
+            }
+        }
+        let kept: Vec<&String> = marked
+            .iter()
+            .filter(|path| !written.contains(*path))
+            .collect();
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let (is, it, them) = if kept.len() == 1 {
+            ("is", "it", "it")
+        } else {
+            ("are", "them", "them")
+        };
+        Err(AppError::Refused(format!(
+            "{nothing_done}: {} {is} marked Skip Worktree, and '{rev}' has no other version of \
+             {it} than the index's, so git leaves {them} as {} and refuses the restore. Turn \
+             Skip Worktree off for {them} (Locally Ignored Files), then try again.",
+            quoted_names(&kept),
+            if kept.len() == 1 { "it is" } else { "they are" },
+        )))
     }
 
     /// For a restore of `pathspecs` that no plan looked at ([`Guard::plan_discarding`],
@@ -1511,6 +1603,31 @@ fn refuse_binned_names_not_utf8(root: &str, files: &[String], nothing_done: &str
     )))
 }
 
+/// Refuses, with the bin off, a clean that would delete a file or folder whose name is not UTF-8
+/// (in `cleaned`, or in a folder of it that goes whole): such names are read with `�`, two of them
+/// read the same, and the check after the question could not tell one saved since from the one it
+/// named (code review 2026-12-01, B1). With the bin on [`refuse_binned_names_not_utf8`] refuses
+/// them. A `stat` per name holding `�`.
+fn refuse_cleaned_names_not_utf8(
+    root: &str,
+    cleaned: &UntrackedListing,
+    nothing_done: &str,
+) -> AppResult<()> {
+    let Some(name) = cleaned
+        .files
+        .iter()
+        .chain(cleaned.inside.values().flatten())
+        .find(|name| name_not_utf8(root, name.trim_end_matches('/')))
+    else {
+        return Ok(());
+    };
+    Err(AppError::Refused(format!(
+        "{nothing_done}: '{name}' has a name that is not valid UTF-8, which CtrlGit can't name \
+         exactly: the question could not tell it from another file saved since with a name that \
+         reads the same. Rename it, then try again."
+    )))
+}
+
 /// `:(exclude,literal)` pathspecs for the files of `assumed` that a folder of `pathspecs` (or
 /// `.`) covers; not one given exactly.
 fn excluded_under(pathspecs: &[String], assumed: &BTreeSet<String>) -> Vec<String> {
@@ -1563,10 +1680,13 @@ fn locally_marked_files(root: &str) -> AppResult<(BTreeSet<String>, BTreeSet<Str
         .filter(|entry| entry.len() >= 3 && entry[1] == b' ')
     {
         let path = String::from_utf8_lossy(&entry[2..]).into_owned();
+        // `s` is both marks, as the in-process read gives it (counter-review of the review of
+        // 2026-12-01: read as Assume Unchanged only, a restore git refuses binned the file).
+        if entry[0].eq_ignore_ascii_case(&b's') {
+            skipped.insert(path.clone());
+        }
         if entry[0].is_ascii_lowercase() {
             assumed.insert(path);
-        } else if entry[0] == b'S' {
-            skipped.insert(path);
         }
     }
     Ok((assumed, skipped))
@@ -2117,7 +2237,11 @@ fn files_in_folder(root: &str, folder: &str) -> Vec<String> {
     let mut pending = vec![folder.to_string()];
     while let Some(folder) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(Path::new(root).join(&folder)) else {
-            if std::fs::symlink_metadata(Path::new(root).join(&folder)).is_ok() {
+            // Named whole, as in `files_unless_a_repository`: one that can't be read, or whose
+            // name is not UTF-8.
+            if std::fs::symlink_metadata(Path::new(root).join(&folder)).is_ok()
+                || folder.contains('\u{FFFD}')
+            {
                 found.push(folder);
             }
             continue;
@@ -2159,7 +2283,9 @@ fn files_unless_a_repository(root: &str, folder: &str) -> Option<Vec<String>> {
     while let Some(folder) = pending.pop() {
         let dir = Path::new(root).join(&folder);
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            if std::fs::symlink_metadata(&dir).is_ok() {
+            // A folder that can't be read is named whole, and so is one whose name is not
+            // UTF-8 (read with `�`, it is found nowhere): a discard refuses it before it runs.
+            if std::fs::symlink_metadata(&dir).is_ok() || folder.contains('\u{FFFD}') {
                 found.push(folder);
             }
             continue;

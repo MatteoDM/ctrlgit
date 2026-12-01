@@ -22,7 +22,33 @@ pub fn set_discard_to_trash(on: bool) {
 }
 
 pub fn discards_go_to_trash() -> bool {
-    DISCARD_TO_TRASH.load(Ordering::Relaxed)
+    AS_ASKED
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(|| DISCARD_TO_TRASH.load(Ordering::Relaxed))
+}
+
+thread_local! {
+    /// The bin as a discard's question said it, for the discard it runs on this thread
+    /// ([`with_the_bin_as_asked`]); `None` everywhere else.
+    static AS_ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `discard`, a discard confirmed after a question that said its files go to the bin, with
+/// the bin on whatever the setting is now (code review 2026-12-01, B2: the setting turned off
+/// between the question and the discard, which waited behind another job, deleted for good what
+/// the question said went to the bin). Only on this thread, and only for `discard`.
+pub(crate) fn with_the_bin_as_asked<T>(asked_the_bin: bool, discard: impl FnOnce() -> T) -> T {
+    if !asked_the_bin {
+        return discard();
+    }
+    struct Back(Option<bool>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            AS_ASKED.with(|asked| asked.set(self.0));
+        }
+    }
+    let _back = Back(AS_ASKED.with(|asked| asked.replace(Some(true))));
+    discard()
 }
 
 /// Sends what is moved to the trash to the system's bin from now on. Only `main` calls it.
