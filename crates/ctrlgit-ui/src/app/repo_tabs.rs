@@ -29,6 +29,10 @@ impl CtrlGitApp {
     /// A folder picked in the system dialog to open: the repository it is in (a subfolder of
     /// a repository opens that repository), or a message when it is in none.
     pub(super) fn open_picked_folder(&mut self, path: &std::path::Path) {
+        if ctrlgit_core::git::discover::is_bare_repository(path) {
+            self.set_status(bare_repository_not_opened(path));
+            return;
+        }
         match ctrlgit_core::git::discover::find_repo_root(path) {
             Some(root) => self.open_repository(root.to_string_lossy().to_string()),
             None => self.set_status(format!("{} is not a Git repository", path.display())),
@@ -223,7 +227,7 @@ impl CtrlGitApp {
     /// tab is clicked. One that is no longer there is forgotten, as when opening it.
     pub fn open_repository_in_background(&mut self, path: String) {
         // A probe on the click, never per frame.
-        if !std::path::Path::new(&path).join(".git").exists() {
+        if !has_dot_git(&path) {
             self.open_repository_now(path);
             return;
         }
@@ -568,7 +572,7 @@ impl CtrlGitApp {
         self.config.open_repo_tabs = self
             .open_repo_tabs
             .iter()
-            .filter(|tab| std::path::Path::new(tab).join(".git").exists())
+            .filter(|tab| has_dot_git(tab))
             .cloned()
             .collect();
     }
@@ -699,12 +703,14 @@ impl CtrlGitApp {
             self.reads_pending = self.reads_pending.saturating_sub(1);
         }
         // A repository deleted or moved since it was listed: forget it and stay on the current
-        // one, or, if that is gone too, open the first listed repository that still exists.
-        if !std::path::Path::new(&path).join(".git").exists() {
+        // one, or, if that is gone too, open the first listed repository that still exists. A
+        // `.git` that is there but leads nowhere (a dangling link) is not gone: trusted, it
+        // opens as an empty `.git` folder does ([`has_dot_git`]).
+        if !has_dot_git(&path) {
             self.config.remove_repo(&path);
             let _ = ctrlgit_core::config::save_config(&self.config);
             let message = format!("{path} is no longer a Git repository; removed from the list");
-            let current_is_valid = std::path::Path::new(&self.repo_root).join(".git").exists();
+            let current_is_valid = has_dot_git(&self.repo_root);
             if !current_is_valid {
                 let fallback = self
                     .config
@@ -716,7 +722,7 @@ impl CtrlGitApp {
                             .iter()
                             .flat_map(|group| group.repos.iter()),
                     )
-                    .find(|repo| std::path::Path::new(repo).join(".git").exists())
+                    .find(|repo| has_dot_git(repo))
                     .cloned();
                 if let Some(fallback) = fallback {
                     self.open_repository(fallback);
@@ -982,6 +988,27 @@ impl CtrlGitApp {
             let _ = ctrlgit_core::open_in_editor(&path, &self.config.editor_command);
         }
     }
+}
+
+/// Whether the folder `path` has a `.git`, a link that leads nowhere included: what the tabs, the
+/// recent list and the last repository keep and open. `Path::exists` follows the link, and a
+/// trusted folder whose `.git` is such a link (asked about as not read, then opened as an empty
+/// `.git` folder is) was taken for a repository deleted since, or lost its tab at the next start
+/// (review of the merge of the screen-test fixes of 2026-12-01). One `lstat`.
+pub(super) fn has_dot_git(path: &str) -> bool {
+    std::fs::symlink_metadata(std::path::Path::new(path).join(".git")).is_ok()
+}
+
+/// What is said of a bare repository given at startup or picked to open: CtrlGit shows a working
+/// tree, which it has not, and git refuses it where CtrlGit runs git
+/// (`safe.bareRepository=explicit`).
+pub(super) fn bare_repository_not_opened(path: &std::path::Path) -> String {
+    // The reason first: the status bar shortens a long path.
+    format!(
+        "Not opened: a bare repository, with no working tree to show ({}). \
+         To work on it, clone it (File > Clone Repository) and open the clone.",
+        path.display()
+    )
 }
 
 /// The repository tabs to open at startup and the one to show.

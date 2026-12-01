@@ -39,9 +39,21 @@ pub struct RepoCommand {
 /// linked worktrees), canonical. When its worktrees have settings of their own
 /// (`config.worktree`, of the main one or of a linked one), what the question listed in one is
 /// not what the other runs (code review 2026-11-25, C1): then a linked worktree is trusted on
-/// its own, under its own Git folder. `None` when `root` is not a working tree.
+/// its own, under its own Git folder.
+///
+/// A folder whose `.git` leads to no Git folder CtrlGit can read (a link that leads nowhere, a
+/// FIFO, a file that names no folder or is no `gitdir:` file) is asked about under that `.git`,
+/// as an empty `.git` folder is: [`commands_run_by`] says its settings could not be read (screen
+/// tests of 2026-12-01, defect 3: it opened half-read without a question). `None` when `root`
+/// has no `.git`: an `lstat` more, only then.
 pub fn trust_key(root: &str) -> Option<String> {
-    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))?;
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        let dot_git = Path::new(root).join(".git");
+        return std::fs::symlink_metadata(&dot_git)
+            .is_ok()
+            .then(|| dunce_canonical(Path::new(root)).join(".git"))
+            .map(|key| key.to_string_lossy().into_owned());
+    };
     let linked = dirs.git_dir != dirs.common_dir;
     let per_worktree = has_settings(&dirs.git_dir.join("config.worktree"))
         || has_settings(&dirs.common_dir.join("config.worktree"));

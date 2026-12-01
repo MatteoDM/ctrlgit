@@ -92,7 +92,52 @@ pub fn is_git_repo(path: &Path) -> bool {
     git_dir.exists()
 }
 
-/// Attempts to find the git repository top-level for a given path.
+/// Whether `path` is itself a bare repository git would take there: no `.git` of its own, and a
+/// Git folder's `HEAD`, `objects` and `refs` (git's `is_git_directory`), outside any `.git` (the
+/// Git folder of a working tree, of a linked worktree or of a submodule, which git does not call
+/// bare). The git CtrlGit starts there refuses it (`safe.bareRepository=explicit`) and CtrlGit
+/// shows a working tree, which it has not: such a folder is said, never opened half-read (screen
+/// tests of 2026-12-01, defect 2). A few probes and a read of `HEAD`, no process.
+pub fn is_bare_repository(path: &Path) -> bool {
+    dot_git_component(path).is_none()
+        && crate::git::exec::dot_git_of(path) == crate::git::exec::DotGit::Absent
+        && crate::git::exec::git_directory(path) == Some(true)
+}
+
+/// The folder holding the first `.git` of `path` (`/repo` for `/repo/.git/refs`), if any. The
+/// name is compared as the file system does: in any case on Windows and macOS.
+fn dot_git_component(path: &Path) -> Option<PathBuf> {
+    let mut above = PathBuf::new();
+    for part in path.components() {
+        let name = part.as_os_str();
+        let is_dot_git = if cfg!(any(windows, target_os = "macos")) {
+            name.eq_ignore_ascii_case(".git")
+        } else {
+            name == ".git"
+        };
+        if is_dot_git {
+            return Some(above);
+        }
+        above.push(part);
+    }
+    None
+}
+
+/// The working tree whose Git folder holds `path` (`/repo` for `/repo/.git` or a folder in it):
+/// git runs nothing there as in a working tree ("must be run in a work tree"), and a folder in
+/// `.git` given at startup opened as a repository of its own, without the trust question its
+/// working tree asks (counter-review of the screen tests of 2026-12-01). A few probes, no
+/// process.
+fn working_tree_of_git_folder(path: &Path) -> Option<PathBuf> {
+    let top = dot_git_component(path)?;
+    (crate::git::exec::dot_git_of(&top) == crate::git::exec::DotGit::Taken
+        && top.join(".git").is_dir())
+    .then_some(top)
+}
+
+/// Attempts to find the git repository top-level for a given path. A folder in a working tree's
+/// `.git` gives that working tree (a submodule's Git folder, whose `core.worktree` git follows,
+/// the submodule's).
 pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
     if is_git_repo(path) {
         return Some(path.to_path_buf());
@@ -104,7 +149,7 @@ pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed));
         }
     }
-    None
+    working_tree_of_git_folder(path)
 }
 
 /// Derives a display name for the repository from its folder name.
