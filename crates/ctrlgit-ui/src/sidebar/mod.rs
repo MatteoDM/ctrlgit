@@ -4452,10 +4452,15 @@ fn submodule_menu(
         None,
         SidebarAction::EditSubmodule(sub.path.clone()),
     );
+    // Not checked out, opening it clones it first (`git submodule update --init`): said.
     entry(
         ui,
         true,
-        "\u{E256} Open This Submodule",
+        if sub.initialized {
+            "\u{E256} Open This Submodule"
+        } else {
+            "\u{E256} Initialize and Open This Submodule"
+        },
         None,
         SidebarAction::OpenSubmodule(full_path.to_string()),
     );

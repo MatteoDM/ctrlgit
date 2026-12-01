@@ -2844,3 +2844,93 @@ fn e2e_deleting_a_submodule_not_checked_out_names_the_files_in_its_folder() {
         }
     );
 }
+
+/// *Open This Submodule* on a submodule not checked out says first that it initializes it, and
+/// with files of the user's in its folder it runs no git and says what to do: it ran `git
+/// submodule update --init` unsaid, and git refused with its own words ("destination path …
+/// already exists and is not an empty directory … Failed to clone 'deps/lib' a second time",
+/// screen tests of 2026-12-01). The files stay.
+#[test]
+fn e2e_opening_a_submodule_not_checked_out_with_files_in_its_folder_says_what_to_do() {
+    run_isolated!(
+        "e2e_opening_a_submodule_not_checked_out_with_files_in_its_folder_says_what_to_do",
+        |area| {
+            let f = fixture(area);
+            git(area, &["clone", "-q", f.parent.to_str().unwrap(), "clone"]);
+            let clone = canonical_path(&area.join("clone")).unwrap();
+            assert!(!clone.join("deps/lib/.git").exists());
+            fs::write(clone.join("deps/lib/notes.txt"), "mine\n").unwrap();
+            fs::write(clone.join("change.txt"), "a change\n").unwrap();
+            let mut d = Driver::open(&clone);
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+            d.settle();
+
+            d.click_label("Submodule actions: deps/lib");
+            d.settle();
+            assert!(
+                d.has("\u{E256} Initialize and Open This Submodule"),
+                "{:?}",
+                d.visible_labels()
+            );
+            let before = ctrlgit_core::get_git_command_log().len();
+            d.click_label("\u{E256} Initialize and Open This Submodule");
+            d.settle();
+            let ran: Vec<String> = ctrlgit_core::get_git_command_log()[before..]
+                .iter()
+                .map(|entry| entry.command.clone())
+                .filter(|command| command.contains("submodule"))
+                .collect();
+            assert!(ran.is_empty(), "no git submodule run: {ran:?}");
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("not checked out") && status.contains("notes.txt"),
+                "{status}"
+            );
+            assert!(!status.contains("destination path"), "{status}");
+            assert_eq!(
+                fs::read_to_string(clone.join("deps/lib/notes.txt")).unwrap(),
+                "mine\n"
+            );
+            assert_eq!(d.app.repo_root, clone.to_string_lossy());
+        }
+    );
+}
+
+/// A submodule deinitialized, with files of the user's put in its folder since: its clone is
+/// still in `.git/modules`, so git checks it out beside them, cloning nothing, and *Initialize
+/// and Open This Submodule* does run it (counter-review: the check for an empty folder refused it
+/// too, saying something false).
+#[test]
+fn e2e_a_deinitialized_submodule_with_files_in_its_folder_still_opens() {
+    run_isolated!(
+        "e2e_a_deinitialized_submodule_with_files_in_its_folder_still_opens",
+        |area| {
+            let f = fixture(area);
+            git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
+            assert!(f.parent.join(".git/modules/deps/lib").is_dir());
+            fs::write(f.parent.join("deps/lib/notes.txt"), "mine\n").unwrap();
+            fs::write(f.parent.join("change.txt"), "a change\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.run_until("the submodule", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| !s.initialized)
+            });
+            d.settle();
+            d.click_label("Submodule actions: deps/lib");
+            d.settle();
+            d.click_label("\u{E256} Initialize and Open This Submodule");
+            d.run_until("the submodule checked out", |_| {
+                f.parent.join("deps/lib/.git").exists()
+            });
+            d.settle();
+            assert!(
+                !status_text(&d.app).starts_with("Not opened"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                fs::read_to_string(f.parent.join("deps/lib/notes.txt")).unwrap(),
+                "mine\n"
+            );
+        }
+    );
+}

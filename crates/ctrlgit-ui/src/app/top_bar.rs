@@ -635,19 +635,21 @@ impl CtrlGitApp {
     /// Settings, or hiding a side panel never moves the tabs.
     fn stable_primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
         let mut widths = vec![
-            tab_item_width(ui, "Graph", false),
-            tab_item_width(ui, "Compare", false),
-            tab_item_width(ui, "Reflog", false),
+            tab_item_width(ui, "Graph", None),
+            tab_item_width(ui, "Compare", None),
+            tab_item_width(ui, "Reflog", None),
         ];
         if self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
-            widths.push(tab_item_width(ui, "Bisect", false));
+            widths.push(tab_item_width(ui, "Bisect", None));
         }
-        if self
+        // With its count as drawn: the strip moves only when the count gains or loses a digit.
+        if let Some(changes) = self
             .repo_state
             .as_ref()
-            .is_some_and(|repo| repo.changes > 0)
+            .map(|repo| repo.changes)
+            .filter(|changes| *changes > 0)
         {
-            widths.push(tab_item_width(ui, "Changes", true));
+            widths.push(tab_item_width(ui, "Changes", Some(changes)));
         }
         let gap = ui.spacing().item_spacing.x * (widths.len().saturating_sub(1)) as f32;
         widths.iter().sum::<f32>() + gap
@@ -657,7 +659,7 @@ impl CtrlGitApp {
     fn transient_primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
         match self.editor_file_path.as_ref() {
             Some(path) if self.active_tab != AppTab::Settings => {
-                ui.spacing().item_spacing.x + tab_item_width(ui, &editor_tab_label(path), false)
+                ui.spacing().item_spacing.x + tab_item_width(ui, &editor_tab_label(path), None)
             }
             _ => 0.0,
         }

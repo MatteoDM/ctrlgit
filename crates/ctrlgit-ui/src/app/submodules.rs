@@ -1035,8 +1035,14 @@ pub(super) fn render_edit_submodule(
         let root = repo.map(|r| r.root.clone()).unwrap_or_default();
         if ui
             .button(format!(
-                "{} Open This Submodule",
-                Codicon::FolderOpen.glyph()
+                "{} {}",
+                Codicon::FolderOpen.glyph(),
+                // Not checked out, opening it clones it first: said.
+                if sub.initialized {
+                    "Open This Submodule"
+                } else {
+                    "Initialize and Open This Submodule"
+                }
             ))
             .clicked()
         {
