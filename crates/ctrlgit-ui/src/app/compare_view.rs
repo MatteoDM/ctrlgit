@@ -2758,6 +2758,11 @@ fn file_header(
         pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
         vec2(12.0, 12.0),
     );
+    // The whole header opens and closes the file: a hand over it and the chevron lit, as
+    // over a folder's row.
+    if h_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     paint_codicon(
         ui.painter(),
         ic_r,
@@ -2766,7 +2771,11 @@ fn file_header(
         } else {
             Codicon::ChevronDown
         },
-        text_muted(),
+        if h_resp.hovered() {
+            text_primary()
+        } else {
+            text_muted()
+        },
     );
     let b_r = Rect::from_min_size(
         pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),

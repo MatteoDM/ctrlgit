@@ -950,12 +950,12 @@ pub fn render_commit_tree_node(
                     });
                 });
 
-                if clicked {
-                    fold.set_open(path, !is_open);
-                    collapsing_resp.toggle();
-                }
+                // egui's arrow toggled the header's state already: the folds follow it, as the
+                // click on the row does, or the arrow's click is undone on the next frame.
+                let open = crate::disclosure::toggle_with_title(&mut collapsing_resp, clicked);
+                fold.set_open(path, open);
 
-                collapsing_resp.body(|ui| {
+                let (arrow, _, _) = collapsing_resp.body(|ui| {
                     for child in children.values() {
                         if let Some(f) = render_commit_tree_node(
                             ui,
@@ -969,6 +969,7 @@ pub fn render_commit_tree_node(
                         }
                     }
                 });
+                crate::disclosure::hand_over(&arrow);
             });
             fold.heights.measured(ui, *uid, top);
         }
@@ -1211,12 +1212,12 @@ pub fn render_working_tree_node(
                     });
                 });
 
-                if clicked {
-                    fold.set_open(path, !is_open);
-                    collapsing_resp.toggle();
-                }
+                // egui's arrow toggled the header's state already: the folds follow it, as the
+                // click on the row does, or the arrow's click is undone on the next frame.
+                let open = crate::disclosure::toggle_with_title(&mut collapsing_resp, clicked);
+                fold.set_open(path, open);
 
-                collapsing_resp.body(|ui| {
+                let (arrow, _, _) = collapsing_resp.body(|ui| {
                     for child in children.values() {
                         let (child_file, child_act) = render_working_tree_node(
                             ui,
@@ -1240,6 +1241,7 @@ pub fn render_working_tree_node(
                         }
                     }
                 });
+                crate::disclosure::hand_over(&arrow);
             });
             fold.heights.measured(ui, *uid, top);
         }

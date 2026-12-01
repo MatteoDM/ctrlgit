@@ -582,7 +582,7 @@ pub fn render_operation_panel(
                     // A step a hook stopped that was never in conflict has no conflicts to list,
                     // resolve or restart: only its changes, staged for the commit.
                     if !never_conflicted {
-                    section_header(ui, "Conflicted Files", conflicts.len(), conflict(), |ui| {
+                    let conflicts_open = section_header(ui, "Conflicted Files", conflicts.len(), conflict(), |ui| {
                         let mark_all = section_button(ui, "Mark all resolved", warning(), !conflicts.is_empty())
                             .on_hover_text("Stage every conflicted file as it is now on disk (after resolving it in another tool)");
                         if mark_all.clicked() {
@@ -591,6 +591,7 @@ pub fn render_operation_panel(
                             ));
                         }
                     });
+                    // What is left to do stays said, the list closed or not.
                     if conflicts.is_empty() && !stopped_by_hook {
                         ui.label(
                             egui::RichText::new(format!("\u{E182} All conflicts resolved. {finish_label} to finish."))
@@ -598,7 +599,9 @@ pub fn render_operation_panel(
                                 .color(success()),
                         );
                     }
-                    for file in conflicts {
+                    // Closed, the section shows only its header.
+                    let shown: &[FileChange] = if conflicts_open { conflicts } else { &[] };
+                    for file in shown {
                         let selected = selected_path.as_deref() == Some(file.path.as_str());
                         let response = file_row(ui, file, "C", selected);
                         if response.clicked() {
@@ -630,30 +633,35 @@ pub fn render_operation_panel(
 
                     ui.add_space(8.0);
                     }
-                    if never_conflicted {
-                        section_header(ui, "Staged Files", repo.working.staged.len(), success(), |_| {});
+                    let staged_open = if never_conflicted {
+                        let open = section_header(ui, "Staged Files", repo.working.staged.len(), success(), |_| {});
                         // A merge, a patch or a replayed commit alike: what finishing commits.
                         let said = if repo.working.staged.is_empty() {
                             "(none)".to_string()
                         } else {
                             format!("{finish_label} commits these changes.")
                         };
-                        ui.label(egui::RichText::new(said).font(font_small()).color(text_dim()));
+                        if open {
+                            ui.label(egui::RichText::new(said).font(font_small()).color(text_dim()));
+                        }
+                        open
                     } else {
                         let can_restart = !repo.working.staged.is_empty()
                             || state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work());
-                        section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |ui| {
+                        let open = section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |ui| {
                             let restart = section_button(ui, "Restart conflicts", warning(), can_restart)
                                 .on_hover_text("Reset conflict resolutions for this commit and start over from scratch");
                             if restart.clicked() {
                                 action = Some(InspectorAction::RestartConflicts(None));
                             }
                         });
-                        if repo.working.staged.is_empty() {
+                        if open && repo.working.staged.is_empty() {
                             ui.label(egui::RichText::new("(none yet)").font(font_small()).color(text_dim()));
                         }
-                    }
-                    for file in &repo.working.staged {
+                        open
+                    };
+                    let shown: &[FileChange] = if staged_open { &repo.working.staged } else { &[] };
+                    for file in shown {
                         let selected = selected_path.as_deref() == Some(file.path.as_str()) && state.is_staged;
                         let response = file_row(ui, file, &file.status, selected);
                         if response.clicked() {
@@ -680,7 +688,7 @@ pub fn render_operation_panel(
 
                     if !repo.working.unstaged.is_empty() {
                         ui.add_space(8.0);
-                        section_header(ui, "Unstaged Files", repo.working.unstaged.len(), warning(), |ui| {
+                        let unstaged_open = section_header(ui, "Unstaged Files", repo.working.unstaged.len(), warning(), |ui| {
                             if section_button(ui, "Stage all", success(), true)
                                 .on_hover_text("Stage these changes so they are part of the result")
                                 .clicked()
@@ -690,7 +698,8 @@ pub fn render_operation_panel(
                                 ));
                             }
                         });
-                        for file in &repo.working.unstaged {
+                        let shown: &[FileChange] = if unstaged_open { &repo.working.unstaged } else { &[] };
+                        for file in shown {
                             let selected = selected_path.as_deref() == Some(file.path.as_str()) && !state.is_staged;
                             if file_row(ui, file, &file.status, selected).clicked() {
                                 action = Some(InspectorAction::SelectWorkingFile {

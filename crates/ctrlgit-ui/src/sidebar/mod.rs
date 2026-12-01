@@ -822,7 +822,13 @@ fn show_branch_tree<'a, T>(
         } else {
             Codicon::ChevronRight
         };
-        paint_codicon(painter, chevron_rect, chevron, text_dim());
+        // Lit under the pointer, as every arrow that opens and closes something.
+        let chevron_color = if resp.hovered() {
+            text_primary()
+        } else {
+            text_dim()
+        };
+        paint_codicon(painter, chevron_rect, chevron, chevron_color);
         let icon_rect = Rect::from_min_size(
             pos2(
                 left + 16.0,
@@ -1491,6 +1497,11 @@ pub fn render_sidebar(
                                     if drop_response.clicked() {
                                         toggle_group = true;
                                     }
+                                    // The whole row opens and closes the category: a hand
+                                    // over it and the chevron lit, as over a folder's row.
+                                    if drop_response.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
                                     let (chevron_rect, _) =
                                         ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
                                     paint_codicon(
@@ -1501,7 +1512,11 @@ pub fn render_sidebar(
                                         } else {
                                             Codicon::ChevronDown
                                         },
-                                        text_muted(),
+                                        if drop_response.hovered() {
+                                            text_primary()
+                                        } else {
+                                            text_muted()
+                                        },
                                     );
                                     let (icon_rect, _) = ui.allocate_exact_size(
                                         crate::theme::icon_size(),
@@ -2284,7 +2299,7 @@ pub fn render_sidebar(
         if branches_title_clicked {
             branches_header.toggle();
         }
-        let (_, _, body_opt) = branches_header.body(|ui| {
+        let (arrow, _, body_opt) = branches_header.body(|ui| {
             let shown = repo.branches.iter().filter(|b| filter_lower.is_empty() || b.name.to_lowercase().contains(&filter_lower));
             let tree = branch_tree::build(shown, |b| b.name.as_str());
             let folder_eye = show_branch_tree(ui, &tree, 0, "local", toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
@@ -2481,6 +2496,7 @@ pub fn render_sidebar(
                 requested_action = Some(SidebarAction::ToggleMuteBranchFolder { folder, branches });
             }
         });
+        crate::disclosure::hand_over(&arrow);
         state.branches_open = body_opt.is_some();
         if add_branch_clicked {
             requested_action = Some(SidebarAction::CreateBranchPrompt(repo.branch.clone().unwrap_or_else(|| "HEAD".to_string())));
@@ -2523,7 +2539,7 @@ pub fn render_sidebar(
             if remotes_title_clicked {
                 remotes_header.toggle();
             }
-            let (_, _, body_opt) = remotes_header.body(|ui| {
+            let (arrow, _, body_opt) = remotes_header.body(|ui| {
                 let mut remotes_list = repo.remotes.clone();
                 for rb in &repo.remote_branches {
                     if let Some(idx) = rb.name.find('/') {
@@ -2734,7 +2750,7 @@ Push:  {push}"));
                         if toggle_remote {
                             group_header.toggle();
                         }
-                        group_header.body(|ui| {
+                        let (arrow, _, _) = group_header.body(|ui| {
                             if remote_branches.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.add_space(20.0);
@@ -2871,9 +2887,11 @@ Push:  {push}"));
                                 }
                             }
                         });
+                        crate::disclosure::hand_over(&arrow);
                     }
                 }
             });
+            crate::disclosure::hand_over(&arrow);
             state.remotes_open = body_opt.is_some();
             if add_remote_clicked {
                 requested_action = Some(SidebarAction::AddRemotePrompt);
@@ -2998,7 +3016,7 @@ Push:  {push}"));
             if prs_title_clicked {
                 prs_header.toggle();
             }
-            let (_, _, body_opt) = prs_header.body(|ui| {
+            let (arrow, _, body_opt) = prs_header.body(|ui| {
                 if let Some(note) = &state.pull_requests_account_note {
                     // Said before the list fails, with the page that fixes it.
                     ui.horizontal_wrapped(|ui| {
@@ -3304,6 +3322,7 @@ Right-click for options",
                     }
                 }
             });
+            crate::disclosure::hand_over(&arrow);
             state.pull_requests_open = body_opt.is_some();
             ui.add_space(6.0);
         }
@@ -3328,7 +3347,7 @@ Right-click for options",
             if submodules_title_clicked {
                 submodules_header.toggle();
             }
-            let (_, _, body_opt) = submodules_header.body(|ui| {
+            let (arrow, _, body_opt) = submodules_header.body(|ui| {
                 if repo.submodules.is_empty() {
                     ui.label(egui::RichText::new("  (No submodules)").font(font_small()).color(text_dim()));
                 }
@@ -3447,6 +3466,7 @@ Right-click for options",
                     });
                 }
             });
+            crate::disclosure::hand_over(&arrow);
             state.submodules_open = body_opt.is_some();
             ui.add_space(6.0);
         }
@@ -3484,7 +3504,7 @@ Right-click for options",
             if tags_title_clicked {
                 tags_header.toggle();
             }
-            let (_, _, body_opt) = tags_header.body(|ui| {
+            let (arrow, _, body_opt) = tags_header.body(|ui| {
                 let draw_all = state.keys.needs_every_row();
                 for t in &repo.tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
@@ -3760,6 +3780,7 @@ Right-click for options",
                     });
                 }
             });
+            crate::disclosure::hand_over(&arrow);
             state.tags_open = body_opt.is_some();
             if add_tag_clicked {
                 requested_action = Some(SidebarAction::CreateTagPrompt(repo.branch.clone().unwrap_or_else(|| "HEAD".to_string())));
@@ -3784,7 +3805,7 @@ Right-click for options",
             if worktrees_title_clicked {
                 worktrees_header.toggle();
             }
-            let (_, _, body_opt) = worktrees_header.body(|ui| {
+            let (arrow, _, body_opt) = worktrees_header.body(|ui| {
                 if repo.worktrees.is_empty() {
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(text_dim()));
                 }
@@ -3932,6 +3953,7 @@ Right-click for options",
                     }
                 }
             });
+            crate::disclosure::hand_over(&arrow);
             state.worktrees_open = body_opt.is_some();
             if add_wt_clicked {
                 requested_action = Some(SidebarAction::AddWorktreePrompt(None));
@@ -3971,7 +3993,7 @@ Right-click for options",
         if stashes_title_clicked {
             stashes_header.toggle();
         }
-        let (_, _, body_opt) = stashes_header.body(|ui| {
+        let (arrow, _, body_opt) = stashes_header.body(|ui| {
             if repo.stashes.is_empty() {
                 ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
             } else {
@@ -4160,6 +4182,7 @@ Right-click for options",
         if add_stash_clicked {
             requested_action = Some(SidebarAction::StashPrompt);
         }
+        crate::disclosure::hand_over(&arrow);
         state.stashes_open = body_opt.is_some();
     });
 

@@ -7,30 +7,37 @@ use egui::{Color32, Response, Ui, vec2};
 
 pub const ACTION_HEIGHT: f32 = 32.0;
 
-/// "▼ Title (n)" on the left and the section's actions, laid out right to left, on the right.
+/// A section's header: its title on the left, opened and closed by a click on it or on its
+/// arrow as the sidebar's sections are (`disclosure::section_title`), and the section's
+/// actions, laid out right to left, on the right; a click on them never closes it. Returns
+/// whether the section is open: its rows are drawn only then.
 pub fn section_header(
     ui: &mut Ui,
     title: &str,
     count: usize,
     color: Color32,
     actions: impl FnOnce(&mut Ui),
-) {
+) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("▼ {title} ({count})"))
-                            .font(font_body())
-                            .color(color)
-                            .strong(),
-                    )
-                    .truncate(),
-                );
-            });
-        });
-    });
+                crate::disclosure::section_title(
+                    ui,
+                    egui::Id::unique(("panel-section", title)),
+                    egui::RichText::new(format!("{title} ({count})"))
+                        .font(font_body())
+                        .strong(),
+                    color,
+                    true,
+                    false,
+                )
+            })
+            .inner
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A small tinted button acting on a section, like "Stage all" or "Mark all resolved".

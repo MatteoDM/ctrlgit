@@ -1204,7 +1204,7 @@ fn e2e_assume_unchanged_and_skip_worktree() {
 
         // Check section heading and badge
         assert!(
-            d.has("▼ Locally Ignored Files (1)"),
+            d.has("Locally Ignored Files (1)"),
             "expected Locally Ignored Files section heading"
         );
         assert!(d.has("assumed"), "expected 'assumed' badge");

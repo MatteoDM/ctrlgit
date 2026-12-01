@@ -2853,8 +2853,8 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     .count();
                 (drawn, seen)
             };
-            // A section's title is shortened to what fits beside its buttons, measured: "▼ Staged
-            // Files (0)" or "▼ Staged (0)" are the same header.
+            // A section's title is shortened to what fits beside its buttons, measured: "Staged
+            // Files (0)" or "Staged (0)" are the same header.
             let same_title = |text: &str, header: &str| {
                 text == header || text.replace(" Files (", " (") == header.replace(" Files (", " (")
             };
@@ -2896,12 +2896,12 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                         pos2(size.x + 0.5, size.y),
                     );
                     let mut headers = vec![
-                        "▼ Unstaged (1)".to_string(),
-                        "▼ Staged Files (0)".to_string(),
+                        "Unstaged (1)".to_string(),
+                        "Staged Files (0)".to_string(),
                         "Commit Message".to_string(),
                     ];
                     if count > 0 {
-                        headers.push(format!("▼ Locally Ignored Files ({count})"));
+                        headers.push(format!("Locally Ignored Files ({count})"));
                     }
                     let (drawn, seen) = badges(&d, "skipped");
                     if count == 500 && drawn > 4 * seen.max(10) {
@@ -2913,7 +2913,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     let over = d
                         .texts
                         .iter()
-                        .find(|t| same_title(&t.text, "▼ Unstaged (1)"))
+                        .find(|t| same_title(&t.text, "Unstaged (1)"))
                         .map(|t| pos2(t.clip.center().x, t.clip.bottom() - 20.0))
                         .expect("the Unstaged header");
                     for header in &headers {
@@ -2940,7 +2940,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                         for _ in 0..80 {
                             wheel(&mut d, over, vec2(0.0, 2000.0));
                             if d.texts.iter().any(|t| {
-                                same_title(&t.text, "▼ Unstaged (1)") && t.clip.contains(t.center)
+                                same_title(&t.text, "Unstaged (1)") && t.clip.contains(t.center)
                             }) {
                                 break;
                             }
@@ -2958,7 +2958,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     let over = d
                         .texts
                         .iter()
-                        .find(|t| same_title(&t.text, "▼ Unstaged (1)"))
+                        .find(|t| same_title(&t.text, "Unstaged (1)"))
                         .map(|t| pos2(t.clip.center().x, t.clip.bottom() - 20.0))
                         .expect("the Unstaged header");
                     let last = "ignored/file_0499.txt";
@@ -2980,7 +2980,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     for _ in 0..80 {
                         wheel(&mut d, over, vec2(0.0, 2000.0));
                         if d.texts.iter().any(|t| {
-                            same_title(&t.text, "▼ Unstaged (1)") && t.clip.contains(t.center)
+                            same_title(&t.text, "Unstaged (1)") && t.clip.contains(t.center)
                         }) {
                             break;
                         }
@@ -3006,7 +3006,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     assert!(
                         d.texts
                             .iter()
-                            .any(|t| t.text == "▼ Locally Ignored Files (100002)"),
+                            .any(|t| t.text == "Locally Ignored Files (100002)"),
                         "the header counts every file"
                     );
                     assert!(
@@ -5271,7 +5271,7 @@ fn e2e_the_row_buttons_of_the_changes_lists_stay_clear_of_the_scroll_bar() {
                     check(&d, "discard", "Discard changes… u00.txt");
                     check(&d, "stage all", "Stage all");
                     // The title beside the section's buttons is whole where it fits.
-                    let title = format!("▼ Unstaged Files ({count})");
+                    let title = format!("Unstaged Files ({count})");
                     assert!(d.has(&title), "{title}: {:?}", d.visible_labels());
                     // Further down: each button brought into view by the wheel.
                     let unstage = format!("Unstage s{last}.txt");
