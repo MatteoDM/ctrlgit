@@ -51,8 +51,8 @@ del 26/11); qui il passo 4 e la parte del passo 2 che vale il suo costo.
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | 1 | **Le chiavi che eseguono, complete, e l'ambiente di git pulito**: una tabella con ogni chiave che fa eseguire qualcosa a git o ai programmi che CtrlGit lancia e che leggono la config di git (git-lfs: `lfs.customtransfer.*.path`, `lfs.extension.*.clean/smudge`, `lfs.standalonetransferagent`…; Git Credential Manager: `credential.*`), con la sua classe: *non esegue*; *esegue un comando*, con la regola del valore dove serve (`credential.helper` nome semplice, i filtri LFS esatti, `protocol.*.allow`, `fsmonitor` booleano); *esegue solo se l'utente la chiama* (`alias.*`, tranne quelli che git chiama da solo). Una chiave che né git né quei programmi conoscono non esegue niente. `runs_a_command` diventa la lettura della tabella. Un test lancia `git help --config` del git installato e fallisce su ogni chiave non classificata: è un **pavimento**, non l'elenco completo (in 2.56 mancano `filter.<driver>.process`, `filter.<driver>.required`, `tar.<format>.command`; ci sono `alias.*`, `credential.<url>.*`, `extensions.*`, `bundle.<id>.*`): la tabella tiene a mano le chiavi che l'oracolo non stampa, normalizza i segnaposto (`<name>`, `<driver>`, `<friendly-name>`, `<key-alias>`) e ha righe con `*`; provato con 2.35 e 2.56. **In più**: all'avvio si tolgono dall'ambiente le variabili che spostano il repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), non quelle di config che l'utente può volere; e si verifica dove CtrlGit lancia git in una cartella che potrebbe stare dentro un repository bare nascosto (annidati, cartelle non tracciate) e lì si passa `safe.bareRepository=explicit`, senza rompere l'apertura di un repository bare scelto dall'utente. `safe.bareRepository` passa solo da un aiuto in `git/exec.rs`: se servono cambi nei punti di chiamata di `ops/nested.rs`, `ops/submodule.rs` o `ops/index.rs` (della fase 2), aspettano l'unione dell'ondata 1 | `trust.rs`, una tabella nuova (`trust_keys.rs`), `git/exec.rs` (solo `safe.bareRepository`), `launch_env.rs` o l'avvio in `apps/ctrlgit/src/main.rs`, `tests/trust_keys_cover_git.rs` | fatta: vedi *Fase 1, fatta* sotto |
 | 2 | 1 | **Il guard leggibile e la conferma dei discard dalla sua lettura**: un'anteprima pubblica, **senza effetti** (oggi il guard legge in parte dopo un `reset` e `before_discarding` sposta prima nel Cestino: l'anteprima calcola tutto prima del primo comando che cambia qualcosa), dice per ogni azione cosa andrebbe perso, cosa resta (repository annidati, rotti, bare, embedded, sottomoduli, file *assume-unchanged* e *skip-worktree*, ignorati) e cosa va nel Cestino. Le azioni con anteprima sono quelle che la fase 3 prova: ogni discard, *Discard All*, checkout con autostash, *Put Back*, *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Il dialogo si apre subito con la lista dello schermo, la lettura del guard su un thread aggiunge ciò che manca, il pulsante distruttivo si accende solo a lettura arrivata (scelta di Matteo; il modello è l'anteprima asincrona che c'è già in `app/submodules.rs`, `SubmoduleDiscardForm.preview`). L'azione rilegge prima del primo comando: se perderebbe qualcosa che l'anteprima non nominava, si ferma prima di toccare l'indice o il Cestino e lo dice (*changed since the question*). Il messaggio finale viene dalla stessa lettura. L'anteprima di *Discard Submodule Changes* smette di elencare i file di un repository rotto che il guard tiene (voce della roadmap) | `ops/working_tree_guard.rs` e chi lo chiama (`ops/index.rs`, `restore.rs`, `stash.rs`, `branch.rs`, `nested.rs`, `submodule.rs`); nella UI le conferme di discard in `app/prompt_modal.rs`, `app.rs` (13 punti), `app/graph_tab.rs` e i test e2e | **fatta** il 30/11/2026 (branch `worktree-ristr-fase2-guard`): vedi *Fase 2: com'è andata* |
-| 3 | 2 | **Il generatore di invarianti** (scelta di Matteo: nostro, con seme): un generatore senza dipendenze nuove costruisce repository a caso con annidati, rotti, bare, embedded, worktree, sottomoduli spostati e nascosti, file *assume-unchanged* e *skip-worktree*, ignorati, in stage, cartelle al posto di file e viceversa; esegue le azioni con anteprima della fase 2, con il Cestino acceso e spento (un `Mutex` per il flag globale del Cestino). Invariante: nulla che l'anteprima non nomini come perso va perso (istantanea dei byte, `.git` annidati compresi), e il messaggio dice ciò che è successo. Al fallimento stampa il seme e minimizza il caso (toglie elementi finché fallisce ancora). In CI pochi casi (sotto i 30 s); `CTRLGIT_INVARIANT_CASES` e `CTRLGIT_INVARIANT_SEED` per le corse lunghe. Il test fisso di oggi resta | `tests/discard_invariants_generated.rs`, un modulo di costruzione dei repository in `tests/common/` | da fare |
-| 4 | 3 | **Ciò che il generatore trova**: una corsa lunga (almeno 5000 casi su Linux, i numeri nel piano); ogni classe trovata ha il suo caso minimo come test di regressione e la sua correzione nel guard. Se le classi sono troppe per una fase, la fase si divide e Matteo sceglie | `ops/working_tree_guard.rs`, test | da fare |
+| 3 | 2 | **Il generatore di invarianti** (scelta di Matteo: nostro, con seme): un generatore senza dipendenze nuove costruisce repository a caso con annidati, rotti, bare, embedded, worktree, sottomoduli spostati e nascosti, file *assume-unchanged* e *skip-worktree*, ignorati, in stage, cartelle al posto di file e viceversa; esegue le azioni con anteprima della fase 2, con il Cestino acceso e spento (un `Mutex` per il flag globale del Cestino). Invariante: nulla che l'anteprima non nomini come perso va perso (istantanea dei byte, `.git` annidati compresi), e il messaggio dice ciò che è successo. Al fallimento stampa il seme e minimizza il caso (toglie elementi finché fallisce ancora). In CI pochi casi (sotto i 30 s); `CTRLGIT_INVARIANT_CASES` e `CTRLGIT_INVARIANT_SEED` per le corse lunghe. Il test fisso di oggi resta | `tests/discard_invariants_generated.rs`, un modulo di costruzione dei repository in `tests/common/` | **fatta** il 01/12/2026 (branch `claude/ristr-fase3-generatore-58a806`): vedi *Fase 3: com'è andata*; 12 classi, 4 per la fase 4 e 8 nella roadmap; il generatore fuori dalla suite normale (`#[ignore]`, a mano) |
+| 4 | 3 | **Ciò che il generatore trova, in piccolo** (ridotta il 01/12/2026, vedi *Decisioni prese*): le classi 10, 11, 2 e 7 di *Fase 3: com'è andata*, ognuna con un test fisso piccolo nello stile di `tests/discard_invariants.rs` (non il generatore) che fallisce prima della correzione, e la sua correzione; più i due compiti di *Da fare dopo l'unione dell'ondata 1* (le letture di `ops/nested.rs` e di `ops/submodule.rs` dentro `refusing_bare_repositories`). Niente corsa lunga. Le altre otto classi sono nella roadmap, *Bassa priorità* | `git/inproc.rs` (lettura della lista: 10, 11), `ops/submodule.rs` e `ops/working_tree_guard.rs` (2), `ops/restore.rs` (7), `ops/nested.rs`, test | da fare, **non ora** |
 | 5 | 4 | **Chiusura**: la review mirata del codice cambiato dal `f1e84ec` (Matteo la avvia con `/revisione-completa`), le sue correzioni, la suite Linux nativa su omarchy (push prima), la lista dei passi per Windows, la roadmap (la voce della ristrutturazione chiusa o con ciò che resta), la riga in `docs/reviews/README.md`, poi la release con `/release` | `docs/ROADMAP.md` | da fare |
 
 Ondate: 1 (fasi 1 e 2: fiducia e avvio contro guard e conferme), 2 (3, che ha bisogno
@@ -259,6 +259,17 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   senza `\\?\`): queste forme non combaciano e il remote non conta. Servono il percorso assoluto
   della vittima, quindi rischio basso; da provare e, se costa poco, risolvere (per esempio
   `GetFinalPathNameByHandle` sul working tree, mai sul percorso del remote).
+- Fase 3: `cargo test -p ctrlgit-core --test discard_invariants_generated` con Git for Windows,
+  e il suo tempo. Su Windows CI fa 15 casi (`CI_CASES`), stimati da 60 processi git a caso: se
+  stanno ben sotto i 30 s se ne mettono di più, se no di meno. Da guardare: il link
+  (`Kind::Link`) è lì un file che nomina la cartella, senza privilegi; `git submodule add` con
+  un percorso `C:\…`; `core.autocrlf` (Git for Windows lo accende nella config di sistema: le
+  fixture lo spengono nel repository e in ogni sottomodulo, le azioni di CtrlGit leggono la
+  config di sistema come per l'utente); la cancellazione delle cartelle dei casi (oggetti in
+  sola lettura, `remove_dir_all` può lasciare resti nella cartella temporanea). Poi una corsa da
+  qualche centinaio di casi (`CTRLGIT_INVARIANT_CASES=300`) per le classi solo di Windows: i nomi
+  dei casi sono tutti diversi anche senza maiuscole, quindi un file system che non le distingue non
+  cambia niente, ma va visto. Lo stesso su macOS (50 casi in CI).
 
 ### Da fare dopo l'unione dell'ondata 1 (file della fase 2)
 
@@ -294,6 +305,11 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   si mette tra quelle che eseguono e lo si scrive qui; non serve chiedere. Se `safe.bareRepository`
   cambierebbe ciò che l'utente vede (un repository che prima si apriva), si chiede.
 - Fase 4: se le classi trovate sono più di quante una fase ne regga, quali prima.
+- Dalla fase 3, due classi che possono essere comportamento voluto (vedi *Fase 3: com'è
+  andata*, classi 3 e 9): il checkout verso un ramo che scrive sopra un file ignorato
+  dell'utente (com'è in git), e il file ignorato che sta dove git rimette una cartella e va nel
+  Cestino, nominato dalla conferma ma in nessuna riga della lista. Fanno quello che fa git; la
+  decisione di Matteo è rimandata (01/12/2026): sono nella roadmap, *Bassa priorità*.
 
 ## Fase 2: com'è andata (30/11/2026)
 
@@ -416,7 +432,194 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   cartella non tracciata fra i percorsi scelti costa due `git ls-files` in più (la lettura di ciò
   che il clean cancella e di ciò che tiene).
 
+## Fase 3: com'è andata (30/11/2026 – 01/12/2026)
+
+- **Cosa c'è**: `crates/ctrlgit-core/tests/discard_invariants_generated.rs` e il generatore in
+  `tests/common/random_repos.rs`, incluso solo da quel test (`#[path]`: gli altri binari di test
+  non lo compilano). Per scelta di Matteo (01/12/2026) il test che costruisce e prova i casi è fuori
+  dalla suite normale (`#[ignore]`): si lancia a mano prima di una release e dopo ogni cambio al
+  guard (`ops/working_tree_guard.rs`, `working_tree_preview.rs`) o ai discard, con `cargo test -p
+  ctrlgit-core --test discard_invariants_generated -- --ignored` e le variabili
+  `CTRLGIT_INVARIANT_*` (`docs/DEVELOPMENT.md`). I due test del generatore stesso (stesso seme,
+  stesso caso; la minimizzazione) restano nella suite: non costruiscono repository, 0,00 s. Nessuna dipendenza nuova, nessuna API nuova, il codice di produzione non è
+  toccato. Il generatore è SplitMix64: un seme dà un caso, lo stesso su ogni piattaforma (solo il
+  link è costruito diverso dove serve un privilegio). Un caso è un'azione (l'ultima cifra decimale
+  del seme: i semi di una corsa la fanno girare, quindi dieci casi di fila provano le dieci
+  azioni), il Cestino acceso o spento, da uno a otto elementi, più quello che serve all'azione per
+  fare qualcosa (un sottomodulo per `deinit`, uno stash in conflitto per *Undo Stash Apply*…).
+  Ogni elemento ha i suoi nomi (`e<id>…`) e contenuti suoi, in una di cinque cartelle (la radice,
+  `a/`, `a/b/`, `c/`, `logs/` che è ignorata): toglierne uno lascia gli altri com'erano, e si
+  incontrano nelle cartelle che condividono. Gli elementi: un file committato e cosa gli succede
+  (modificato, cancellato, in stage, in stage e poi modificato, cancellazione in stage ancora su
+  disco, *Assume Unchanged*, *Skip Worktree*, *Assume Unchanged* sopra una modifica in stage,
+  diventato una cartella dell'utente o una cartella con un repository; cambiato dal secondo
+  commit e/o dal ramo `target`), non tracciato, ignorato, nuovo in stage, ignorato in stage con
+  `-f`, cartella non tracciata intera (con un ignorato e cartelle vuote), repository annidato,
+  rotto, bare (anche senza `HEAD`), worktree, repository incorporato e sottomodulo (al commit
+  registrato, a un altro commit, con lavoro dentro, con un non tracciato, con un ignorato dove il
+  commit registrato ha un file, con il `.git` rotto, con un commit che solo il suo `HEAD`
+  raggiunge; il sottomodulo anche nascosto, `ignore = all`, e spostato con `git mv`), cartella
+  committata diventata un file, ciò che lascia un checkout fermato a metà (con un repository rotto
+  accanto), stash applicato in conflitto, link a una cartella fuori dal repository.
+- **Le azioni**: le dieci di `WorkingTreeAction`. Si legge l'anteprima come la legge la conferma,
+  poi l'azione com'è chiamata: `discard_*_asked` con l'anteprima mostrata, `put_back_half_done`,
+  `undo_stash_apply_asked` con il piano letto prima (come la UI), `restore_files_from`,
+  `checkout_with_autostash` verso `target`, `discard_submodule_changes` con la sua
+  `submodule_discard_preview`, `deinit_submodule`. Le righe date ai discard sono quelle che dà
+  l'app: *Discard Changes in Folder…* dà le righe sotto la cartella, mai la cartella. Solo
+  `DiscardFiles` (verso `HEAD`, che nessuna finestra chiama: `discard_files_asked` non ha
+  chiamanti nella UI) riceve a volte una cartella intera, come permette l'API: le classi viste solo
+  lì sono dette "solo API". Il flag del Cestino è globale: un `Mutex`, come negli altri test.
+- **Gli invarianti**, ognuno con un nome che non cambia (la chiave dei filtri e del rapporto).
+  Contro l'anteprima: `preview-changed-something`, `lost-not-named` (un file la cui istantanea
+  cambia, `.git` annidati compresi, è in `preview.loses`; eccezioni: il file di un sottomodulo
+  rimesso al commit registrato, solo se ciò che aveva era nel suo `HEAD` e ciò che ha è nel commit
+  registrato; e l'autostash, che ha `autostash-lost`: ciò che ogni file cambiato conteneva deve
+  essere raggiunto da un ref, un ramo, `HEAD` o uno stash della lista, non solo stare negli
+  oggetti), `to-trash-not-lost`, `kept-and-lost`, `kept-changed`, `repository-named-lost`,
+  `repository-changed` (anche un file comparso in un repository; i repository li conosce il
+  generatore, non il guard), `outside-changed`. Contro l'oracolo: `beyond-what-it-was-given` e
+  `index-beyond-what-it-was-given` (ciò che cambia, su disco e nell'indice, è sotto ciò che
+  l'azione ha avuto: le righe, i percorsi, il sottomodulo, i file dello stash letti da `git stash
+  show --include-untracked`), `staged-work-changed` (un discard delle modifiche non in stage lascia
+  l'indice com'era), `refs-changed` (nessun ramo si muove, nessuno stash sparisce; il checkout
+  muove `HEAD` e può aggiungere lo stash dove restano le modifiche), `submodule-refs-changed` e
+  `submodule-commit-left` (il commit dove era un sottomodulo resta raggiungibile: *Discard
+  Submodule Changes* lo dice nella sua domanda, `unreachable_commits`, ed è esentato per il suo
+  sottomodulo), `preview-beyond-the-rows`, `app-list-differs-from-git-status`. Sul messaggio:
+  `refused-but-changed`, `preview-refused-action-ran`, `failed-but-changed` (un errore semplice
+  dopo aver cambiato qualcosa non dice ciò che è successo), `partly-but-nothing-changed`,
+  `bin-used-while-off`, `bin-not-said`, `not-in-the-bin` (a Cestino acceso ciò che è andato è nel
+  Cestino o in `HEAD`), `kept-repository-not-said`; un panic (di una fixture o del codice) è
+  `panicked`, con il seme.
+- **L'oracolo**: le righe di `git status --porcelain=v1 -z --untracked-files=all` lette dal parser
+  dell'app (`git::parse::parse_status`): una rinomina è una riga con `old_path`, com'è nella lista
+  (la prima versione dava l'origine come riga a sé e trovava un difetto che non c'era). Quando git
+  rifiuta (un sottomodulo con il `.git` rotto: *gitfile does not point to a valid repository*) lo
+  stesso con `--ignore-submodules=all`, più una riga per ogni gitlink dell'indice e di `HEAD`:
+  ancora git, non il codice di CtrlGit. In più la lista dell'app (`repo::working_status`, letta in
+  processo) deve avere le stesse righe di git, tranne quelle dei sottomoduli e dei repository
+  incorporati, che l'app legge a modo suo; questo confronto salta quando la config della macchina
+  ha `status.showUntrackedFiles=no` (l'app allora non elenca i non tracciati, com'è chiesto).
+- **Minimizzazione e rapporto**: toglie un elemento alla volta finché il caso fallisce ancora con
+  lo stesso invariante e la stessa classe nota (o nessuna), e ricomincia; azione, Cestino e nomi
+  degli elementi restano. Il rapporto dà, per ogni invariante, azione e classe, il seme del primo
+  caso (`CTRLGIT_INVARIANT_SEED=<seme> CTRLGIT_INVARIANT_CASES=1` lo rifà), quanti casi, il caso
+  minimo con il suo `CTRLGIT_INVARIANT_ONLY=<id>` (lo rifà senza toccare il codice) e le sue
+  violazioni. `CTRLGIT_INVARIANT_VERBOSE=1` stampa righe, anteprima, esito e Cestino;
+  `CTRLGIT_INVARIANT_KNOWN=fail` fa fallire anche le classi note. Comandi in `docs/DEVELOPMENT.md`.
+- **Tempo** (era "in CI" finché il test era nella suite): un caso lancia in media 59 processi git (costruzione, oracolo, azione,
+  controlli; contati con un `git` che conta). Linux, debug: 100 casi da `CI_SEED` in 10,6 s, il
+  binario intero (con gli altri due test) 11,0 s; dentro la suite completa, con gli altri binari in
+  parallelo, 11,1 s. macOS 50 casi, Windows 15: stime, da provare
+  (lista di Windows sopra); il generatore è lo stesso ovunque, quindi i loro casi sono i primi 50 e
+  15 di Linux, che qui passano e provano ognuno tutte e dieci le azioni (il test lo controlla su
+  ogni piattaforma; con 100 casi controlla anche che ogni azione sia stata eseguita, non solo
+  rifiutata). Nessun tipo di repository tolto.
+- **La corsa media** (generatore e test finali): 600 casi da cinque semi nuovi (`0x3A01`–`0x3A05`,
+  120 ciascuno, cinque processi in parallelo), 14,1–14,7 s per processo, 15 s in tutto; verde con i
+  filtri. Per azione (60 ciascuna; fatta / in parte / rifiutata / errore / anteprima
+  illeggibile): *Discard All* 12/43/5/0/0, *Discard All Unstaged* 15/37/8/0/0, discard di file
+  verso `HEAD` 26/14/20/0/0, discard di file non in stage 30/13/17/0/0, *Put Back* 60/0/0/0/0,
+  *Undo Stash Apply* 60/0/0/0/0, restore 55/1/3/1/0, autostash 17/0/37/6/0, *Discard Submodule
+  Changes* 50/0/0/0/10, `deinit` 46/0/0/13/1; Cestino spento 297, acceso 303; `git status`
+  rifiutato in 37 casi. Violazioni delle classi note: 10 (lista dell'app, cancellazione in stage)
+  34, 9 (ignorato in mezzo) 6, 12 (sottomodulo spostato col `.git` rotto) 4, 2 3, 1 2, 3 1, 8 1.
+  Per arrivare ai filtri ci sono volute corse di esplorazione (lotti da 300–400 casi in cinque
+  processi, più di 30 000 casi in tutto, con il generatore e i filtri che cambiavano): la corsa
+  lunga da almeno 5 000 casi, prevista per la fase 4, è stata tolta (*Decisioni prese*, 01/12).
+- **Visti fallire, difetti iniettati e tolti** (su `CI_SEED`, poi `git checkout` del codice di
+  produzione, che alla fine è senza differenze). Prima della controrevisione e di nuovo sul test
+  finale, insieme: l'anteprima pubblica che dimentica il primo percorso perso
+  (`working_tree_preview.rs`): `lost-not-named` su *Restore*, *Put Back*, *Undo Stash Apply*,
+  *Discard Submodule Changes*, `deinit`, `to-trash-not-lost` (i discard "asked" rifiutano da soli:
+  la rilettura non combacia con l'anteprima mostrata); il Cestino dei test che cancella il primo
+  file invece di spostarlo (`trash.rs`): `not-in-the-bin`, `bin-not-said`; il guard che non tiene
+  più una cartella con un `.git` rotto (`working_tree_guard.rs`): `repository-changed`,
+  `repository-named-lost`, `beyond-what-it-was-given`; l'orologio nel seme fa fallire
+  `the_same_seed_gives_the_same_case`; una minimizzazione che si ferma alla prima rimozione fa
+  fallire `the_minimization_keeps_only_what_the_failure_needs` (7 elementi invece di 2). Le tre
+  mutazioni della controrevisione, che il test di prima non vedeva: l'autostash che butta lo stash
+  invece di riapplicarlo (`branch.rs`): `autostash-lost`; il discard non in stage con `--staged`
+  (`working_tree_guard.rs`): `staged-work-changed`; *Undo Stash Apply* che cancella lo stash
+  (`stash.rs`): `refs-changed`.
+- **La controrevisione** (subagente indipendente, su una copia privata, con build e prove) ha
+  trovato, corretti: `autostash-lost` cieco (bastava che il contenuto fosse negli oggetti, anche
+  di uno stash buttato); l'indice mai controllato (un discard non in stage che butta anche lo stage
+  passava); i filtri delle classi sugli ignorati che decidevano dal nome (`logs/`, `*.log`) e
+  avrebbero nascosto file tracciati: ora il test legge prima dell'azione cosa è ignorato
+  (`ls-files --others --ignored`); filtri più larghi della classe (azioni, percorso del pathspec o
+  del file in conflitto, ora legati all'elemento); l'ambito di *Undo Stash Apply* preso da tutte le
+  righe invece che dallo stash; riferimenti, stash e commit dei sottomoduli mai guardati;
+  l'oracolo che, con un `.git` rotto, usava la lista dell'app (il codice sotto prova); la cartella
+  data intera, che l'app non manda mai; Windows che con i primi 15 casi non provava mai *Discard*
+  di file (ora le azioni girano); la config della macchina che rompeva il confronto delle liste;
+  contenuti uguali fra elementi che facevano trovare nel Cestino il file di un altro; i file
+  comparsi in un repository; un panic che perdeva il seme; il caso minimo non rifacibile senza
+  toccare il codice (`CTRLGIT_INVARIANT_ONLY`); il caso fissato debole (ora un hash di tre casi);
+  il Cestino dei test lasciato nella cartella temporanea; *Undo Stash Apply* chiamato senza la
+  domanda che la UI usa. Lasciati, detti qui: `lost-not-named` e `preview-beyond-the-rows` usano
+  `preview.loses` e `preview.beyond`, che sono il contratto dell'anteprima (il controllo con
+  l'ambito, indipendente, c'è accanto); la minimizzazione tiene invariante e classe, non lo
+  scenario (il caso minimo può arrivarci per un'altra strada).
+- **La seconda controrevisione** (01/12/2026, subagente indipendente sulle correzioni), corretta:
+  il filtro della classe 3 assolveva la perdita di qualunque file ignorato durante l'autostash
+  (provato: `git clean -fXq` prima dello stash passava la corsa di CI), ora vale solo dove `target`
+  ha un file in quel percorso o sopra; la Git directory di un sottomodulo cancellata da un'azione
+  non era vista (provato con `deinit`), ora `submodule-git-dir-gone`; il filtro della classe 9 ora
+  chiede che il file stia davvero dove git scrive (`HEAD`, l'indice, `target` o la revisione
+  ripristinata hanno file sotto, o un file sopra), quello della 8 che l'anteprima non nominasse
+  niente come perso, quello della 6 che il file sia dato due volte, quello della 11 due file
+  *Skip Worktree* nella stessa cartella; l'autostash può muovere `HEAD` solo su `target`;
+  `case_seed` senza overflow. Le due mutazioni ora fanno fallire il test (`autostash-lost`,
+  `submodule-git-dir-gone`); i 14 semi della tabella restano ognuno nella sua classe; corsa media e
+  1 500 casi in più (`0x3B01`–`0x3B05`) verdi. Lasciato: la riserva dell'oracolo dà una riga a
+  ogni gitlink, anche pulito (più larga, mai più stretta). Sulla lista di Windows va anche il confronto
+  `dir != root/.git` in `gitlinks` (percorso di `--absolute-git-dir` contro quello canonico).
+- **Le classi trovate**, ognuna con il suo filtro nominato e commentato in `KNOWN` (il nome è
+  quello del filtro), un seme (generatore finale), il caso minimo che il test stampa
+  (`CTRLGIT_INVARIANT_ONLY`) e cosa succede:
+
+  | # | Classe (filtro) | Seme, elementi | Caso minimo | Cosa succede |
+  | :--- | :--- | :--- | :--- | :--- |
+  | 1 | `submodule-put-back-writes-over-an-ignored-file` | `0x4f105aa64dd59803`, `2` | discard non in stage (Cestino acceso) delle righe sotto `a/`: un sottomodulo al commit prima di quello registrato, con un `cfg` ignorato dove il registrato ha un file | Il punto aperto della fase 2: il ritorno al commit registrato riscrive `cfg`, non nominato e non nel Cestino. Anche *Discard All*, *Discard All Unstaged*, discard verso `HEAD` |
+  | 2 | `discard-submodule-does-not-bin-the-ignored-file-it-writes-over` | `0x8d8e45bfdd0e5adc`, `1` | *Discard Submodule Changes* a Cestino acceso, lo stesso sottomodulo | L'anteprima nomina `cfg` come perso ma `to_trash` è vuoto: il file ignorato dell'utente sparisce del tutto anche a Cestino acceso |
+  | 3 | `checkout-writes-over-an-ignored-file-the-target-has` | `0x5b7317ce61feb`, `0,2` | autostash; `logs/e0.txt` committato diventato una cartella (ignorata, in `logs/`), `a/b/e2.txt` modificato e cambiato da `target` | Lo stash `-u` non prende gli ignorati e il checkout di `target` scrive `logs/e0.txt` dove c'era la cartella: `notes.txt` va, nessun ref lo raggiunge. È ciò che fa `git checkout`: **domanda a Matteo** |
+  | 4 | `a-skip-worktree-pathspec-fails-git-restore-after-the-rest` | `0x170fee68965a7194`, `0,2`; `0x3cc62b23625a33c8`, `2,3,4` | restore da `HEAD~1` di `e0.txt` (*Skip Worktree*) e `a/e2.txt` (in stage); discard verso `HEAD` della cartella `a/` (solo API) che ha come file tracciato solo uno *Skip Worktree* | `git restore` riscrive gli altri, poi fallisce (*did not match any file(s) known to git*): il risultato è solo l'errore di git. L'anteprima non rifiuta |
+  | 5 | `the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches` | `0x860b7016dedda19f`, `0,1` | autostash; `logs/e1.txt` *Skip Worktree* cambiato in locale e da `target`, `a/b/e0.txt` diventato una cartella | L'autostash non rifiuta, lo stash non prende la modifica *Skip Worktree*, il checkout rifiuta di nuovo, rimettere i non tracciati fallisce: errore, non "in parte", anche se il testo dice che i file sono nello stash |
+  | 6 | `an-assumed-file-with-a-staged-change-given-twice-is-kept-and-lost` | `0x5ce97caccce26332`, `2,4` | discard verso `HEAD` (solo API) di `a/b/e4.txt` (modifica in stage, poi *Assume Unchanged* e cambiato) data con la sua riga e con la cartella `a/b/` | L'anteprima lo dice tenuto e perso, e va: la correzione della fase 2 per *Discard All* non arriva qui |
+  | 7 | `restore-does-not-bin-a-skip-worktree-file` | `0xc87c83089d20879a`, `6` | restore da `HEAD~1` di `e6.txt`, *Skip Worktree* cambiato in locale, Cestino acceso | Nominato come perso, ma non nel Cestino (un *Assume Unchanged* sì) |
+  | 8 | `everything-stayed-said-as-the-other-changes-discarded` | `0x812aaa4377cc131`, `0,3`; `0x45ff9af761f711d6`, `1` | discard non in stage delle righe di `a/e0.txt` diventato una cartella e di un repository incorporato `a/e3` a un altro commit; discard verso `HEAD` (solo API) della cartella `logs/` con un file diventato una cartella con un repository | Tutto resta, il messaggio dice *Discarded the other changes*: era *Nothing was discarded* |
+  | 9 | `an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row` | `0xdef67a5356d58fd`, `0` | *Discard All* a Cestino acceso; la cartella committata `logs/e0/` diventata un file (ignorato) | Il file va nel Cestino come `aside`, e la conferma lo nomina, ma nessuna riga lo mostra (è ignorato). È il disegno di R1/R2: **domanda a Matteo** |
+  | 10 | `the-apps-list-leaves-out-a-staged-deletion-still-on-disk` | `0x2ed659721d9e7411`, `2` | una cancellazione in stage ancora su disco (`git rm --cached`) | Fuori dal guard: la lista dell'app (lettura in processo) ha `D  e2.txt` ma non `?? e2.txt`, che `git status` mostra |
+  | 11 | `the-apps-list-hides-untracked-files-beside-skip-worktree-files` | `0xb0d4d75d8d969c03`, `0,4,6` | due file *Skip Worktree* in `c/`, un non tracciato in `c/` | Fuori dal guard: con due file *Skip Worktree* in una cartella, la lista dell'app perde i non tracciati lì, sotto o nella cartella sopra (con uno solo no). Forse la stessa radice di FD9 della review del 18/11 (ogni voce *Skip Worktree* letta come uno sparse checkout) |
+  | 12 | `a-moved-submodule-with-a-broken-git-loses-its-files` | `0x35cd862575dca3bd`, `3` | *Discard All* a Cestino acceso; un sottomodulo spostato con `git mv` e il suo `.git` rotto | **Il caso del `.git` rotto** (*Da fare dopo l'unione dell'ondata 1*): annullare lo spostamento cancella i file alla nuova posizione, non nominati, non nel Cestino |
+
+  Un file *Skip Worktree* fa da innesco a quattro classi (4, 5, 7, 11): due nella fase 4, due
+  nella roadmap; chi le correggerà le può guardare insieme. La classe 12 e la riserva dell'oracolo vengono dal `.git` rotto in un sottomodulo o in
+  un repository incorporato (`Inside::BrokenGit`, aggiunto per questo): con quel `.git` `git
+  status` del repository intero fallisce, mentre l'anteprima e le azioni vanno avanti. Una classe
+  vista prima della controrevisione è sparita: un discard non in stage di una cartella intera con
+  dentro un file in conflitto falliva a metà; l'app dà le righe una per una e quella del conflitto
+  non è fra le non in stage, quindi non è raggiungibile (nessun filtro).
+- **Cosa resta**: le classi 10, 11, 2 e 7 con un test fisso ciascuna e i due compiti dopo
+  l'unione (fase 4, non ora); le altre otto classi nella roadmap, *Bassa priorità*, con le due
+  domande rimandate. Il generatore non
+  fa ancora: nomi con spazi, maiuscole o non ASCII (su Windows e macOS due nomi che differiscono
+  per le maiuscole sono lo stesso file), file grandi o binari, link dentro le cartelle che vanno
+  intere, conflitti di merge (solo quello di uno stash applicato), repository annidati dentro un
+  sottomodulo, `core.autocrlf` acceso, la conferma che rilegge dopo un cambiamento (*changed since
+  the question*, che ha i suoi test fissi).
+
 ## Decisioni prese
+
+- 01/12/2026 (Matteo, alla fine della fase 3, riportato dalla sessione regista: "sì, fai così:
+  generatore con ignore e fase 4 piccola, non ora"): il generatore esce dalla suite normale
+  (`#[ignore]`, si lancia a mano prima di una release e dopo ogni cambio al guard o ai discard);
+  la fase 4 diventa piccola e non si fa ora: le classi 10, 11, 2 e 7 con un test fisso ciascuna,
+  più i due compiti di *Da fare dopo l'unione dell'ondata 1*, senza corsa lunga; le altre otto
+  classi (1, 3, 4, 5, 6, 8, 9, 12) vanno nella roadmap, *Bassa priorità*; per la 3 e la 9, che
+  fanno quello che fa git, la decisione è rimandata.
 
 - 30/11/2026 (Matteo, alle domande della sessione che ha scritto il piano):
   - la conferma dei discard si apre subito e si completa con la lettura del guard, il pulsante

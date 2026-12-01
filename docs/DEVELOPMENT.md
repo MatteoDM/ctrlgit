@@ -115,6 +115,28 @@ every push to `main`, and no release is built unless it passes on all three. Tes
 
 Writing new tests is covered by the [`write-tests`](../.claude/skills/write-tests/SKILL.md) skill.
 
+**Generated invariants.** `crates/ctrlgit-core/tests/discard_invariants_generated.rs` builds random
+repositories from a seed (`tests/common/random_repos.rs`) and holds every discard, restore,
+*Put Back*, *Undo Stash Apply*, autostash and submodule action to its preview and to `git status`.
+It is out of the normal run (`#[ignore]`): run it by hand **before a release** and **after any
+change to the guard** (`crates/ctrlgit-core/src/ops/working_tree_guard.rs`,
+`working_tree_preview.rs`) **or to the discards** (the actions above, in `ops/index.rs`,
+`restore.rs`, `stash.rs`, `branch.rs`, `submodule.rs`). Alone it runs 100 cases from a fixed seed
+(about 11 s on Linux; 50 on macOS, 15 on Windows); a longer run, or the one case a failure printed
+and its smallest case by the ids of its elements:
+
+```bash
+cargo test -p ctrlgit-core --test discard_invariants_generated -- --ignored
+CTRLGIT_INVARIANT_CASES=2000 CTRLGIT_INVARIANT_SEED=0x1234 cargo test -p ctrlgit-core --test discard_invariants_generated -- --ignored --nocapture 2>&1 | grep -v '^\[git\]'
+CTRLGIT_INVARIANT_SEED=0x4f105aa64dd59803 CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_ONLY=2 CTRLGIT_INVARIANT_KNOWN=fail CTRLGIT_INVARIANT_VERBOSE=1 cargo test -p ctrlgit-core --test discard_invariants_generated -- --ignored --nocapture 2>&1 | grep -v '^\[git\]'
+```
+
+A failure prints its seed and the smallest case that fails the same way (the `grep` hides the
+trace of the commands CtrlGit runs, dozens of lines a case). The classes found and not fixed yet
+are left out by the named filters of `KNOWN` in the test; `CTRLGIT_INVARIANT_KNOWN=fail` counts
+them too. The generator's own two tests (same seed, same case; the minimization) build no
+repository and stay in the normal run.
+
 **Init templates.** The `.gitignore` templates and the licenses of the Init tab are built into
 the binary from `crates/ctrlgit-core/templates/` (kept byte for byte by `.gitattributes`). To
 take newer ones, clone [github/gitignore](https://github.com/github/gitignore) and
