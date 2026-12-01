@@ -32,10 +32,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A file marked *Assume Unchanged* or *Skip Worktree* with a staged change is no longer lost by
   *Discard all changes* with the bin on.** The bin took it, then the discard left it out of what
   it put back, so it was gone from the folder (in the bin). It now stays as it is, as the
-  question says.
+  question says, and keeps its mark: the staged change goes, as everything else does. The
+  discard's `git reset` took the *Assume Unchanged* mark off, so the file came back in the list
+  as changed and the status bar said *Not discarded: … still has changes*.
 - **A file whose deletion is staged but that is still in the folder goes to the bin before a
-  discard writes the committed version over it** (*Discard all changes*): an ignored `.env` taken
-  out of the index with `git rm --cached`, say. The question names it.
+  discard writes the committed version over it** (*Discard all changes*, a discard of its
+  folder or of its row): an ignored `.env` taken out of the index with `git rm --cached`, say. The question
+  names it, as written over: it goes to the bin first, or, with the bin off, what it holds now is
+  lost.
+- **A restore says when the bin took what it replaced** (*Restored 'a.txt' as 1a2b3c4 has it
+  (what was replaced is in the Trash)*): the status bar said nothing of it, also for a file
+  marked *Skip Worktree*, whose local version no list shows.
 - **The list of changes shows a file whose deletion is staged but that is still in the folder as
   untracked too** (`git rm --cached`), as `git status` does: it showed only the deletion.
 - **The list of changes shows the untracked files of a folder whose tracked files are all marked
@@ -93,7 +100,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   hooks) for good.
 - **With the bin off, a discard that would delete an untracked file or folder whose name is not
   valid UTF-8 is refused** (Linux), as it is with the bin on: two such names can read the same,
-  and the discard deleted one saved after the question that the question never named.
+  and the discard deleted one saved after the question that the question never named. With the
+  bin on, its refusal no longer says to turn the bin off, which would not help; it still does
+  for a tracked file so named, which a discard with the bin off puts back.
 
 ### Security
 - **The settings that run commands are one complete list.** Whether a repository opens without

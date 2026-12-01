@@ -693,3 +693,77 @@ fn e2e_restore_names_what_is_in_the_way_of_a_file_the_list_shows() {
         }
     );
 }
+
+/// The screen tests of 2026-12-01: with the bin on, a Restore moved the file's own version to
+/// the bin first (a changed file, one marked Skip Worktree), and the status bar said only
+/// *Restored 'a.txt' as … has it*, never where the version it replaced went. It says so, with
+/// many files too; with the bin off it says nothing of a bin.
+#[test]
+fn e2e_a_restore_says_the_version_it_replaced_is_in_the_bin() {
+    run_isolated!(
+        "e2e_a_restore_says_the_version_it_replaced_is_in_the_bin",
+        |area| {
+            let bin_name = ctrlgit_core::trash::bin_name();
+            for bin in [true, false] {
+                let folder = area.join(format!("bin_{bin}"));
+                fs::create_dir_all(&folder).unwrap();
+                let repo = fixture_repo(&folder);
+                let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                    .trim()
+                    .to_string();
+                // `base` has another version of `a.txt` than the index: git restores it.
+                git(&repo, &["update-index", "--skip-worktree", "a.txt"]);
+                fs::write(repo.join("a.txt"), "my local settings\n").unwrap();
+                let config = CtrlGitConfig {
+                    discard_to_trash: bin,
+                    ..test_config()
+                };
+                let mut d = Driver::open_with_config(&repo, config);
+                d.settle_until_still();
+
+                for path in ["a.txt", "dir/b.txt"] {
+                    d.app.status_message = None;
+                    d.app
+                        .restore_file_version(base.clone(), path.to_string(), false);
+                    // No status lists the file marked Skip Worktree: it is restored unasked.
+                    d.run_until("the question or the restore", |app| {
+                        app.prompt_modal.is_some() || status_text(app).contains("Restor")
+                    });
+                    if d.app.prompt_modal.is_some() {
+                        confirm_restore(&mut d);
+                    } else {
+                        d.run_until("the restore", jobs_and_their_refresh_done);
+                    }
+                    let said = status_text(&d.app);
+                    assert!(said.starts_with(&format!("Restored '{path}'")), "{said}");
+                    assert_eq!(
+                        said.contains(bin_name),
+                        bin,
+                        "bin {bin}, {path}: \"{said}\""
+                    );
+                }
+                assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
+                assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "bee\n");
+
+                // Many files at once.
+                fs::write(repo.join("a.txt"), "mine again\n").unwrap();
+                fs::write(repo.join("dir/b.txt"), "bee again\n").unwrap();
+                d.settle_until_still();
+                let files: Vec<FileChange> = ["a.txt", "dir/b.txt"]
+                    .into_iter()
+                    .map(|path| FileChange {
+                        path: path.to_string(),
+                        status: "M".to_string(),
+                        old_path: None,
+                    })
+                    .collect();
+                let head = head_hash(&repo);
+                d.app.restore_files_version(head, &files);
+                confirm_restore(&mut d);
+                let said = status_text(&d.app);
+                assert!(said.starts_with("Restored 2 files"), "{said}");
+                assert_eq!(said.contains(bin_name), bin, "bin {bin}: \"{said}\"");
+            }
+        }
+    );
+}
