@@ -1277,18 +1277,23 @@ pub(super) fn render_discard_submodule(
             {
                 let remove_untracked = form.remove_untracked;
                 let path = path.clone();
-                // What the dialog showed goes with the job: the discard does that or nothing.
+                // What the dialog showed goes with the job: the discard does that or nothing,
+                // with the bin as the dialog said it even if the setting is turned off before
+                // the job runs (counter-review of the merge of review 2026-12-01, F2).
                 let shown = preview.clone();
+                let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
                 *run = DialogRun::job(queue(
                     format!("Discarding the changes of submodule '{path}'"),
                     None,
                     move |root| {
-                        ctrlgit_core::ops::discard_submodule_changes(
-                            root,
-                            &path,
-                            &shown,
-                            remove_untracked,
-                        )
+                        ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                            ctrlgit_core::ops::discard_submodule_changes(
+                                root,
+                                &path,
+                                &shown,
+                                remove_untracked,
+                            )
+                        })
                         .map(|done| {
                             // What stood in the way of a file went to the bin too, and is named
                             // (code review 2026-11-26, merge of phase 9), alone when nothing else
@@ -1573,32 +1578,36 @@ pub(super) fn render_delete_submodule(
                 // Not checked out, with files in its folder: they went to the bin first (code
                 // review 2026-12-01, C4), and the status bar says so.
                 let held = matches!(&form.lost, Some(Ok(lost)) if !lost.not_checked_out.is_empty());
+                // The bin as the dialog said it, even if the setting is turned off before the job
+                // runs (counter-review of the merge of review 2026-12-01, F2).
+                let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
                 *run = DialogRun::job(queue(
                     format!("Deleting submodule '{path}'"),
                     None,
                     move |root| {
-                        ctrlgit_core::ops::delete_submodule(root, &path, &name, remove_clone)
-                            .map(|_| {
-                                let binned = if held && ctrlgit_core::trash::discards_go_to_trash()
-                                {
-                                    format!(
-                                        "; what its folder held is in the {}",
-                                        ctrlgit_core::trash::bin_name()
-                                    )
-                                } else {
-                                    String::new()
-                                };
+                        ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                            ctrlgit_core::ops::delete_submodule(root, &path, &name, remove_clone)
+                        })
+                        .map(|_| {
+                            let binned = if held && asked_the_bin {
                                 format!(
-                                    "Deleted submodule '{path}'{binned}: commit the change to share it"
+                                    "; what its folder held is in the {}",
+                                    ctrlgit_core::trash::bin_name()
                                 )
-                            })
-                            .map_err(|e| match e {
-                                // What went to the bin before git failed, said as is.
-                                ctrlgit_core::AppError::PartlyDone(message) => {
-                                    format!("Submodule '{path}' was not deleted. {message}")
-                                }
-                                e => format!("Could not delete submodule '{path}': {e}"),
-                            })
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "Deleted submodule '{path}'{binned}: commit the change to share it"
+                            )
+                        })
+                        .map_err(|e| match e {
+                            // What went to the bin before git failed, said as is.
+                            ctrlgit_core::AppError::PartlyDone(message) => {
+                                format!("Submodule '{path}' was not deleted. {message}")
+                            }
+                            e => format!("Could not delete submodule '{path}': {e}"),
+                        })
                     },
                 ));
                 *close = true;

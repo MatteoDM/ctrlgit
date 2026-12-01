@@ -4397,8 +4397,12 @@ Commits on your local branches will not be affected."
                                 if ui.add(btn).clicked() {
                                     let p = path.clone();
                                     let f = *force;
+                                    // The bin as it was when the button was clicked, for the files
+                                    // of a submodule not checked out that `deinit -f` deletes
+                                    // (counter-review of the merge of review 2026-12-01, F2).
+                                    let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
                                     *run = DialogRun::job(queue(format!("Deinitializing submodule '{p}'"), None, move |root| {
-                                        ctrlgit_core::ops::deinit_submodule(root, &p, f)
+                                        ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || ctrlgit_core::ops::deinit_submodule(root, &p, f))
                                             .map(|_| format!("Deinitialized submodule '{p}'"))
                                             .map_err(|e| format!("Failed to deinitialize submodule: {e}"))
                                     }));
