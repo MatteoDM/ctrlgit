@@ -295,14 +295,25 @@ pub struct SubmoduleDiscardForm {
     pub path: String,
     pub preview: Option<Result<SubmoduleDiscardPreview, String>>,
     pub remove_untracked: bool,
+    /// The number of the read whose answer it waits for ([`preview_id`]).
+    pub reading: u64,
+}
+
+/// The number of the latest read of a submodule dialog (*Discard Submodule Changes*, *Delete
+/// Submodule*): each dialog waits for the answer of its own read, never for that of a dialog
+/// closed before it on the same submodule (code review 2026-12-01, B5).
+static NEXT_READING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_reading() -> u64 {
+    NEXT_READING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What the preview of a discard read, waiting for its dialog.
 type PreviewAnswer = Option<Result<SubmoduleDiscardPreview, String>>;
 
-/// Where the preview of the discard of `path` waits for its dialog.
-fn preview_id(path: &str) -> egui::Id {
-    egui::Id::unique(("ctrlgit-submodule-discard-preview", path))
+/// Where the preview of the discard read number `reading` waits for its dialog.
+fn preview_id(reading: u64) -> egui::Id {
+    egui::Id::unique(("ctrlgit-submodule-discard-preview", reading))
 }
 
 /// What deleting a submodule loses, read when its dialog opens: changed and untracked files.
@@ -314,9 +325,9 @@ type LostAnswer = Option<Result<ctrlgit_core::ops::SubmoduleWorkLost, String>>;
 /// an error when it cannot be deleted safely.
 type CloneAnswer = Option<Result<Option<(String, bool)>, String>>;
 
-/// Where what deleting `path` loses waits for its dialog.
-fn lost_id(path: &str) -> egui::Id {
-    egui::Id::unique(("ctrlgit-submodule-delete-lost", path))
+/// Where what deleting a submodule loses, read number `reading`, waits for its dialog.
+fn lost_id(reading: u64) -> egui::Id {
+    egui::Id::unique(("ctrlgit-submodule-delete-lost", reading))
 }
 
 /// *Delete Submodule*.
@@ -331,6 +342,8 @@ pub struct SubmoduleDeleteForm {
     /// The folder of its clone, read with `lost`: `None` while it is read.
     pub clone: CloneAnswer,
     pub remove_clone: bool,
+    /// The number of the read whose answer it waits for ([`lost_id`]).
+    pub reading: u64,
     /// `.gitmodules` has changes not staged, as the list showed it when the dialog opened: `git
     /// rm` refuses then, so it is said before the click, with *Stage .gitmodules* (code review
     /// 2026-11-26, B8).
@@ -351,6 +364,18 @@ pub struct WorktreeRemoveForm {
 }
 
 impl CtrlGitApp {
+    /// Whether a dialog shown, set aside while an answer is applied, or waiting its turn is one
+    /// that `waits`: the answer of a read is kept for such a dialog only, and dropped for one
+    /// closed meanwhile.
+    fn a_dialog_waits(&self, waits: impl Fn(&PromptModal) -> bool) -> bool {
+        self.prompt_modal.as_ref().is_some_and(&waits)
+            || self
+                .answer_under_dialog
+                .as_ref()
+                .is_some_and(|(modal, _, _)| waits(modal))
+            || self.pending_modal.iter().any(|(_, _, modal)| waits(modal))
+    }
+
     fn submodule_named(&self, path: &str) -> Option<&Submodule> {
         self.repo_state
             .as_ref()?
@@ -375,14 +400,14 @@ impl CtrlGitApp {
     /// The answer reaches the dialog through egui's memory ([`preview_id`]): an answer is applied
     /// with the dialog on screen set aside (`apply_answer`), so it can't fill it in place.
     pub(crate) fn open_discard_submodule(&mut self, path: &str) {
-        let id = preview_id(path);
-        self.repaint
-            .data_mut(|d| d.remove_temp::<PreviewAnswer>(id));
+        let reading = next_reading();
+        let id = preview_id(reading);
         self.prompt_modal = Some(PromptModal::DiscardSubmodule(Box::new(
             SubmoduleDiscardForm {
                 path: path.to_string(),
                 preview: None,
                 remove_untracked: false,
+                reading,
             },
         )));
         let read_path = path.to_string();
@@ -393,6 +418,12 @@ impl CtrlGitApp {
                     .map_err(|e| e.to_string())
             },
             move |app, preview| {
+                let waits = |modal: &PromptModal| {
+                    matches!(modal, PromptModal::DiscardSubmodule(form) if form.reading == reading)
+                };
+                if !app.a_dialog_waits(waits) {
+                    return;
+                }
                 app.repaint
                     .data_mut(|d| d.insert_temp::<PreviewAnswer>(id, Some(preview)));
                 app.repaint.request_repaint();
@@ -411,9 +442,8 @@ impl CtrlGitApp {
         };
         let (path, name) = (sub.path.clone(), sub.name.clone());
         let gitmodules_unstaged = gitmodules_unstaged(self.repo_state.as_ref());
-        let id = lost_id(&path);
-        self.repaint
-            .data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(id));
+        let reading = next_reading();
+        let id = lost_id(reading);
         self.prompt_modal = Some(PromptModal::DeleteSubmodule(Box::new(
             SubmoduleDeleteForm {
                 path: path.clone(),
@@ -421,6 +451,7 @@ impl CtrlGitApp {
                 lost: None,
                 clone: None,
                 remove_clone: false,
+                reading,
                 gitmodules_unstaged,
             },
         )));
@@ -439,6 +470,12 @@ impl CtrlGitApp {
                 (lost, clone)
             },
             move |app, (lost, clone)| {
+                let waits = |modal: &PromptModal| {
+                    matches!(modal, PromptModal::DeleteSubmodule(form) if form.reading == reading)
+                };
+                if !app.a_dialog_waits(waits) {
+                    return;
+                }
                 app.repaint.data_mut(|d| {
                     d.insert_temp::<(LostAnswer, CloneAnswer)>(id, (Some(lost), Some(clone)))
                 });
@@ -1045,7 +1082,7 @@ pub(super) fn render_discard_submodule(
     let path = form.path.clone();
     if form.preview.is_none() {
         form.preview = ui
-            .data_mut(|d| d.remove_temp::<PreviewAnswer>(preview_id(&path)))
+            .data_mut(|d| d.remove_temp::<PreviewAnswer>(preview_id(form.reading)))
             .flatten();
     }
     let preview = match &form.preview {
@@ -1203,6 +1240,16 @@ pub(super) fn render_discard_submodule(
                 warning(),
             );
         }
+        // Its checkout writes over the user's ignored files where the recorded commit has files:
+        // named whether the bin is on or off (code review 2026-12-01, C3).
+        if !preview.ignored_written_over.is_empty() {
+            sentence(
+                ui,
+                ignored_written_over_sentence(preview.ignored_written_over.len()),
+                warning(),
+            );
+            listed(ui, &preview.ignored_written_over);
+        }
     }
     if let Some(note) = nested_moved {
         sentence(ui, note, warning());
@@ -1244,43 +1291,69 @@ pub(super) fn render_discard_submodule(
                         )
                         .map(|done| {
                             // What stood in the way of a file went to the bin too, and is named
-                            // (code review 2026-11-26, merge of phase 9).
-                            let bin = if done.binned {
-                                let aside = match done.aside.as_slice() {
-                                    [] => String::new(),
-                                    aside => {
-                                        let shown: Vec<String> = aside
-                                            .iter()
-                                            .take(4)
-                                            .map(|p| format!("'{p}'"))
-                                            .collect();
-                                        match aside.len().saturating_sub(4) {
-                                            0 => format!(", with {}", shown.join(", ")),
-                                            more => {
-                                                format!(
-                                                    ", with {} and {more} more",
-                                                    shown.join(", ")
-                                                )
-                                            }
-                                        }
-                                    }
-                                };
-                                format!(
-                                    "; its changes are in the {}{aside}",
-                                    ctrlgit_core::trash::bin_name()
-                                )
-                            } else {
-                                String::new()
-                            };
-                            format!("Submodule '{path}' is back at its recorded commit{bin}")
+                            // (code review 2026-11-26, merge of phase 9), alone when nothing else
+                            // was discarded (the ignored files going back writes over, C3).
+                            let changes = !shown.changed.is_empty()
+                                || (remove_untracked && !shown.untracked.is_empty());
+                            format!(
+                                "Submodule '{path}' is back at its recorded commit{}",
+                                in_the_bin_words(done.binned, changes, &done.aside)
+                            )
                         })
-                        .map_err(|e| failed(&format!("Discard in submodule '{path}' failed"), e))
+                        // A discard done in part says what it did and what stayed: never shown as
+                        // a failure (code review 2026-12-01, A2).
+                        .map_err(|e| match e {
+                            ctrlgit_core::AppError::PartlyDone(message) => message,
+                            e => failed(&format!("Discard in submodule '{path}' failed"), e),
+                        })
                     },
                 ));
                 *close = true;
             }
         });
     });
+}
+
+/// What the confirmation of *Discard Submodule Changes* says of the `count` ignored files of the
+/// user's that going back to the recorded commit writes over or deletes: going to the bin, or
+/// deleted, as discards are set (code review 2026-12-01, C3).
+fn ignored_written_over_sentence(count: usize) -> String {
+    let (file, go, are, them) = if count == 1 {
+        ("file", "goes", "is", "it")
+    } else {
+        ("files", "go", "are", "them")
+    };
+    let fate = if ctrlgit_core::trash::discards_go_to_trash() {
+        format!("{go} to the {} first", ctrlgit_core::trash::bin_name())
+    } else {
+        format!("{are} deleted: no commit has {them}")
+    };
+    format!(
+        "{} {count} ignored {file} of yours where the commit recorded here has files {fate}, as \
+         going back writes over {them}:",
+        Codicon::Warning.glyph()
+    )
+}
+
+/// What the status bar adds after a submodule discard that went through: what is in the bin,
+/// `changes` when files of the submodule were discarded, `aside` what stood in git's way and went
+/// there too (paths from the top).
+fn in_the_bin_words(binned: bool, changes: bool, aside: &[String]) -> String {
+    if !binned {
+        return String::new();
+    }
+    let bin = ctrlgit_core::trash::bin_name();
+    let shown: Vec<String> = aside.iter().take(4).map(|p| format!("'{p}'")).collect();
+    let names = match aside.len().saturating_sub(4) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    };
+    match (changes, aside.len()) {
+        (_, 0) => format!("; its changes are in the {bin}"),
+        (true, _) => format!("; its changes are in the {bin}, with {names}"),
+        (false, 1) => format!("; {names}, which it wrote over, is in the {bin}"),
+        (false, _) => format!("; {names}, which it wrote over, are in the {bin}"),
+    }
 }
 
 /// What deleting a submodule loses, in words: the changed and untracked files the list could
@@ -1355,7 +1428,7 @@ pub(super) fn render_delete_submodule(
     );
     if form.lost.is_none()
         && let Some((lost, clone)) =
-            ui.data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(lost_id(&form.path)))
+            ui.data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(lost_id(form.reading)))
     {
         form.lost = lost;
         form.clone = clone;
@@ -1372,6 +1445,26 @@ pub(super) fn render_delete_submodule(
                 *close = true;
             }
             return;
+        }
+        // Not checked out, but files of the user's in its folder, which no list shows: `git rm
+        // -f` deletes them (code review 2026-12-01, C4).
+        Some(Ok(lost)) if !lost.not_checked_out.is_empty() => {
+            ui.add_space(4.0);
+            let fate = if ctrlgit_core::trash::discards_go_to_trash() {
+                format!("go to the {} first", ctrlgit_core::trash::bin_name())
+            } else {
+                "are deleted with it".to_string()
+            };
+            sentence(
+                ui,
+                format!(
+                    "{} It is not checked out, but its folder holds what no list shows, which \
+                     the deletion takes: these {fate}:",
+                    Codicon::Warning.glyph()
+                ),
+                warning(),
+            );
+            listed(ui, &lost.not_checked_out);
         }
         Some(Ok(lost)) if lost.any() => {
             ui.add_space(4.0);
@@ -1477,15 +1570,35 @@ pub(super) fn render_delete_submodule(
             {
                 let (path, name, remove_clone) =
                     (form.path.clone(), form.name.clone(), form.remove_clone);
+                // Not checked out, with files in its folder: they went to the bin first (code
+                // review 2026-12-01, C4), and the status bar says so.
+                let held = matches!(&form.lost, Some(Ok(lost)) if !lost.not_checked_out.is_empty());
                 *run = DialogRun::job(queue(
                     format!("Deleting submodule '{path}'"),
                     None,
                     move |root| {
                         ctrlgit_core::ops::delete_submodule(root, &path, &name, remove_clone)
                             .map(|_| {
-                                format!("Deleted submodule '{path}': commit the change to share it")
+                                let binned = if held && ctrlgit_core::trash::discards_go_to_trash()
+                                {
+                                    format!(
+                                        "; what its folder held is in the {}",
+                                        ctrlgit_core::trash::bin_name()
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                format!(
+                                    "Deleted submodule '{path}'{binned}: commit the change to share it"
+                                )
                             })
-                            .map_err(|e| format!("Could not delete submodule '{path}': {e}"))
+                            .map_err(|e| match e {
+                                // What went to the bin before git failed, said as is.
+                                ctrlgit_core::AppError::PartlyDone(message) => {
+                                    format!("Submodule '{path}' was not deleted. {message}")
+                                }
+                                e => format!("Could not delete submodule '{path}': {e}"),
+                            })
                     },
                 ));
                 *close = true;
@@ -1614,6 +1727,7 @@ mod tests {
                 untracked,
                 ignored,
                 assumed,
+                not_checked_out: Vec::new(),
             })
         };
         assert_eq!(lost(1, 2, 0, 0), "1 changed and 2 untracked file(s)");

@@ -649,3 +649,160 @@ fn undo_stash_apply_refused_by_the_bin_for_a_file_in_use_says_nothing_was_undone
     assert_eq!(in_the_bin("clash-r1.txt").len(), 1);
     assert_eq!(repo.read("sub/added-r2.txt").as_deref(), Some("added r2\n"));
 }
+
+/// *Discard Submodule Changes* going back to the recorded commit, which writes over the user's
+/// ignored `cfg-c3` and deletes the ignored `a-c3/junk-c3.log` (the recorded commit has the file
+/// `a-c3` where HEAD has the folder): the preview its dialog shows names them, they go to the bin
+/// first, and the result names them (code review 2026-12-01, C3).
+#[test]
+fn a_submodule_going_back_bins_the_ignored_files_it_writes_over_as_its_dialog_said() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let library = TestRepo::new();
+    library.write(".gitignore", "*.log\ncfg-c3\n");
+    library.write("a-c3/1.txt", "tracked in the folder\n");
+    git(library.path(), &["add", "-A"]);
+    git(library.path(), &["commit", "-qm", "a folder"]);
+    git(library.path(), &["rm", "-q", "-r", "a-c3"]);
+    library.write("a-c3", "the recorded commit's file\n");
+    library.write("cfg-c3", "the recorded commit's cfg\n");
+    git(library.path(), &["add", "a-c3"]);
+    git(library.path(), &["add", "-f", "cfg-c3"]);
+    git(library.path(), &["commit", "-qm", "a is a file"]);
+    let parent = TestRepo::new();
+    parent.write("root.txt", "root\n");
+    git(parent.path(), &["add", "-A"]);
+    git(parent.path(), &["commit", "-qm", "root"]);
+    git(
+        parent.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.root(),
+            "sub",
+        ],
+    );
+    git(parent.path(), &["commit", "-qm", "add sub"]);
+    let sub = parent.path().join("sub");
+    git(&sub, &["config", "core.autocrlf", "false"]);
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    parent.write("sub/a-c3/junk-c3.log", "the user's log\n");
+    parent.write("sub/cfg-c3", "the user's own cfg\n");
+
+    let shown = ctrlgit_core::ops::submodule_discard_preview(parent.root(), "sub").unwrap();
+    assert_eq!(shown.ignored_written_over, ["a-c3/junk-c3.log", "cfg-c3"]);
+    let read = ctrlgit_core::ops::working_tree_preview(
+        parent.root(),
+        &ctrlgit_core::ops::WorkingTreeAction::DiscardSubmodule {
+            path: "sub".to_string(),
+            remove_untracked: false,
+        },
+    )
+    .unwrap();
+    assert!(
+        ["sub/a-c3/junk-c3.log", "sub/cfg-c3"]
+            .iter()
+            .all(|file| read.to_trash.iter().any(|binned| binned == file)),
+        "{read:?}"
+    );
+
+    let done = ctrlgit_core::ops::discard_submodule_changes(parent.root(), "sub", &shown, false)
+        .expect("discard");
+    assert!(done.binned, "{done:?}");
+    assert_eq!(done.aside, ["sub/a-c3/junk-c3.log", "sub/cfg-c3"]);
+    assert_eq!(in_the_bin("cfg-c3"), ["the user's own cfg\n"]);
+    assert_eq!(in_the_bin("junk-c3.log"), ["the user's log\n"]);
+    assert_eq!(
+        parent.read("sub/cfg-c3").as_deref(),
+        Some("the recorded commit's cfg\n")
+    );
+}
+
+/// A repository cloned without `--recurse-submodules` from one recording the submodule `lib`,
+/// with files of the user's in the folder git left for it: `(top, origin, library)`.
+fn not_checked_out_with_files(tag: &str) -> (TestRepo, TestRepo, TestRepo) {
+    let library = TestRepo::new();
+    library.write("lib.c", "int lib;\n");
+    git(library.path(), &["add", "-A"]);
+    git(library.path(), &["commit", "-qm", "lib"]);
+    let origin = TestRepo::new();
+    origin.write("a.txt", "a\n");
+    git(origin.path(), &["add", "-A"]);
+    git(origin.path(), &["commit", "-qm", "a"]);
+    git(
+        origin.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.root(),
+            "lib",
+        ],
+    );
+    git(origin.path(), &["commit", "-qm", "lib"]);
+    let top = TestRepo::new();
+    fs::remove_dir_all(top.path()).unwrap();
+    git(origin.path(), &["clone", "-q", origin.root(), top.root()]);
+    assert!(top.path().join("lib").is_dir() && !top.path().join("lib/.git").exists());
+    top.write(&format!("lib/notes-{tag}.txt"), "mine, in no commit\n");
+    top.write(&format!("lib/src-{tag}/copied-{tag}.c"), "copied by hand\n");
+    (top, origin, library)
+}
+
+/// C4 with the bin on: *Delete This Submodule…* and `deinit -f` of a submodule not checked out
+/// put the files of its folder in the bin before git deletes them, as `deinit`'s preview says.
+#[test]
+fn the_files_in_the_folder_of_a_submodule_not_checked_out_go_to_the_bin() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (top, _origin, _library) = not_checked_out_with_files("c4d");
+    let lost = ctrlgit_core::ops::submodule_uncommitted(top.root(), "lib").unwrap();
+    assert_eq!(lost.not_checked_out, ["lib/notes-c4d.txt", "lib/src-c4d/"]);
+    ctrlgit_core::ops::delete_submodule(top.root(), "lib", "lib", false).expect("delete");
+    assert!(!top.path().join("lib").exists());
+    assert_eq!(in_the_bin("notes-c4d.txt"), ["mine, in no commit\n"]);
+    assert_eq!(
+        bin_items("src-c4d").len(),
+        1,
+        "its folder went to the bin whole"
+    );
+
+    let (top, _origin, _library) = not_checked_out_with_files("c4i");
+    let read = ctrlgit_core::ops::working_tree_preview(
+        top.root(),
+        &ctrlgit_core::ops::WorkingTreeAction::Deinit {
+            path: "lib".to_string(),
+            force: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(read.to_trash, ["lib/notes-c4i.txt", "lib/src-c4i"]);
+    assert!(read.loses("lib/src-c4i/copied-c4i.c"), "{read:?}");
+    ctrlgit_core::ops::deinit_submodule(top.root(), "lib", true).expect("deinit -f");
+    assert!(!top.path().join("lib/notes-c4i.txt").exists());
+    assert_eq!(in_the_bin("notes-c4i.txt"), ["mine, in no commit\n"]);
+    assert_eq!(bin_items("src-c4i").len(), 1);
+}
+
+/// C4, counter-review: the files of a submodule not checked out went to the bin, then `git rm`
+/// failed (its gitlink was taken out of the index, `.gitmodules` still lists it): the error says
+/// where the files went.
+#[test]
+fn a_deletion_git_refuses_after_the_bin_took_the_files_says_where_they_went() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (top, _origin, _library) = not_checked_out_with_files("c4r");
+    git(top.path(), &["rm", "-q", "--cached", "lib"]);
+    let done = ctrlgit_core::ops::delete_submodule(top.root(), "lib", "lib", false);
+    let Err(ctrlgit_core::AppError::PartlyDone(message)) = &done else {
+        panic!("{done:?}");
+    };
+    assert!(message.contains("'lib/notes-c4r.txt'"), "{message}");
+    assert!(
+        message.contains(ctrlgit_core::trash::bin_name()),
+        "{message}"
+    );
+    assert_eq!(in_the_bin("notes-c4r.txt"), ["mine, in no commit\n"]);
+}

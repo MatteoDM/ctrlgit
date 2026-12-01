@@ -3445,6 +3445,7 @@ fn deleting_a_submodule_counts_its_ignored_and_assume_unchanged_files() {
             untracked: 0,
             ignored: 2,
             assumed: 2,
+            not_checked_out: Vec::new(),
         }
     );
     assert!(lost.any());
@@ -3505,4 +3506,182 @@ fn deleting_a_submodule_keeps_the_history_of_a_nested_one_with_its_git_folder_in
             "the nested submodule's only commit is gone (delete {delete})"
         );
     }
+}
+
+/// A submodule checked out at the commit before the one its parent records, where going back
+/// writes over the user's ignored files: its HEAD has the tracked folder `a/` (with the ignored
+/// `a/junk.log` in it) where the recorded commit has the file `a`, and the recorded commit has a
+/// `cfg` where the user keeps an ignored one. The parent at `parent/`, the submodule at
+/// `parent/sub` (code review 2026-12-01, C3).
+fn submodule_going_back_over_ignored_files(area: &TestArea) -> PathBuf {
+    let source = area.repo("source");
+    commit_file(&source, ".gitignore", "*.log\ncfg\n", "ignore");
+    std::fs::create_dir_all(source.join("a")).unwrap();
+    commit_file(&source, "a/1.txt", "tracked in the folder\n", "a folder");
+    git(&source, &["rm", "-q", "-r", "a"]);
+    std::fs::write(source.join("a"), "the recorded commit's file a\n").unwrap();
+    std::fs::write(source.join("cfg"), "the recorded commit's cfg\n").unwrap();
+    git(&source, &["add", "a"]);
+    git(&source, &["add", "-f", "cfg"]);
+    git(&source, &["commit", "-qm", "a is a file, cfg tracked"]);
+    let parent = area.repo("parent");
+    commit_file(&parent, "readme.txt", "parent\n", "parent");
+    git(&parent, &["submodule", "add", "-q", root(&source), "sub"]);
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    configure(&sub);
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    std::fs::write(sub.join("a/junk.log"), "the user's log, ignored\n").unwrap();
+    std::fs::write(sub.join("cfg"), "the user's own cfg\n").unwrap();
+    parent
+}
+
+/// C3 with the bin off: the preview the dialog renders from names the ignored files going back
+/// writes over, the guard's preview names them as lost (one inside a folder the recorded commit
+/// has a file at too), a new one saved after the question stops the discard, and git then
+/// deletes or writes over them as said.
+#[test]
+fn discarding_a_submodule_names_the_ignored_files_going_back_writes_over() {
+    let area = TestArea::new("discard_ignored_written_over");
+    let parent = submodule_going_back_over_ignored_files(&area);
+    let sub = parent.join("sub");
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert!(shown.moves_head());
+    assert!(
+        shown.changed.is_empty() && shown.untracked.is_empty(),
+        "{shown:?}"
+    );
+    assert_eq!(shown.ignored_written_over, ["a/junk.log", "cfg"]);
+    let read = ctrlgit_core::ops::working_tree_preview(
+        root(&parent),
+        &ctrlgit_core::ops::WorkingTreeAction::DiscardSubmodule {
+            path: "sub".to_string(),
+            remove_untracked: false,
+        },
+    )
+    .unwrap();
+    assert!(read.loses("sub/a/junk.log"), "{read:?}");
+    assert!(read.loses("sub/cfg"), "{read:?}");
+    assert!(read.to_trash.is_empty(), "the bin is off: {read:?}");
+
+    // One more saved after the question: not what it said, nothing is done.
+    std::fs::write(sub.join("a/more.log"), "saved since\n").unwrap();
+    let refused = discard_submodule_changes(root(&parent), "sub", &shown, false);
+    assert!(
+        matches!(&refused, Err(ctrlgit_core::error::AppError::Refused(why)) if why.contains("changed since")),
+        "{refused:?}"
+    );
+    assert!(sub.join("a/more.log").exists());
+    assert_eq!(
+        std::fs::read_to_string(sub.join("cfg")).unwrap(),
+        "the user's own cfg\n"
+    );
+
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert_eq!(
+        shown.ignored_written_over,
+        ["a/junk.log", "a/more.log", "cfg"]
+    );
+    discard_submodule_changes(root(&parent), "sub", &shown, false).expect("discard");
+    assert!(sub.join("a").is_file());
+    assert_eq!(
+        std::fs::read_to_string(sub.join("cfg")).unwrap(),
+        "the recorded commit's cfg\n"
+    );
+}
+
+/// A repository `top` cloned without `--recurse-submodules` from one recording the submodule
+/// `lib`: `lib/` is the empty folder git leaves for it.
+fn clone_with_a_submodule_not_checked_out(area: &TestArea) -> PathBuf {
+    let lib = area.repo("lib-origin");
+    commit_file(&lib, "lib.c", "int lib;\n", "lib");
+    let origin = area.repo("origin");
+    commit_file(&origin, "a.txt", "a\n", "a");
+    git(&origin, &["submodule", "add", "-q", root(&lib), "lib"]);
+    git(&origin, &["commit", "-qm", "lib"]);
+    git(&area.0, &["clone", "-q", root(&origin), "top"]);
+    let top = area.0.join("top");
+    configure(&top);
+    assert!(top.join("lib").is_dir() && !top.join("lib/.git").exists());
+    top
+}
+
+/// C4 with the bin off: the files the user put in the folder of a submodule that is not checked
+/// out (no list shows them) are named by *Delete This Submodule…*'s read and by `deinit`'s
+/// preview, which says too that git refuses `deinit` without `--force`; `git rm -f` and `deinit
+/// -f` then delete them, as said.
+#[test]
+fn the_files_in_the_folder_of_a_submodule_not_checked_out_are_named_before_they_go() {
+    let area = TestArea::new("not_checked_out_files");
+    let top = clone_with_a_submodule_not_checked_out(&area);
+    // Its empty folder loses nothing.
+    let lost = submodule_uncommitted(root(&top), "lib").unwrap();
+    assert!(!lost.any(), "{lost:?}");
+
+    std::fs::write(top.join("lib/notes.txt"), "mine, in no commit\n").unwrap();
+    std::fs::create_dir_all(top.join("lib/src")).unwrap();
+    std::fs::write(top.join("lib/src/copied.c"), "copied by hand\n").unwrap();
+    let lost = submodule_uncommitted(root(&top), "lib").unwrap();
+    assert!(lost.any());
+    assert_eq!(lost.not_checked_out, ["lib/notes.txt", "lib/src/"]);
+
+    let deinit = |force| {
+        ctrlgit_core::ops::working_tree_preview(
+            root(&top),
+            &ctrlgit_core::ops::WorkingTreeAction::Deinit {
+                path: "lib".to_string(),
+                force,
+            },
+        )
+        .unwrap()
+    };
+    let forced = deinit(true);
+    assert_eq!(forced.refusal, None);
+    assert!(
+        forced.loses("lib/notes.txt") && forced.loses("lib/src/copied.c"),
+        "{forced:?}"
+    );
+    assert!(forced.to_trash.is_empty(), "the bin is off: {forced:?}");
+    let plain = deinit(false);
+    assert!(
+        plain
+            .refusal
+            .as_deref()
+            .is_some_and(|why| why.contains("--force")),
+        "{plain:?}"
+    );
+    assert!(ctrlgit_core::ops::deinit_submodule(root(&top), "lib", false).is_err());
+    assert!(top.join("lib/notes.txt").exists(), "git refused, as said");
+
+    delete_submodule(root(&top), "lib", "lib", false).expect("delete");
+    assert!(
+        !top.join("lib").exists(),
+        "the folder went, with what was named"
+    );
+}
+
+/// C3 on Windows and macOS (`core.ignorecase=true`, set here by hand): the recorded commit's
+/// `Config.json` is written over the user's ignored `config.json` there, which the question
+/// names (counter-review of code review 2026-12-01, phase 2).
+#[test]
+fn the_ignored_file_written_over_is_named_without_case_where_git_ignores_it() {
+    let area = TestArea::new("ignored_written_over_icase");
+    let source = area.repo("source");
+    commit_file(&source, ".gitignore", "*.json\n", "ignore");
+    std::fs::write(source.join("Config.json"), "the commit's\n").unwrap();
+    git(&source, &["add", "-f", "Config.json"]);
+    git(&source, &["commit", "-qm", "Config.json tracked"]);
+    let parent = area.repo("parent");
+    commit_file(&parent, "readme.txt", "parent\n", "parent");
+    git(&parent, &["submodule", "add", "-q", root(&source), "sub"]);
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    configure(&sub);
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    std::fs::write(sub.join("config.json"), "the user's\n").unwrap();
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert!(shown.ignored_written_over.is_empty(), "{shown:?}");
+    git(&sub, &["config", "core.ignorecase", "true"]);
+    let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
+    assert_eq!(shown.ignored_written_over, ["config.json"]);
 }
