@@ -1629,14 +1629,24 @@ fn skip_worktree_file_on_disk(
 /// One pass over the entries, from the top. A folder is looked at on disk only when its first
 /// entry is `skip-worktree` (otherwise it can't be such a folder), once; the entries under a
 /// folder missing from the disk (those a sparse checkout leaves out) are passed over by a binary
-/// search. Not called in a repository without a `skip-worktree` entry.
+/// search. Not called in a repository without a `skip-worktree` entry, nor with
+/// `core.ignoreCase`, where gitoxide passes over no such folder.
+///
+/// With `assumed_too`, an `assume-unchanged` entry counts as `skip-worktree`: the walk takes it
+/// for one ([`index_to_walk`]).
 fn entries_to_walk_skip_worktree_folders(
     workdir: &std::path::Path,
     index: &gix::index::State,
     folders: &mut FoldersOnDisk,
+    assumed_too: bool,
 ) -> InprocResult<Vec<usize>> {
     use gix::index::entry::{Flags, Mode};
     let entries = index.entries();
+    let skipped_flags = if assumed_too {
+        Flags::SKIP_WORKTREE | Flags::ASSUME_VALID
+    } else {
+        Flags::SKIP_WORKTREE
+    };
     let full =
         |relative: &[u8]| gix::path::from_byte_slice(relative).map(|path| workdir.join(path));
     /// A folder of the walk: the prefix (`len` bytes) of the path of its first entry, `start`.
@@ -1700,7 +1710,7 @@ fn entries_to_walk_skip_worktree_folders(
     while at < entries.len() {
         let entry = &entries[at];
         let path: &[u8] = entry.path(index);
-        let skipped = entry.flags.contains(Flags::SKIP_WORKTREE);
+        let skipped = entry.flags.intersects(skipped_flags);
         while let Some(last) = open.last() {
             let folder = &entries[last.start].path(index)[..last.len];
             if path.len() > last.len && path.starts_with(folder) && path[last.len] == b'/' {
@@ -1758,16 +1768,113 @@ fn entries_to_walk_skip_worktree_folders(
     Ok(marked.into_iter().collect())
 }
 
-/// `index` in memory, with the entries at `marked` flagged `UPTODATE`
-/// ([`entries_to_walk_skip_worktree_folders`]). Its own function, never inlined: the copy written
-/// in `status_porcelain` itself made every status 10% slower in a sparse checkout of 100 000
-/// files, where it never ran (`bench_status`, 24.7 → 27.4 ms, the code around gitoxide's walk
-/// compiled otherwise).
+/// `Err` when an `assume-unchanged` `.gitignore` is not a file on disk (missing, a folder, a
+/// link): [`index_to_walk`] can't mark it `skip-worktree` then, as gitoxide (like git) reads the
+/// `.gitignore` of a `skip-worktree` entry from the index when the disk has none, and git does not
+/// for an `assume-unchanged` one. One probe per such file, none without one.
+fn assumed_ignore_files_on_disk(
+    workdir: &std::path::Path,
+    index: &gix::index::State,
+    ignore_case: bool,
+) -> InprocResult<()> {
+    use gix::index::entry::Flags;
+    for entry in index.entries() {
+        // One also `skip-worktree` is read from the index already: the copy changes nothing.
+        if !entry.flags.contains(Flags::ASSUME_VALID) || entry.flags.contains(Flags::SKIP_WORKTREE)
+        {
+            continue;
+        }
+        let path: &[u8] = entry.path(index);
+        let name = path
+            .iter()
+            .rposition(|b| *b == b'/')
+            .map_or(path, |at| &path[at + 1..]);
+        let is_ignore_file = if ignore_case {
+            name.eq_ignore_ascii_case(b".gitignore")
+        } else {
+            name == b".gitignore"
+        };
+        if !is_ignore_file {
+            continue;
+        }
+        let a_file = gix::path::from_byte_slice(path).is_ok_and(|relative| {
+            workdir
+                .join(relative)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        });
+        if !a_file {
+            return Err("an assume-unchanged .gitignore that is not a file on disk".into());
+        }
+    }
+    Ok(())
+}
+
+/// `untracked` without the rows whose path is an `assume-unchanged` entry of `index` (folded with
+/// `ignore_case` for a file, as is for a folder `p/`), as git lists none: its walk passes over a
+/// path the index has (`treat_one_path`, `index_name_is_other`). gitoxide lists one when the
+/// index and the disk disagree on a folder (a nested repository where the file was, a link or a
+/// file where a gitlink was), which it could not see for such an entry before [`index_to_walk`]
+/// marked it `skip-worktree`. Rows are few; the folded paths are gathered only for a row not in
+/// the index as it is, with `ignore_case`.
 #[inline(never)]
-fn with_entries_up_to_date(
+fn without_assumed_paths(
+    untracked: &mut Vec<Vec<u8>>,
+    index: &gix::index::State,
+    ignore_case: bool,
+) {
+    use gix::index::entry::Flags;
+    let assumed = |entry: &gix::index::Entry| entry.flags.contains(Flags::ASSUME_VALID);
+    let mut folded: Option<std::collections::HashSet<Vec<u8>>> = None;
+    untracked.retain(|row| {
+        let (path, folder) = match row.strip_suffix(b"/") {
+            Some(path) => (path, true),
+            None => (row.as_slice(), false),
+        };
+        if index.entry_by_path(path.into()).is_some_and(assumed) {
+            return false;
+        }
+        if folder || !ignore_case {
+            return true;
+        }
+        let folded = folded.get_or_insert_with(|| {
+            index
+                .entries()
+                .iter()
+                .filter(|entry| assumed(entry))
+                .map(|entry| entry.path(index).to_ascii_lowercase())
+                .collect()
+        });
+        !folded.contains(&path.to_ascii_lowercase())
+    });
+}
+
+/// `index` in memory as gitoxide's walk of the working tree must read it: the entries at `marked`
+/// flagged `UPTODATE` ([`entries_to_walk_skip_worktree_folders`]), and with `assumed_as_skipped`
+/// each `assume-unchanged` entry `skip-worktree` instead.
+///
+/// gitoxide (gix-dir 0.32, `resolve_file_type_with_index`) takes the kind of an `assume-unchanged`
+/// entry from the index, without looking at the disk, where git's walk looks at the disk (M5 and
+/// B3 of the code review of 2026-12-01): such a file that is a folder now was not walked, and the
+/// untracked files in it were in no row; and with `core.ignoreCase`, a folder whose entry
+/// gitoxide finds under it is marked so was taken for a folder, so a link in its place was walked
+/// through, to a folder anywhere, where git lists the link. For a `skip-worktree` entry the walk
+/// looks at the disk, and gitoxide compares neither kind with the disk (`index_as_worktree`):
+/// the list is git's, with no probe of the disk for these entries. The two other places gitoxide
+/// reads that flag are minded by the caller: a folder of two or more of them
+/// ([`entries_to_walk_skip_worktree_folders`] with `assumed_too`), and a `.gitignore` read from
+/// the index ([`assumed_ignore_files_on_disk`]).
+///
+/// Its own function, never inlined: the copy written in `status_porcelain` itself made every
+/// status 10% slower in a sparse checkout of 100 000 files, where it never ran (`bench_status`,
+/// 24.7 → 27.4 ms, the code around gitoxide's walk compiled otherwise).
+#[inline(never)]
+fn index_to_walk(
     index: gix::worktree::IndexPersistedOrInMemory,
     marked: &[usize],
+    assumed_as_skipped: bool,
 ) -> gix::worktree::IndexPersistedOrInMemory {
+    use gix::index::entry::Flags;
     let mut copy = match index {
         gix::worktree::IndexPersistedOrInMemory::InMemory(file) => file,
         gix::worktree::IndexPersistedOrInMemory::Persisted(shared) => {
@@ -1776,7 +1883,15 @@ fn with_entries_up_to_date(
     };
     let entries = copy.entries_mut();
     for &at in marked {
-        entries[at].flags.insert(gix::index::entry::Flags::UPTODATE);
+        entries[at].flags.insert(Flags::UPTODATE);
+    }
+    if assumed_as_skipped {
+        for entry in entries.iter_mut() {
+            if entry.flags.contains(Flags::ASSUME_VALID) {
+                entry.flags.remove(Flags::ASSUME_VALID);
+                entry.flags.insert(Flags::SKIP_WORKTREE | Flags::EXTENDED);
+            }
+        }
     }
     gix::worktree::IndexPersistedOrInMemory::InMemory(copy)
 }
@@ -1874,19 +1989,20 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     let index = if persisted.is_sparse() {
         gix::worktree::IndexPersistedOrInMemory::InMemory(expand_sparse_index(&repo, &persisted)?)
     } else {
-        gix::worktree::IndexPersistedOrInMemory::Persisted(persisted)
+        gix::worktree::IndexPersistedOrInMemory::Persisted(persisted.clone())
     };
     use gix::index::entry::Flags;
     // One pass over the entries for both: an intent-to-add entry sends the read to git, and the
     // gitlinks are kept for `undeclared_gitlinks_moved` (none in most repositories: nothing
     // more is read then).
     let mut gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)> = Vec::new();
-    let mut any_skipped = false;
+    let (mut any_skipped, mut any_assumed) = (false, false);
     for entry in index.entries() {
         if entry.flags.contains(Flags::INTENT_TO_ADD) {
             return Err("intent-to-add entries".into());
         }
         any_skipped |= entry.flags.contains(Flags::SKIP_WORKTREE);
+        any_assumed |= entry.flags.contains(Flags::ASSUME_VALID);
         if entry.mode == gix::index::entry::Mode::COMMIT
             && entry.stage_raw() == 0
             // Entries gitoxide does not compare with the disk, as git does not.
@@ -1909,18 +2025,40 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     {
         return Err("a skip-worktree file is on disk".into());
     }
-    // A folder of `skip-worktree` files on disk: its untracked files are listed, as git lists
-    // them, through an entry marked in a copy of the index in memory.
+    // The walk reads a copy of the index in memory, when it needs one (`index_to_walk`): an
+    // `assume-unchanged` entry marked `skip-worktree` instead, so that the walk looks at the disk
+    // for it, as git does; and a folder of `skip-worktree` files on disk with an entry marked, so
+    // that its untracked files are listed, as git lists them.
+    let walked = untracked_files != gix::status::UntrackedFiles::None;
+    let assumed_as_skipped = any_assumed && walked;
+    let ignore_case = walked
+        && (any_skipped || any_assumed)
+        && repo.filesystem_options().map_err(err)?.ignore_case;
     let marked = match repo.workdir() {
-        Some(workdir) if any_skipped && untracked_files != gix::status::UntrackedFiles::None => {
-            entries_to_walk_skip_worktree_folders(workdir, &index, &mut folders)?
+        Some(workdir) if walked && (any_skipped || assumed_as_skipped) => {
+            if assumed_as_skipped {
+                assumed_ignore_files_on_disk(workdir, &index, ignore_case)?;
+            }
+            // gitoxide passes over a folder of `skip-worktree` entries only when it tells case
+            // apart (gix-dir 0.32, `resolve_file_type_with_index`): with `core.ignoreCase` it
+            // looks at the disk for every folder, and nothing needs marking or probing.
+            if ignore_case {
+                Vec::new()
+            } else {
+                entries_to_walk_skip_worktree_folders(
+                    workdir,
+                    &index,
+                    &mut folders,
+                    assumed_as_skipped,
+                )?
+            }
         }
         _ => Vec::new(),
     };
-    let index = if marked.is_empty() {
+    let index = if marked.is_empty() && !assumed_as_skipped {
         index
     } else {
-        with_entries_up_to_date(index, &marked)
+        index_to_walk(index, &marked, assumed_as_skipped)
     };
 
     let iter = repo
@@ -2048,6 +2186,9 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
             .get(path)
             .is_some_and(|code| code.contains(&b'U') || code == b"AA" || code == b"DD")
     });
+    if assumed_as_skipped && !untracked.is_empty() {
+        without_assumed_paths(&mut untracked, &persisted, ignore_case);
+    }
     untracked.sort();
     let mut out = Vec::new();
     for (path, [x, y]) in &tracked {

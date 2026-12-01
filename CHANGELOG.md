@@ -43,6 +43,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Skip Worktree*** (two or more of them), in it, under it and in the folder above it, and those
   of a folder a sparse checkout leaves out: the built-in reader showed none of them, `git status`
   lists them.
+- **The list of changes shows the untracked files in a folder where a file marked *Assume
+  Unchanged* was**, as `git status` does: the built-in reader showed none of them. **On Windows
+  and macOS it no longer lists, as untracked files of the repository, the files behind a link put
+  where the folder of such a file was**, possibly a folder outside the repository: it shows the
+  link, as `git status` does.
 - ***Discard Submodule Changes* with the bin on puts in the bin the ignored files of yours that
   going back to the recorded commit writes over or deletes** (a `cfg` where that commit has a
   file, or the ignored files of a folder where it has a file): they were gone for good, those of
