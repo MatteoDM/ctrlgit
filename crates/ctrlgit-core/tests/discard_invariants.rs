@@ -21,7 +21,17 @@ use ctrlgit_core::types::FileChange;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The bin's flag is global, and so is the tests' bin (each `Area` empties it): one test of
+/// this file at a time.
+static BIN: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    BIN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = common::git()
@@ -533,6 +543,7 @@ impl Drop for Area {
 
 #[test]
 fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
+    let _bin = one_at_a_time();
     for bin in [false, true] {
         ctrlgit_core::trash::set_discard_to_trash(bin);
         let on = if bin { "bin on" } else { "bin off" };
@@ -732,5 +743,554 @@ fn every_discard_autostash_and_put_back_keeps_what_it_was_not_given() {
             );
         }
     }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The rows of the app's list (`repo::working_status`, read in process) and of `git status`
+/// with the arguments the app gives it, each a `XY path` entry; `None` when the machine's
+/// configuration hides the untracked files (`status.showUntrackedFiles=no`): the app then lists
+/// none, as asked, and the fixture's `git` (which reads no configuration of the machine) would.
+fn app_and_git_lists(root: &Path) -> Option<(Vec<String>, Vec<String>)> {
+    let root_str = root.to_str().unwrap();
+    if ctrlgit_core::repo::untracked_files_hidden(root_str) {
+        return None;
+    }
+    let rows = |text: &str| -> Vec<String> {
+        let mut rows: Vec<String> = text
+            .split('\0')
+            .filter(|row| !row.is_empty())
+            .map(str::to_string)
+            .collect();
+        rows.sort();
+        rows
+    };
+    let app = rows(&ctrlgit_core::repo::working_status(root_str).expect("the app's list"));
+    // Read in process, not handed to git: what is under test.
+    let in_process = ctrlgit_core::git::inproc::status_porcelain(root_str)
+        .unwrap_or_else(|why| panic!("the in-process read declines: {why}"));
+    assert_eq!(rows(&in_process), app);
+    let git = rows(&git(root, ctrlgit_core::git::parse::STATUS_ARGS));
+    Some((app, git))
+}
+
+/// Class 10 of the invariant generator (`the-apps-list-leaves-out-a-staged-deletion-still-on-disk`,
+/// restructuring plan, phase 3): a file whose deletion is staged and that is still on disk
+/// (`git rm --cached`) is two rows in `git status`, `D  f` and `?? f`; the app's list had only
+/// the first, so the file on disk was shown nowhere as untracked. A file in conflict, which the
+/// walk of the working tree also finds, stays one row.
+#[test]
+fn the_apps_list_shows_a_staged_deletion_still_on_disk_as_untracked_too() {
+    let _bin = one_at_a_time();
+    let area = Area::new("staged_deletion");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "kept.txt", "kept\n");
+    commit_file(&repo, "e2.txt", "committed\n");
+    commit_file(&repo, "a/e3.txt", "committed\n");
+    // A conflict beside it: one row, never an untracked one too.
+    commit_file(&repo, "c.txt", "base\n");
+    git(&repo, &["checkout", "-q", "-b", "other"]);
+    commit_file(&repo, "c.txt", "other\n");
+    git(&repo, &["checkout", "-q", "main"]);
+    write(&repo, "c.txt", "main\n");
+    git(&repo, &["commit", "-qam", "main side"]);
+    let merge = common::git()
+        .args(["merge", "-q", "other"])
+        .current_dir(&repo)
+        .output()
+        .expect("run git merge");
+    assert!(!merge.status.success(), "the merge has a conflict");
+    // `git rm --cached` again: the merge needs a clean index, so the deletions come after it.
+    git(&repo, &["rm", "-q", "--cached", "e2.txt", "a/e3.txt"]);
+
+    let Some((app, git_rows)) = app_and_git_lists(&repo) else {
+        return;
+    };
+    for row in [
+        "D  e2.txt",
+        "?? e2.txt",
+        "D  a/e3.txt",
+        "?? a/e3.txt",
+        "UU c.txt",
+    ] {
+        assert!(git_rows.contains(&row.to_string()), "git: {git_rows:?}");
+    }
+    assert_eq!(app, git_rows, "the app's list differs from git status");
+}
+
+/// Class 11 of the invariant generator
+/// (`the-apps-list-hides-untracked-files-beside-skip-worktree-files`): gitoxide's walk of the
+/// working tree takes a folder whose files in the index, two or more, are all marked *Skip
+/// Worktree* for a folder a sparse checkout leaves out, and lists nothing in it, while `git
+/// status` lists its untracked files, in it, under it, and in a folder above it holding only
+/// that one. One such file alone, a file marked so that is a folder now, and a sparse checkout
+/// with an untracked file in a folder it leaves out, the same.
+#[test]
+fn the_apps_list_shows_untracked_files_beside_skip_worktree_files() {
+    let _bin = one_at_a_time();
+    let area = Area::new("skip_worktree_list");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "top.txt", "top\n");
+    for file in [
+        "c/e0.txt",
+        "c/e4.txt",
+        "up/down/s1.txt",
+        "up/down/s2.txt",
+        "one/only.txt",
+        "gone/g1.txt",
+        "gone/g2.txt",
+    ] {
+        commit_file(&repo, file, "committed\n");
+    }
+    git(
+        &repo,
+        &[
+            "update-index",
+            "--skip-worktree",
+            "c/e0.txt",
+            "c/e4.txt",
+            "up/down/s1.txt",
+            "up/down/s2.txt",
+            "one/only.txt",
+            "gone/g1.txt",
+            "gone/g2.txt",
+        ],
+    );
+    write(&repo, "c/e4.txt", "changed, hidden by the mark\n");
+    write(&repo, "c/e6.txt", "untracked beside them\n");
+    write(&repo, "c/deeper/e7.txt", "untracked under them\n");
+    write(&repo, "up/e8.txt", "untracked in the folder above\n");
+    write(&repo, "one/e9.txt", "untracked beside one such file\n");
+    // A file marked Skip Worktree that is a folder of the user's now.
+    fs::remove_file(repo.join("c/e0.txt")).unwrap();
+    write(&repo, "c/e0.txt/inside.txt", "where the file was\n");
+    // Every file of a folder marked so and gone from the disk, an untracked one in their place.
+    fs::remove_file(repo.join("gone/g1.txt")).unwrap();
+    fs::remove_file(repo.join("gone/g2.txt")).unwrap();
+    write(
+        &repo,
+        "gone/new.txt",
+        "untracked where only marked files were\n",
+    );
+
+    let Some((app, git_rows)) = app_and_git_lists(&repo) else {
+        return;
+    };
+    for row in [
+        "?? c/e6.txt",
+        "?? c/deeper/e7.txt",
+        "?? up/e8.txt",
+        "?? one/e9.txt",
+        "?? c/e0.txt/inside.txt",
+        "?? gone/new.txt",
+    ] {
+        assert!(git_rows.contains(&row.to_string()), "git: {git_rows:?}");
+    }
+    assert_eq!(app, git_rows, "the app's list differs from git status");
+
+    // A sparse checkout in cone mode, and an untracked file in a folder it leaves out.
+    let sparse = area.0.join("sparse");
+    init(&sparse);
+    commit_file(&sparse, "top.txt", "top\n");
+    for file in ["in/a.txt", "out/b.txt", "out/c.txt", "out/deep/d.txt"] {
+        write(&sparse, file, "committed\n");
+    }
+    git(&sparse, &["add", "."]);
+    git(&sparse, &["commit", "-qm", "files"]);
+    git(&sparse, &["sparse-checkout", "set", "--cone", "in"]);
+    assert!(
+        !sparse.join("out").exists(),
+        "the sparse checkout left out/ out"
+    );
+    write(&sparse, "out/untracked.txt", "untracked outside the cone\n");
+    let Some((app, git_rows)) = app_and_git_lists(&sparse) else {
+        return;
+    };
+    assert!(
+        git_rows.contains(&"?? out/untracked.txt".to_string()),
+        "git: {git_rows:?}"
+    );
+    assert_eq!(app, git_rows, "the app's list differs from git status");
+
+    // Such a folder that is a file of the user's now: git lists the file, which gitoxide's walk
+    // can't be made to see; the read goes to git.
+    let file = area.0.join("file");
+    init(&file);
+    commit_file(&file, "top.txt", "top\n");
+    commit_file(&file, "f/one.txt", "committed\n");
+    commit_file(&file, "f/two.txt", "committed\n");
+    git(
+        &file,
+        &["update-index", "--skip-worktree", "f/one.txt", "f/two.txt"],
+    );
+    fs::remove_dir_all(file.join("f")).unwrap();
+    write(&file, "f", "a file where the folder was\n");
+    let root = file.to_str().unwrap();
+    if ctrlgit_core::repo::untracked_files_hidden(root) {
+        return;
+    }
+    assert!(ctrlgit_core::git::inproc::status_porcelain(root).is_err());
+    let app = ctrlgit_core::repo::working_status(root).expect("the app's list");
+    assert_eq!(app, git(&file, ctrlgit_core::git::parse::STATUS_ARGS));
+    assert!(app.contains("?? f\0"), "{app:?}");
+}
+
+/// Every file the tests' bin holds, by content.
+fn binned_contents() -> Vec<Vec<u8>> {
+    snapshot(&ctrlgit_core::trash::stand_in_folder())
+        .into_values()
+        .collect()
+}
+
+/// Class 2 of the invariant generator
+/// (`discard-submodule-does-not-bin-the-ignored-file-it-writes-over`): *Discard Submodule
+/// Changes* of a submodule checked out at the commit before the one recorded, with an ignored
+/// file `cfg` of the user's where the recorded commit has a file. Going back to the recorded
+/// commit writes over it: the preview named it as lost but not as going to the bin, and with
+/// the bin on it was gone for good. Now it goes to the bin first, named as such, and the
+/// message says so.
+#[test]
+fn discard_submodule_changes_bins_the_ignored_file_its_checkout_writes_over() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("submodule_ignored");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "cfg\n");
+    commit_file(&source, "lib.rs", "lib\n");
+    write(&source, "cfg", "the recorded commit's cfg\n");
+    git(&source, &["add", "-f", "cfg"]);
+    git(&source, &["commit", "-qm", "cfg"]);
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    assert!(!sub.join("cfg").exists());
+    write(&sub, "cfg", "the user's own cfg, ignored\n");
+    let before = snapshot(&parent);
+
+    let root = parent.to_str().unwrap();
+    let action = WorkingTreeAction::DiscardSubmodule {
+        path: "sub".to_string(),
+        remove_untracked: false,
+    };
+    let preview = preview_of(&parent, &action);
+    assert!(preview.loses("sub/cfg"), "{preview:#?}");
+    assert!(
+        preview.to_trash.contains(&"sub/cfg".to_string()),
+        "the preview does not say the bin takes it: {preview:#?}"
+    );
+    let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+    let result = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
+    let done = result.expect("the discard");
+    assert!(done.binned, "{done:?}");
+    assert_eq!(done.aside, vec!["sub/cfg".to_string()], "{done:?}");
+    assert_eq!(
+        fs::read_to_string(sub.join("cfg")).unwrap(),
+        "the recorded commit's cfg\n"
+    );
+    assert!(
+        binned_contents().contains(&b"the user's own cfg, ignored\n".to_vec()),
+        "the user's cfg is not in the bin: {:?}",
+        snapshot_names(&ctrlgit_core::trash::stand_in_folder())
+    );
+    // Nothing else went or changed but what the preview named.
+    let after = snapshot(&parent);
+    for (path, content) in &before {
+        if !preview.loses(path) {
+            assert_eq!(after.get(path), Some(content), "'{path}' changed");
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 7 of the invariant generator (`restore-does-not-bin-a-skip-worktree-file`): a restore
+/// from `HEAD~1` of a file marked *Skip Worktree* with local changes writes over it (`git
+/// restore --staged --worktree` takes the mark off): named as lost, but with the bin on it did
+/// not go there, as one marked *Assume Unchanged* does.
+#[test]
+fn a_restore_bins_a_file_marked_skip_worktree_as_one_marked_assume_unchanged() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("restore_skip_worktree");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "e6.txt", "first\n");
+    commit_file(&repo, "e1.txt", "first\n");
+    write(&repo, "e6.txt", "second\n");
+    write(&repo, "e1.txt", "second\n");
+    git(&repo, &["commit", "-qam", "second"]);
+    git(&repo, &["update-index", "--skip-worktree", "e6.txt"]);
+    git(&repo, &["update-index", "--assume-unchanged", "e1.txt"]);
+    write(&repo, "e6.txt", "local work, marked Skip Worktree\n");
+    write(&repo, "e1.txt", "local work, marked Assume Unchanged\n");
+
+    let root = repo.to_str().unwrap();
+    let paths = vec!["e1.txt".to_string(), "e6.txt".to_string()];
+    let preview = preview_of(
+        &repo,
+        &WorkingTreeAction::Restore {
+            rev: "HEAD~1".to_string(),
+            paths: paths.clone(),
+            remove_if_absent: false,
+        },
+    );
+    for path in &paths {
+        assert!(preview.loses(path), "{path}: {preview:#?}");
+        assert!(
+            preview.to_trash.contains(path),
+            "{path} not said to go to the bin: {preview:#?}"
+        );
+    }
+    ctrlgit_core::ops::restore_files_from(root, "HEAD~1", &paths, false).expect("the restore");
+    for path in &paths {
+        assert_eq!(fs::read_to_string(repo.join(path)).unwrap(), "first\n");
+    }
+    let binned = binned_contents();
+    for work in [
+        "local work, marked Skip Worktree\n",
+        "local work, marked Assume Unchanged\n",
+    ] {
+        assert!(
+            binned.contains(&work.as_bytes().to_vec()),
+            "'{work}' is not in the bin"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 11, a folder of files marked *Skip Worktree* reached through a link to a folder
+/// elsewhere (the counter-review of phase 4): git lists the link as an untracked row, and
+/// nothing behind it. The in-process read must not walk through the link: it goes to git.
+#[cfg(unix)]
+#[test]
+fn the_apps_list_does_not_walk_through_a_link_to_a_folder_of_skip_worktree_files() {
+    let _bin = one_at_a_time();
+    let area = Area::new("skip_worktree_link");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "top.txt", "top\n");
+    commit_file(&repo, "a/z.txt", "committed\n");
+    commit_file(&repo, "a/b/x.txt", "committed\n");
+    commit_file(&repo, "a/b/y.txt", "committed\n");
+    git(
+        &repo,
+        &["update-index", "--skip-worktree", "a/b/x.txt", "a/b/y.txt"],
+    );
+    let elsewhere = area.0.join("elsewhere");
+    write(&elsewhere, "b/x.txt", "committed\n");
+    write(&elsewhere, "b/y.txt", "committed\n");
+    write(
+        &elsewhere,
+        "b/outside.txt",
+        "a file outside the repository\n",
+    );
+    fs::remove_dir_all(repo.join("a")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, repo.join("a")).unwrap();
+    let root = repo.to_str().unwrap();
+    if ctrlgit_core::repo::untracked_files_hidden(root) {
+        return;
+    }
+    let app = ctrlgit_core::repo::working_status(root).expect("the app's list");
+    let git_rows = git(&repo, ctrlgit_core::git::parse::STATUS_ARGS);
+    assert!(git_rows.contains("?? a\0"), "git: {git_rows:?}");
+    assert_eq!(app, git_rows, "the app's list differs from git status");
+}
+
+/// Class 2, a folder where the recorded commit has a file (the counter-review of phase 4): the
+/// submodule's HEAD has the folder `a/`, with the user's ignored files in it, and the recorded
+/// commit has the file `a`. Going back deletes the folder with them: named, and with the bin on
+/// they go there first.
+#[test]
+fn discard_submodule_changes_bins_the_ignored_files_of_a_folder_its_checkout_replaces() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("submodule_ignored_folder");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "*.log\n");
+    commit_file(&source, "a/1.txt", "tracked in the folder\n");
+    git(&source, &["rm", "-q", "-r", "a"]);
+    write(&source, "a", "the recorded commit's file a\n");
+    git(&source, &["add", "a"]);
+    git(&source, &["commit", "-qm", "a is a file"]);
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    write(&sub, "a/junk.log", "the user's log, ignored\n");
+    write(&sub, "a/logs/deep.log", "the user's deeper log, ignored\n");
+
+    let root = parent.to_str().unwrap();
+    let preview = preview_of(
+        &parent,
+        &WorkingTreeAction::DiscardSubmodule {
+            path: "sub".to_string(),
+            remove_untracked: false,
+        },
+    );
+    for path in ["sub/a/junk.log", "sub/a/logs/deep.log"] {
+        assert!(preview.loses(path), "{path} not named: {preview:#?}");
+        assert!(
+            preview.to_trash.contains(&path.to_string()),
+            "{path} not said to go to the bin: {preview:#?}"
+        );
+    }
+    let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+    let done = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false)
+        .expect("the discard");
+    assert!(done.binned, "{done:?}");
+    assert_eq!(
+        fs::read_to_string(sub.join("a")).unwrap(),
+        "the recorded commit's file a\n"
+    );
+    let binned = binned_contents();
+    for content in [
+        "the user's log, ignored\n",
+        "the user's deeper log, ignored\n",
+    ] {
+        assert!(
+            binned.contains(&content.as_bytes().to_vec()),
+            "'{content}' is not in the bin"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 7 for a link marked *Skip Worktree* the user pointed elsewhere (the counter-review of
+/// phase 4): a restore writes over it, so with the bin on it goes there first, as a link not
+/// marked does.
+#[cfg(unix)]
+#[test]
+fn a_restore_bins_a_link_marked_skip_worktree() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("restore_skip_worktree_link");
+    let repo = area.0.join("repo");
+    init(&repo);
+    std::os::unix::fs::symlink("first-target", repo.join("link")).unwrap();
+    git(&repo, &["add", "link"]);
+    git(&repo, &["commit", "-qm", "first"]);
+    fs::remove_file(repo.join("link")).unwrap();
+    std::os::unix::fs::symlink("second-target", repo.join("link")).unwrap();
+    git(&repo, &["commit", "-qam", "second"]);
+    git(&repo, &["update-index", "--skip-worktree", "link"]);
+    fs::remove_file(repo.join("link")).unwrap();
+    std::os::unix::fs::symlink("users-own-target", repo.join("link")).unwrap();
+
+    let paths = vec!["link".to_string()];
+    let preview = preview_of(
+        &repo,
+        &WorkingTreeAction::Restore {
+            rev: "HEAD~1".to_string(),
+            paths: paths.clone(),
+            remove_if_absent: false,
+        },
+    );
+    assert!(
+        preview.to_trash.contains(&"link".to_string()),
+        "{preview:#?}"
+    );
+    ctrlgit_core::ops::restore_files_from(repo.to_str().unwrap(), "HEAD~1", &paths, false)
+        .expect("the restore");
+    assert_eq!(
+        fs::read_link(repo.join("link")).unwrap(),
+        PathBuf::from("first-target")
+    );
+    assert!(
+        binned_contents().contains(&b"users-own-target".to_vec()),
+        "the user's link is not in the bin"
+    );
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 2 when git then refuses to go back (the second counter-review of phase 4): the ignored
+/// file went to the bin, then `git submodule update --checkout` refused (a repository of its
+/// own, not ignored, in a folder where the recorded commit has a file). The message says the
+/// file is in the bin, not git's error alone.
+#[test]
+fn discard_submodule_changes_says_what_went_to_the_bin_when_git_then_refuses() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("submodule_ignored_then_refused");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "cfg\n");
+    commit_file(&source, "b/1.txt", "a file in the folder\n");
+    git(&source, &["rm", "-q", "-r", "b"]);
+    write(&source, "b", "the recorded commit's file b\n");
+    write(&source, "cfg", "the recorded commit's cfg\n");
+    git(&source, &["add", "-f", "b", "cfg"]);
+    git(&source, &["commit", "-qm", "b is a file, and cfg"]);
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let sub = parent.join("sub");
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    write(&sub, "cfg", "the user's own cfg, ignored\n");
+    let nested = sub.join("b/n");
+    init(&nested);
+    commit_file(&nested, "n.txt", "a repository of its own\n");
+
+    let root = parent.to_str().unwrap();
+    let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+    let result = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
+    let Err(AppError::PartlyDone(message)) = &result else {
+        panic!("not said as done in part: {result:?}");
+    };
+    assert!(
+        message.contains("'sub/cfg'") && message.contains(ctrlgit_core::trash::bin_name()),
+        "{message}"
+    );
+    assert!(
+        binned_contents().contains(&b"the user's own cfg, ignored\n".to_vec()),
+        "the user's cfg is not in the bin"
+    );
+    assert!(
+        nested.join("n.txt").is_file(),
+        "the repository of its own stays"
+    );
     ctrlgit_core::trash::set_discard_to_trash(false);
 }

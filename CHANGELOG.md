@@ -37,6 +37,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   discard writes the committed version over it** (*Discard all changes*, or a discard of its
   folder back to the last commit): an ignored `.env` taken out of the index with `git rm
   --cached`, say. The question names it.
+- **The list of changes shows a file whose deletion is staged but that is still in the folder as
+  untracked too** (`git rm --cached`), as `git status` does: it showed only the deletion.
+- **The list of changes shows the untracked files of a folder whose tracked files are all marked
+  *Skip Worktree*** (two or more of them), in it, under it and in the folder above it, and those
+  of a folder a sparse checkout leaves out: the built-in reader showed none of them, `git status`
+  lists them.
+- ***Discard Submodule Changes* with the bin on puts in the bin the ignored files of yours that
+  going back to the recorded commit writes over or deletes** (a `cfg` where that commit has a
+  file, or the ignored files of a folder where it has a file): they were gone for good, those of
+  such a folder without being named. The question now names them as going to the bin, and the
+  status bar says they went there.
+- **A restore with the bin on puts a file or a link marked *Skip Worktree* in the bin before
+  writing over it**, as it does with a file marked *Assume Unchanged*: its local changes were gone
+  for good.
 
 ### Security
 - **The settings that run commands are one complete list.** Whether a repository opens without
@@ -72,7 +86,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   of its own (an untracked folder, a folder given at start), CtrlGit passes
   `safe.bareRepository=explicit`: a bare repository's files committed into another repository no
   longer have their settings run by Git, and a submodule whose `.git` is broken is no longer
-  read as one. A folder that is itself a bare repository, given at start, now fails with *cannot
+  read as one, by the list of submodules, by *Discard Submodule Changes* and by the dialog that
+  deletes a submodule, nor is a nested repository whose `.git` is broken, by its panel and by
+  *Stage*. A folder that is itself a bare repository, given at start, now fails with *cannot
   use bare repository* instead of opening half-read.
 
 ## [0.26.0] - 2026-11-28

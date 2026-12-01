@@ -215,11 +215,15 @@ fn nested_dir(root: &str, path: &str) -> AppResult<String> {
 /// The checked-out commit of the repository at `dir`; `None` before its first commit. In
 /// process, else `git rev-parse` there.
 fn head_of(dir: &str) -> Option<String> {
-    read_or_git(
-        dir,
-        inproc_state::head_commit,
-        &["rev-parse", "--verify", "--quiet", "HEAD"],
-    )
+    // A nested repository's folder may hold a repository git cannot use (a broken `.git`), with
+    // a bare repository's files in it or above it: git refuses those there.
+    crate::git::exec::refusing_bare_repositories(|| {
+        read_or_git(
+            dir,
+            inproc_state::head_commit,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+        )
+    })
     .ok()
     .map(|head| head.trim().to_string())
     .filter(|head| !head.is_empty())
@@ -238,10 +242,17 @@ pub fn read_nested_repository(
     trust: &NestedTrust,
 ) -> AppResult<NestedRepository> {
     let dir = nested_dir(root, path)?;
-    let (check_key, commands) = trust.commands_of(&dir);
-    let head = head_of(&dir);
+    // Its folder may hold a repository git cannot use ([`head_of`]): every read there refuses a
+    // bare repository git would find by looking.
+    crate::git::exec::refusing_bare_repositories(|| read_nested_in(&dir, path, trust))
+}
+
+/// [`read_nested_repository`] of the repository in the folder `dir`, listed as `path`.
+fn read_nested_in(dir: &str, path: &str, trust: &NestedTrust) -> AppResult<NestedRepository> {
+    let (check_key, commands) = trust.commands_of(dir);
+    let head = head_of(dir);
     let branch = read_or_git(
-        &dir,
+        dir,
         inproc_state::head_branch,
         &["symbolic-ref", "--quiet", "HEAD"],
     )
@@ -249,7 +260,7 @@ pub fn read_nested_repository(
     .map(|branch| branch.trim().trim_start_matches("refs/heads/").to_string())
     .filter(|branch| !branch.is_empty());
     let remotes = parse_remotes_v(
-        &read_or_git(&dir, inproc_state::remote_v_output, &["remote", "-v"]).unwrap_or_default(),
+        &read_or_git(dir, inproc_state::remote_v_output, &["remote", "-v"]).unwrap_or_default(),
     );
     let remote = remotes
         .iter()
@@ -257,7 +268,7 @@ pub fn read_nested_repository(
         .or_else(|| remotes.first())
         .cloned();
     let status = if commands.is_empty() {
-        crate::repo::working_status(&dir).ok()
+        crate::repo::working_status(dir).ok()
     } else {
         None
     };

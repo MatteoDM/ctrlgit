@@ -52,7 +52,7 @@ del 26/11); qui il passo 4 e la parte del passo 2 che vale il suo costo.
 | 1 | 1 | **Le chiavi che eseguono, complete, e l'ambiente di git pulito**: una tabella con ogni chiave che fa eseguire qualcosa a git o ai programmi che CtrlGit lancia e che leggono la config di git (git-lfs: `lfs.customtransfer.*.path`, `lfs.extension.*.clean/smudge`, `lfs.standalonetransferagent`…; Git Credential Manager: `credential.*`), con la sua classe: *non esegue*; *esegue un comando*, con la regola del valore dove serve (`credential.helper` nome semplice, i filtri LFS esatti, `protocol.*.allow`, `fsmonitor` booleano); *esegue solo se l'utente la chiama* (`alias.*`, tranne quelli che git chiama da solo). Una chiave che né git né quei programmi conoscono non esegue niente. `runs_a_command` diventa la lettura della tabella. Un test lancia `git help --config` del git installato e fallisce su ogni chiave non classificata: è un **pavimento**, non l'elenco completo (in 2.56 mancano `filter.<driver>.process`, `filter.<driver>.required`, `tar.<format>.command`; ci sono `alias.*`, `credential.<url>.*`, `extensions.*`, `bundle.<id>.*`): la tabella tiene a mano le chiavi che l'oracolo non stampa, normalizza i segnaposto (`<name>`, `<driver>`, `<friendly-name>`, `<key-alias>`) e ha righe con `*`; provato con 2.35 e 2.56. **In più**: all'avvio si tolgono dall'ambiente le variabili che spostano il repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), non quelle di config che l'utente può volere; e si verifica dove CtrlGit lancia git in una cartella che potrebbe stare dentro un repository bare nascosto (annidati, cartelle non tracciate) e lì si passa `safe.bareRepository=explicit`, senza rompere l'apertura di un repository bare scelto dall'utente. `safe.bareRepository` passa solo da un aiuto in `git/exec.rs`: se servono cambi nei punti di chiamata di `ops/nested.rs`, `ops/submodule.rs` o `ops/index.rs` (della fase 2), aspettano l'unione dell'ondata 1 | `trust.rs`, una tabella nuova (`trust_keys.rs`), `git/exec.rs` (solo `safe.bareRepository`), `launch_env.rs` o l'avvio in `apps/ctrlgit/src/main.rs`, `tests/trust_keys_cover_git.rs` | fatta: vedi *Fase 1, fatta* sotto |
 | 2 | 1 | **Il guard leggibile e la conferma dei discard dalla sua lettura**: un'anteprima pubblica, **senza effetti** (oggi il guard legge in parte dopo un `reset` e `before_discarding` sposta prima nel Cestino: l'anteprima calcola tutto prima del primo comando che cambia qualcosa), dice per ogni azione cosa andrebbe perso, cosa resta (repository annidati, rotti, bare, embedded, sottomoduli, file *assume-unchanged* e *skip-worktree*, ignorati) e cosa va nel Cestino. Le azioni con anteprima sono quelle che la fase 3 prova: ogni discard, *Discard All*, checkout con autostash, *Put Back*, *Undo Stash Apply*, restore, *Discard Submodule Changes*, `deinit`. Il dialogo si apre subito con la lista dello schermo, la lettura del guard su un thread aggiunge ciò che manca, il pulsante distruttivo si accende solo a lettura arrivata (scelta di Matteo; il modello è l'anteprima asincrona che c'è già in `app/submodules.rs`, `SubmoduleDiscardForm.preview`). L'azione rilegge prima del primo comando: se perderebbe qualcosa che l'anteprima non nominava, si ferma prima di toccare l'indice o il Cestino e lo dice (*changed since the question*). Il messaggio finale viene dalla stessa lettura. L'anteprima di *Discard Submodule Changes* smette di elencare i file di un repository rotto che il guard tiene (voce della roadmap) | `ops/working_tree_guard.rs` e chi lo chiama (`ops/index.rs`, `restore.rs`, `stash.rs`, `branch.rs`, `nested.rs`, `submodule.rs`); nella UI le conferme di discard in `app/prompt_modal.rs`, `app.rs` (13 punti), `app/graph_tab.rs` e i test e2e | **fatta** il 30/11/2026 (branch `worktree-ristr-fase2-guard`): vedi *Fase 2: com'è andata* |
 | 3 | 2 | **Il generatore di invarianti** (scelta di Matteo: nostro, con seme): un generatore senza dipendenze nuove costruisce repository a caso con annidati, rotti, bare, embedded, worktree, sottomoduli spostati e nascosti, file *assume-unchanged* e *skip-worktree*, ignorati, in stage, cartelle al posto di file e viceversa; esegue le azioni con anteprima della fase 2, con il Cestino acceso e spento (un `Mutex` per il flag globale del Cestino). Invariante: nulla che l'anteprima non nomini come perso va perso (istantanea dei byte, `.git` annidati compresi), e il messaggio dice ciò che è successo. Al fallimento stampa il seme e minimizza il caso (toglie elementi finché fallisce ancora). In CI pochi casi (sotto i 30 s); `CTRLGIT_INVARIANT_CASES` e `CTRLGIT_INVARIANT_SEED` per le corse lunghe. Il test fisso di oggi resta | `tests/discard_invariants_generated.rs`, un modulo di costruzione dei repository in `tests/common/` | **fatta** il 01/12/2026 (branch `claude/ristr-fase3-generatore-58a806`): vedi *Fase 3: com'è andata*; 12 classi, 4 per la fase 4 e 8 nella roadmap; il generatore fuori dalla suite normale (`#[ignore]`, a mano) |
-| 4 | 3 | **Ciò che il generatore trova, in piccolo** (ridotta il 01/12/2026, vedi *Decisioni prese*): le classi 10, 11, 2 e 7 di *Fase 3: com'è andata*, ognuna con un test fisso piccolo nello stile di `tests/discard_invariants.rs` (non il generatore) che fallisce prima della correzione, e la sua correzione; più i due compiti di *Da fare dopo l'unione dell'ondata 1* (le letture di `ops/nested.rs` e di `ops/submodule.rs` dentro `refusing_bare_repositories`). Niente corsa lunga. Le altre otto classi sono nella roadmap, *Bassa priorità* | `git/inproc.rs` (lettura della lista: 10, 11), `ops/submodule.rs` e `ops/working_tree_guard.rs` (2), `ops/restore.rs` (7), `ops/nested.rs`, test | da fare, **non ora** |
+| 4 | 3 | **Ciò che il generatore trova, in piccolo** (ridotta il 01/12/2026, vedi *Decisioni prese*): le classi 10, 11, 2 e 7 di *Fase 3: com'è andata*, ognuna con un test fisso piccolo nello stile di `tests/discard_invariants.rs` (non il generatore) che fallisce prima della correzione, e la sua correzione; più i due compiti di *Da fare dopo l'unione dell'ondata 1* (le letture di `ops/nested.rs` e di `ops/submodule.rs` dentro `refusing_bare_repositories`). Niente corsa lunga. Le altre otto classi sono nella roadmap, *Bassa priorità* | `git/inproc.rs` (lettura della lista: 10, 11), `ops/submodule.rs` e `ops/working_tree_guard.rs` (2), `ops/restore.rs` (7), `ops/nested.rs`, test | **fatta** il 01/12/2026 (branch `claude/ristr-fase4-classi-6de8d9`): vedi *Fase 4: com'è andata*; le quattro classi corrette, i loro filtri tolti dal generatore |
 | 5 | 4 | **Chiusura**: la review mirata del codice cambiato dal `f1e84ec` (Matteo la avvia con `/revisione-completa`), le sue correzioni, la suite Linux nativa su omarchy (push prima), la lista dei passi per Windows, la roadmap (la voce della ristrutturazione chiusa o con ciò che resta), la riga in `docs/reviews/README.md`, poi la release con `/release` | `docs/ROADMAP.md` | da fare |
 
 Ondate: 1 (fasi 1 e 2: fiducia e avvio contro guard e conferme), 2 (3, che ha bisogno
@@ -277,7 +277,8 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   `ops/submodule.rs` dove legge un sottomodulo: un `.git` rotto fa guardare a git la cartella
   stessa come bare e poi le cartelle sopra, e lì il `.git` c'è, quindi oggi niente `-c`. Avvolgere
   quelle letture in `git::exec::refusing_bare_repositories(|| …)`. Il test da copiare è
-  `a_folder_with_a_broken_git_folder_is_refused_inside_refusing_bare_repositories`.
+  `a_folder_with_a_broken_git_folder_is_refused_inside_refusing_bare_repositories`. **Fatto nella
+  fase 4** (01/12/2026; le letture git, non quelle in processo).
 
 ### Punti aperti trovati dalla fase 1 (fuori dal suo compito)
 
@@ -603,13 +604,145 @@ roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovat
   dentro un file in conflitto falliva a metà; l'app dà le righe una per una e quella del conflitto
   non è fra le non in stage, quindi non è raggiungibile (nessun filtro).
 - **Cosa resta**: le classi 10, 11, 2 e 7 con un test fisso ciascuna e i due compiti dopo
-  l'unione (fase 4, non ora); le altre otto classi nella roadmap, *Bassa priorità*, con le due
+  l'unione (fase 4, fatta il 01/12/2026); le altre otto classi nella roadmap, *Bassa priorità*, con le due
   domande rimandate. Il generatore non
   fa ancora: nomi con spazi, maiuscole o non ASCII (su Windows e macOS due nomi che differiscono
   per le maiuscole sono lo stesso file), file grandi o binari, link dentro le cartelle che vanno
   intere, conflitti di merge (solo quello di uno stash applicato), repository annidati dentro un
   sottomodulo, `core.autocrlf` acceso, la conferma che rilegge dopo un cambiamento (*changed since
   the question*, che ha i suoi test fissi).
+
+## Fase 4: com'è andata (01/12/2026)
+
+- **Classe 10** (`the-apps-list-leaves-out-a-staged-deletion-still-on-disk`): `status_porcelain`
+  (`git/inproc.rs`) toglieva dai non tracciati ogni percorso con una riga tracciata, per non dare
+  due righe a un file in conflitto; così cadeva anche `?? f` di una cancellazione in stage ancora
+  su disco. Ora toglie solo i percorsi in conflitto (`U`, `AA`, `DD`).
+- **Classe 11** (`the-apps-list-hides-untracked-files-beside-skip-worktree-files`): non è FD9
+  della review del 18/11 (quella era la lista *Locally Ignored Files* di uno sparse checkout, già
+  corretta). La radice è in gitoxide (gix-dir 0.32, `resolve_file_type_with_index`): una cartella
+  le cui voci dell'indice, due o più, sono tutte *Skip Worktree* e nessuna `UPTODATE` è presa per
+  una cartella che uno sparse checkout non-cone lascia fuori, e il walk non ci entra. git elenca i
+  non tracciati lì sempre, anche in uno sparse checkout vero (provato con git 2.56, cone e
+  non-cone). Correzione in processo, senza git: `entries_to_walk_skip_worktree_folders` trova
+  queste cartelle che su disco sono cartelle e marca `UPTODATE` una voce di ciascuna (un file non
+  cartella su disco, sotto una cartella che lo è) in una copia dell'indice in memoria; `UPTODATE`
+  non va mai su disco e gitoxide non confronta né le voci `UPTODATE` né le *Skip Worktree*. Una
+  cartella così che su disco è un file o un link va a git (git elenca il file, gitoxide no):
+  costa un processo solo in quel caso. Si corregge così anche uno sparse checkout con un file non
+  tracciato in una cartella lasciata fuori (stessa radice, stessa riga di `git status`).
+- **Classe 2** (`discard-submodule-does-not-bin-the-ignored-file-it-writes-over`): *Discard
+  Submodule Changes* a Cestino acceso mette nel Cestino, prima di `submodule update --checkout`,
+  i file ignorati che il ritorno al commit registrato riscrive (al percorso o a una cartella
+  sopra): l'anteprima li ha in `to_trash` e `aside`, il risultato in `aside`.
+- **Classe 7** (`restore-does-not-bin-a-skip-worktree-file`): `git restore --source --staged
+  --worktree` riscrive un file *Skip Worktree* e gli toglie il segno, ma `git status` non lo
+  elenca; `plan_a_restore` ora lo aggiunge a ciò che va nel Cestino, come un *Assume Unchanged*
+  (`skip_worktree_given`).
+- **Le letture dentro `refusing_bare_repositories`**: in `ops/nested.rs` `head_of` e tutta
+  `read_nested_repository` (fiducia, `HEAD`, ramo, remote, status); in `ops/submodule.rs`
+  `discard_preview` (quindi `submodule_discard_preview` e `why_a_discard_keeps_submodule`),
+  `submodule_uncommitted`, `discard_submodule_preview` e la lettura dei file ignorati prima del
+  Cestino. Le scritture no: il `-c` arriverebbe agli hook (decisione della fase 1). Le letture in
+  processo (gix) prendono ancora il bare: il ramo gix di *Tolto dal piano*; per questo il test
+  dell'annidato gira in un processo figlio con `CTRLGIT_NO_INPROC=1`.
+- **I test**, visti fallire sul codice di `main` e poi passare: in `tests/discard_invariants.rs`
+  `the_apps_list_shows_a_staged_deletion_still_on_disk_as_untracked_too` (mancavano `?? e2.txt` e
+  `?? a/e3.txt`), `the_apps_list_shows_untracked_files_beside_skip_worktree_files` (5 righe su 6
+  mancanti; il test controlla anche che la lettura sia in processo, e il caso della cartella
+  diventata file che va a git), `discard_submodule_changes_bins_the_ignored_file_its_checkout_writes_over`
+  (`to_trash` vuoto), `a_restore_bins_a_file_marked_skip_worktree_as_one_marked_assume_unchanged`
+  (`e6.txt` non nel Cestino); in `tests/hidden_bare_repository.rs`
+  `a_nested_repository_whose_git_folder_is_broken_is_not_read_as_a_bare_repository` (il `HEAD`
+  del bare) e `a_submodule_whose_git_folder_is_broken_is_not_read_as_a_bare_repository_by_its_discard`
+  (il bare letto, poi *must be run in a work tree*; ora *cannot use bare repository*). Il file ha un
+  `Mutex` per il flag globale del Cestino.
+- **Il generatore**: tolti i quattro filtri da `KNOWN`. Con i semi delle classi (`CASES=1`) i
+  quattro casi passano; la corsa di CI (100 casi da `0x5EED0003`) è verde in 11,3 s, con la sola
+  classe 1 ancora filtrata (4 violazioni).
+- **Le misure** (`bench_status`, release, Linux; mediane, A/B alternato fra il binario di `main`
+  e quello finale, tre coppie per repository): `big-sparse` (100 000 file, cone) 24,5–24,9 → 24,6–
+  25,0 ms; indice sparse (100 000 file) 5,6–5,7 → 5,4–5,6 ms, `git status` scelto come prima;
+  `big-history` (5 000 modifiche) 58,7–59,6 → 58,6–60,3 ms, e in altre quattro coppie 58,9–65,3
+  → 58,3–59,5 (rumore); `discard-25k` 33,5–33,9 → 33,6–34,1 ms; 0 processi git ovunque. Un caso
+  nuovo, una copia di `big-history` con i 30 000 file di `src/` *Skip Worktree* e 10 non tracciati
+  lì: prima 7,5 ms ma sbagliato (`src/` saltata intera; il bench stesso fallisce sul confronto con
+  git), dopo 20,0–20,1 ms e giusto (`git status` 38 ms): il costo di attraversare la cartella, che
+  git paga anch'esso. Due cose trovate misurando: la prima versione della passata costava 1,9 ms su
+  `big-sparse` (ora salta le voci sotto una cartella mancante con una ricerca binaria e divide con
+  `skip_worktree_file_on_disk` le cartelle già guardate: 0,13–0,19 ms); e la copia dell'indice
+  scritta dentro `status_porcelain`, anche senza mai eseguirsi, rendeva ogni status di `big-sparse`
+  più lento del 10% (24,7 → 27,4 ms, trovato per bisezione: il binario di `main` ricompilato nel
+  target della fase è identico byte per byte a quello di riferimento, e ogni altra parte della
+  modifica da sola non costa nulla). È un effetto della compilazione attorno al walk di gix: la
+  copia sta in una funzione sua, `#[inline(never)]`, con il perché nel commento.
+- **`verify`** (sul codice finale, dopo le due controrevisioni): `cargo test --workspace --locked
+  --no-fail-fast` 2 590 passati, 0 falliti, 33 ignorati; clippy `-D warnings` pulito su Linux e
+  incrociato per Windows e macOS; `fmt --check` pulito; il generatore come sopra (semi delle
+  quattro classi e corsa di CI, 11,2 s).
+- **Decisioni prese qui** (01/12/2026, senza domanda a Matteo perché dentro le classi): la classe
+  11 corretta in processo e non mandando a git (nessun processo in più, tranne una cartella di
+  file *Skip Worktree* diventata un file); lo sparse checkout con un non tracciato fuori dal cono
+  corretto con lei (stessa radice, ciò che mostra è la riga di `git status`).
+- **Trovato, fuori dal compito** (non toccato, nella roadmap, *Trovati dalla fase 4*): il
+  restore chiede prima solo quando `git status` elenca il file (`uncommitted_paths`), quindi un
+  file *Skip Worktree* o *Assume Unchanged* cambiato in locale si ripristina senza domanda (con il
+  Cestino acceso ora ci va; spento si perde); un link *Assume Unchanged* dato a un restore non va
+  nel Cestino (`assumed_given`, che serve anche ai discard).
+- **La controrevisione** (subagente indipendente, su una copia privata, con git 2.56 e un banco
+  che confronta `status_porcelain` con `git status` su decine di script, anche sul codice senza la
+  correzione): quattro difetti confermati, tre corretti, ognuno con un test visto fallire senza la
+  correzione e passare con:
+  - **una regressione della classe 11**: la voce marcata stava sotto un link a una cartella (un
+    antenato della cartella *Skip Worktree*, o una cartella fra le due), e gitoxide attraversava il
+    link: la lista dava `?? a/b/outside.txt`, un file fuori dal repository, invece di `?? a`. Ora
+    ogni cartella sopra la voce marcata dev'essere una cartella su disco, non un link (guardata una
+    volta, nella stessa cache); se nessuna voce va bene la lettura va a git.
+    Test `the_apps_list_does_not_walk_through_a_link_to_a_folder_of_skip_worktree_files`;
+  - **la classe 2 con una cartella dove il commit registrato ha un file** (il caso realistico: la
+    cartella tracciata `a/` del `HEAD` del sottomodulo, con un `a/junk.log` ignorato dell'utente,
+    e il commit registrato che ha il file `a`): git cancella la cartella con i file ignorati,
+    l'anteprima non li nominava e non andavano nel Cestino (provato anche a mano con git 2.56).
+    Ora sono nominati e vanno nel Cestino (un repository annidato lì dentro no: vedi la seconda
+    controrevisione). Test `discard_submodule_changes_bins_the_ignored_files_of_a_folder_its_checkout_replaces`;
+  - **la classe 7 con un link *Skip Worktree***: `skip_worktree_given` prendeva solo i file; ora
+    anche i link, come il restore fa con un link non marcato. Test
+    `a_restore_bins_a_link_marked_skip_worktree`;
+  - **lasciato, domanda a Matteo** (roadmap): con il commit registrato non ancora scaricato
+    l'anteprima nomina la cartella intera, ma il file ignorato riscritto non passa dal Cestino;
+    correggerlo vuol dire scaricare prima di chiedere o rifiutare, cioè cambiare ciò che l'utente
+    vede.
+  Tenuto, provato dal revisore: la classe 10 con un ignorato, un gitlink, un link, un file
+  diventato cartella, `core.ignoreCase`, un conflitto accanto; la classe 11 con cartelle
+  annidate, sottocartelle mancanti, una voce sola, gitlink, cartelle ignorate o repository dentro,
+  `.gitignore` *Skip Worktree* mancante, sparse cone, non-cone e con indice sparse, untracked cache,
+  maiuscole diverse; nessuna lettura avvolta gira su un altro thread; un sottomodulo e un
+  annidato normali si leggono come prima; il generatore con 300 casi da `0x4A01`, `0x1234` e
+  `0xBEEF` verde con le sole classi note (la classe 10 dava 16 violazioni con `0x1234` sul codice
+  senza correzione).
+- **La seconda controrevisione** (subagente indipendente, sulle correzioni dopo la prima, con git
+  2.56): la classe 11 confrontata con `git status` su 20 casi scritti a mano e 800 generati a caso
+  (cartelle fino a 5 livelli, link, cartelle tolte o diventate file, `ignoreCase`, sparse): 647
+  uguali, 127 a git, nessuna differenza. Tre difetti confermati:
+  - **una regressione della classe 2, corretta**: il file ignorato va nel Cestino, poi `git
+    submodule update --checkout` rifiuta (un repository annidato non ignorato in una cartella dove
+    il commit registrato ha un file) e l'errore era quello di git, senza dire che il file era nel
+    Cestino. Ora il messaggio lo nomina e dice dov'è (*Moved 'sub/cfg', which going back to … writes
+    over, to the Trash, but its HEAD could not go back…*), e il messaggio con le modifiche scartate
+    nomina anche i file messi da parte. Test
+    `discard_submodule_changes_says_what_went_to_the_bin_when_git_then_refuses`, visto fallire.
+    Meglio ancora sarebbe che l'anteprima prevedesse il rifiuto di git e non toccasse niente: nella
+    roadmap;
+  - **c'era già, domanda a Matteo**: un repository annidato *ignorato* (o in una cartella
+    ignorata) dentro una cartella dove il commit registrato del sottomodulo ha un file: git lo
+    conta come sacrificabile e `submodule update --checkout` lo cancella con la sua storia e il
+    lavoro non salvato, senza che l'anteprima lo nomini (provato con git 2.56). Correggerlo vuol
+    dire un rifiuto nuovo (come il restore rifiuta una cartella con un repository dove va un file),
+    cioè cambiare ciò che l'utente vede oltre la classe;
+  - **basso, nella roadmap**: con `sparse.expectFilesOutsideOfPatterns=true` in uno sparse
+    checkout, la lettura in processo dei file marcati (`locally_ignored_files`) li lascia fuori
+    tutti, quindi un restore di un file *Skip Worktree* non lo mette nel Cestino (con
+    `CTRLGIT_NO_INPROC=1` sì).
 
 ## Decisioni prese
 

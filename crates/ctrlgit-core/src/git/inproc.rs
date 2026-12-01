@@ -1531,14 +1531,53 @@ fn submodule_diff(
 /// `touch`) send the status to git, which rewrites the index so later reads are fast again.
 const STALE_STAT_LIMIT: usize = 64;
 
+/// What a path of the working tree is on disk, looked at once for the status
+/// ([`FoldersOnDisk`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnDisk {
+    Missing,
+    Folder,
+    /// A file or a link.
+    Other,
+}
+
+/// The folders of the working tree looked at for one status, by path from its top: the reads of
+/// [`skip_worktree_file_on_disk`] and [`entries_to_walk_skip_worktree_folders`] share them.
+type FoldersOnDisk = std::collections::HashMap<Vec<u8>, OnDisk>;
+
+/// What `relative` is under `workdir`, from `folders` or looked at (and kept there). A path the
+/// system can't name can't be on disk under that name.
+fn folder_on_disk(
+    workdir: &std::path::Path,
+    folders: &mut FoldersOnDisk,
+    relative: &[u8],
+) -> OnDisk {
+    if let Some(&kind) = folders.get(relative) {
+        return kind;
+    }
+    let kind = match gix::path::from_byte_slice(relative).map(|path| workdir.join(path)) {
+        Ok(path) => match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => OnDisk::Folder,
+            Ok(_) => OnDisk::Other,
+            Err(_) => OnDisk::Missing,
+        },
+        Err(_) => OnDisk::Missing,
+    };
+    folders.insert(relative.to_vec(), kind);
+    kind
+}
+
 /// Whether the file of a `skip-worktree` entry is on disk, as git's
 /// `clear_skip_worktree_from_present_files` looks for it: a folder found missing answers for
 /// every entry under it, so a cone-mode checkout costs one probe per folder left out (the
-/// entries are sorted by path), not one per file.
-fn skip_worktree_file_on_disk(workdir: &std::path::Path, index: &gix::index::State) -> bool {
+/// entries are sorted by path), not one per file. The folders looked at are kept in `folders`.
+fn skip_worktree_file_on_disk(
+    workdir: &std::path::Path,
+    index: &gix::index::State,
+    folders: &mut FoldersOnDisk,
+) -> bool {
     use gix::index::entry::Flags;
     let mut missing: Option<Vec<u8>> = None; // "folder/" known to be missing
-    let mut folders: std::collections::HashMap<Vec<u8>, bool> = Default::default();
     let on_disk = |relative: &[u8]| {
         gix::path::from_byte_slice(relative)
             .map(|path| workdir.join(path).symlink_metadata().is_ok())
@@ -1557,15 +1596,7 @@ fn skip_worktree_file_on_disk(workdir: &std::path::Path, index: &gix::index::Sta
         let mut gone = None;
         for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
             let folder = &path[..i];
-            let exists = match folders.get(folder) {
-                Some(&exists) => exists,
-                None => {
-                    let exists = on_disk(folder);
-                    folders.insert(folder.to_vec(), exists);
-                    exists
-                }
-            };
-            if !exists {
+            if folder_on_disk(workdir, folders, folder) == OnDisk::Missing {
                 gone = Some(path[..=i].to_vec());
                 break;
             }
@@ -1577,6 +1608,177 @@ fn skip_worktree_file_on_disk(workdir: &std::path::Path, index: &gix::index::Sta
         }
     }
     false
+}
+
+/// The entries of `index` to mark `UPTODATE` so that gitoxide's walk of the working tree lists
+/// the untracked files of every folder on disk, as git does (the invariant generator's class 11,
+/// restructuring plan, phase 4).
+///
+/// gitoxide (gix-dir 0.32, `resolve_file_type_with_index`) takes a folder whose entries in the
+/// index, two or more, are all `skip-worktree` and none `UPTODATE` for one a non-cone sparse
+/// checkout leaves out, and lists nothing under it. git lists the untracked files there, sparse
+/// checkout or not. `UPTODATE` is a flag of the index in memory, never on disk, and gitoxide
+/// compares neither an `UPTODATE` nor a `skip-worktree` entry with the disk: one such entry
+/// under a folder makes the walk go into it, and changes nothing else for an entry that is not a
+/// folder on disk under a folder that is one (the walk looks at the index only for what is on
+/// disk). So for each such folder that is a folder on disk, deepest first, one file of it whose
+/// folders up to the top are folders on disk (no link among them) and that is not one itself,
+/// unless an entry marked for a folder under it already is. `Err` when it can't be made so: such a folder that is a file or a link
+/// on disk now (git lists it as untracked, gitoxide not), or one where no file fits.
+///
+/// One pass over the entries, from the top. A folder is looked at on disk only when its first
+/// entry is `skip-worktree` (otherwise it can't be such a folder), once; the entries under a
+/// folder missing from the disk (those a sparse checkout leaves out) are passed over by a binary
+/// search. Not called in a repository without a `skip-worktree` entry.
+fn entries_to_walk_skip_worktree_folders(
+    workdir: &std::path::Path,
+    index: &gix::index::State,
+    folders: &mut FoldersOnDisk,
+) -> InprocResult<Vec<usize>> {
+    use gix::index::entry::{Flags, Mode};
+    let entries = index.entries();
+    let full =
+        |relative: &[u8]| gix::path::from_byte_slice(relative).map(|path| workdir.join(path));
+    /// A folder of the walk: the prefix (`len` bytes) of the path of its first entry, `start`.
+    struct Open {
+        start: usize,
+        len: usize,
+        all_skipped: bool,
+        /// Its kind on disk, looked at only when its first entry is `skip-worktree`.
+        on_disk: Option<OnDisk>,
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let mut marked: std::collections::BTreeSet<usize> = Default::default();
+    // A folder that `open` closes at `end`: when it is one gitoxide would pass over and it is a
+    // folder on disk, an entry of it is marked (one of a folder under it may be already).
+    let close = |folder: Open,
+                 end: usize,
+                 marked: &mut std::collections::BTreeSet<usize>,
+                 folders: &mut FoldersOnDisk|
+     -> InprocResult<()> {
+        if !folder.all_skipped || end - folder.start < 2 {
+            return Ok(());
+        }
+        match folder.on_disk {
+            Some(OnDisk::Folder) => {}
+            Some(OnDisk::Other) => {
+                return Err("a file where a folder of skip-worktree files is".into());
+            }
+            Some(OnDisk::Missing) | None => return Ok(()),
+        }
+        if marked.range(folder.start..end).next().is_some() {
+            return Ok(());
+        }
+        let fits = (folder.start..end).find(|&at| {
+            let entry = &entries[at];
+            if !matches!(
+                entry.mode,
+                Mode::FILE | Mode::FILE_EXECUTABLE | Mode::SYMLINK
+            ) {
+                return false;
+            }
+            let path: &[u8] = entry.path(index);
+            // Every folder above it a folder on disk, not a link to one (gitoxide would walk
+            // through the link: a link is a row of its own in git), each looked at once.
+            let through_folders = path
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b'/')
+                .all(|(at, _)| folder_on_disk(workdir, folders, &path[..at]) == OnDisk::Folder);
+            through_folders
+                && full(path).is_ok_and(|file| !file.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        });
+        match fits {
+            Some(at) => {
+                marked.insert(at);
+                Ok(())
+            }
+            None => Err("a folder of skip-worktree entries that are folders on disk".into()),
+        }
+    };
+    let mut at = 0;
+    while at < entries.len() {
+        let entry = &entries[at];
+        let path: &[u8] = entry.path(index);
+        let skipped = entry.flags.contains(Flags::SKIP_WORKTREE);
+        while let Some(last) = open.last() {
+            let folder = &entries[last.start].path(index)[..last.len];
+            if path.len() > last.len && path.starts_with(folder) && path[last.len] == b'/' {
+                break;
+            }
+            let last = open.pop().expect("just looked at");
+            close(last, at, &mut marked, folders)?;
+        }
+        let from = open.last().map_or(0, |last| last.len + 1);
+        // "folder/" not on disk: nothing under it is walked, its entries are passed over.
+        let mut missing: Option<&[u8]> = None;
+        for (slash, _) in path[from..].iter().enumerate().filter(|(_, b)| **b == b'/') {
+            let len = from + slash;
+            let on_disk = if skipped {
+                match folder_on_disk(workdir, folders, &path[..len]) {
+                    OnDisk::Missing => {
+                        missing = Some(&path[..=len]);
+                        break;
+                    }
+                    kind => Some(kind),
+                }
+            } else {
+                None
+            };
+            open.push(Open {
+                start: at,
+                len,
+                all_skipped: true,
+                on_disk,
+            });
+        }
+        if let Some(gone) = missing {
+            // By a search of the sorted entries, not one by one: a sparse checkout leaves most of
+            // them there. An entry not skipped among them (a tracked file deleted with its
+            // folder) is not looked for: at worst a folder above that gitoxide walks anyway gets
+            // an entry marked, which changes nothing, or the status goes to git.
+            at = index
+                .prefixed_entries_range(gone.into())
+                .map_or(at + 1, |range| range.end.max(at + 1));
+            continue;
+        }
+        if !skipped {
+            for folder in open.iter_mut().rev() {
+                if !folder.all_skipped {
+                    break;
+                }
+                folder.all_skipped = false;
+            }
+        }
+        at += 1;
+    }
+    while let Some(last) = open.pop() {
+        close(last, entries.len(), &mut marked, folders)?;
+    }
+    Ok(marked.into_iter().collect())
+}
+
+/// `index` in memory, with the entries at `marked` flagged `UPTODATE`
+/// ([`entries_to_walk_skip_worktree_folders`]). Its own function, never inlined: the copy written
+/// in `status_porcelain` itself made every status 10% slower in a sparse checkout of 100 000
+/// files, where it never ran (`bench_status`, 24.7 → 27.4 ms, the code around gitoxide's walk
+/// compiled otherwise).
+#[inline(never)]
+fn with_entries_up_to_date(
+    index: gix::worktree::IndexPersistedOrInMemory,
+    marked: &[usize],
+) -> gix::worktree::IndexPersistedOrInMemory {
+    let mut copy = match index {
+        gix::worktree::IndexPersistedOrInMemory::InMemory(file) => file,
+        gix::worktree::IndexPersistedOrInMemory::Persisted(shared) => {
+            gix::index::File::clone(&shared)
+        }
+    };
+    let entries = copy.entries_mut();
+    for &at in marked {
+        entries[at].flags.insert(gix::index::entry::Flags::UPTODATE);
+    }
+    gix::worktree::IndexPersistedOrInMemory::InMemory(copy)
 }
 
 /// `index` with each of its sparse folder entries replaced by the files of the folder's tree,
@@ -1679,10 +1881,12 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     // gitlinks are kept for `undeclared_gitlinks_moved` (none in most repositories: nothing
     // more is read then).
     let mut gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)> = Vec::new();
+    let mut any_skipped = false;
     for entry in index.entries() {
         if entry.flags.contains(Flags::INTENT_TO_ADD) {
             return Err("intent-to-add entries".into());
         }
+        any_skipped |= entry.flags.contains(Flags::SKIP_WORKTREE);
         if entry.mode == gix::index::entry::Mode::COMMIT
             && entry.stage_raw() == 0
             // Entries gitoxide does not compare with the disk, as git does not.
@@ -1697,13 +1901,27 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     // by gix alike, except in one case: git (2.37+) reading the index of a sparse checkout
     // clears the bit of each `skip-worktree` file it finds on disk, then compares it.
     let config = repo.config_snapshot();
+    let mut folders = FoldersOnDisk::default();
     if config.boolean("core.sparseCheckout") == Some(true)
         && config.boolean("sparse.expectFilesOutsideOfPatterns") != Some(true)
         && let Some(workdir) = repo.workdir()
-        && skip_worktree_file_on_disk(workdir, &index)
+        && skip_worktree_file_on_disk(workdir, &index, &mut folders)
     {
         return Err("a skip-worktree file is on disk".into());
     }
+    // A folder of `skip-worktree` files on disk: its untracked files are listed, as git lists
+    // them, through an entry marked in a copy of the index in memory.
+    let marked = match repo.workdir() {
+        Some(workdir) if any_skipped && untracked_files != gix::status::UntrackedFiles::None => {
+            entries_to_walk_skip_worktree_folders(workdir, &index, &mut folders)?
+        }
+        _ => Vec::new(),
+    };
+    let index = if marked.is_empty() {
+        index
+    } else {
+        with_entries_up_to_date(index, &marked)
+    };
 
     let iter = repo
         .status(gix::progress::Discard)
@@ -1822,8 +2040,14 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
             tracked.entry(path).or_insert(*b"  ")[1] = b'M';
         }
     }
-    // A conflicted path has no stage-0 entry, so the walk also finds its file as untracked.
-    untracked.retain(|path| !tracked.contains_key(path));
+    // A conflicted path has no stage-0 entry, so the walk also finds its file as untracked: one
+    // row, as git lists it. A staged deletion still on disk (`git rm --cached`) is two rows in
+    // git, `D  f` and `?? f`: kept.
+    untracked.retain(|path| {
+        !tracked
+            .get(path)
+            .is_some_and(|code| code.contains(&b'U') || code == b"AA" || code == b"DD")
+    });
     untracked.sort();
     let mut out = Vec::new();
     for (path, [x, y]) in &tracked {

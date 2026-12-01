@@ -388,6 +388,19 @@ fn discard_preview(
     path: &str,
     every_untracked: bool,
 ) -> AppResult<SubmoduleDiscardPreview> {
+    // A submodule's folder may hold a repository git cannot use (a broken `.git`), with a bare
+    // repository's files in it or above it: git refuses those there.
+    crate::git::exec::refusing_bare_repositories(|| {
+        read_discard_preview(root, path, every_untracked)
+    })
+}
+
+/// [`discard_preview`], read.
+fn read_discard_preview(
+    root: &str,
+    path: &str,
+    every_untracked: bool,
+) -> AppResult<SubmoduleDiscardPreview> {
     let sub = Path::new(root).join(path);
     if !sub.join(".git").exists() {
         return Err(AppError::General(format!(
@@ -813,6 +826,12 @@ impl SubmoduleWorkLost {
 /// in the submodule and in the submodules nested in it. Nothing for a submodule that is not
 /// checked out. Read when the confirmation opens, on a thread.
 pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWorkLost> {
+    // Read in folders that may hold a repository git cannot use ([`discard_preview`]).
+    crate::git::exec::refusing_bare_repositories(|| read_submodule_uncommitted(root, path))
+}
+
+/// [`submodule_uncommitted`], read.
+fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWorkLost> {
     let sub = Path::new(root).join(path);
     if !sub.join(".git").exists() {
         return Ok(SubmoduleWorkLost::default());
@@ -954,18 +973,52 @@ pub fn discard_submodule_changes(
         }));
         discarded_in.push(shown);
     }
+    if preview.moves_head() && crate::trash::discards_go_to_trash() {
+        // Its checkout writes over the ignored files where the recorded commit has a file: in
+        // the bin first, as the preview said (the invariant generator's class 2).
+        let ignored =
+            crate::git::exec::refusing_bare_repositories(|| {
+                match written_by_going_back(&sub, &preview) {
+                    Some(files) => ignored_written_over(&sub, &files),
+                    None => Ok(Vec::new()),
+                }
+            })
+            .map_err(|error| stopped(&discarded_in, binned, error))?;
+        if super::working_tree_guard::move_to_bin(
+            &sub.to_string_lossy(),
+            &ignored,
+            "Nothing was discarded",
+        )
+        .map_err(|error| stopped(&discarded_in, binned, error))?
+        {
+            binned = true;
+            aside.extend(ignored.iter().map(|file| format!("{path}/{file}")));
+        }
+    }
     if preview.moves_head() {
+        let target = preview.target.as_deref().map(short_hash).unwrap_or("?");
         super::working_tree_guard::put_submodules_back(root, &[literal(path)]).map_err(
             |error| match error {
                 // git checked it out but left files: its message says what.
                 AppError::PartlyDone(message) => AppError::PartlyDone(message),
-                error if discarded_in.is_empty() => error,
+                error if discarded_in.is_empty() && aside.is_empty() => error,
+                // Only the ignored files it writes over went, to the bin: git then refused (a
+                // repository of its own where the commit has a file, say).
+                error if discarded_in.is_empty() => {
+                    let names: Vec<&String> = aside.iter().collect();
+                    AppError::PartlyDone(format!(
+                        "Moved {}, which going back to {target} writes over, to the {}, but \
+                         its HEAD could not go back to {target}, the commit recorded here: {}",
+                        super::working_tree_guard::quoted_names(&names),
+                        crate::trash::bin_name(),
+                        git_message(&error).trim()
+                    ))
+                }
                 error => AppError::PartlyDone(format!(
-                    "Discarded the changes of {}{}, but its HEAD could not go back to {}, the \
-                     commit recorded here: {}",
+                    "Discarded the changes of {}{}, but its HEAD could not go back to {target}, \
+                     the commit recorded here: {}",
                     and_list(&discarded_in),
-                    super::working_tree_guard::in_the_bin(binned),
-                    preview.target.as_deref().map(short_hash).unwrap_or("?"),
+                    super::working_tree_guard::in_the_bin_with(binned, &aside),
                     git_message(&error).trim()
                 )),
             },
@@ -1007,6 +1060,92 @@ pub fn discard_submodule_changes(
     Ok(Discarded { binned, aside })
 }
 
+/// The files (paths from the submodule's top) that going back from its HEAD to the commit the
+/// parent records rewrites: those the two commits differ in, every file of the recorded commit
+/// when it has no HEAD. `None` when they can't be compared (a commit not fetched yet, which the
+/// update fetches). One `git diff` or `git ls-tree` in the submodule.
+fn written_by_going_back(sub: &Path, preview: &SubmoduleDiscardPreview) -> Option<Vec<String>> {
+    let target = preview.target.as_deref()?;
+    let compared = match preview.head.as_deref() {
+        Some(head) => git_exec(
+            sub,
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                head,
+                target,
+                "--",
+            ],
+        ),
+        None => git_exec(sub, &["ls-tree", "-r", "-z", "--name-only", target]),
+    };
+    compared.ok().map(|files| {
+        files
+            .split('\0')
+            .filter(|file| !file.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+/// Of the files the submodule at `sub` gets back from its recorded commit (`written`, paths
+/// from its top), the ignored files of the user's its checkout writes over or deletes (git takes
+/// an ignored file for expendable): one at such a path, at a folder above it, or inside a folder
+/// that stands at such a path (git deletes the folder for the file), a file or a link, not in its
+/// index. Sorted. No commit holds them, so with the bin on they go there first. A `stat` of each
+/// folder above the paths, each once (a folder above is never handed to git, which would list
+/// every ignored file in it); one `git ls-files` per command line, which looks at the files.
+fn ignored_written_over(sub: &Path, written: &[String]) -> AppResult<Vec<String>> {
+    if written.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut asked: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = Default::default();
+    for file in written {
+        for (at, _) in file.match_indices('/') {
+            let folder = &file[..at];
+            if seen.insert(folder)
+                && std::fs::symlink_metadata(sub.join(folder)).is_ok_and(|meta| !meta.is_dir())
+            {
+                asked.push(folder.to_string());
+            }
+        }
+    }
+    asked.extend(written.iter().cloned());
+    let wanted: std::collections::HashSet<&str> = asked.iter().map(String::as_str).collect();
+    let written_set: std::collections::HashSet<&str> = written.iter().map(String::as_str).collect();
+    // A file listed under a path the commit has a file at: that path is a folder on disk.
+    let in_a_folder_written_over = |file: &str| {
+        file.match_indices('/')
+            .any(|(at, _)| written_set.contains(&file[..at]))
+    };
+    let mut ignored = Vec::new();
+    for batch in command_line_batches(&literal_pathspecs(&asked)) {
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        let listed = git_exec(sub, &args)?;
+        ignored.extend(
+            listed
+                .split('\0')
+                .filter(|file| !file.is_empty() && !file.ends_with('/'))
+                .filter(|file| wanted.contains(file) || in_a_folder_written_over(file))
+                .map(str::to_string),
+        );
+    }
+    ignored.sort();
+    ignored.dedup();
+    Ok(ignored)
+}
+
 /// What a discard of the submodule at `path` would do, changing nothing: in it and in each
 /// nested submodule with work, what its discard of every change reads
 /// ([`super::working_tree_guard::plan_changes_in`]), paths from the top of `root`; what stays:
@@ -1014,6 +1153,18 @@ pub fn discard_submodule_changes(
 /// broken or bare repositories among its untracked files. Refused as the discard would be: the
 /// preview's refusal, or untracked files in the way of the commit it goes back to.
 pub(crate) fn discard_submodule_preview(
+    root: &str,
+    path: &str,
+    remove_untracked: bool,
+) -> AppResult<super::working_tree_preview::WorkingTreePreview> {
+    // Read in folders that may hold a repository git cannot use ([`discard_preview`]).
+    crate::git::exec::refusing_bare_repositories(|| {
+        read_discard_submodule_preview(root, path, remove_untracked)
+    })
+}
+
+/// [`discard_submodule_preview`], read.
+fn read_discard_submodule_preview(
     root: &str,
     path: &str,
     remove_untracked: bool,
@@ -1056,31 +1207,22 @@ pub(crate) fn discard_submodule_preview(
     // counter-review of phase 2): named as lost. A commit not fetched yet (the update fetches
     // it) can't be compared: the submodule's folder is named whole.
     if preview.moves_head() {
-        let sub_root = sub.to_string_lossy().into_owned();
-        let target = preview.target.clone().unwrap_or_default();
-        let compared = match preview.head.as_deref() {
-            Some(head) => git_exec(
-                &sub_root,
-                &[
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    head,
-                    &target,
-                    "--",
-                ],
-            ),
-            None => git_exec(&sub_root, &["ls-tree", "-r", "-z", "--name-only", &target]),
-        };
-        match compared {
-            Ok(files) => all.lost.extend(
-                files
-                    .split('\0')
-                    .filter(|file| !file.is_empty())
-                    .map(|file| format!("{path}/{file}")),
-            ),
-            Err(_) => all.lost.push(format!("{path}/")),
+        match written_by_going_back(&sub, &preview) {
+            Some(files) => {
+                all.lost
+                    .extend(files.iter().map(|file| format!("{path}/{file}")));
+                // With the bin on, the ignored files it writes over go there first.
+                if crate::trash::discards_go_to_trash() {
+                    let ignored: Vec<String> = ignored_written_over(&sub, &files)?
+                        .into_iter()
+                        .map(|file| format!("{path}/{file}"))
+                        .collect();
+                    all.lost.extend(ignored.iter().cloned());
+                    all.to_trash.extend(ignored.iter().cloned());
+                    all.aside.extend(ignored);
+                }
+            }
+            None => all.lost.push(format!("{path}/")),
         }
     }
     let kept_paths = |paths: &[String], why: KeptWhy| -> Vec<KeptPath> {

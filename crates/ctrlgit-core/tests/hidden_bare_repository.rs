@@ -275,3 +275,102 @@ fn a_submodule_whose_git_folder_is_broken_is_not_read_as_a_bare_repository() {
         "the bare repository's commit was taken for the submodule's HEAD"
     );
 }
+
+/// The panel of a nested repository (`ops::read_nested_repository`) and the check before staging
+/// it (`ops::repositories_without_commit`) read its `HEAD` in its folder: one whose `.git` git
+/// cannot use, with a bare repository's files in its folder, gave that bare repository's commit,
+/// read with its settings. Refused there: it has no commit git can read (restructuring plan,
+/// phase 4). git's reads, in a child process with in-process reads off (`CTRLGIT_NO_INPROC`,
+/// global to the process): gitoxide's read does not know `safe.bareRepository` and still takes
+/// the bare repository, the gix branch the plan left out (*Tolto dal piano*).
+#[test]
+fn a_nested_repository_whose_git_folder_is_broken_is_not_read_as_a_bare_repository() {
+    if !knows_safe_bare_repository() {
+        return;
+    }
+    const NAME: &str =
+        "a_nested_repository_whose_git_folder_is_broken_is_not_read_as_a_bare_repository";
+    if std::env::var_os("CTRLGIT_NO_INPROC").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env("CTRLGIT_NO_INPROC", "1")
+            .output()
+            .expect("run the test in a child");
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && out.contains("1 passed"),
+            "{out}{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    let area = area("broken_nested");
+    let top = area.0.join("top");
+    repository(&top);
+    let nested = top.join("nested");
+    hidden_bare_repository(&nested);
+    std::fs::create_dir_all(nested.join(".git")).unwrap();
+    let bare_head = git(&nested, &["rev-parse", "HEAD"]);
+
+    let root = top.to_str().unwrap();
+    let read = ctrlgit_core::ops::read_nested_repository(
+        root,
+        "nested/",
+        &ctrlgit_core::ops::NestedTrust::default(),
+    )
+    .expect("the panel's read");
+    assert_ne!(
+        read.head.as_deref(),
+        Some(bare_head.as_str()),
+        "the bare repository's commit was taken for the nested repository's HEAD"
+    );
+    assert_eq!(
+        ctrlgit_core::ops::repositories_without_commit(root, &["nested/".to_string()]),
+        vec!["nested/".to_string()]
+    );
+}
+
+/// *Discard Submodule Changes* reads the submodule's `HEAD` in its folder before it asks
+/// (`ops::submodule_discard_preview`): a submodule whose `.git` git cannot use, with a bare
+/// repository's files in its folder, gave that bare repository's commit as the one the discard
+/// leaves. Refused there (restructuring plan, phase 4).
+#[test]
+fn a_submodule_whose_git_folder_is_broken_is_not_read_as_a_bare_repository_by_its_discard() {
+    if !knows_safe_bare_repository() {
+        return;
+    }
+    let area = area("broken_submodule_discard");
+    let top = area.0.join("top");
+    repository(&top);
+    let sub = area.0.join("sub");
+    repository(&sub);
+    git(
+        &top,
+        &["submodule", "add", "-q", sub.to_str().unwrap(), "lib"],
+    );
+    git(&top, &["commit", "-q", "-m", "lib"]);
+    let lib = top.join("lib");
+    std::fs::remove_file(lib.join(".git")).unwrap();
+    std::fs::create_dir_all(lib.join(".git")).unwrap();
+    hidden_bare_repository(&lib);
+    let bare_head = git(&lib, &["rev-parse", "HEAD"]);
+
+    let read = ctrlgit_core::ops::submodule_discard_preview(top.to_str().unwrap(), "lib");
+    // Its HEAD read from the bare repository, the status there then fails ("must be run in a
+    // work tree"): git must refuse that repository instead of reading it.
+    let refused = match &read {
+        Ok(preview) => {
+            assert_ne!(
+                preview.head.as_deref(),
+                Some(bare_head.as_str()),
+                "{preview:?}"
+            );
+            true
+        }
+        Err(error) => error.to_string().contains("cannot use bare repository"),
+    };
+    assert!(
+        refused,
+        "the bare repository in the submodule's folder was read: {read:?}"
+    );
+}
