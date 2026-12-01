@@ -1472,11 +1472,11 @@ fn also_replaced(also: &[String]) -> String {
 }
 
 /// What a restore that also replaced `also` says after it: where they went.
-fn replaced_too(also: &[String]) -> String {
+fn replaced_too(also: &[String], binned: bool) -> String {
     if also.is_empty() {
         return String::new();
     }
-    if ctrlgit_core::trash::discards_go_to_trash() {
+    if binned {
         format!(
             "; {} went to the {}",
             some_quoted(also),
@@ -1484,6 +1484,28 @@ fn replaced_too(also: &[String]) -> String {
         )
     } else {
         format!("; it replaced {}", some_quoted(also))
+    }
+}
+
+/// ` (what was replaced is in the Trash)` after a Restore whose bin took the versions it replaced
+/// first (the screen tests of 2026-12-01), else nothing.
+fn replaced_in_the_bin(binned: bool) -> String {
+    if binned {
+        format!(
+            " (what was replaced is in the {})",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else {
+        String::new()
+    }
+}
+
+/// ` (it is in the Trash)` after a Restore that removed a file the bin took first, else nothing.
+fn removed_in_the_bin(binned: bool) -> String {
+    if binned {
+        format!(" (it is in the {})", ctrlgit_core::trash::bin_name())
+    } else {
+        String::new()
     }
 }
 
@@ -1610,29 +1632,46 @@ pub(super) fn run_destructive(
             let short = super::restore_file::short_rev(rev);
             // An error, not a message: a refusal or a restore stopped after the bin took files
             // is said even when another repository is shown by the time it ends.
-            let done =
-                match ctrlgit_core::ops::restore_file_from(repo_root, rev, path, *remove_if_absent)
-                {
-                    Ok(ctrlgit_core::ops::RestoredFile::Written) => {
-                        format!("Restored '{path}' as {short} has it")
-                    }
-                    Ok(ctrlgit_core::ops::RestoredFile::Removed) => {
-                        format!("Removed '{path}', as {short} has no such file")
-                    }
-                    Err(e) => return Err(format!("Restore of '{path}' failed: {e}")),
-                };
-            format!("{done}{}", replaced_too(also))
+            let done = match ctrlgit_core::ops::restore_file_reporting(
+                repo_root,
+                rev,
+                path,
+                *remove_if_absent,
+            ) {
+                Ok(done) => done,
+                Err(e) => return Err(format!("Restore of '{path}' failed: {e}")),
+            };
+            let said = match done.file {
+                ctrlgit_core::ops::RestoredFile::Written => {
+                    format!("Restored '{path}' as {short} has it")
+                }
+                ctrlgit_core::ops::RestoredFile::Removed => {
+                    format!("Removed '{path}', as {short} has no such file")
+                }
+            };
+            // What stood where the file goes is named with where it went; else the file's own
+            // version, when the bin took it.
+            if also.is_empty() && done.file == ctrlgit_core::ops::RestoredFile::Removed {
+                format!("{said}{}", removed_in_the_bin(done.binned))
+            } else if also.is_empty() {
+                format!("{said}{}", replaced_in_the_bin(done.binned))
+            } else {
+                format!("{said}{}", replaced_too(also, done.binned))
+            }
         }
         DestructiveAction::RestoreFiles { rev, paths, names } => {
             let short = super::restore_file::short_rev(rev);
             match ctrlgit_core::ops::restore_files_from(repo_root, rev, paths, true) {
-                Ok(done) if done.removed.is_empty() => {
-                    format!("Restored {} files as {short} has them", done.written.len())
-                }
-                Ok(done) => format!(
-                    "Restored {} files as {short} has them and removed {} it does not have",
+                Ok(done) if done.removed.is_empty() => format!(
+                    "Restored {} files as {short} has them{}",
                     done.written.len(),
-                    done.removed.len()
+                    replaced_in_the_bin(done.binned)
+                ),
+                Ok(done) => format!(
+                    "Restored {} files as {short} has them and removed {} it does not have{}",
+                    done.written.len(),
+                    done.removed.len(),
+                    replaced_in_the_bin(done.binned)
                 ),
                 Err(e) => return Err(format!("Restore of {} files failed: {e}", names.len())),
             }

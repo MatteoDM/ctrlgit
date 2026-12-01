@@ -139,6 +139,10 @@ pub(crate) struct Tracked<'a> {
     /// Files of the index (and of `HEAD`) under them, sorted, when the caller read them: a pathspec
     /// that is one of them is looked at on disk, with no git process.
     pub files: &'a [String],
+    /// Of `files`, those only `HEAD` has (a deletion staged), sorted: one given exactly that is
+    /// still a file on disk is written over by the restore to `HEAD`
+    /// ([`WorkingTreePreview::written_over`]), which the bin off does not diff.
+    pub only_in_head: &'a [String],
     /// The gitlinks among `files`: their folder is no file in the way.
     pub gitlinks: &'a BTreeSet<String>,
     /// What the restore does with a file in conflict.
@@ -195,6 +199,13 @@ pub(crate) struct Guard<'r> {
     lost: BTreeSet<String>,
     /// What the bin takes before git runs ([`Guard::bin_planned`]), as it is handed it.
     to_bin: Vec<String>,
+    /// Of `lost`, the files whose deletion is staged but that are still in the folder, which a
+    /// restore to `HEAD` writes over ([`WorkingTreePreview::written_over`]).
+    written_over: Vec<String>,
+    /// The files marked *Assume Unchanged* with a staged change under a folder restored to
+    /// `HEAD`: a `git reset` rewrites their index entries and drops the mark, which
+    /// [`Guard::mark_assumed_again`] puts back.
+    assumed_staged: Vec<String>,
     /// What else the action reaches and leaves, said by its preview: nested repositories the
     /// clean keeps, files marked *Assume Unchanged* or *Skip Worktree*, ignored files,
     /// conflicts, submodules.
@@ -222,6 +233,8 @@ impl<'r> Guard<'r> {
             skipped: None,
             lost: BTreeSet::new(),
             to_bin: Vec::new(),
+            written_over: Vec::new(),
+            assumed_staged: Vec::new(),
             also_kept: Vec::new(),
             whole_listing: None,
             folder_files: HashMap::new(),
@@ -398,6 +411,7 @@ impl<'r> Guard<'r> {
         // The same, to look up (a selection of 20 000 files was looked through for each path).
         let mut exact_set: HashSet<String> = HashSet::new();
         let mut assumed_given = Vec::new();
+        let mut written_over: Vec<String> = Vec::new();
         if let Some(tracked) = &tracked {
             refuse_names_not_utf8(self.root, tracked.pathspecs).map_err(refused)?;
             // The gitlinks among the paths given are known: a folder with a `.git` among them
@@ -440,6 +454,25 @@ impl<'r> Guard<'r> {
                     let gitlink = tracked.gitlinks.contains(&path);
                     (path, gitlink)
                 }));
+                // A deletion staged given exactly, still a file on disk: written over (a `stat`
+                // each, only for such a path).
+                let root = self.root;
+                written_over.extend(
+                    exact
+                        .iter()
+                        .map(|pathspec| plain(pathspec).trim_end_matches('/'))
+                        .filter(|path| {
+                            tracked
+                                .only_in_head
+                                .binary_search_by(|f| f.as_str().cmp(path))
+                                .is_ok()
+                        })
+                        .filter(|path| {
+                            std::fs::symlink_metadata(Path::new(root).join(path))
+                                .is_ok_and(|meta| !meta.is_dir())
+                        })
+                        .map(str::to_string),
+                );
             }
             if !diffed.is_empty() {
                 let diff = worktree_diff(self.root, tracked.base, diffed, false)?;
@@ -464,15 +497,17 @@ impl<'r> Guard<'r> {
                 // the committed version over it (the counter-review of the restructuring's
                 // phase 2). A folder there is in the way instead.
                 let root = self.root;
-                changed.extend(
-                    diff.deleted
-                        .iter()
-                        .filter(|file| {
-                            std::fs::symlink_metadata(Path::new(root).join(file))
-                                .is_ok_and(|meta| !meta.is_dir())
-                        })
-                        .cloned(),
-                );
+                let deleted_on_disk: Vec<String> = diff
+                    .deleted
+                    .iter()
+                    .filter(|file| {
+                        std::fs::symlink_metadata(Path::new(root).join(file))
+                            .is_ok_and(|meta| !meta.is_dir())
+                    })
+                    .cloned()
+                    .collect();
+                changed.extend(deleted_on_disk.iter().cloned());
+                written_over.extend(deleted_on_disk);
                 match tracked.conflicts {
                     Conflicts::Restored => changed.extend(diff.unmerged.iter().cloned()),
                     Conflicts::Refused => changed.retain(|file| !diff.unmerged.contains(file)),
@@ -505,6 +540,25 @@ impl<'r> Guard<'r> {
             // it and nothing put it back).
             let marked = self.keep_marked_under(&folders)?;
             exact_set = exact_files.iter().cloned().collect();
+            // Of those, the ones marked Assume Unchanged the diff lists have a staged change (git
+            // takes their working tree for the index's): a `git reset` drops their mark (the
+            // screen tests of 2026-12-01), which goes back on after it. No read of its own.
+            // A file the index adds is no longer in it after the reset (it goes, as added).
+            if tracked.base.is_some()
+                && let Some(assumed) = &self.assumed
+            {
+                let added_set: HashSet<&str> = added.iter().map(String::as_str).collect();
+                self.assumed_staged = changed
+                    .iter()
+                    .filter(|file| {
+                        marked.contains(*file)
+                            && assumed.contains(*file)
+                            && !exact_set.contains(*file)
+                            && !added_set.contains(file.as_str())
+                    })
+                    .cloned()
+                    .collect();
+            }
             changed.retain(|file| !marked.contains(file) || exact_set.contains(file));
             // A file given exactly is named as lost whatever its mark; the bin takes one marked
             // Assume Unchanged, which no diff lists.
@@ -590,6 +644,11 @@ impl<'r> Guard<'r> {
             .collect();
         lost.retain(|path| !self.in_kept(path) && !self.in_blocked(path));
         self.lost.extend(lost);
+        written_over.retain(|path| !self.in_kept(path) && !self.in_blocked(path));
+        written_over.sort_unstable();
+        // A row given with its folder is found twice: by its path and by the folder's diff.
+        written_over.dedup();
+        self.written_over = written_over;
         if bin {
             let mut files = changed;
             files.extend(added);
@@ -608,7 +667,12 @@ impl<'r> Guard<'r> {
             files.retain(|file| !self.in_kept(file) && !self.in_blocked(file));
             files.sort_unstable();
             files.dedup();
-            refuse_binned_names_not_utf8(self.root, &files, nothing_done)?;
+            let cleaned_names: HashSet<&str> = cleaned
+                .files
+                .iter()
+                .map(|file| file.trim_end_matches('/'))
+                .collect();
+            refuse_binned_names_not_utf8(self.root, &files, &cleaned_names, nothing_done)?;
             // A file of a folder that goes whole goes with it (a row of the list under a folder
             // in the way): handed to the bin again, it would be missing.
             drop_nested(&mut files);
@@ -679,6 +743,7 @@ impl<'r> Guard<'r> {
             lost,
             to_trash: self.to_bin.clone(),
             aside: self.aside.clone(),
+            written_over: self.written_over.clone(),
             kept,
             refusal: None,
         }
@@ -943,7 +1008,7 @@ impl<'r> Guard<'r> {
             return Ok(());
         }
         // Before the look at the disk, where such a name is found nowhere and would pass.
-        refuse_binned_names_not_utf8(self.root, &listed, nothing_done)?;
+        refuse_binned_names_not_utf8(self.root, &listed, &HashSet::new(), nothing_done)?;
         let mut files: Vec<String> = listed
             .into_iter()
             .filter(|path| {
@@ -1206,6 +1271,21 @@ impl<'r> Guard<'r> {
                 git_message(&error).trim().trim_end_matches('.')
             )),
         })
+    }
+
+    /// Marks again *Assume Unchanged* the files that had the mark and a staged change, after the
+    /// `git reset` of a discard to `HEAD` rewrote their index entries without it
+    /// ([`Guard::plan_discarding`]): their row would come back changed, as git then sees it. One
+    /// `git update-index` per command line, only when there is such a file.
+    pub(crate) fn mark_assumed_again(&self) -> AppResult<()> {
+        if self.assumed_staged.is_empty() {
+            return Ok(());
+        }
+        run_or_one_by_one(
+            self.root,
+            &["update-index", "--assume-unchanged"],
+            &self.assumed_staged,
+        )
     }
 
     /// Reads the files marked *Assume Unchanged* now, before a `git reset` that rewrites their
@@ -1596,16 +1676,31 @@ fn drop_nested(files: &mut Vec<String>) {
 
 /// Refuses names that are not UTF-8 among the `files` a discard is about to hand to the bin:
 /// the bin can't be handed them, and git would then delete them with no copy (code review
-/// 2026-11-26, section 13, R7). A `stat` per name holding `�`.
-fn refuse_binned_names_not_utf8(root: &str, files: &[String], nothing_done: &str) -> AppResult<()> {
+/// 2026-11-26, section 13, R7). Turning the bin off is said as a way only for a file the discard
+/// rewrites: one the clean deletes (`cleaned`, as handed to the bin) is refused with the bin off
+/// too ([`refuse_cleaned_names_not_utf8`], B1; the screen tests of 2026-12-01). A `stat` per
+/// name holding `�`.
+fn refuse_binned_names_not_utf8(
+    root: &str,
+    files: &[String],
+    cleaned: &HashSet<&str>,
+    nothing_done: &str,
+) -> AppResult<()> {
     let Some(file) = files.iter().find(|file| name_not_utf8(root, file)) else {
         return Ok(());
     };
     let bin = crate::trash::bin_name();
+    let (does, way) = if cleaned.contains(file.as_str()) {
+        ("deletes", String::new())
+    } else {
+        (
+            "writes over",
+            format!(", or turn off Move discarded files to the {bin} in Settings"),
+        )
+    };
     Err(AppError::Refused(format!(
         "{nothing_done}: '{file}' has a name that is not valid UTF-8, which CtrlGit can't hand to \
-         the {bin} before git deletes it. Rename it, or turn off Move discarded files to the \
-         {bin} in Settings, then try again."
+         the {bin} before git {does} it. Rename it{way}, then try again."
     )))
 }
 
@@ -3104,6 +3199,7 @@ pub(crate) fn plan_changes_in<'r>(
         pathspecs: &everything,
         base: Some("HEAD"),
         files: &[],
+        only_in_head: &[],
         gitlinks: &no_gitlinks,
         conflicts: Conflicts::Restored,
     });
@@ -3194,6 +3290,7 @@ impl ChangesPlan<'_> {
                     }
                     None => listed.next().is_some(),
                 };
+                guard.mark_assumed_again()?;
                 guard.restore(Restore::CheckoutIndex, &everything)?;
             } else {
                 git_exec(root, &["read-tree", "--empty"])?;

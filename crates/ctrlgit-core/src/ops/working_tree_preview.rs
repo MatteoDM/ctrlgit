@@ -31,6 +31,10 @@ pub struct WorkingTreePreview {
     /// goes, ending in `/`; a file where a folder goes) and goes to the bin first: no row of a
     /// list of changes shows it.
     pub aside: Vec<String>,
+    /// Of [`Self::lost`], the files whose deletion is staged (`git rm --cached`, an ignored `.env`
+    /// say) but that are still in the folder: going back to `HEAD` writes the committed version
+    /// over them, which their row (a deletion) does not say. Sorted.
+    pub written_over: Vec<String>,
     /// What the action reaches and leaves as it is, and why, sorted by path.
     pub kept: Vec<KeptPath>,
     /// Why the action would be refused before it touches anything; `lost` and `to_trash` are
@@ -330,6 +334,37 @@ impl WorkingTreePreview {
                 one(&conflicts, "is", "are"),
                 one(&conflicts, "stays", "stay"),
                 one(&conflicts, "it is", "they are"),
+            ));
+        }
+        // A file whose row is a staged deletion, still in the folder: its row does not say that
+        // the committed version is written over it (the screen tests of 2026-12-01).
+        // The bin takes it as itself or with a folder above it (a folder the clean takes whole).
+        let in_the_bin = PathCover::new(&self.to_trash, true);
+        let (binned, lost): (Vec<&str>, Vec<&str>) = self
+            .written_over
+            .iter()
+            .map(String::as_str)
+            .partition(|file| in_the_bin.covers(file));
+        for (files, fate) in [(binned.as_slice(), true), (lost.as_slice(), false)] {
+            if files.is_empty() {
+                continue;
+            }
+            let many = files.len() > 1;
+            let fate = match (fate, many) {
+                (true, false) => format!("it goes to the {} first", crate::trash::bin_name()),
+                (true, true) => format!("they go to the {} first", crate::trash::bin_name()),
+                (false, false) => "what it holds now is lost".to_string(),
+                (false, true) => "what they hold now is lost".to_string(),
+            };
+            sentences.push(format!(
+                "{} {} still in the folder though {} deletion is staged: the committed {} {} \
+                 written over {}, and {fate}.",
+                quoted(files),
+                one(files, "is", "are"),
+                one(files, "its", "their"),
+                one(files, "version", "versions"),
+                one(files, "is", "are"),
+                one(files, "it", "them"),
             ));
         }
         // What goes that no row of the list is: a folder or a file in git's way, to the bin.

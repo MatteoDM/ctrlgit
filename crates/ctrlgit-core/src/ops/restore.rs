@@ -14,6 +14,14 @@ pub enum RestoredFile {
     Removed,
 }
 
+/// What [`restore_file_reporting`] did: to the file, and whether the bin took what it replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileRestored {
+    pub file: RestoredFile,
+    /// The bin took the version the restore replaced (or what stood where it goes) first.
+    pub binned: bool,
+}
+
 /// What `rev` has at `path`: `Some((mode, type))` of the entry named exactly `path`
 /// (`git ls-tree`, one process, whatever the path's characters: its paths are matched as
 /// written, never as patterns), `None` when `rev` has nothing there.
@@ -111,6 +119,18 @@ pub fn restore_file_from(
     path: &str,
     remove_if_absent: bool,
 ) -> AppResult<RestoredFile> {
+    restore_file_reporting(root, rev, path, remove_if_absent).map(|done| done.file)
+}
+
+/// [`restore_file_from`], saying whether the bin took what the restore replaced: the status
+/// bar says so (the screen tests of 2026-12-01: a file marked *Skip Worktree* went there, and
+/// nothing said it).
+pub fn restore_file_reporting(
+    root: &str,
+    rev: &str,
+    path: &str,
+    remove_if_absent: bool,
+) -> AppResult<FileRestored> {
     not_an_option(rev, "revision")?;
     if get_unresolved_conflict_paths(root)?
         .iter()
@@ -146,7 +166,10 @@ pub fn restore_file_from(
         )
     });
     guard.finish(done)?;
-    Ok(restored)
+    Ok(FileRestored {
+        file: restored,
+        binned: guard.binned(),
+    })
 }
 
 /// What [`restore_files_from`] did: the files written as the revision has them, and the ones
@@ -155,6 +178,8 @@ pub fn restore_file_from(
 pub struct RestoredFiles {
     pub written: Vec<String>,
     pub removed: Vec<String>,
+    /// The bin took what the restore replaced first.
+    pub binned: bool,
 }
 
 /// [`restore_file_from`] for many files at once (a folder, a whole comparison): a few git
@@ -183,7 +208,10 @@ pub fn restore_files_from(
         )
     });
     guard.finish(restored)?;
-    Ok(done)
+    Ok(RestoredFiles {
+        binned: guard.binned(),
+        ..done
+    })
 }
 
 /// What [`restore_files_from`] (and [`restore_file_from`], one path) would do, changing nothing.
@@ -283,7 +311,14 @@ fn plan_restore_files<'r>(
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
     let mut guard = super::working_tree_guard::Guard::new(root);
     guard.plan_a_restore(rev, &all, "Nothing was restored")?;
-    Ok(Some((guard, RestoredFiles { written, removed })))
+    Ok(Some((
+        guard,
+        RestoredFiles {
+            written,
+            removed,
+            binned: false,
+        },
+    )))
 }
 
 /// Saves `path` as `rev` has it to `destination`, as a checkout would write it

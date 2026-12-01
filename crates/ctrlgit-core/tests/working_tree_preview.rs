@@ -560,14 +560,14 @@ fn every_action_with_a_preview_loses_only_what_it_names() {
 
 /// Found by the counter-review of phase 2: a file whose deletion is staged (`git rm --cached`)
 /// and that is still on disk, changed, is written over by a restore to `HEAD` (of the whole tree,
-/// or of its folder): the preview names it, and with the bin on the bin takes it first. Ignored
-/// (an `.env`), no untracked listing finds it.
+/// of its folder, or of its row): the preview names it, and with the bin on the bin takes it
+/// first. Ignored (an `.env`), no untracked listing finds it.
 #[test]
 fn a_staged_deletion_still_on_disk_is_named_and_binned() {
     let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for bin in [false, true] {
         ctrlgit_core::trash::set_discard_to_trash(bin);
-        for whole_tree in [true, false] {
+        for given in ["all", "d/", "d/x.env"] {
             let area = Area::new("staged_deletion");
             let repo = area.0.join("repo");
             init(&repo);
@@ -579,22 +579,34 @@ fn a_staged_deletion_still_on_disk_is_named_and_binned() {
             git(&repo, &["rm", "-q", "--cached", "d/x.env"]);
             write(&repo, "d/x.env", "my secret, never committed\n");
             let root = repo.to_str().unwrap();
-            let action = if whole_tree {
+            let action = if given == "all" {
                 WorkingTreeAction::DiscardAll
             } else {
-                WorkingTreeAction::DiscardFiles(vec!["d/".to_string()])
+                WorkingTreeAction::DiscardFiles(vec![given.to_string()])
             };
             let preview = working_tree_preview(root, &action).unwrap();
-            assert!(
-                preview.loses("d/x.env"),
-                "bin {bin}, whole tree {whole_tree}: {preview:#?}"
-            );
+            assert!(preview.loses("d/x.env"), "bin {bin}, {given}: {preview:#?}");
             assert_eq!(preview.to_trash.contains(&"d/x.env".to_string()), bin);
+            // The screen tests of 2026-12-01: its row is a staged deletion, which says nothing of
+            // the file still in the folder that the committed version is written over. The
+            // question names it, and where what it holds goes (the row given alone too, with the
+            // bin off, which does not diff it: the counter-review of the fix).
+            let note = preview.note().unwrap_or_default();
+            let fate = if bin {
+                format!("it goes to the {} first", ctrlgit_core::trash::bin_name())
+            } else {
+                "what it holds now is lost".to_string()
+            };
+            assert!(
+                note.contains("'d/x.env' is still in the folder though its deletion is staged")
+                    && note.contains(&fate),
+                "bin {bin}, {given}: {note}"
+            );
             let before = snapshot(&repo);
-            let done = if whole_tree {
+            let done = if given == "all" {
                 ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ())
             } else {
-                ctrlgit_core::ops::discard_files_asked(root, &["d/".to_string()], &preview)
+                ctrlgit_core::ops::discard_files_asked(root, &[given.to_string()], &preview)
             };
             assert!(done.is_ok(), "{done:?}");
             lost_only_what_it_named("staged deletion", &before, &repo, &preview);
@@ -603,6 +615,77 @@ fn a_staged_deletion_still_on_disk_is_named_and_binned() {
                 "committed\n"
             );
         }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The counter-review of the fix above: a staged deletion of the only file of a folder, not
+/// ignored, makes the folder untracked, and the bin takes it whole (`e/`, not `e/only.txt`): the
+/// note says the file goes to the bin, not that it is lost.
+#[test]
+fn a_staged_deletion_the_bin_takes_with_its_folder_is_said_to_go_there() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("staged_deletion_folder");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "top.txt", "top\n");
+    write(&repo, "e/only.txt", "committed\n");
+    commit_all(&repo, "base");
+    git(&repo, &["rm", "-q", "--cached", "e/only.txt"]);
+    write(&repo, "e/only.txt", "mine\n");
+    let root = repo.to_str().unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+    let note = preview.note().unwrap_or_default();
+    assert!(
+        note.contains("'e/only.txt' is still in the folder")
+            && note.contains(&format!(
+                "it goes to the {} first",
+                ctrlgit_core::trash::bin_name()
+            ))
+            && !note.contains("lost"),
+        "{note} {preview:#?}"
+    );
+    let before = snapshot(&repo);
+    ctrlgit_core::ops::discard_all_asked(root, &preview).expect("the discard");
+    lost_only_what_it_named("staged deletion in a folder", &before, &repo, &preview);
+    assert_eq!(
+        fs::read_to_string(repo.join("e/only.txt")).unwrap(),
+        "committed\n"
+    );
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The counter-review of the fix below: a file the index adds, marked Assume Unchanged, leaves the
+/// index with the reset, and marking it again after the reset failed (`Unable to mark file`),
+/// which stopped *Discard all changes* halfway: with the bin on, the changed files were in the
+/// bin and nothing put them back. The discard goes to its end.
+#[test]
+fn an_added_file_marked_assume_unchanged_does_not_stop_discard_all() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("added_assumed");
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "other.txt", "committed\n");
+        commit_all(&repo, "base");
+        write(&repo, "added.cfg", "added\n");
+        git(&repo, &["add", "added.cfg"]);
+        git(&repo, &["update-index", "--assume-unchanged", "added.cfg"]);
+        write(&repo, "other.txt", "changed\n");
+        let root = repo.to_str().unwrap();
+        let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        let before = snapshot(&repo);
+        let done = ctrlgit_core::ops::discard_all_asked(root, &preview);
+        assert!(done.is_ok(), "bin {bin}: {done:?}");
+        lost_only_what_it_named("added and assumed", &before, &repo, &preview);
+        assert_eq!(
+            fs::read_to_string(repo.join("other.txt")).unwrap(),
+            "committed\n",
+            "bin {bin}"
+        );
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "", "bin {bin}");
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
@@ -657,6 +740,25 @@ fn a_marked_file_with_a_staged_change_stays_where_it_is() {
         assert_eq!(
             fs::read_to_string(repo.join("other.txt")).unwrap(),
             "committed\n"
+        );
+        // The screen tests of 2026-12-01: `git reset HEAD` rewrote the entry of the file marked
+        // Assume Unchanged and its mark went with it, so the file came back in the list as
+        // changed and the status bar said it was not discarded. The staged change goes (it is a
+        // discard of everything), each mark stays, and nothing is left to list.
+        assert_eq!(
+            git(&repo, &["ls-files", "-v", "assumed.cfg", "skipped.cfg"]),
+            "h assumed.cfg\nS skipped.cfg\n",
+            "bin {bin}: a mark was lost"
+        );
+        assert_eq!(
+            git(&repo, &["diff", "--cached", "--name-only"]),
+            "",
+            "bin {bin}: a staged change stayed"
+        );
+        assert_eq!(
+            git(&repo, &["status", "--porcelain"]),
+            "",
+            "bin {bin}: the discard left a change to list"
         );
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
@@ -1122,6 +1224,69 @@ fn with_the_bin_off_a_name_not_utf8_the_clean_would_delete_refuses_the_discard()
     assert_eq!(preview.refusal, None);
     ctrlgit_core::ops::discard_all_asked(root, &preview).expect("the discard");
     assert!(!repo.join("dir").exists());
+}
+
+/// The screen tests of 2026-12-01: with the bin on, the refusal of an untracked file whose name
+/// is not UTF-8 said to turn the bin off, but since B1 the discard refuses it with the bin off
+/// too. The advice stays for a tracked file so named, which the discard puts back with the bin
+/// off (git rewrites it, nothing names it).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_not_utf8_is_refused_with_the_bin_on_saying_to_turn_it_off_only_when_that_helps() {
+    use std::os::unix::ffi::OsStrExt;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let area = Area::new("not_utf8_bin");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "top.txt", "top\n");
+    commit_all(&repo, "base");
+    let root = repo.to_str().unwrap();
+    let odd = repo.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+    let folder = repo.join(std::ffi::OsStr::from_bytes(b"d\xe9r"));
+    // Untracked: a file, then a folder, so named.
+    for untracked in [true, false] {
+        if untracked {
+            fs::write(&odd, "odd\n").unwrap();
+        } else {
+            fs::remove_file(&odd).unwrap();
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("x"), "x\n").unwrap();
+        }
+        for bin in [true, false] {
+            ctrlgit_core::trash::set_discard_to_trash(bin);
+            let preview =
+                working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("the preview");
+            let refusal = preview.refusal.clone().unwrap_or_default();
+            assert!(
+                refusal.contains("not valid UTF-8") && !refusal.contains("turn off"),
+                "file {untracked}, bin {bin}: {refusal}"
+            );
+            let done = ctrlgit_core::ops::discard_all(root);
+            assert!(
+                matches!(&done, Err(AppError::Refused(m)) if !m.contains("turn off")),
+                "file {untracked}, bin {bin}: {done:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(&folder).unwrap();
+    // Tracked and changed: refused with the bin on, which can't be handed it, and discarded with
+    // it off, as the advice says.
+    fs::write(&odd, "committed\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "odd"]);
+    fs::write(&odd, "changed\n").unwrap();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("the preview");
+    let refusal = preview.refusal.clone().unwrap_or_default();
+    assert!(
+        refusal.contains("not valid UTF-8") && refusal.contains("turn off"),
+        "{refusal}"
+    );
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).expect("the preview");
+    assert_eq!(preview.refusal, None);
+    ctrlgit_core::ops::discard_all_asked(root, &preview).expect("the discard");
+    assert_eq!(fs::read_to_string(&odd).unwrap(), "committed\n");
 }
 
 /// Code review 2026-12-01, B2: a discard confirmed after a question that said its files go to

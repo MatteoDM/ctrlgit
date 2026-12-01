@@ -357,6 +357,7 @@ fn many_files_are_restored_as_a_revision_has_them_in_a_few_processes() {
                 "src/old name.txt".into()
             ],
             removed: vec!["src/added.txt".into(), "src/new name.txt".into()],
+            binned: false,
         },
         "src/never.txt is in neither: nothing to do"
     );

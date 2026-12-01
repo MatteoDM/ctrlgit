@@ -668,6 +668,7 @@ fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPla
             pathspecs: &split.tracked,
             base: Some("HEAD"),
             files: &split.index_files,
+            only_in_head: &split.only_in_head,
             gitlinks: &split.gitlink_paths,
             conflicts: Conflicts::Restored,
         };
@@ -767,6 +768,9 @@ struct Split {
     gitlink_paths: std::collections::BTreeSet<String>,
     /// Every file of the index (and with `HEAD`, of `HEAD`) under the paths given.
     index_files: Vec<String>,
+    /// Of the paths given, those only `HEAD` has (a deletion staged, the old name of a rename),
+    /// sorted: what [`Tracked::only_in_head`] takes.
+    only_in_head: Vec<String>,
 }
 
 impl Split {
@@ -819,11 +823,15 @@ fn split_tracked(root: &str, paths: &[String], with_head: bool) -> AppResult<Spl
         .filter(|path| with_head && !is_tracked(&tracked_files, path))
         .cloned()
         .collect();
+    let mut only_in_head = Vec::new();
     for batch in command_line_batches(&literal_pathspecs(&missing)) {
         let mut args = vec!["ls-files", "-z", "--with-tree=HEAD", "--"];
         args.extend(batch.iter().map(String::as_str));
-        tracked_files.extend(nul_separated(&git_exec(root, &args)?));
+        only_in_head.extend(nul_separated(&git_exec(root, &args)?));
     }
+    tracked_files.extend(only_in_head.iter().cloned());
+    only_in_head.sort_unstable();
+    only_in_head.dedup();
     // The gitlinks given whose commit `HEAD` records: a restore to `HEAD` changes no other.
     let given_gitlinks: Vec<&str> = paths
         .iter()
@@ -842,6 +850,7 @@ fn split_tracked(root: &str, paths: &[String], with_head: bool) -> AppResult<Spl
         holding_gitlinks: Vec::new(),
         gitlink_paths: BTreeSet::new(),
         index_files: Vec::new(),
+        only_in_head,
     };
     for (path, literal) in paths.iter().zip(literal) {
         if !is_tracked(&tracked_files, path) {
@@ -1036,6 +1045,7 @@ fn plan_discard_unstaged_files<'r>(
         pathspecs: &split.tracked,
         base: None,
         files: &split.index_files,
+        only_in_head: &[],
         gitlinks: &split.gitlink_paths,
         // `git restore --worktree` refuses a file in conflict: the bin must not take it first.
         conflicts: Conflicts::Refused,
@@ -1150,6 +1160,7 @@ fn plan_discard_unstaged_changes<'r>(
         pathspecs: &whole_tree,
         base: None,
         files: &[],
+        only_in_head: &[],
         gitlinks: &no_gitlinks,
         // A file in conflict stays as it is (`--ignore-unmerged` below): its resolution so far
         // must not go to the bin, which git would then not put back.
