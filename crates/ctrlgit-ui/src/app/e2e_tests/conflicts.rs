@@ -2132,3 +2132,92 @@ fn e2e_the_back_keys_close_a_submodules_merge_tool_before_going_to_the_parent() 
         }
     );
 }
+
+/// Matteo, 2026-12-01: Combine shows only for a conflict whose sides have lines alike, and stood
+/// between the conflict arrows and the other buttons, so going from one conflict to the next
+/// moved the arrows under the pointer. Combine is on the left of the arrows, which stay put.
+#[test]
+fn e2e_the_conflict_arrows_keep_their_place_with_and_without_combine() {
+    run_isolated!(
+        "e2e_the_conflict_arrows_keep_their_place_with_and_without_combine",
+        |area| {
+            // The first conflict: two functions added in one place, both ending in "}" (Combine).
+            // The second: one line each, nothing alike.
+            let repo = merge_conflict_repo_with(
+                area,
+                "first\n\nmid 1\nmid 2\nmid 3\nmid 4\nold\nlast\n",
+                "first\n\nfn a() {\n    one();\n}\nmid 1\nmid 2\nmid 3\nmid 4\nmine\nlast\n",
+                "first\n\nfn b() {\n    two();\n}\nmid 1\nmid 2\nmid 3\nmid 4\ntheirs\nlast\n",
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let editor = |d: &Driver| {
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|editor| (editor.conflict_count(), editor.active_conflict))
+            };
+            assert_eq!(editor(&d), Some((2, 0)));
+            let previous = "Previous conflict, before the first the last (Shift+F7)";
+            let next = "Next conflict, after the last the first (F7)";
+            let rect = |d: &Driver, label: &str| -> Rect {
+                match d.widget_matches(label).as_slice() {
+                    [only] => only.rect,
+                    other => panic!(
+                        "{} widgets `{label}`; visible: {:?}",
+                        other.len(),
+                        d.visible_labels()
+                    ),
+                }
+            };
+            let arrows = |d: &Driver| (rect(d, previous), rect(d, next));
+
+            // Wide, the toolbar is one line with Combine; narrower, Combine took it to two
+            // lines and its going joined them back: the arrows moved up.
+            for size in [VIEWPORT, vec2(1280.0, 820.0), vec2(1100.0, 760.0)] {
+                d.viewport = size;
+                d.settle_until_still();
+                assert_eq!(editor(&d), Some((2, 0)));
+                assert!(d.has("Combine"), "{size:?}: {:?}", d.visible_labels());
+                let (up, down) = arrows(&d);
+                let combine = rect(&d, "Combine");
+                assert!(
+                    combine.right() <= up.left(),
+                    "{size:?}: Combine {combine:?} is on the left of the arrows {up:?}"
+                );
+
+                d.click(down.center());
+                d.settle_until_still();
+                assert_eq!(editor(&d), Some((2, 1)));
+                assert!(!d.has("Combine"), "nothing alike in the second conflict");
+                assert_eq!(
+                    arrows(&d),
+                    (up, down),
+                    "{size:?}: the arrows without Combine"
+                );
+
+                d.click(up.center());
+                d.settle_until_still();
+                assert_eq!(
+                    editor(&d),
+                    Some((2, 0)),
+                    "{size:?}: the arrow was still under the pointer"
+                );
+                assert_eq!(
+                    arrows(&d),
+                    (up, down),
+                    "{size:?}: the arrows with Combine again"
+                );
+            }
+            let (up, down) = arrows(&d);
+            d.click_label("Combine");
+            d.settle_until_still();
+            assert!(d.has("\u{E182} Combine"), "{:?}", d.visible_labels());
+            assert_eq!(arrows(&d), (up, down), "the arrows with Combine ticked");
+        }
+    );
+}

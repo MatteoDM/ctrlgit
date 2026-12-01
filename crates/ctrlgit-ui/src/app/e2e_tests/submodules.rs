@@ -960,7 +960,7 @@ fn e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do() {
 
             // Discard all of a list holding only the submodule: nothing of this repository's to
             // discard, said without asking or running git.
-            d.click_label("Discard");
+            d.click_discard_all();
             d.settle();
             assert!(d.app.prompt_modal.is_none());
             let status = status_text(&d.app);
@@ -1771,7 +1771,7 @@ fn e2e_discard_all_unstaged_counts_no_submodule_as_a_file() {
                     .is_some_and(|r| r.working.is_work_inside_submodule("deps/lib"))
             });
             d.settle();
-            d.click_label("Discard");
+            d.click_discard_all();
             d.settle();
             assert!(
                 d.has_text_starting_with(

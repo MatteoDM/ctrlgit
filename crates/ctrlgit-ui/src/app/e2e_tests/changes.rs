@@ -303,7 +303,7 @@ fn e2e_changes_discard_restores_the_working_tree() {
         let mut d = Driver::open(&repo);
         d.click_label("Changes");
 
-        d.click_label("Discard");
+        d.click_discard_all();
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::DestructiveConfirm {
@@ -339,7 +339,7 @@ fn e2e_discard_all_is_cancelled_by_default_and_keeps_changes() {
             let mut d = Driver::open(&repo);
             d.click_label("Changes");
 
-            d.click_label("Discard");
+            d.click_discard_all();
             d.click_label("Cancel");
             assert!(d.app.prompt_modal.is_none());
             assert_eq!(
@@ -361,7 +361,7 @@ fn e2e_discard_all_deletes_untracked_files_after_confirmation() {
             let mut d = Driver::open(&repo);
             d.click_label("Changes");
 
-            d.click_label("Discard");
+            d.click_discard_all();
             d.click_label("Discard unstaged changes");
             d.run_until("the untracked file to be removed", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
@@ -1000,20 +1000,21 @@ fn e2e_changes_selection_belongs_to_one_section() {
                 .as_ref()
                 .is_some_and(|r| r.working.staged.len() == 2 && r.working.unstaged.len() == 2)
         });
+        // A selection's buttons say what they do in words, or with a sign where the header is
+        // too narrow for the words (their labels are measured).
+        let stage = |d: &Driver| d.has("Stage (2)") || d.has("+ (2)");
+        let unstage = |d: &Driver| d.has("Unstage (2)") || d.has("Sel (2)");
         d.app.inspector_state.selected_files = ["a.txt", "dir/b.txt"].map(String::from).into();
         d.settle();
-        assert!(d.has("Stage (2)"), "{:?}", d.visible_labels());
-        assert!(
-            !d.has("Unstage (2)"),
-            "the staged section has nothing selected"
-        );
+        assert!(stage(&d), "{:?}", d.visible_labels());
+        assert!(!unstage(&d), "the staged section has nothing selected");
 
         d.app.inspector_state.clear_file_selection();
         d.app.inspector_state.selected_staged_files =
             ["a.txt", "dir/b.txt"].map(String::from).into();
         d.settle();
-        assert!(d.has("Unstage (2)"), "{:?}", d.visible_labels());
-        assert!(!d.has("Stage (2)"));
+        assert!(unstage(&d), "{:?}", d.visible_labels());
+        assert!(!stage(&d));
     });
 }
 
@@ -2852,6 +2853,11 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     .count();
                 (drawn, seen)
             };
+            // A section's title is shortened to what fits beside its buttons, measured: "▼ Staged
+            // Files (0)" or "▼ Staged (0)" are the same header.
+            let same_title = |text: &str, header: &str| {
+                text == header || text.replace(" Files (", " (") == header.replace(" Files (", " (")
+            };
             let mut problems = Vec::new();
             for count in [0usize, 3, 500] {
                 let repo = area.join(format!("repo{count}"));
@@ -2907,7 +2913,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     let over = d
                         .texts
                         .iter()
-                        .find(|t| t.text == "▼ Unstaged (1)")
+                        .find(|t| same_title(&t.text, "▼ Unstaged (1)"))
                         .map(|t| pos2(t.clip.center().x, t.clip.bottom() - 20.0))
                         .expect("the Unstaged header");
                     for header in &headers {
@@ -2916,7 +2922,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                             found = d
                                 .texts
                                 .iter()
-                                .find(|t| &t.text == header && t.clip.contains(t.center))
+                                .find(|t| same_title(&t.text, header) && t.clip.contains(t.center))
                                 .map(|t| t.rect);
                             if found.is_some() {
                                 break;
@@ -2933,10 +2939,9 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                         }
                         for _ in 0..80 {
                             wheel(&mut d, over, vec2(0.0, 2000.0));
-                            if d.texts
-                                .iter()
-                                .any(|t| t.text == "▼ Unstaged (1)" && t.clip.contains(t.center))
-                            {
+                            if d.texts.iter().any(|t| {
+                                same_title(&t.text, "▼ Unstaged (1)") && t.clip.contains(t.center)
+                            }) {
                                 break;
                             }
                         }
@@ -2953,7 +2958,7 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     let over = d
                         .texts
                         .iter()
-                        .find(|t| t.text == "▼ Unstaged (1)")
+                        .find(|t| same_title(&t.text, "▼ Unstaged (1)"))
                         .map(|t| pos2(t.clip.center().x, t.clip.bottom() - 20.0))
                         .expect("the Unstaged header");
                     let last = "ignored/file_0499.txt";
@@ -2974,10 +2979,9 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                     );
                     for _ in 0..80 {
                         wheel(&mut d, over, vec2(0.0, 2000.0));
-                        if d.texts
-                            .iter()
-                            .any(|t| t.text == "▼ Unstaged (1)" && t.clip.contains(t.center))
-                        {
+                        if d.texts.iter().any(|t| {
+                            same_title(&t.text, "▼ Unstaged (1)") && t.clip.contains(t.center)
+                        }) {
                             break;
                         }
                     }
@@ -5138,6 +5142,269 @@ fn e2e_discard_all_of_the_list_counts_apart_the_files_of_a_repository_that_stays
                 status.starts_with("Discarded the other changes"),
                 "{status}"
             );
+        }
+    );
+}
+
+/// `count` files of each kind, committed: `u..` changed, `s..` changed and staged, `i..` marked
+/// assume-unchanged (the Locally Ignored Files list).
+fn changes_of_each_list(area: &Path, name: &str, count: usize) -> PathBuf {
+    let repo = area.join(name);
+    fs::create_dir_all(&repo).expect("create the repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let files = |kind: char| (0..count).map(move |index| format!("{kind}{index:02}.txt"));
+    for file in files('u').chain(files('s')).chain(files('i')) {
+        fs::write(repo.join(&file), "one\n").expect("write a file");
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    for file in files('u').chain(files('s')) {
+        fs::write(repo.join(&file), "two\n").expect("change a file");
+    }
+    let staged: Vec<String> = files('s').collect();
+    let mut add = vec!["add", "--"];
+    add.extend(staged.iter().map(String::as_str));
+    git(&repo, &add);
+    let ignored: Vec<String> = files('i').collect();
+    let mut assume = vec!["update-index", "--assume-unchanged", "--"];
+    assume.extend(ignored.iter().map(String::as_str));
+    git(&repo, &assume);
+    canonical_path(&repo).expect("canonicalize the repository")
+}
+
+/// One turn of the wheel where the pointer is, `dy` points up (a negative one goes down), and
+/// the frames that take the list there: egui scrolls smoothly.
+fn wheel_on_list(d: &mut Driver, dy: f32) {
+    d.step(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+    for _ in 0..20 {
+        d.step(Vec::new());
+    }
+}
+
+/// Matteo, 2026-12-01: in a list long enough to scroll, egui's scroll bar comes up over the end
+/// of the rows when the pointer nears it, and takes the click meant for + or −. The buttons at
+/// the end of the rows of the Unstaged, Staged and Locally Ignored lists are never under the
+/// scroll bar, and stay where they are whether the list scrolls or not, in both views.
+#[test]
+fn e2e_the_row_buttons_of_the_changes_lists_stay_clear_of_the_scroll_bar() {
+    run_isolated!(
+        "e2e_the_row_buttons_of_the_changes_lists_stay_clear_of_the_scroll_bar",
+        |area| {
+            // Where each kind of button is, per view: the same with 2 files as with 60.
+            let mut places: Vec<(bool, &str, f32)> = Vec::new();
+            for (name, count) in [("few", 2), ("many", 60)] {
+                let repo = changes_of_each_list(area, name, count);
+                let mut d = Driver::open(&repo);
+                d.run_until("the three lists", |app| {
+                    app.repo_state.as_ref().is_some_and(|r| {
+                        r.working.unstaged.len() == count
+                            && r.working.staged.len() == count
+                            && r.working.assume_unchanged.len() == count
+                    })
+                });
+                let last = format!("{:02}", count - 1);
+                let mut list_point = None;
+                for tree in [false, true] {
+                    d.app.config.files_tree_view = tree;
+                    d.app.inspector_state.tree_mode = tree;
+                    open_working_changes(&mut d.app);
+                    d.settle();
+                    let rect = |d: &Driver, label: &str| -> Rect {
+                        match d.widget_matches(label).as_slice() {
+                            [only] => only.rect,
+                            other => panic!(
+                                "{} widgets `{label}` (tree: {tree}); visible: {:?}",
+                                other.len(),
+                                d.visible_labels()
+                            ),
+                        }
+                    };
+                    // The pointer on the list, at its top, then by its right edge, where the
+                    // bar widens. The point on the list is the one of the first view.
+                    let on_list = *list_point.get_or_insert_with(|| {
+                        let first = rect(&d, "Stage u00.txt");
+                        pos2(first.left() - 120.0, first.center().y)
+                    });
+                    hover(&mut d, on_list);
+                    for _ in 0..10 {
+                        wheel_on_list(&mut d, 2000.0);
+                    }
+                    d.settle_until_still();
+                    let first = rect(&d, "Stage u00.txt");
+                    let near_edge = pos2(first.right() + 12.0, first.center().y);
+                    hover(&mut d, near_edge);
+                    if count > 2 {
+                        assert!(
+                            !d.scroll_bars.is_empty(),
+                            "60 files of each kind scroll (tree: {tree})"
+                        );
+                    }
+                    let mut check = |d: &Driver, kind: &'static str, label: &str| {
+                        let button = rect(d, label);
+                        for bar in &d.scroll_bars {
+                            let overlap = button.intersect(*bar);
+                            assert!(
+                                overlap.width() <= 0.0 || overlap.height() <= 0.0,
+                                "`{label}` {button:?} is under a scroll bar {bar:?} (tree: {tree})"
+                            );
+                        }
+                        match places.iter().find(|(t, k, _)| *t == tree && *k == kind) {
+                            Some((_, _, x)) => assert!(
+                                (button.left() - x).abs() < 0.5,
+                                "`{label}` at x {} in the list of {count}, {x} in the short one \
+                                 (tree: {tree})",
+                                button.left()
+                            ),
+                            None => places.push((tree, kind, button.left())),
+                        }
+                    };
+                    check(&d, "stage", "Stage u00.txt");
+                    check(&d, "discard", "Discard changes… u00.txt");
+                    check(&d, "stage all", "Stage all");
+                    // The title beside the section's buttons is whole where it fits.
+                    let title = format!("▼ Unstaged Files ({count})");
+                    assert!(d.has(&title), "{title}: {:?}", d.visible_labels());
+                    // Further down: each button brought into view by the wheel.
+                    let unstage = format!("Unstage s{last}.txt");
+                    let ignored = format!("Restore normal tracking i{last}.txt");
+                    let unstage_all = "Unstage all".to_string();
+                    for (kind, label) in [
+                        ("unstage all", &unstage_all),
+                        ("unstage", &unstage),
+                        ("ignored", &ignored),
+                    ] {
+                        hover(&mut d, on_list);
+                        for _ in 0..200 {
+                            if !d.widget_matches(label).is_empty() {
+                                break;
+                            }
+                            wheel_on_list(&mut d, -150.0);
+                        }
+                        // Up from the bottom edge of the list, where it came into view.
+                        wheel_on_list(&mut d, -120.0);
+                        d.settle_until_still();
+                        let button = rect(&d, label);
+                        hover(&mut d, pos2(button.right() + 12.0, button.center().y));
+                        check(&d, kind, label);
+                    }
+                }
+                if count > 2 {
+                    // A click on the right end of −, the pointer by the bar, unstages the file.
+                    let unstage = format!("Unstage s{last}.txt");
+                    hover(&mut d, list_point.expect("a point on the list"));
+                    for _ in 0..200 {
+                        if !d.widget_matches(&unstage).is_empty() {
+                            break;
+                        }
+                        wheel_on_list(&mut d, 150.0);
+                    }
+                    wheel_on_list(&mut d, 120.0);
+                    d.settle_until_still();
+                    let button = match d.widget_matches(&unstage).as_slice() {
+                        [only] => only.rect,
+                        _ => panic!("`{unstage}`: {:?}", d.visible_labels()),
+                    };
+                    d.click(pos2(button.right() - 1.0, button.center().y));
+                    let path = format!("s{last}.txt");
+                    d.run_until("the file unstaged", |app| {
+                        app.repo_state
+                            .as_ref()
+                            .is_some_and(|r| r.working.staged.iter().all(|f| f.path != path))
+                    });
+                    assert!(!is_staged(&repo, &path));
+                }
+            }
+        }
+    );
+}
+
+/// Counter-review 2026-12-01: with several files selected, the Unstaged header's buttons, laid
+/// out from the right, grew past the left edge of a narrow inspector and pushed its content under
+/// the graph. Their labels are chosen by measuring them, and a selection's buttons give way when
+/// even the shortest do not fit: the header, the rows and the commit box stay in the inspector.
+#[test]
+fn e2e_section_buttons_of_a_selection_stay_inside_a_narrow_inspector() {
+    run_isolated!(
+        "e2e_section_buttons_of_a_selection_stay_inside_a_narrow_inspector",
+        |area| {
+            let repo = changes_of_each_list(area, "selection", 3);
+            let mut d = Driver::open(&repo);
+            d.run_until("the lists", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.len() == 3 && r.working.staged.len() == 3)
+            });
+            let header_labels = [
+                "Stage all",
+                "Discard all",
+                "Discard",
+                "\u{E3D4} All",
+                "\u{E4F6} All",
+                "Stage (3)",
+                "Discard (3)",
+                "+ (3)",
+                "\u{E4F6} (3)",
+                "Unstage all",
+                "- All",
+                "Unstage (3)",
+                "Sel (3)",
+                "Stage u00.txt",
+                "Unstage s00.txt",
+                "Commit Message",
+            ];
+            for width in [312.7, 260.0, 200.0] {
+                d.app.config.inspector_width = width;
+                open_working_changes(&mut d.app);
+                d.app.inspector_state.selected_files =
+                    ["u00.txt", "u01.txt", "u02.txt"].map(String::from).into();
+                d.app.inspector_state.selected_staged_files =
+                    ["s00.txt", "s01.txt", "s02.txt"].map(String::from).into();
+                d.settle_until_still();
+                let panel = Rect::from_min_max(
+                    pos2(d.viewport.x - width - 2.0, 0.0),
+                    pos2(d.viewport.x + 0.5, d.viewport.y),
+                );
+                let mut seen = Vec::new();
+                for label in header_labels {
+                    for widget in d.widget_matches(label) {
+                        seen.push(label);
+                        assert!(
+                            panel.contains_rect(widget.rect),
+                            "inspector {width}: `{label}` {:?} outside the inspector {panel:?}",
+                            widget.rect
+                        );
+                    }
+                }
+                for label in ["Stage u00.txt", "Unstage s00.txt"] {
+                    assert!(
+                        seen.contains(&label),
+                        "inspector {width}: {:?}",
+                        d.visible_labels()
+                    );
+                }
+                if width > 300.0 {
+                    assert!(
+                        seen.iter().any(|l| ["Stage (3)", "+ (3)"].contains(l))
+                            && seen.iter().any(|l| ["Unstage (3)", "Sel (3)"].contains(l)),
+                        "inspector {width}: the selections' buttons: {seen:?}"
+                    );
+                }
+                // At 200 the commit box's Sign-off / Sign / Push row is squeezed, with or without
+                // a selection: a problem of its own, not of the lists.
+                if width > 200.0 {
+                    let problems = d.layout_problems();
+                    assert!(problems.is_empty(), "inspector {width}: {problems:#?}");
+                }
+            }
         }
     );
 }

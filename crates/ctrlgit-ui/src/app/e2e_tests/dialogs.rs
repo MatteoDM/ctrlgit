@@ -139,7 +139,7 @@ fn e2e_enter_on_a_confirmation_gives_the_safe_answer() {
             let mut d = Driver::open(&repo);
             d.click_label("Changes");
 
-            d.click_label("Discard");
+            d.click_discard_all();
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
@@ -157,7 +157,7 @@ fn e2e_enter_on_a_confirmation_gives_the_safe_answer() {
             );
 
             // Confirming still discards.
-            d.click_label("Discard");
+            d.click_discard_all();
             d.click_label("Discard unstaged changes");
             d.run_until("the change to be discarded", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.changes == 0)

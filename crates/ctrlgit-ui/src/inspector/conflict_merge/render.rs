@@ -28,13 +28,21 @@ struct PaneSpec<'a> {
 }
 
 /// A filled button in the style of the merge tool's toolbar ("Combine", "Save and mark resolved").
-fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::Response {
+/// At least `min_width` wide (0 for as wide as its text).
+fn tool_button(
+    ui: &mut Ui,
+    text: &str,
+    fill: Color32,
+    enabled: bool,
+    min_width: f32,
+) -> egui::Response {
     let text_color = text_on(fill);
     ui.add_enabled(
         enabled,
         egui::Button::new(egui::RichText::new(text).strong().color(text_color))
             .fill(fill)
-            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW)),
+            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
+            .min_size(vec2(min_width, 0.0)),
     )
 }
 
@@ -263,7 +271,7 @@ fn render_header(
                 *action = Some(ConflictMergeAction::UseBase);
             }
             if count > 0 {
-                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save())
+                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save(), 0.0)
                     .on_hover_text("Write the output to the file and stage it as resolved")
                     .on_disabled_hover_text(
                         "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers",
@@ -368,11 +376,16 @@ fn render_output_toolbar(
                 state.request_find();
             }
             if !state.synthetic_conflict && !state.ai_off {
+                const ASK: &str = "Auto-resolve with AI";
                 let label = if state.ai_running() {
                     "Asking the AI…"
                 } else {
-                    "Auto-resolve with AI"
+                    ASK
                 };
+                // As wide asking as waiting: the arrows on its left keep their place.
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let width =
+                    crate::fit::text_width(ui, ASK, font) + 2.0 * ui.spacing().button_padding.x;
                 let open = resolved < total;
                 let why_not = if state.ai_running() {
                     "Waiting for the answer"
@@ -382,7 +395,10 @@ fn render_output_toolbar(
                         .unwrap_or("No conflict is left to resolve")
                 };
                 if ui
-                    .add_enabled(open && !state.ai_running() && state.ai_refusal().is_none(), egui::Button::new(label))
+                    .add_enabled(
+                        open && !state.ai_running() && state.ai_refusal().is_none(),
+                        egui::Button::new(label).min_size(vec2(width, 0.0)),
+                    )
                     .on_hover_text("Ask the AI for the conflicts still open. You confirm what is sent, and the answer goes in the Output for you to review")
                     .on_disabled_hover_text(why_not)
                     .clicked()
@@ -397,21 +413,8 @@ fn render_output_toolbar(
             {
                 state.clear_conflict(active);
             }
-            if state.shared_lines(active) > 0 {
-                let label = if state.combined.get(active).copied().unwrap_or(false) {
-                    "\u{E182} Combine"
-                } else {
-                    "Combine"
-                };
-                if tool_button(ui, label, purple(), selections_enabled)
-                    .on_hover_text(
-                        "Keep the changes of both sides, with the lines they have alike only once",
-                    )
-                    .clicked()
-                {
-                    state.combine(active);
-                }
-            }
+            // Laid out from the right: the arrows come before Combine, which only some conflicts
+            // have, so going from one conflict to the next never moves them under the pointer.
             ui.add_space(24.0);
             if let Some(forward) = crate::toolbar::arrow_steps(
                 ui,
@@ -423,10 +426,47 @@ fn render_output_toolbar(
                 state.step_conflict(forward);
                 ui.ctx().request_repaint();
             }
-            ui.label(
-                egui::RichText::new(format!("conflict {} of {}", active + 1, total))
-                    .color(conflict()),
+            // "conflict n of m" as wide as its widest, and Combine's place kept where the conflict
+            // has none: the row is as wide for every conflict, so it does not go to two lines
+            // for one and back to one for the next, moving the arrows up and down.
+            let row_height = ui.spacing().interact_size.y;
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let count_width =
+                crate::fit::text_width(ui, &format!("conflict {total} of {total}"), body);
+            fixed_cell(
+                ui,
+                count_width,
+                row_height,
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("conflict {} of {}", active + 1, total))
+                            .color(conflict()),
+                    );
+                },
             );
+            ui.add_space(12.0);
+            const COMBINED: &str = "\u{E182} Combine";
+            let button = egui::TextStyle::Button.resolve(ui.style());
+            let combine_width =
+                crate::fit::text_width(ui, COMBINED, button) + 2.0 * ui.spacing().button_padding.x;
+            if state.shared_lines(active) > 0 {
+                let label = if state.combined.get(active).copied().unwrap_or(false) {
+                    COMBINED
+                } else {
+                    "Combine"
+                };
+                if tool_button(ui, label, purple(), selections_enabled, combine_width)
+                    .on_hover_text(
+                        "Keep the changes of both sides, with the lines they have alike only once",
+                    )
+                    .clicked()
+                {
+                    state.combine(active);
+                }
+            } else {
+                ui.allocate_exact_size(vec2(combine_width, row_height), egui::Sense::hover());
+            }
         },
         |ui| {
             ui.label(

@@ -371,6 +371,8 @@ struct Driver {
     icons: Vec<IconHit>,
     /// Text fields, whose text scrolls inside them when longer than the field.
     inputs: Vec<Rect>,
+    /// Scroll bars, where each takes the pointer: they have no name, so they are not `widgets`.
+    scroll_bars: Vec<Rect>,
     /// Window size; the layout audit varies it.
     viewport: Vec2,
     /// Also turn each frame into triangles, as the window does before drawing (benchmarks).
@@ -451,6 +453,7 @@ impl Driver {
             texts: Vec::new(),
             icons: Vec::new(),
             inputs: Vec::new(),
+            scroll_bars: Vec::new(),
             viewport: VIEWPORT,
             tessellate: false,
             clock: 0.0,
@@ -534,6 +537,18 @@ impl Driver {
                             | Role::PasswordInput
                     )
                 })
+                .filter_map(|(_, node)| node.bounds())
+                .map(|b| {
+                    Rect::from_min_max(
+                        pos2(b.x0 as f32, b.y0 as f32),
+                        pos2(b.x1 as f32, b.y1 as f32),
+                    )
+                })
+                .collect();
+            self.scroll_bars = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::ScrollBar && !node.is_hidden())
                 .filter_map(|(_, node)| node.bounds())
                 .map(|b| {
                     Rect::from_min_max(
@@ -905,6 +920,16 @@ impl Driver {
         self.icons
             .iter()
             .any(|icon| icon.glyph == glyph && area.contains(icon.center))
+    }
+
+    /// Clicks *Discard all* of the Unstaged list, in whichever form its header's width gives it
+    /// (*Discard all*, *Discard*, the icon and *All*: the labels are measured).
+    fn click_discard_all(&mut self) {
+        let label = ["Discard all", "Discard", "\u{E4F6} All"]
+            .into_iter()
+            .find(|label| self.has(label))
+            .unwrap_or_else(|| panic!("no Discard all; visible: {:?}", self.visible_labels()));
+        self.click_label(label);
     }
 
     fn click_label(&mut self, label: &str) {

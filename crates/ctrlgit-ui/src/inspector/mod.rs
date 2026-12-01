@@ -1412,6 +1412,9 @@ pub fn render_inspector(
                 .auto_shrink([false, false])
                 .max_height(files_area_h)
                 .show(ui, |ui| {
+                    // The buttons at the end of the rows, and the sections' own, stay left of
+                    // the scroll bar, in the same place with few files or many.
+                    panel_kit::keep_clear_of_scroll_bar(ui);
                     if !repo.working.conflicts.is_empty() {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -1523,74 +1526,44 @@ pub fn render_inspector(
                         };
                         let has_multi_selection = unstaged_selected.len() > 1;
 
-                        let is_narrow = avail_w < 270.0;
-                        let is_medium = avail_w < 360.0;
-
-                        let stage_all_label = if is_narrow || (has_multi_selection && is_medium) {
-                            "\u{E3D4} All"
-                        } else {
-                            "Stage all"
-                        };
-                        let discard_all_label = if is_narrow || (has_multi_selection && is_medium) {
-                            "\u{E4F6} All"
-                        } else if is_medium {
-                            "Discard"
-                        } else {
-                            "Discard all"
-                        };
-
-                        let mut needed_right_w = 0.0;
-                        if unstaged_count > 0 {
-                            needed_right_w += stage_all_label.len() as f32 * 7.2 * ui_font_scale() + 18.0;
-                            needed_right_w += discard_all_label.len() as f32 * 7.2 * ui_font_scale() + 18.0;
-                            needed_right_w += 6.0;
-
+                        // The widest labels whose buttons leave room for the title, measured.
+                        let n = unstaged_selected.len();
+                        let selection = |stage: &str, discard: &str| {
                             if has_multi_selection {
-                                let count_str = unstaged_selected.len().to_string();
-                                if is_narrow {
-                                    needed_right_w +=
-                                        (count_str.len() as f32 + 3.0) * 7.2 * ui_font_scale() * 2.0 + 32.0;
-                                } else {
-                                    needed_right_w += (count_str.len() as f32 + 8.0) * 7.2 * ui_font_scale() + 20.0;
-                                    needed_right_w += (count_str.len() as f32 + 10.0) * 7.2 * ui_font_scale() + 20.0;
-                                }
-                                needed_right_w += 8.0;
+                                vec![format!("{stage} ({n})"), format!("{discard} ({n})")]
+                            } else {
+                                Vec::new()
                             }
-                        }
+                        };
+                        let full = || vec!["Stage all".to_string(), "Discard all".to_string()];
+                        let medium = || vec!["Stage all".to_string(), "Discard".to_string()];
+                        let icons = || vec!["\u{E3D4} All".to_string(), "\u{E4F6} All".to_string()];
+                        let buttons = if unstaged_count > 0 {
+                            HeaderButtons::first_fitting(
+                                ui,
+                                vec![
+                                    HeaderButtons::new(full(), selection("Stage", "Discard")),
+                                    HeaderButtons::new(medium(), selection("Stage", "Discard")),
+                                    HeaderButtons::new(icons(), selection("Stage", "Discard")),
+                                    HeaderButtons::new(icons(), selection("+", "\u{E4F6}")),
+                                    // Too narrow for the selection's own: its right-click menu
+                                    // and Space act on it.
+                                    HeaderButtons::new(icons(), Vec::new()),
+                                ],
+                                "Unstaged",
+                                unstaged_count,
+                                avail_w,
+                            )
+                        } else {
+                            HeaderButtons::new(Vec::new(), Vec::new())
+                        };
 
-                        let min_title_w = if has_multi_selection { 44.0 } else { 70.0 };
-                        let right_w = needed_right_w.min(avail_w - min_title_w);
-                        let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
-
+                        // The buttons from the right, the title in what they leave, shortened to fit.
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, crate::theme::list_row_h()),
-                            egui::Layout::left_to_right(egui::Align::Center),
+                            vec2(avail_w, crate::theme::list_row_h()),
+                            egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                let title = if left_w < 90.0 {
-                                    format!("▼ ({})", unstaged_count)
-                                } else if left_w < 135.0 {
-                                    format!("▼ Unstaged ({})", unstaged_count)
-                                } else {
-                                    format!("▼ Unstaged Files ({})", unstaged_count)
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(title)
-                                            .font(font_body())
-                                            .color(warning())
-                                            .strong(),
-                                    )
-                                    .truncate(),
-                                );
-                            },
-                        );
-
-                        if unstaged_count > 0 {
-                            ui.allocate_ui_with_layout(
-                                vec2(right_w, crate::theme::list_row_h()),
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-
+                                if let [stage_all_label, discard_all_label] = buttons.tinted.as_slice() {
                                     if panel_kit::section_button(ui, stage_all_label, success(), true)
                                         .on_hover_text("Stage all unstaged files into index")
                                         .clicked()
@@ -1618,12 +1591,7 @@ pub fn render_inspector(
                                         ));
                                     }
 
-                                    if has_multi_selection {
-                                        let disc_label = if is_narrow {
-                                            format!("\u{E4F6} ({})", unstaged_selected.len())
-                                        } else {
-                                            format!("Discard ({})", unstaged_selected.len())
-                                        };
+                                    if let [sel_label, disc_label] = buttons.small.as_slice() {
                                         if ui
                                             .small_button(disc_label)
                                             .on_hover_text("Discard selected files")
@@ -1634,11 +1602,6 @@ pub fn render_inspector(
                                             ));
                                         }
 
-                                        let sel_label = if is_narrow {
-                                            format!("+ ({})", unstaged_selected.len())
-                                        } else {
-                                            format!("Stage ({})", unstaged_selected.len())
-                                        };
                                         if ui
                                             .small_button(sel_label)
                                             .on_hover_text("Stage selected files")
@@ -1649,9 +1612,29 @@ pub fn render_inspector(
                                             ));
                                         }
                                     }
-                                },
-                            );
-                        }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let title = section_title(
+                                            ui,
+                                            "Unstaged",
+                                            unstaged_count,
+                                            ui.available_width(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(title)
+                                                    .font(font_body())
+                                                    .color(warning())
+                                                    .strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            },
+                        );
                     });
 
                     ui.add_space(2.0);
@@ -2042,56 +2025,38 @@ pub fn render_inspector(
                         };
                         let has_multi_selection = staged_selected.len() > 1;
 
-                        let is_narrow = avail_w < 270.0;
-                        let unstage_all_label = if is_narrow { "- All" } else { "Unstage all" };
-
-                        let mut needed_staged_right_w = 0.0;
-                        if staged_count > 0 {
-                            needed_staged_right_w += unstage_all_label.len() as f32 * 7.2 * ui_font_scale() + 18.0;
+                        // The widest labels whose buttons leave room for the title, measured.
+                        let n = staged_selected.len();
+                        let selection = |label: &str| {
                             if has_multi_selection {
-                                let count_str = staged_selected.len().to_string();
-                                let sel_str_len = if is_narrow {
-                                    count_str.len() + 3
-                                } else {
-                                    count_str.len() + 10
-                                };
-                                needed_staged_right_w += sel_str_len as f32 * 7.2 * ui_font_scale() + 18.0;
-                                needed_staged_right_w += 6.0;
+                                vec![format!("{label} ({n})")]
+                            } else {
+                                Vec::new()
                             }
-                        }
+                        };
+                        let buttons = if staged_count > 0 {
+                            HeaderButtons::first_fitting(
+                                ui,
+                                vec![
+                                    HeaderButtons::new(vec!["Unstage all".into()], selection("Unstage")),
+                                    HeaderButtons::new(vec!["- All".into()], selection("Unstage")),
+                                    HeaderButtons::new(vec!["- All".into()], selection("Sel")),
+                                    HeaderButtons::new(vec!["- All".into()], Vec::new()),
+                                ],
+                                "Staged",
+                                staged_count,
+                                avail_w,
+                            )
+                        } else {
+                            HeaderButtons::new(Vec::new(), Vec::new())
+                        };
 
-                        let right_w = needed_staged_right_w.min(avail_w - 70.0);
-                        let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
-
+                        // The buttons from the right, the title in what they leave, shortened to fit.
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, crate::theme::list_row_h()),
-                            egui::Layout::left_to_right(egui::Align::Center),
+                            vec2(avail_w, crate::theme::list_row_h()),
+                            egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                let title = if left_w < 90.0 {
-                                    format!("▼ ({})", staged_count)
-                                } else if left_w < 135.0 {
-                                    format!("▼ Staged ({})", staged_count)
-                                } else {
-                                    format!("▼ Staged Files ({})", staged_count)
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(title)
-                                            .font(font_body())
-                                            .color(success())
-                                            .strong(),
-                                    )
-                                    .truncate(),
-                                );
-                            },
-                        );
-
-                        if staged_count > 0 {
-                            ui.allocate_ui_with_layout(
-                                vec2(right_w, crate::theme::list_row_h()),
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-
+                                if let [unstage_all_label] = buttons.tinted.as_slice() {
                                     // Unstaging loses nothing: the changes go back to the list
                                     // above. Never the danger colour, which is Discard's.
                                     if panel_kit::section_button(ui, unstage_all_label, warning(), true)
@@ -2109,25 +2074,38 @@ pub fn render_inspector(
                                             Some(InspectorAction::UnstageFiles(all_staged));
                                     }
 
-                                    if has_multi_selection {
-                                        let sel_label = if is_narrow {
-                                            format!("Sel ({})", staged_selected.len())
-                                        } else {
-                                            format!("Unstage ({})", staged_selected.len())
-                                        };
-                                        if ui
+                                    if let [sel_label] = buttons.small.as_slice()
+                                        && ui
                                             .small_button(sel_label)
                                             .on_hover_text("Unstage selected files")
                                             .clicked()
-                                        {
-                                            requested_action = Some(InspectorAction::UnstageFiles(
-                                                staged_selected,
-                                            ));
-                                        }
+                                    {
+                                        requested_action =
+                                            Some(InspectorAction::UnstageFiles(staged_selected));
                                     }
-                                },
-                            );
-                        }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let title = section_title(
+                                            ui,
+                                            "Staged",
+                                            staged_count,
+                                            ui.available_width(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(title)
+                                                    .font(font_body())
+                                                    .color(success())
+                                                    .strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            },
+                        );
                     });
 
                     ui.add_space(2.0);
@@ -2499,12 +2477,14 @@ pub fn render_inspector(
                                 resp.on_hover_text(path);
                             }
 
-                            let x_resp = ui.allocate_rect(x_rect, Sense::click());
-                            if x_resp.hovered() {
-                                ui.painter().rect_filled(x_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
+                            let x_resp = row_action_button(
+                                ui,
+                                x_rect,
+                                Codicon::Close,
+                                text_muted(),
+                                "Restore normal tracking",
+                                path,
+                            );
                             if x_resp.clicked() {
                                 let paths = vec![path.clone()];
                                 requested_action = Some(if is_assumed {
@@ -3601,6 +3581,89 @@ pub(crate) fn nested_repository_menu(
         crate::popup::close(ui);
     }
     action
+}
+
+/// A section's titles, longest first: "▼ Unstaged Files (n)", "▼ Unstaged (n)", "▼ (n)".
+fn section_titles(name: &str, count: usize) -> [String; 3] {
+    [
+        format!("▼ {name} Files ({count})"),
+        format!("▼ {name} ({count})"),
+        format!("▼ ({count})"),
+    ]
+}
+
+/// The longest of a section's titles that fits `width`, measured: the title beside its buttons.
+fn section_title(ui: &Ui, name: &str, count: usize, width: f32) -> String {
+    let [full, medium, short] = section_titles(name, count);
+    [full, medium]
+        .into_iter()
+        .find(|title| crate::fit::text_width(ui, title, font_body()) <= width)
+        .unwrap_or(short)
+}
+
+/// The labels of a section header's buttons: its tinted ones (`panel_kit::section_button`), then
+/// the small ones of a selection. `words`: the tinted ones say what they do in words, not with an
+/// icon or a sign ("Discard", not ✕; "Unstage all", not "- All").
+struct HeaderButtons {
+    tinted: Vec<String>,
+    small: Vec<String>,
+    words: bool,
+}
+
+impl HeaderButtons {
+    fn new(tinted: Vec<String>, small: Vec<String>) -> Self {
+        let words = tinted
+            .iter()
+            .all(|label| label.chars().next().is_some_and(char::is_alphabetic));
+        Self {
+            tinted,
+            small,
+            words,
+        }
+    }
+
+    /// How wide the buttons are laid out side by side, the spacing between them included. A
+    /// button is its label and `button_padding` on each side: egui takes its outline out of the
+    /// padding (`Frame::apply_stroke_and_expansion_without_layout_shift`).
+    fn width(&self, ui: &Ui) -> f32 {
+        let padding = 2.0 * ui.spacing().button_padding.x;
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let tinted = self
+            .tinted
+            .iter()
+            .map(|label| crate::fit::text_width(ui, label, font_small()));
+        let small = self
+            .small
+            .iter()
+            .map(|label| crate::fit::text_width(ui, label, body.clone()));
+        let buttons: Vec<f32> = tinted.chain(small).map(|text| text + padding).collect();
+        let gaps = buttons.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
+        buttons.iter().sum::<f32>() + gaps
+    }
+
+    /// The buttons of a header `width` wide beside the title of section `name`, from `sets`
+    /// (widest first, the last one the set that gives way: a selection's buttons left out). The
+    /// first in words that leaves room for "▼ Unstaged Files (n)", else for "▼ Unstaged (n)";
+    /// else the first that leaves room for "▼ (n)"; else the last set. The title then takes what
+    /// is left (`section_title`).
+    fn first_fitting(ui: &Ui, mut sets: Vec<Self>, name: &str, count: usize, width: f32) -> Self {
+        let fallback = sets.pop().expect("a set of labels to fall back on");
+        let gap = ui.spacing().item_spacing.x;
+        let widths: Vec<f32> = sets.iter().map(|set| set.width(ui)).collect();
+        let rooms: Vec<f32> = section_titles(name, count)
+            .iter()
+            .map(|title| width - crate::fit::text_width(ui, title, font_body()) - gap)
+            .collect();
+        let fits = |index: usize, room: f32| widths[index] <= room;
+        let in_words = rooms[..2]
+            .iter()
+            .find_map(|&room| (0..sets.len()).find(|&i| sets[i].words && fits(i, room)));
+        let any = || (0..sets.len()).find(|&i| fits(i, rooms[2]));
+        match in_words.or_else(any) {
+            Some(index) => sets.swap_remove(index),
+            None => fallback,
+        }
+    }
 }
 
 /// The path of a flat list's row, between `left` and `right` from the row's edges: the folders

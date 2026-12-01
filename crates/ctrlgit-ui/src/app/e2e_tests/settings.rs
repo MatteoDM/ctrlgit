@@ -106,7 +106,7 @@ fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
             assert_eq!(d.app.active_tab, AppTab::Graph);
 
             d.click_label("Changes");
-            d.click_label("Discard");
+            d.click_discard_all();
             assert!(
                 d.app.prompt_modal.is_none(),
                 "no confirmation when disabled"

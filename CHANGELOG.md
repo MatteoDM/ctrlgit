@@ -29,6 +29,24 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository among the submodule's untracked files, which it keeps: it names the repository.
 
 ### Fixed
+- **The + and − at the end of a row of the changes lists are no longer under the scroll bar.** In
+  a list long enough to scroll, the bar came up over the end of the rows when the pointer neared
+  it and took the click meant for + (*Stage*) or − (*Unstage*): the list jumped instead. A strip
+  is now kept on the right for the bar in the *Unstaged*, *Staged* and *Locally Ignored Files*
+  lists, so their row buttons and the lists' own (*Stage all*, *Discard*, *Unstage all*) are left
+  of it, in the same place with few files or many. The lists' titles and their buttons' labels
+  are chosen by measuring them, not guessed from their length: *Unstaged Files (40)* is no
+  longer cut to *Unstaged (…* beside its buttons, and the buttons of a selection of several files
+  (*Stage (3)*, *Discard (3)*) no longer grow past the left edge of a narrow inspector and push
+  its rows under the graph; when even their shortest labels do not fit they give way, and the
+  selection's right-click menu and `Space` still act on it. The ✕ of a locally ignored file says
+  what it does on hover (*Restore normal tracking*).
+- **The merge tool's conflict arrows stay in one place.** *Combine*, shown only for a conflict
+  whose sides have lines alike, sat between the arrows and the other buttons, so stepping to a
+  conflict without it moved the arrows under the pointer, sideways and, on a narrower window,
+  from the toolbar's second line to its first. *Combine* is now on the left of *conflict N of M*,
+  its place is kept when it is not shown, and *Auto-resolve with AI* keeps its width while it
+  reads *Asking the AI…*.
 - **A file marked *Assume Unchanged* or *Skip Worktree* with a staged change is no longer lost by
   *Discard all changes* with the bin on.** The bin took it, then the discard left it out of what
   it put back, so it was gone from the folder (in the bin). It now stays as it is, as the

@@ -249,6 +249,31 @@ pub fn skip_offscreen_row(ui: &mut Ui, height: f32) -> bool {
     true
 }
 
+/// The width a list keeps free on its right for egui's scroll bar, so that the buttons at the end
+/// of its rows are never under the bar and stay put whether the list scrolls or not.
+///
+/// egui's default scroll bars float: they take no width from the content, so a row's last
+/// `bar_width` points lie under the bar when the list scrolls, and the bar, made after the rows,
+/// takes the pointer there whether it shows thin or wide (its sensing rect is always the widest
+/// one). The lane is the bar at its widest, with `bar_inner_margin` between it and the rows. A
+/// solid bar (`ScrollStyle::solid`, not CtrlGit's) takes its own width from the content while the
+/// content scrolls: nothing is kept for it.
+pub fn scroll_bar_lane(ui: &Ui) -> f32 {
+    let scroll = ui.spacing().scroll;
+    if scroll.floating {
+        scroll.bar_outer_margin + scroll.bar_width + scroll.bar_inner_margin
+    } else {
+        0.0
+    }
+}
+
+/// Narrows the content of a vertical `ScrollArea` by `scroll_bar_lane`. Called first thing in
+/// the area's content, before anything is laid out.
+pub fn keep_clear_of_scroll_bar(ui: &mut Ui) {
+    let width = (ui.available_width() - scroll_bar_lane(ui)).max(0.0);
+    ui.set_max_width(width);
+}
+
 /// Draws with `row` the rows of a list of `count` rows, each `height` points tall, that are in
 /// view, and takes the place of the others in one step before them and one after: a list of
 /// 50 000 files costs what its visible rows cost, where `skip_offscreen_row` still takes a step
