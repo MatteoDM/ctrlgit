@@ -47,6 +47,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   from the toolbar's second line to its first. *Combine* is now on the left of *conflict N of M*,
   its place is kept when it is not shown, and *Auto-resolve with AI* keeps its width while it
   reads *Asking the AI…*.
+- **A submodule left in `.gitmodules` after its gitlink was removed is no longer listed, and
+  *Update* no longer fails on it.** A commit that took the gitlink out (`git rm --cached`) and
+  left its section in `.gitmodules` made the sidebar show it as not initialized, and *Update*
+  stopped with *pathspec ':(literal)…' did not match any file(s) known to git*. As in git, VS Code
+  and Fork, an entry of `.gitmodules` is a submodule only with a gitlink: in the last commit,
+  staged (a submodule added and not committed yet) or in conflict.
 - **A file marked *Assume Unchanged* or *Skip Worktree* with a staged change is no longer lost by
   *Discard all changes* with the bin on.** The bin took it, then the discard left it out of what
   it put back, so it was gone from the folder (in the bin). It now stays as it is, as the

@@ -17,6 +17,10 @@ pub struct RefreshCursor {
     submodules: u64,
     operation: Option<String>,
     submodule_paths: Vec<String>,
+    /// The paths `.gitmodules` declares that have no gitlink, so are no submodule
+    /// ([`crate::git::parse::read_submodules_and_unlisted`]): their rows in the list are watched, so
+    /// that a gitlink staged there again lists the submodule on the next tick.
+    unlisted_submodule_paths: Vec<String>,
     /// What is read of each checked-out submodule's own working tree on a refresh.
     submodule_looks: Vec<(String, SubmoduleLook)>,
     /// The uncommitted work found in those submodules: `(changed, untracked)` by path.
@@ -140,7 +144,7 @@ fn refresh(
     let history = crate::git::gitdir::history_fingerprint(root_path);
 
     let Some(previous) = cursor.filter(|c| history.is_some() && c.history == history) else {
-        let (state, status) =
+        let (state, status, unlisted_submodule_paths) =
             assemble_repo_state_with_status(root, limit, filter, scope, config, history)?;
         let submodule_paths: Vec<String> =
             state.submodules.iter().map(|s| s.path.clone()).collect();
@@ -154,10 +158,17 @@ fn refresh(
                 &hidden,
                 &submodule_paths,
             ),
-            submodules: submodule_digest(root_path, &submodule_paths, &state.working, &hidden),
+            submodules: submodule_digest(
+                root_path,
+                &submodule_paths,
+                &unlisted_submodule_paths,
+                &state.working,
+                &hidden,
+            ),
             hidden_submodules: hidden,
             operation: state.operation.clone(),
             submodule_paths,
+            unlisted_submodule_paths,
             submodule_looks: submodule_looks(&state.submodules, config),
             submodule_dirt: dirt_of(&state.submodules),
             submodule_look_inside: config.submodules_show_status_badges,
@@ -217,10 +228,17 @@ fn refresh(
             hidden,
             &previous.submodule_paths,
         ),
-        submodules: submodule_digest(root_path, &previous.submodule_paths, &working, hidden),
+        submodules: submodule_digest(
+            root_path,
+            &previous.submodule_paths,
+            &previous.unlisted_submodule_paths,
+            &working,
+            hidden,
+        ),
         hidden_submodules: hidden.clone(),
         operation: operation.clone(),
         submodule_paths: previous.submodule_paths.clone(),
+        unlisted_submodule_paths: previous.unlisted_submodule_paths.clone(),
         submodule_looks: previous.submodule_looks.clone(),
         submodule_dirt,
         submodule_look_inside: config.submodules_show_status_badges,
@@ -238,13 +256,14 @@ fn refresh(
         || next.submodule_dirt != previous.submodule_dirt
         || next.submodule_look_inside != previous.submodule_look_inside)
         .then(|| {
-            let submodules = read_submodules(
+            let (submodules, unlisted) = crate::git::parse::read_submodules_and_unlisted(
                 root,
                 &working,
                 config.submodules_show_status_badges,
                 statuses.as_ref(),
             );
             next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
+            next.unlisted_submodule_paths = unlisted;
             let hidden = hidden_submodules(&submodules);
             if hidden != next.hidden_submodules || next.submodule_paths != previous.submodule_paths
             {
@@ -263,6 +282,7 @@ fn refresh(
             next.submodules = submodule_digest(
                 root_path,
                 &next.submodule_paths,
+                &next.unlisted_submodule_paths,
                 &working,
                 &next.hidden_submodules,
             );
@@ -437,10 +457,13 @@ fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
 }
 
 /// Fingerprints `.gitmodules`, each submodule's own history and its status entries in the
-/// parent, so a commit or checkout inside a submodule is noticed without running git there.
+/// parent, so a commit or checkout inside a submodule is noticed without running git there; and
+/// the status entries of the paths `.gitmodules` declares with no gitlink (`unlisted`), so a
+/// gitlink staged there again is noticed too, with no probe of the disk.
 fn submodule_digest(
     root: &Path,
     paths: &[String],
+    unlisted: &[String],
     working: &WorkingState,
     hidden: &[String],
 ) -> u64 {
@@ -464,6 +487,18 @@ fn submodule_digest(
             .staged
             .iter()
             .chain(unstaged)
+            .chain(&working.conflicts)
+            .filter(|file| &file.path == path)
+        {
+            file.status.hash(&mut hasher);
+        }
+    }
+    for path in unlisted {
+        path.hash(&mut hasher);
+        for file in working
+            .staged
+            .iter()
+            .chain(&working.unstaged)
             .chain(&working.conflicts)
             .filter(|file| &file.path == path)
         {
@@ -539,7 +574,7 @@ pub fn assemble_repo_state(
         let fingerprint = crate::git::gitdir::history_fingerprint(Path::new(root));
         assemble_repo_state_with_status(root, limit, filter, scope, config, fingerprint)
     })
-    .map(|(state, _)| state)
+    .map(|(state, _, _)| state)
 }
 
 /// Builds the full state and returns the `git status` output it used. `fingerprint` is the
@@ -551,7 +586,7 @@ fn assemble_repo_state_with_status(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     fingerprint: Option<u64>,
-) -> AppResult<(RepoState, String)> {
+) -> AppResult<(RepoState, String, Vec<String>)> {
     let repo_path = Path::new(root);
     if !repo_path.exists() {
         return Err(AppError::General(format!("Path does not exist: {}", root)));
@@ -883,7 +918,12 @@ fn assemble_repo_state_with_status(
         .collect();
 
     let conflict_files = conflict_files_from(&working);
-    let submodules = read_submodules(root, &working, config.submodules_show_status_badges, None);
+    let (submodules, unlisted_submodules) = crate::git::parse::read_submodules_and_unlisted(
+        root,
+        &working,
+        config.submodules_show_status_badges,
+        None,
+    );
     let mut working = working;
     hide_ignored_submodules(&mut working, &hidden_submodules(&submodules));
     list_work_inside_submodules(
@@ -935,7 +975,7 @@ fn assemble_repo_state_with_status(
         stash_applied,
         hooks,
     };
-    Ok((state, status_out))
+    Ok((state, status_out, unlisted_submodules))
 }
 
 /// The stash CtrlGit applied that git left in conflict (`ops::stash_applied_with`): read only
@@ -2657,7 +2697,7 @@ mod tests {
         assert_eq!(embedded_probes, 4);
 
         let (declared_digest, _) = probes(&declared);
-        let submodules = submodule_digest(&dir, &declared, &working, &[]);
+        let submodules = submodule_digest(&dir, &declared, &[], &working, &[]);
         std::fs::write(
             dir.join("lib/.git/refs/heads/main"),
             "3333333333333333333333333333333333333333\n\n",
@@ -2666,7 +2706,7 @@ mod tests {
         assert_ne!(probes(&[]).0, embedded, "an embedded one's commit");
         assert_eq!(probes(&declared).0, declared_digest);
         assert_ne!(
-            submodule_digest(&dir, &declared, &working, &[]),
+            submodule_digest(&dir, &declared, &[], &working, &[]),
             submodules,
             "a declared one's commit"
         );
