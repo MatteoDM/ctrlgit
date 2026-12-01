@@ -1817,6 +1817,12 @@ fn assumed_ignore_files_on_disk(
 /// file where a gitlink was), which it could not see for such an entry before [`index_to_walk`]
 /// marked it `skip-worktree`. Rows are few; the folded paths are gathered only for a row not in
 /// the index as it is, with `ignore_case`.
+///
+/// Cold, never inlined: called only with such an entry, and its call alone in `status_porcelain`
+/// made every status 10% slower in a sparse checkout of 100 000 files with none (`bench_status`,
+/// 24.8 → 27.4 ms, the code around gitoxide's walk compiled otherwise, as for [`index_to_walk`];
+/// code review 2026-12-01, closing).
+#[cold]
 #[inline(never)]
 fn without_assumed_paths(
     untracked: &mut Vec<Vec<u8>>,
