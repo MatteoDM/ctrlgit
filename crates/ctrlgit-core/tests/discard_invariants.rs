@@ -1294,3 +1294,178 @@ fn discard_submodule_changes_says_what_went_to_the_bin_when_git_then_refuses() {
     );
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
+
+/// M5 of the code review of 2026-12-01: with `core.ignoreCase=true` (Windows, macOS) gitoxide's
+/// walk takes a folder for one without looking at the disk when the entry of the index it finds
+/// for it is marked *Assume Unchanged*. The tracked folder `cfg` holding such a file, replaced by
+/// a link to a folder outside the repository, was walked through: the list showed the file
+/// outside as an untracked file of the repository, where git shows the link (`?? cfg`). The list
+/// is git's, read in process, with either value of `core.ignoreCase`.
+#[cfg(unix)]
+#[test]
+fn the_apps_list_does_not_walk_through_a_link_where_an_assumed_files_folder_was() {
+    let _bin = one_at_a_time();
+    let area = Area::new("assumed_link");
+    let outside = area.0.join("outside");
+    write(&outside, "mine.txt", "outside the repository\n");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "cfg/local.json", "one\n");
+    commit_file(&repo, "cfg/shared.json", "one\n");
+    git(
+        &repo,
+        &["update-index", "--assume-unchanged", "cfg/local.json"],
+    );
+    fs::remove_dir_all(repo.join("cfg")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join("cfg")).unwrap();
+    let root = repo.to_str().unwrap();
+    if ctrlgit_core::repo::untracked_files_hidden(root) {
+        return;
+    }
+
+    for icase in ["true", "false"] {
+        git(&repo, &["config", "core.ignoreCase", icase]);
+        let (app, git_rows) = app_and_git_lists(&repo).expect("untracked files listed");
+        assert_eq!(
+            git_rows,
+            [" D cfg/shared.json", "?? cfg"],
+            "ignoreCase={icase}"
+        );
+        assert_eq!(app, git_rows, "ignoreCase={icase}");
+    }
+}
+
+/// B3 of the code review of 2026-12-01: a file marked *Assume Unchanged* that is a folder now.
+/// gitoxide's walk takes the entry of the index for the file without looking at the disk, and the
+/// untracked files in that folder were in no row of the list, while `git status` lists them. The
+/// list is git's, read in process, with either value of `core.ignoreCase`, and so it is with the
+/// files marked so that are files, or gone, before.
+#[test]
+fn the_apps_list_shows_the_files_of_a_folder_where_an_assumed_file_was() {
+    let _bin = one_at_a_time();
+    let area = Area::new("assumed_folder");
+    let repo = area.0.join("repo");
+    init(&repo);
+    for file in [
+        "src/x.rs",
+        "src/y.rs",
+        "src/z.rs",
+        "deep/a/b.txt",
+        "gone/g.txt",
+    ] {
+        commit_file(&repo, file, "one\n");
+    }
+    git(
+        &repo,
+        &[
+            "update-index",
+            "--assume-unchanged",
+            "src/x.rs",
+            "src/y.rs",
+            "deep/a/b.txt",
+            "gone/g.txt",
+        ],
+    );
+    write(&repo, "src/y.rs", "changed, hidden by the mark\n");
+    write(&repo, "src/new.rs", "untracked beside them\n");
+    fs::remove_dir_all(repo.join("gone")).unwrap();
+    let root = repo.to_str().unwrap();
+    if ctrlgit_core::repo::untracked_files_hidden(root) {
+        return;
+    }
+    // Files marked so that are files, or gone with their folder: read in process, as git does.
+    for icase in ["false", "true"] {
+        git(&repo, &["config", "core.ignoreCase", icase]);
+        let (app, git_rows) = app_and_git_lists(&repo).expect("untracked files listed");
+        assert_eq!(git_rows, ["?? src/new.rs"], "ignoreCase={icase}");
+        assert_eq!(app, git_rows, "ignoreCase={icase}");
+    }
+
+    fs::remove_file(repo.join("src/x.rs")).unwrap();
+    write(&repo, "src/x.rs/inside.txt", "mine\n");
+    for icase in ["false", "true"] {
+        git(&repo, &["config", "core.ignoreCase", icase]);
+        let (app, git_rows) = app_and_git_lists(&repo).expect("untracked files listed");
+        assert_eq!(
+            git_rows,
+            ["?? src/new.rs", "?? src/x.rs/inside.txt"],
+            "ignoreCase={icase}"
+        );
+        assert_eq!(app, git_rows, "ignoreCase={icase}");
+    }
+}
+
+/// The fix of M5 and B3 marks the files marked *Assume Unchanged* *Skip Worktree* in the copy of
+/// the index gitoxide's walk reads. A folder of two or more of them, with an untracked file beside
+/// them, is listed (class 11); and a `.gitignore` marked so and gone from the disk, which gitoxide
+/// would read from the index for a file marked *Skip Worktree*, as git does, sends the read to
+/// git, which reads it from nowhere: the files it ignored are untracked now. git lists no path the
+/// index has: a file marked so where a repository of the user's is now, and a gitlink marked so
+/// where a file is now, are in no row (the counter-review of the fix).
+#[test]
+fn the_apps_list_of_files_marked_assume_unchanged_is_gits() {
+    let _bin = one_at_a_time();
+    let area = Area::new("assumed_shapes");
+    let repo = area.0.join("repo");
+    init(&repo);
+    for file in ["conf/a.json", "conf/b.json", "conf/deep/c.json", "top.txt"] {
+        commit_file(&repo, file, "one\n");
+    }
+    commit_file(&repo, ".gitignore", "*.log\n");
+    git(
+        &repo,
+        &[
+            "update-index",
+            "--assume-unchanged",
+            "conf/a.json",
+            "conf/b.json",
+            "conf/deep/c.json",
+            ".gitignore",
+        ],
+    );
+    write(&repo, "conf/a.json", "changed, hidden by the mark\n");
+    write(&repo, "conf/new.json", "untracked beside them\n");
+    write(&repo, "conf/deep/new.json", "untracked under them\n");
+    write(&repo, "build.log", "ignored\n");
+    // A file marked so that is a repository of the user's now.
+    commit_file(&repo, "readme", "one\n");
+    git(&repo, &["update-index", "--assume-unchanged", "readme"]);
+    fs::remove_file(repo.join("readme")).unwrap();
+    init(&repo.join("readme"));
+    write(&repo, "readme/r.txt", "in the repository\n");
+    // A gitlink marked so (an embedded repository) that is a file now.
+    let embedded = repo.join("sub");
+    init(&embedded);
+    commit_file(&embedded, "s.txt", "s\n");
+    git(&repo, &["add", "sub"]);
+    git(&repo, &["commit", "-qm", "sub"]);
+    git(&repo, &["update-index", "--assume-unchanged", "sub"]);
+    fs::remove_dir_all(&embedded).unwrap();
+    write(&repo, "sub", "a file where the gitlink was\n");
+    let root = repo.to_str().unwrap();
+    if ctrlgit_core::repo::untracked_files_hidden(root) {
+        return;
+    }
+    for icase in ["false", "true"] {
+        git(&repo, &["config", "core.ignoreCase", icase]);
+        let (app, git_rows) = app_and_git_lists(&repo).expect("untracked files listed");
+        assert_eq!(
+            git_rows,
+            ["?? conf/deep/new.json", "?? conf/new.json"],
+            "ignoreCase={icase}"
+        );
+        assert_eq!(app, git_rows, "ignoreCase={icase}");
+    }
+
+    fs::remove_file(repo.join(".gitignore")).unwrap();
+    for icase in ["false", "true"] {
+        git(&repo, &["config", "core.ignoreCase", icase]);
+        assert!(
+            ctrlgit_core::git::inproc::status_porcelain(root).is_err(),
+            "ignoreCase={icase}"
+        );
+        let app = ctrlgit_core::repo::working_status(root).expect("the app's list");
+        assert_eq!(app, git(&repo, ctrlgit_core::git::parse::STATUS_ARGS));
+        assert!(app.contains("?? build.log\0"), "{app:?}");
+    }
+}

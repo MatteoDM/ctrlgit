@@ -60,6 +60,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A *Discard Submodule Changes* dialog opened again no longer shows the read of the one closed
   before it** (the discard refused it, saying the submodule changed): each dialog waits for its
   own read, and so does *Delete This Submodule…*.
+- **The list of changes shows the untracked files in a folder where a file marked *Assume
+  Unchanged* was**, as `git status` does: the built-in reader showed none of them. **On Windows
+  and macOS it no longer lists, as untracked files of the repository, the files behind a link put
+  where the folder of such a file was**, possibly a folder outside the repository: it shows the
+  link, as `git status` does.
 - **A restore with the bin on puts a file or a link marked *Skip Worktree* in the bin before
   writing over it**, as it does with a file marked *Assume Unchanged*: its local changes were gone
   for good.
