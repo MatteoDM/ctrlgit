@@ -892,6 +892,9 @@ impl<'r> Guard<'r> {
         }
         let mut listed = super::restore::uncommitted_paths(self.root, paths)?;
         listed.extend(self.assumed_given(&literal_pathspecs(paths))?);
+        // `git restore --staged --worktree` writes over a file marked Skip Worktree too, and
+        // takes the mark off; `git status` never lists it (the invariant generator's class 7).
+        listed.extend(self.skip_worktree_given(paths)?);
         let root = self.root;
         let on_disk = |path: &String| Path::new(root).join(path).symlink_metadata().is_ok();
         // What git writes over or deletes: the paths, what the status lists of them, and what
@@ -1140,6 +1143,26 @@ impl<'r> Guard<'r> {
                 std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|m| m.is_file())
             })
             .map(str::to_string)
+            .collect())
+    }
+
+    /// The files of `paths` (given exactly) that are marked *Skip Worktree* and are files or
+    /// links on disk: what a restore writes over that no status lists. Read only when there is a path,
+    /// with the files marked *Assume Unchanged* ([`Guard::assumed`]).
+    fn skip_worktree_given(&mut self, paths: &[String]) -> AppResult<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.assumed()?;
+        let root = self.root;
+        let skipped = self.skipped.as_ref().expect("read with the assumed files");
+        Ok(paths
+            .iter()
+            .filter(|path| skipped.contains(path.as_str()))
+            .filter(|path| {
+                std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|m| !m.is_dir())
+            })
+            .cloned()
             .collect())
     }
 
@@ -2748,7 +2771,7 @@ fn untracked_listing(
 /// Moves `files` (paths from `root`) to the system's bin, in one operation; whether there was
 /// anything to move. When the bin refuses them the error starts with `nothing_done` and names
 /// what it took before it refused ([`bin_refused`]).
-fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> AppResult<bool> {
+pub(crate) fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> AppResult<bool> {
     // Only what is there, reached without a link: a folder of the path replaced by a link to
     // another place would send that place's file to the bin (git itself refuses a path beyond a
     // link). One look at the disk per file and per folder above it, each folder once.

@@ -100,9 +100,10 @@ Tra parentesi, i client che ce l'hanno.
      (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` ereditati) e `safe.bareRepository`: fase 1 del
      piano [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md),
      *fatta il 30/11/2026* (anche `GIT_CONFIG` tolto all'avvio, e un push verso un repository arrivato
-     con quello aperto conta come comando). **Resta dopo l'unione** (sezione *Da fare dopo l'unione
-     dell'ondata 1* del piano): le letture dentro un sottomodulo o un annidato con un `.git` rotto
-     senza `refusing_bare_repositories`, e l'avvio su una cartella che non è la radice di un
+     con quello aperto conta come comando). Le letture git dentro un sottomodulo o un annidato con un
+     `.git` rotto sono dentro `refusing_bare_repositories` dal 01/12/2026 (fase 4 del piano; quelle
+     in processo, gix, no: il ramo gix di *Tolto dal piano*). **Resta dopo l'unione** (sezione *Punti
+     aperti trovati dalla fase 1* del piano): l'avvio su una cartella che non è la radice di un
      repository, che salta il controllo di fiducia.
      **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
      ogni comando le chiavi che eseguono per un repository non fidato, e `--end-of-options` per ogni
@@ -358,6 +359,29 @@ Sicurezza e flusso:
   - 12, `a-moved-submodule-with-a-broken-git-loses-its-files` (`0x35cd862575dca3bd`): *Discard All*
     con un sottomodulo spostato con `git mv` e il `.git` rotto cancella i file alla nuova posizione,
     senza nominarli.
+- [ ] **Trovati dalla fase 4** (01/12/2026, fuori dal suo compito o da decidere):
+  - il restore chiede prima solo quando `git status` elenca il file (`uncommitted_paths`,
+    `app/restore_file.rs`), quindi un file *Skip Worktree* o *Assume Unchanged* cambiato in locale
+    si ripristina senza domanda (a Cestino acceso va nel Cestino, spento si perde);
+  - *Discard Submodule Changes* a Cestino acceso, quando il commit registrato non è ancora
+    scaricato: l'anteprima nomina la cartella intera, ma un file ignorato dell'utente dove quel
+    commit ne ha uno è riscritto senza passare dal Cestino (confermato dalla controrevisione).
+    Correggerlo vuol dire scaricare il commit prima di chiedere, o rifiutare finché non c'è:
+    **domanda a Matteo**;
+  - un link marcato *Assume Unchanged* dato a un restore non va nel Cestino (`assumed_given`
+    prende solo i file; usato anche dai discard, quindi non toccato dalla fase 4, che ha corretto
+    lo stesso per *Skip Worktree*);
+  - **alta, domanda a Matteo**: *Discard Submodule Changes* quando il commit registrato ha un file
+    dove nel sottomodulo c'è una cartella con dentro un repository annidato *ignorato*: `git
+    submodule update --checkout` lo cancella con la sua storia (git lo conta come sacrificabile),
+    e l'anteprima non lo nomina. Proposta: rifiutare, come il restore rifiuta una cartella con un
+    repository dove va un file;
+  - *Discard Submodule Changes* che mette nel Cestino i file ignorati e poi trova `submodule
+    update --checkout` che rifiuta (un repository annidato non ignorato dove il commit ha un file):
+    il messaggio ora lo dice, ma l'anteprima dovrebbe prevedere il rifiuto e non toccare niente;
+  - con `sparse.expectFilesOutsideOfPatterns=true` la lettura in processo dei file marcati
+    (`locally_ignored_files`) lascia fuori tutti i *Skip Worktree*, quindi un restore di uno di
+    loro non lo mette nel Cestino (letto con git sì).
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
   quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):

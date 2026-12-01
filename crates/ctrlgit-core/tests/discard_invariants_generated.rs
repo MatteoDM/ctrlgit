@@ -26,9 +26,9 @@
 //!   `HEAD`.
 //!
 //! On a failure it prints the seed of the case and the smallest case (elements taken out while it
-//! still fails) that fails the same way. The classes found and not fixed yet (phase 4, the
-//! roadmap) are left out by the named filters of [`KNOWN`]; `CTRLGIT_INVARIANT_KNOWN=fail` makes
-//! them fail too.
+//! still fails) that fails the same way. The classes found and not fixed yet (in the roadmap)
+//! are left out by the named filters of [`KNOWN`]; `CTRLGIT_INVARIANT_KNOWN=fail` makes them fail
+//! too.
 //!
 //! Out of the normal run (Matteo's choice, 01/12/2026): `#[ignore]`, run by hand before a release
 //! and after any change to the guard or to the discards, `cargo test -p ctrlgit-core --test
@@ -142,9 +142,10 @@ struct Known {
     matches: fn(&Case, &Violation) -> bool,
 }
 
-/// The classes the generator found that are not fixed yet (four for phase 4, the others in the
-/// roadmap: the plan's *Fase 3: com'è andata*). A run leaves them out, so it fails only on what is
-/// new; `CTRLGIT_INVARIANT_KNOWN=fail` counts them as failures.
+/// The classes the generator found that are not fixed yet, in the roadmap (the plan's *Fase 3:
+/// com'è andata*; phase 4 fixed classes 2, 7, 10 and 11 and took their filters out). A run leaves
+/// them out, so it fails only on what is new; `CTRLGIT_INVARIANT_KNOWN=fail` counts them as
+/// failures.
 const KNOWN: &[Known] = &[
     // A discard of rows or of everything puts a submodule at another commit back to the one
     // recorded (`put_back_discarded_submodules_in`, only without uncommitted changes), and git's
@@ -161,16 +162,6 @@ const KNOWN: &[Known] = &[
                         | ActionSpec::DiscardUnstagedChanges
                         | ActionSpec::DiscardAll
                 )
-                && in_a_submodule_with_an_ignored_file(case, violation)
-        },
-    },
-    // *Discard Submodule Changes* with the bin on names that file as lost (phase 2), but the bin
-    // does not take it: the user's ignored file is gone for good.
-    Known {
-        name: "discard-submodule-does-not-bin-the-ignored-file-it-writes-over",
-        matches: |case, violation| {
-            violation.invariant == "not-in-the-bin"
-                && matches!(case.action, ActionSpec::DiscardSubmodule { .. })
                 && in_a_submodule_with_an_ignored_file(case, violation)
         },
     },
@@ -260,18 +251,6 @@ const KNOWN: &[Known] = &[
                 })
         },
     },
-    // A restore with the bin on writes over a file marked Skip Worktree it was given, named as
-    // lost, without putting it in the bin first (one marked Assume Unchanged goes there).
-    Known {
-        name: "restore-does-not-bin-a-skip-worktree-file",
-        matches: |case, violation| {
-            violation.invariant == "not-in-the-bin"
-                && matches!(case.action, ActionSpec::Restore { .. })
-                && case.elements.iter().any(|element| {
-                    is_skip_worktree(element) && violation.path.as_deref() == Some(&element.path())
-                })
-        },
-    },
     // A discard of files whose changes all stay says "Discarded the other changes" when nothing
     // was ("Nothing was discarded" is what happened): given a folder that holds only what stays (a
     // file where git has a folder, kept with the bin off; a bare or broken repository), or an
@@ -299,86 +278,6 @@ const KNOWN: &[Known] = &[
                 && case.bin
                 && violation.ignored
                 && violation.in_gits_way
-        },
-    },
-    // The app's list (`repo::working_status`, read in process) leaves out the untracked row of
-    // a file whose deletion is staged and that is still on disk (`git rm --cached`): `git
-    // status` lists `D  f` and `?? f`, the app only `D  f`.
-    Known {
-        name: "the-apps-list-leaves-out-a-staged-deletion-still-on-disk",
-        matches: |case, violation| {
-            let deleted_on_disk = |path: &str| {
-                case.elements.iter().any(|element| {
-                    matches!(
-                        element.kind,
-                        Kind::Tracked {
-                            change: random_repos::Change::StagedDeletionOnDisk,
-                            ..
-                        }
-                    ) && element.path() == path
-                })
-            };
-            let Some((git_only, app_only)) = violation
-                .detail
-                .strip_prefix("only in git status: ")
-                .and_then(|rest| rest.split_once("; only in the app's list: "))
-            else {
-                return false;
-            };
-            violation.invariant == "app-list-differs-from-git-status"
-                && app_only == "[]"
-                && git_only
-                    .trim_matches(|c| c == '[' || c == ']')
-                    .split(", ")
-                    .all(|row| {
-                        row.trim_matches('"')
-                            .strip_prefix("unstaged ? ")
-                            .and_then(|row| row.strip_suffix(" None"))
-                            .is_some_and(deleted_on_disk)
-                    })
-        },
-    },
-    // With two files marked Skip Worktree in a folder, the app's list leaves out untracked files
-    // in that folder, under it or in a folder above it, which `git status` lists (one such file
-    // is not enough). The in-process read, as the review of 18/11 found for a sparse checkout (FD9)?
-    Known {
-        name: "the-apps-list-hides-untracked-files-beside-skip-worktree-files",
-        matches: |case, violation| {
-            let skipped: Vec<&str> = case
-                .elements
-                .iter()
-                .filter(|element| is_skip_worktree(element))
-                .map(|element| element.folder)
-                .collect();
-            let Some((git_only, app_only)) = violation
-                .detail
-                .strip_prefix("only in git status: ")
-                .and_then(|rest| rest.split_once("; only in the app's list: "))
-            else {
-                return false;
-            };
-            violation.invariant == "app-list-differs-from-git-status"
-                && app_only == "[]"
-                && git_only
-                    .trim_matches(|c| c == '[' || c == ']')
-                    .split(", ")
-                    .all(|row| {
-                        row.trim_matches('"')
-                            .strip_prefix("unstaged ? ")
-                            .and_then(|row| row.strip_suffix(" None"))
-                            .is_some_and(|path| {
-                                // A repository's row is its folder, `x/`: the folder holding it.
-                                let path = path.trim_end_matches('/');
-                                let folder = path.rfind('/').map_or("", |at| &path[..=at]);
-                                // Two in one folder, that folder beside the row's.
-                                skipped.iter().any(|skip| {
-                                    !skip.is_empty()
-                                        && (skip.starts_with(folder) || folder.starts_with(*skip))
-                                        && skipped.iter().filter(|other| *other == skip).count()
-                                            >= 2
-                                })
-                            })
-                    })
         },
     },
     // A submodule moved with `git mv` (staged) whose `.git` is broken: *Discard All* takes the
