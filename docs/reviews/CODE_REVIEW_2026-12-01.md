@@ -366,6 +366,23 @@ Su Xvfb, build debug, `CTRLGIT_CONFIG_DIR` separato, istanza fermata per PID: la
 discard durante la lettura e a lettura arrivata (B4, M4), e C1 (nessuna domanda, `gpg.program` e
 `core.sshCommand` eseguiti all'apertura). Schermate nel scratchpad della sessione, non conservate.
 
+**Dopo la chiusura (01/12/2026), su richiesta di Matteo**: ogni cambiamento visibile dalla v0.26.0
+provato nella finestra vera di `main` `da18d67` (Xvfb, quattro gruppi in parallelo: discard, lista
+dei cambiamenti, sottomoduli, fiducia e restore; HOME, impostazioni e Cestino separati; disco e
+Cestino controllati dopo ogni azione). 34 punti confermati, sette difetti veri, corretti in due
+sessioni parallele e verificati insieme (suite 2 646/0/33, clippy su Linux, Windows e macOS, due
+contro-revisioni dell'unione): discard e restore in `577b0d7` (il segno *Assume Unchanged* perso
+da *Discard all changes* con una modifica in stage; un `.env` con la cancellazione in stage riscritto
+senza che la domanda lo nominasse; il restore che non diceva cosa aveva preso il Cestino; un
+consiglio sbagliato nel rifiuto dei nomi non UTF-8), apertura e fiducia in `438761a` (`git config`
+di CtrlGit senza `GIT_CEILING_DIRECTORIES`, che dopo il sì su un `.git` rotto leggeva la config del
+repository sopra, compreso il comando del diff tool; un repository bare dato all'avvio aperto a metà;
+un `.git` link verso il nulla, FIFO o file che non nomina niente senza la domanda; e due aggiramenti
+della domanda già nella v0.26.0, `ctrlgit repo/.git` e il primo avvio da una sottocartella). La
+seconda contro-revisione ha fatto togliere un riconoscimento degli argomenti di `git config` (per
+risparmiare 13 µs saltava la sonda) che tre combinazioni di opzioni ingannavano. I difetti minori
+visti a schermo sono nella roadmap, *Visti nella finestra vera il 01/12/2026*.
+
 ## 9. Prestazioni
 
 Release, Linux (`omarchy`), a macchina ferma dopo i revisori; v0.26.0 (sorgente da `git archive`,
