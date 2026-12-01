@@ -177,26 +177,32 @@ const KNOWN: &[Known] = &[
                 && violation.target_has
         },
     },
-    // A pathspec that matches only files marked Skip Worktree (a restore given such a file, a
-    // discard given a folder whose only tracked files are such) makes `git restore` fail ("did
-    // not match any file(s) known to git") after the other paths are written: the result is git's
-    // error alone, which does not say they were. The preview did not refuse. Only when the
-    // pathspec git names is such a file, or a folder holding one.
+    // A discard back to `HEAD` given a folder whose only tracked files are marked Skip Worktree
+    // makes `git restore` fail ("did not match any file(s) known to git") after the other paths
+    // are written: the result is git's error alone, which does not say they were. The preview
+    // did not refuse. Only through the API (the app never gives a folder), and only when the
+    // pathspec git names is such a folder. The restore of such a file, which this filter also
+    // covered and so hid a file put in the bin before git refused (code review 2026-12-01, M1,
+    // seeds 0x7C02 and 0x7D13), is refused before anything is touched now.
     Known {
         name: "a-skip-worktree-pathspec-fails-git-restore-after-the-rest",
         matches: |case, violation| {
             matches!(
                 violation.invariant,
                 "failed-but-changed" | "kept-repository-not-said"
-            ) && named_in_error(&violation.detail, "pathspec ':(literal)", "' did not match")
-                .is_some_and(|pathspec| {
-                    case.elements.iter().any(|element| {
-                        is_skip_worktree(element)
-                            && (pathspec == element.path()
-                                || (pathspec.ends_with('/')
-                                    && element.path().starts_with(pathspec)))
+            ) && matches!(case.action, ActionSpec::DiscardFiles)
+                && named_in_error(&violation.detail, "pathspec ':(literal)", "' did not match")
+                    .is_some_and(|pathspec| {
+                        pathspec.ends_with('/')
+                            && case.elements.iter().any(|element| {
+                                element.pick == Pick::Folder
+                                    && element.folder == pathspec
+                                    && case.elements.iter().any(|marked| {
+                                        is_skip_worktree(marked)
+                                            && marked.path().starts_with(pathspec)
+                                    })
+                            })
                     })
-                })
         },
     },
     // A file marked Skip Worktree with local changes that `target` changes: the autostash does

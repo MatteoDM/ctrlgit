@@ -51,6 +51,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A restore with the bin on puts a file or a link marked *Skip Worktree* in the bin before
   writing over it**, as it does with a file marked *Assume Unchanged*: its local changes were gone
   for good.
+- **A restore that git refuses for a file marked *Skip Worktree* is refused before anything is
+  touched.** When the revision has no other version of the file than the index's (or none), git
+  leaves the file and refuses the restore: the bin had already taken it, so it was missing from
+  the folder and no list showed it. The status bar now says why, and to turn *Skip Worktree* off
+  for it first. A discard whose files are all those of a bare or broken repository it keeps says
+  so in its question, with the button off, instead of *Nothing was discarded* after the click;
+  *Discard all* of the unstaged list counts those files apart (*24 file(s), 18 of them in
+  repositories that stay*). *Discard Changes…*, *Discard all* and *Discard all changes*,
+  confirmed after a question that said *to the Trash*, use the Trash even if the setting was
+  turned off before they ran. With the bin off, a discard that
+  would delete an untracked file or folder whose name is not valid UTF-8 is refused, as it is
+  with the bin on: CtrlGit can't tell such a name from another saved after the question.
 
 ### Security
 - **The settings that run commands are one complete list.** Whether a repository opens without

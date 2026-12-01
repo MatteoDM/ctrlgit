@@ -99,6 +99,10 @@ pub enum GuardRead {
 pub struct GuardPreview {
     pub preview: ctrlgit_core::ops::WorkingTreePreview,
     pub note: Option<String>,
+    /// Of the rows the discard was asked for, those in a repository it keeps (a bare or broken
+    /// one, whose files the list shows; a nested one): its question counts them apart (code
+    /// review 2026-12-01, B4).
+    pub kept_rows: usize,
 }
 
 impl GuardPreview {
@@ -137,7 +141,53 @@ impl GuardPreview {
             .flatten()
             .collect::<Vec<_>>();
         let note = (!note.is_empty()).then(|| note.join(" "));
-        Self { preview, note }
+        let kept_rows = kept_rows(&preview, action);
+        Self {
+            preview,
+            note,
+            kept_rows,
+        }
+    }
+}
+
+/// How many rows of the discard `action` (its files) are in a repository `preview` keeps, or are
+/// one: a look per folder above each row, on the reading thread.
+fn kept_rows(preview: &ctrlgit_core::ops::WorkingTreePreview, action: &DestructiveAction) -> usize {
+    use ctrlgit_core::ops::KeptWhy;
+    if preview.refusal.is_some() {
+        return 0;
+    }
+    let repositories: std::collections::HashSet<&str> = preview
+        .kept
+        .iter()
+        .filter(|kept| {
+            matches!(
+                kept.why,
+                KeptWhy::Repository
+                    | KeptWhy::Worktree
+                    | KeptWhy::BrokenRepository
+                    | KeptWhy::BareRepository
+                    | KeptWhy::InTheWayRepository
+            )
+        })
+        .map(|kept| kept.path.trim_end_matches('/'))
+        .collect();
+    if repositories.is_empty() {
+        return 0;
+    }
+    let in_one = |row: &str| {
+        let row = row.trim_end_matches('/');
+        repositories.contains(row)
+            || row
+                .match_indices('/')
+                .any(|(at, _)| repositories.contains(&row[..at]))
+    };
+    match action {
+        DestructiveAction::DiscardFiles(paths) => paths.iter().filter(|p| in_one(p)).count(),
+        DestructiveAction::DiscardUnstaged(files) => {
+            files.iter().filter(|file| in_one(&file.path)).count()
+        }
+        _ => 0,
     }
 }
 
@@ -1023,8 +1073,47 @@ fn repositories_note(action: &DestructiveAction) -> Option<String> {
     })
 }
 
+/// [`destructive_question`] once the guard's read is here: a discard of rows some of which are in
+/// a repository it keeps counts those apart (code review 2026-12-01, B4: *24 file(s)* where 18
+/// were a bare repository's files that stay).
+pub(super) fn destructive_question_read(
+    action: &DestructiveAction,
+    read: &GuardRead,
+) -> (String, &'static str) {
+    let kept = match read {
+        GuardRead::Read(Ok(read)) => read.kept_rows,
+        _ => 0,
+    };
+    if kept == 0 {
+        return destructive_question(action);
+    }
+    let count = |total: usize| format!("{total} file(s), {kept} of them in repositories that stay");
+    match action {
+        DestructiveAction::DiscardFiles(paths) => {
+            destructive_question_counting(action, &count(paths.len()))
+        }
+        DestructiveAction::DiscardUnstaged(files) => {
+            destructive_question_counting(action, &count(files.len()))
+        }
+        _ => destructive_question(action),
+    }
+}
+
 /// Explains what a destructive action will do, and names its confirm button.
 pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
+    let count = match action {
+        DestructiveAction::DiscardFiles(paths) => format!("{} file(s)", paths.len()),
+        DestructiveAction::DiscardUnstaged(files) => format!("{} file(s)", files.len()),
+        _ => String::new(),
+    };
+    destructive_question_counting(action, &count)
+}
+
+/// [`destructive_question`], a discard of rows saying how many as `count`.
+fn destructive_question_counting(
+    action: &DestructiveAction,
+    count: &str,
+) -> (String, &'static str) {
     match action {
         DestructiveAction::DiscardFiles(paths) => {
             let listed: Vec<&str> = paths.iter().map(String::as_str).take(5).collect();
@@ -1035,8 +1124,7 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             };
             (
                 format!(
-                    "Discard the unstaged changes in {} file(s)? Their staged changes are kept; untracked files among them will be deleted. {}\n\n{}{}",
-                    paths.len(),
+                    "Discard the unstaged changes in {count}? Their staged changes are kept; untracked files among them will be deleted. {}\n\n{}{}",
                     undo_note(),
                     listed.join("\n"),
                     more
@@ -1044,10 +1132,9 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
                 "Discard changes",
             )
         }
-        DestructiveAction::DiscardUnstaged(files) => (
+        DestructiveAction::DiscardUnstaged(_) => (
             format!(
-                "Discard all the unstaged changes ({} file(s))? What is staged is kept; untracked files will be deleted. {}",
-                files.len(),
+                "Discard all the unstaged changes ({count})? What is staged is kept; untracked files will be deleted. {}",
                 undo_note()
             ),
             "Discard unstaged changes",
@@ -1960,7 +2047,7 @@ pub(super) fn render_prompt_modal(
                         {
                             *read = GuardRead::Read(answer);
                         }
-                        let (question, confirm_label) = destructive_question(action);
+                        let (question, confirm_label) = destructive_question_read(action, read);
                         // The question and its notes scroll, the buttons stay: with every note
                         // the dialog went past the smallest window (review 2026-11-26, M10).
                         let room = (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT).max(80.0);

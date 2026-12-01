@@ -189,6 +189,13 @@ impl WorkingTreePreview {
         )))
     }
 
+    /// Whether a question that showed this preview said files go to the bin: the action it
+    /// confirms then moves them there even if the setting was turned off since (code review
+    /// 2026-12-01, B2).
+    pub fn said_the_bin(&self) -> bool {
+        !self.to_trash.is_empty()
+    }
+
     /// The kept paths for one reason.
     pub fn kept_for(&self, why: KeptWhy) -> Vec<&str> {
         self.kept
