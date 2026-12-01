@@ -90,6 +90,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   deletes a submodule, nor is a nested repository whose `.git` is broken, by its panel and by
   *Stage*. A folder that is itself a bare repository, given at start, now fails with *cannot
   use bare repository* instead of opening half-read.
+- **The trust check reads what Git really uses.** A repository opened without *Trust This
+  Repository?* while Git ran a command it chose: a folder whose `.git` Git skips (an empty
+  folder, a link that leads nowhere, a FIFO) and that is a bare repository itself, or that sits
+  in another repository (Git used the bare repository's settings, or the ones above); a
+  repository embedded with `git add` and no `.gitmodules` entry, and the Git folder of a
+  submodule not checked out (`.git/modules/…`), both of which a fetch goes into; your own
+  `help.autoCorrect` running an alias of the repository; your own relative `core.hooksPath`
+  running the hooks the repository tracks; and a FIFO in the Git folder, which kept the
+  repository from opening or asking. Such a `.git` is now said not read, and Git refuses the bare
+  repository and does not look above that folder; the submodules, aliases and hooks are listed
+  in the question; a file that cannot be read safely is listed as not read. On Windows and macOS
+  a hook named in other capitals (`POST-INDEX-CHANGE`), which Git runs there, is listed too.
 
 ## [0.26.0] - 2026-11-28
 

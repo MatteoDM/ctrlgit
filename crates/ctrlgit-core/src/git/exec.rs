@@ -861,6 +861,79 @@ pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
     git_exec_raw(repo_path.as_ref(), args, None, &[], true).map(|(stdout, _)| stdout)
 }
 
+/// [`git_exec_bytes`], stopped with what it started once `timeout` passes: for a read of a
+/// repository not trusted yet, whose files git may wait on for good (a FIFO its settings include,
+/// code review 2026-12-01).
+pub(crate) fn git_exec_bytes_within(
+    repo_path: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> AppResult<Vec<u8>> {
+    let started = Instant::now();
+    let git_bin = find_git()?;
+    // As [`git_exec_bytes`] runs it: what this reads never asks (and with prompts off `setsid`
+    // would make the start a `fork`, 0.3 ms more a process here).
+    let mut cmd = git_command(&git_bin, repo_path, args, &[], true);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let failed = |error: String| {
+        let duration_ms = started.elapsed().as_millis() as u64;
+        log_git_command(repo_path, args, duration_ms, false, None, "", &error);
+        Err(AppError::GitError(error))
+    };
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => return failed(format!("Failed to start git process: {error}")),
+    };
+    // Both pipes read on one thread, which sends them once git closed them: no polling, the
+    // answer is taken at once (the trust check starts a few dozen `git config`, a millisecond
+    // each). Read in turn: what this reads (`git config --list`) writes little to stderr.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::spawn(move || {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        if let Some(mut out) = out {
+            let _ = out.read_to_end(&mut stdout);
+        }
+        if let Some(mut err) = err {
+            let _ = err.read_to_end(&mut stderr);
+        }
+        let _ = tx.send((stdout, stderr));
+    });
+    let (stdout, stderr) = match rx.recv_timeout(timeout) {
+        Ok(output) => output,
+        Err(_) => {
+            // git itself: what it reads here starts nothing.
+            let _ = child.kill();
+            let _ = child.wait();
+            return failed(format!(
+                "git did not answer within {} s and was stopped",
+                timeout.as_secs()
+            ));
+        }
+    };
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => return failed(format!("Failed waiting for git: {error}")),
+    };
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    log_git_command(
+        repo_path,
+        args,
+        started.elapsed().as_millis() as u64,
+        status.success(),
+        status.code(),
+        "",
+        &stderr,
+    );
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(AppError::GitError(stderr.trim().to_string()))
+    }
+}
+
 /// [`git_exec_bytes`] with extra environment variables: a diff read through another index
 /// (`GIT_INDEX_FILE`).
 pub(crate) fn git_exec_bytes_env<P: AsRef<Path>, S: AsRef<str>>(
@@ -1807,21 +1880,150 @@ pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
 /// named by its path (checked with Git 2.56; Git 2.35 ignores the key). In a folder with a
 /// `.git` nothing is added: the `-c` would reach the hooks too (`GIT_CONFIG_PARAMETERS`), and a
 /// hook of the user's that runs git in a bare repository by `cd` would fail. Inside
-/// [`refusing_bare_repositories`] it is added everywhere. One probe of the folder per git
-/// started (the folder of `-C` when the command names one). Not for `git config`, which runs
-/// nothing of a repository's and would list the `-c` as a setting.
+/// [`refusing_bare_repositories`] it is added everywhere. A `.git` counts only when git takes it
+/// ([`dot_git_of`], code review 2026-12-01, C1): an empty `.git` folder, a link that leads
+/// nowhere or a FIFO is skipped by git, which then takes the folder itself for a bare repository
+/// or goes on to the repository above it. For such a `.git` git also stops looking at the folder
+/// (`GIT_CEILING_DIRECTORIES` set to the folder's parent): the folder looks like a repository of
+/// its own, and the repository above (one the trust check of the folder opened never read) is
+/// not the one CtrlGit shows. A folder with no `.git` at all (an untracked folder) still finds
+/// the repository it is in. A few probes of the folder per git started (the folder of `-C` when
+/// the command names one; five `stat`s and a read of `HEAD` in a working tree), never a process.
+/// Not for `git config`, which runs nothing of a repository's and would list the `-c` as a
+/// setting.
 fn refuse_hidden_bare_repositories(cmd: &mut Command, repo_path: &Path, args: &[&str]) {
-    if bare_repositories_refused_on_this_thread()
-        || !has_dot_git(&folder_git_runs_in(repo_path, args))
-    {
+    let folder = folder_git_runs_in(repo_path, args);
+    let dot_git = dot_git_of(&folder);
+    if bare_repositories_refused_on_this_thread() || dot_git != DotGit::Taken {
         cmd.arg("-c").arg("safe.bareRepository=explicit");
+    }
+    if dot_git == DotGit::Skipped {
+        stop_looking_above(cmd, &folder);
     }
 }
 
-/// Whether `folder` has a `.git` (a folder, a file or a link): git takes the repository it names
-/// before looking at `folder` itself or above it.
-fn has_dot_git(folder: &Path) -> bool {
-    std::fs::symlink_metadata(folder.join(".git")).is_ok()
+/// Adds the parent of `folder` to `GIT_CEILING_DIRECTORIES` (after the user's own entries), so
+/// git looks for a repository in `folder` and never above it. The path is made real: git
+/// ignores a relative entry. A folder that cannot be resolved gets nothing: git cannot run there.
+fn stop_looking_above(cmd: &mut Command, folder: &Path) {
+    // Real, as git compares the entries with its working folder (an empty entry of the user's
+    // would make git take the entries after it as written), and with no `.` or `..` left for
+    // `parent` to take for a folder.
+    let Ok(folder) =
+        std::fs::canonicalize(folder).map(crate::git::discover::simplify_verbatim_path)
+    else {
+        return;
+    };
+    let Some(parent) = folder.parent() else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = std::env::var_os("GIT_CEILING_DIRECTORIES")
+        .map(|set| std::env::split_paths(&set).collect())
+        .unwrap_or_default();
+    entries.push(parent.to_path_buf());
+    if let Ok(joined) = std::env::join_paths(entries) {
+        cmd.env("GIT_CEILING_DIRECTORIES", joined);
+    }
+}
+
+/// What git makes of `<folder>/.git` when it looks for a repository in `folder`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DotGit {
+    /// Nothing there: git looks at `folder` itself (a bare repository), then above it.
+    Absent,
+    /// A Git directory, or a regular file: git takes the repository it names, or stops with an
+    /// error when it names none; it never looks further.
+    Taken,
+    /// Something git skips, going on as if it were absent: a folder that is no Git directory (an
+    /// empty one, a `HEAD` git does not take), a link that leads nowhere, a FIFO or a device; or
+    /// a folder whose `commondir` CtrlGit does not read (over 1 MiB, a FIFO), whose answer is not
+    /// known.
+    Skipped,
+}
+
+/// [`DotGit`] for `folder`, as git's `setup_git_directory_gently_1` decides it
+/// (`read_gitfile_gently`, then `is_git_directory`): `stat` of `.git` (links followed); a regular
+/// file is taken whatever it holds; a folder is taken when it is a Git directory
+/// ([`git_directory`]). One `lstat` where there is none or `.git` is a file, five probes and a read
+/// of 255 bytes of `HEAD` in a working tree; nothing is waited on.
+pub(crate) fn dot_git_of(folder: &Path) -> DotGit {
+    let dot_git = folder.join(".git");
+    let meta = match std::fs::symlink_metadata(&dot_git) {
+        Err(_) => return DotGit::Absent,
+        // Followed, as git's `stat`: one that leads nowhere is skipped.
+        Ok(meta) if meta.file_type().is_symlink() => match std::fs::metadata(&dot_git) {
+            Ok(meta) => meta,
+            Err(_) => return DotGit::Skipped,
+        },
+        Ok(meta) => meta,
+    };
+    if meta.is_file() || (meta.is_dir() && git_directory(&dot_git) == Some(true)) {
+        DotGit::Taken
+    } else {
+        DotGit::Skipped
+    }
+}
+
+/// Whether `gitdir` is a Git directory as git's `is_git_directory` sees one: a `HEAD` that is a
+/// `refs/…` link, a `ref: refs/…` or an object id (its first 255 bytes, as git's
+/// `validate_headref`), and `objects` and `refs` git may enter in its common directory (the folder
+/// its `commondir` names, for a linked worktree's: [`git_may_enter`]). `None` when that can't be told: a `commondir`
+/// there that CtrlGit does not read (over 1 MiB, not UTF-8, a FIFO), so the common directory is
+/// not known. No file is waited on: a `HEAD` that is a FIFO is no `HEAD`.
+pub(crate) fn git_directory(gitdir: &Path) -> Option<bool> {
+    let head = gitdir.join("HEAD");
+    let head_valid = match std::fs::symlink_metadata(&head) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&head)
+            .is_ok_and(|target| target.to_string_lossy().starts_with("refs/")),
+        Ok(_) => crate::contained::open_regular(&head, true).is_ok_and(|(file, _)| {
+            let mut bytes = Vec::with_capacity(255);
+            if file.take(255).read_to_end(&mut bytes).is_err() {
+                return false;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let symbolic = text
+                .strip_prefix("ref:")
+                // git's `isspace`: space, tab and line breaks only.
+                .is_some_and(|name| {
+                    name.trim_start_matches([' ', '\t', '\n', '\r'])
+                        .starts_with("refs/")
+                });
+            let hex = text.chars().take_while(char::is_ascii_hexdigit).count();
+            symbolic || hex >= 40
+        }),
+        Err(_) => false,
+    };
+    if !head_valid {
+        return Some(false);
+    }
+    let commondir = gitdir.join("commondir");
+    let common = if commondir.exists() {
+        let text = crate::git::gitdir::read_small_text(&commondir)?;
+        gitdir.join(text.trim_end_matches(['\n', '\r']))
+    } else {
+        gitdir.to_path_buf()
+    };
+    Some(git_may_enter(&common.join("objects")) && git_may_enter(&common.join("refs")))
+}
+
+/// Whether git's `access(path, X_OK)` passes, as `is_git_directory` asks it of `objects` and
+/// `refs`: on Unix the search permission (a folder an archive left without it is skipped by git,
+/// counter-review of phase 1 of review 2026-12-01); Git for Windows' `access` ignores `X_OK` and
+/// asks only that the path is there.
+fn git_may_enter(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: a valid NUL-terminated path; `access` only reads it.
+        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path).is_ok()
+    }
 }
 
 /// The folder git works in: `repo_path`, moved by the `-C <path>` options before the command.

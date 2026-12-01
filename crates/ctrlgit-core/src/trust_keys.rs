@@ -1287,6 +1287,24 @@ pub(crate) fn runs_a_command_in(
     }
 }
 
+/// Whether git, with `help.autoCorrect` set to `value`, runs the command it guesses for one it
+/// does not know: with `1`, `true`, `on`, `yes`, `immediate` or any number but 0 (deciseconds to
+/// wait; a negative one meant "now" in older versions); not with `0`, `false`, `off`, `no`,
+/// `show`, `never`, nor `prompt` (git asks on a terminal, which CtrlGit's git has not), nor an
+/// empty value. The trust check asks it of the repository's own value and of the effective one,
+/// whatever its scope (code review 2026-12-01, A1).
+pub(crate) fn autocorrect_runs_the_guess(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty()
+        || ["0", "false", "off", "no", "show", "never", "prompt"]
+            .iter()
+            .any(|word| value.eq_ignore_ascii_case(word))
+    {
+        return false;
+    }
+    value.parse::<i64>() != Ok(0)
+}
+
 /// Whether the table classifies `key`, written as `git help --config` prints it with its
 /// placeholders as `*` (`diff.*.textconv`, `credential.*.*`): the test that the table covers the
 /// git installed asks it.
@@ -1318,14 +1336,7 @@ mod rules {
     /// `false`, `off`, `no`, `show`, `never`, nor `prompt` (git asks on a terminal, which
     /// CtrlGit's git has not).
     pub(super) fn autocorrect_runs_the_suggestion(setting: &Setting<'_>) -> bool {
-        let value = setting.value;
-        if ["0", "false", "off", "no", "show", "never", "prompt"]
-            .iter()
-            .any(|word| value.eq_ignore_ascii_case(word))
-        {
-            return false;
-        }
-        value.parse::<i64>() != Ok(0)
+        super::autocorrect_runs_the_guess(setting.value)
     }
 
     /// A boolean git reads as false (`http.sslVerify=false`: the server's certificate is not
