@@ -12,8 +12,8 @@ cargo run -p ctrlgit -- /path/to/repository     # debug build
 cargo build --release -p ctrlgit && ./target/release/ctrlgit /path/to/repository
 ```
 
-- The single positional argument is the repository; without it the app opens the current working
-  directory. Paths are canonicalized at startup.
+- The single positional argument is the repository; without it the app opens the last repository,
+  else the repository the current directory is in, else the first screen (no git runs there). Paths are canonicalized at startup.
 - It is a GUI process that keeps running: start it in the background (Bash `run_in_background`)
   and stop it when done. On Linux it needs a Wayland or X11 session (`WAYLAND_DISPLAY`/`DISPLAY`).
 - First-time Linux builds need the system packages listed in `README.md` (CI installs

@@ -44,6 +44,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   checkout's folders, over a category of the Repositories view and over a file's header in
   *Compare*, all of which open and close with a click; the AI's answers in the merge tool open and
   close from an arrow and a title like the others, no longer from a button.
+- **A first start outside a repository shows the first screen, with no error and no git.** Started
+  without a folder from a launcher (the current folder `/`) or a terminal in a folder that holds
+  no repository (the home folder), CtrlGit opened that folder as a repository: a graph of
+  *HEAD* over *Working tree clean*, and fifteen git commands failing with *not a git repository*
+  at every refresh, 25 errors in the Git Console after fifteen seconds. It now opens the
+  repository the current folder is in, if any, and otherwise shows the first screen, where it
+  runs no git command: **Open a Repository…**, **Clone a Repository…** and **Create a New
+  Repository…** (which had been one button, *Clone or Create One…*), and the recent repositories.
+  The top bar no longer shows a *HEAD* branch with no repository open. A folder given to open
+  (`ctrlgit <folder>`, *Open in CtrlGit*) that is in no repository is not opened either: the
+  status bar says *Not opened: <folder> is not a Git repository*, as *File > Open Repository*
+  says of a folder picked there, which no longer runs a git that could only fail to find out.
+  *File > Create New Repository…* opens the repository window on its *Init* tab, as the palette's
+  *File: Create New Repository…* does. With no default folder in *Settings* and no repository
+  open, a clone or a new repository goes in the folder CtrlGit was started in when that is in
+  the home folder and is not CtrlGit's own, else in the home folder: started from a launcher it
+  proposed `/`, and on Windows the folder CtrlGit is installed in.
 - **The + and − at the end of a row of the changes lists are no longer under the scroll bar.** In
   a list long enough to scroll, the bar came up over the end of the rows when the pointer neared
   it and took the click meant for + (*Stage*) or − (*Unstage*): the list jumped instead. A strip

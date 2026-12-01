@@ -26,6 +26,15 @@ impl CtrlGitApp {
         }
     }
 
+    /// File > Create New Repository: the repository window on its *Init* tab.
+    pub fn open_init_dialog(&mut self) {
+        self.open_clone_dialog();
+        // A clone that runs keeps its tab: its progress and *Cancel* are there.
+        if !self.clone_repo_modal.is_cloning {
+            self.clone_repo_modal.tab = crate::modals::clone_repo::RepoTab::Init;
+        }
+    }
+
     /// A folder picked in the system dialog to open: the repository it is in (a subfolder of
     /// a repository opens that repository), or a message when it is in none.
     pub(super) fn open_picked_folder(&mut self, path: &std::path::Path) {
@@ -33,9 +42,13 @@ impl CtrlGitApp {
             self.set_status(bare_repository_not_opened(path));
             return;
         }
-        match ctrlgit_core::git::discover::find_repo_root(path) {
+        // A folder with no `.git` in or above it is said without a git that could only fail.
+        let root = ctrlgit_core::git::discover::may_be_in_a_repository(path)
+            .then(|| ctrlgit_core::git::discover::find_repo_root(path))
+            .flatten();
+        match root {
             Some(root) => self.open_repository(root.to_string_lossy().to_string()),
-            None => self.set_status(format!("{} is not a Git repository", path.display())),
+            None => self.set_status(not_a_repository_not_opened(path)),
         }
     }
 
@@ -52,7 +65,7 @@ impl CtrlGitApp {
         {
             return Some(parent.to_path_buf());
         }
-        std::env::current_dir().ok()
+        crate::modals::clone_repo::folder_for_new_repositories()
     }
 
     pub fn close_repo_tab(&mut self, index: usize) {
@@ -996,7 +1009,24 @@ impl CtrlGitApp {
 /// `.git` folder is) was taken for a repository deleted since, or lost its tab at the next start
 /// (review of the merge of the screen-test fixes of 2026-12-01). One `lstat`.
 pub(super) fn has_dot_git(path: &str) -> bool {
-    std::fs::symlink_metadata(std::path::Path::new(path).join(".git")).is_ok()
+    // No path is no repository: `"".join(".git")` is the current folder's `.git`, which saved an
+    // empty last repository when nothing opened in a repository's folder (counter-review of the
+    // first start, 2026-12-01).
+    !path.is_empty() && std::fs::symlink_metadata(std::path::Path::new(path).join(".git")).is_ok()
+}
+
+/// What is said of a folder given at startup that is in no repository: it is not opened, and the
+/// first screen offers to create one (File > Create New Repository).
+pub(super) fn not_a_repository_not_opened(path: &std::path::Path) -> String {
+    // The folder's name first: the status bar shortens a long path from its end.
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    format!(
+        "Not opened: {name} is not a Git repository ({})",
+        path.display()
+    )
 }
 
 /// What is said of a bare repository given at startup or picked to open: CtrlGit shows a working

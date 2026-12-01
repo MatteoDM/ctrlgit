@@ -1684,7 +1684,8 @@ impl CtrlGitApp {
                     });
                 });
             } else {
-                // Nothing open: what the window is for, and the two ways in.
+                // Nothing open (a first start among them): what the window is for, and the
+                // three ways in, as GitHub Desktop, Fork and GitKraken offer them.
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.3).max(16.0));
                     crate::icons::ui_codicon(ui, Codicon::GitBranch, ui_px(34.0), text_dim());
@@ -1701,8 +1702,10 @@ impl CtrlGitApp {
                             .color(text_muted()),
                     );
                     ui.add_space(14.0);
+                    // One width for the three, the widest label's.
+                    let way_in = vec2(ui_px(220.0), 0.0);
                     if ui
-                        .add(crate::buttons::solid_button(
+                        .add_sized(way_in, crate::buttons::solid_button(
                             "Open a Repository…",
                             crate::buttons::Tone::Accent,
                         ))
@@ -1713,11 +1716,19 @@ impl CtrlGitApp {
                     }
                     ui.add_space(6.0);
                     if ui
-                        .button("Clone or Create One…")
-                        .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or an account, or start a new repository"))
+                        .add_sized(way_in, egui::Button::new("Clone a Repository…"))
+                        .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or from an account's repositories"))
                         .clicked()
                     {
                         self.open_clone_dialog();
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .add_sized(way_in, egui::Button::new("Create a New Repository…"))
+                        .on_hover_text("Start a new repository, with a .gitignore, a license, a README and a remote if you want them")
+                        .clicked()
+                    {
+                        self.open_init_dialog();
                     }
                     // The repositories opened last, one click away.
                     let recent: Vec<String> = self

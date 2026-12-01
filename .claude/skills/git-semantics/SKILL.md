@@ -768,7 +768,10 @@ security check never depends on parsing git's options. A bare repository given a
 picked to open is said, never opened (`discover::is_bare_repository`), a folder in a working
 tree's `.git` opens that working tree (`discover::find_repo_root`, also for the folder CtrlGit
 was started in), and a `.git` that leads to no
-Git folder asks to be trusted (`trust::trust_key`). Tests: `tests/repository_environment.rs`,
+Git folder asks to be trusted (`trust::trust_key`). A folder given, picked or started in with no
+`.git` in it or above it is in no repository: it is said (or the first screen shows) and git is
+not asked there, where it could only fail (`discover::repository_to_open`,
+`may_be_in_a_repository`; `e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git`). Tests: `tests/repository_environment.rs`,
 `tests/hidden_bare_repository.rs`, `tests/repo_trust_what_git_takes.rs`,
 `e2e_a_bare_repository_given_at_startup_is_said_and_not_opened`.
 

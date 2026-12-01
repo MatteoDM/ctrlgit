@@ -91,11 +91,35 @@ impl Default for CloneRepoModal {
     }
 }
 
+/// Where a clone or a new repository goes when nothing says (no default folder in Settings, no
+/// repository open): the folder CtrlGit was started in when it is in the home folder (a terminal's
+/// `~/src`) and not CtrlGit's own folder, else the home folder. A launcher starts it in `/`; on
+/// Windows the installer and the Start menu start it in its install folder, which is in the home
+/// folder (`AppData\Local\Programs\CtrlGit`) and goes with an uninstall (counter-review of the
+/// first start, 2026-12-01). GitHub Desktop and Fork start from the home folder too.
+pub(crate) fn folder_for_new_repositories() -> Option<PathBuf> {
+    // Compared as the file system has them: `HOME` may go through a link (macOS's `/var`).
+    let canonical = |path: PathBuf| ctrlgit_core::git::discover::canonical_path(&path).ok();
+    let home = ctrlgit_core::ssh::home_dir().and_then(canonical);
+    let here = std::env::current_dir().ok().and_then(canonical);
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .and_then(canonical);
+    let here = here.filter(|here| own.as_ref().is_none_or(|own| !here.starts_with(own)));
+    match (here, home) {
+        (Some(here), Some(home)) if here.starts_with(&home) => Some(here),
+        (Some(here), None) => Some(here),
+        (_, home) => home,
+    }
+}
+
 impl CloneRepoModal {
     pub fn new(default_dir: Option<PathBuf>, recurse_submodules: bool) -> Self {
         let dir = default_dir
             .filter(|p| p.is_dir())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+            .or_else(folder_for_new_repositories)
+            .unwrap_or_else(|| PathBuf::from("/"));
         Self {
             is_open: false,
             tab: RepoTab::Clone,

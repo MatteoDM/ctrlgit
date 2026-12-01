@@ -447,7 +447,33 @@ impl Driver {
         ctx.enable_accesskit();
         let mut app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), test_config());
         setup(&mut app);
-        let mut driver = Self {
+        let mut driver = Self::around(ctx, app);
+        driver.run_until("repository state with a working-tree change", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
+        });
+        // The editor is looked up on a thread and counts as there until it answers: the
+        // toolbar and the menus are the same from the first frame the test looks at.
+        if driver.app.config.editor_command == NO_EDITOR {
+            driver.run_until("the editor looked up", |_| {
+                !ctrlgit_core::is_editor_available(NO_EDITOR)
+            });
+        }
+        driver
+    }
+
+    /// The app CtrlGit starts with no folder given, in the current directory, with `config` as
+    /// saved (the defaults on a first start): what a launcher or a terminal starts. Nothing is
+    /// waited for, so a test sees the first frames as they come.
+    fn started_without_a_folder(config: CtrlGitConfig) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let app = CtrlGitApp::started(&ctx, None, config);
+        Self::around(ctx, app)
+    }
+
+    /// The driver of `app`, drawn in `ctx`.
+    fn around(ctx: egui::Context, app: CtrlGitApp) -> Self {
+        Self {
             ctx,
             frame: eframe::Frame::_new_kittest(),
             app,
@@ -461,18 +487,7 @@ impl Driver {
             clock: 0.0,
             copied: None,
             cursor: egui::CursorIcon::Default,
-        };
-        driver.run_until("repository state with a working-tree change", |app| {
-            app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
-        });
-        // The editor is looked up on a thread and counts as there until it answers: the
-        // toolbar and the menus are the same from the first frame the test looks at.
-        if driver.app.config.editor_command == NO_EDITOR {
-            driver.run_until("the editor looked up", |_| {
-                !ctrlgit_core::is_editor_available(NO_EDITOR)
-            });
         }
-        driver
     }
 
     fn step(&mut self, events: Vec<Event>) {

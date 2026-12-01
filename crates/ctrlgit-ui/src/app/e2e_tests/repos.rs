@@ -165,9 +165,9 @@ fn e2e_a_picked_folder_outside_any_repository_is_reported() {
                 .send(plain.clone())
                 .expect("send picked folder");
             d.run_until("the status about the plain folder", |app| {
-                app.status_message
-                    .as_ref()
-                    .is_some_and(|(status, _)| status.ends_with("is not a Git repository"))
+                app.status_message.as_ref().is_some_and(|(status, _)| {
+                    status.starts_with("Not opened: not-a-repository is not a Git repository (")
+                })
             });
         },
     );
@@ -953,7 +953,7 @@ fn e2e_the_window_without_a_repository_offers_to_open_one() {
                 "no branch without a repository"
             );
 
-            d.click_label("Clone or Create One…");
+            d.click_label("Clone a Repository…");
             assert!(d.app.clone_repo_modal.is_open);
         }
     );
@@ -1042,6 +1042,173 @@ fn e2e_a_folder_given_at_startup_that_is_not_there_is_said() {
                 ),
                 "{status:?}"
             );
+        }
+    );
+}
+
+/// The first start of a new installation, from a launcher (the current folder `/`) or a terminal
+/// in a folder that holds no repository (the home folder): the first screen, with *Open*,
+/// *Clone* and *Create*, no message in the status bar and no git run. The folder CtrlGit was
+/// started in was opened as a repository: a graph of "HEAD" over "Working tree clean", the
+/// status bar's "Repository refreshed", and fifteen git commands failing with "not a git
+/// repository" at every refresh, 25 errors in the Git Console after fifteen seconds (Matteo,
+/// 2026-12-01).
+#[test]
+fn e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git() {
+    run_isolated!(
+        "e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git",
+        |area| {
+            // The child runs this test alone: its current folder is its own to change.
+            let folder = area.join("home-folder");
+            fs::create_dir_all(&folder).unwrap();
+            std::env::set_current_dir(&folder).unwrap();
+            let before = last_git_command_id();
+
+            let mut d = Driver::started_without_a_folder(test_config());
+            d.settle();
+            d.settle_until_still();
+
+            assert_eq!(d.app.repo_root, "", "the start folder was opened");
+            assert!(
+                d.app.open_repo_tabs.is_empty(),
+                "{:?}",
+                d.app.open_repo_tabs
+            );
+            assert!(d.app.repo_state.is_none());
+            assert!(!d.app.is_refreshing);
+            assert_eq!(
+                d.app.status_message.as_ref().map(|(m, _)| m.as_str()),
+                None,
+                "a message in the status bar"
+            );
+            let ran: Vec<String> = ctrlgit_core::get_git_command_log()
+                .into_iter()
+                .filter(|entry| entry.id > before)
+                .map(|entry| format!("{} $ {}", entry.repo_path, entry.command))
+                .collect();
+            assert_eq!(ran, Vec::<String>::new(), "git ran with nothing open");
+
+            assert!(d.has("No repository open"), "{:?}", d.visible_labels());
+            for way_in in [
+                "Open a Repository…",
+                "Clone a Repository…",
+                "Create a New Repository…",
+            ] {
+                assert!(d.has(way_in), "{way_in}: {:?}", d.visible_labels());
+            }
+            assert!(!d.has("Recent"), "no recent repositories on a first start");
+            assert!(!d.has("HEAD"), "a branch in the top bar with no repository");
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+
+            // Each button opens its own tab of the repository window, as File and the palette.
+            d.click_label("Create a New Repository…");
+            assert!(d.app.clone_repo_modal.is_open);
+            assert_eq!(
+                d.app.clone_repo_modal.tab,
+                crate::modals::clone_repo::RepoTab::Init
+            );
+            d.app.clone_repo_modal.is_open = false;
+            d.settle();
+            d.click_label("Clone a Repository…");
+            assert!(d.app.clone_repo_modal.is_open);
+            assert_eq!(
+                d.app.clone_repo_modal.tab,
+                crate::modals::clone_repo::RepoTab::Clone
+            );
+            d.app.clone_repo_modal.is_open = false;
+            d.settle();
+            d.click_label("File");
+            d.click_label("Create New Repository…");
+            assert!(d.app.clone_repo_modal.is_open);
+            assert_eq!(
+                d.app.clone_repo_modal.tab,
+                crate::modals::clone_repo::RepoTab::Init
+            );
+            assert_eq!(
+                Path::new(&d.app.clone_repo_modal.parent_dir_input),
+                canonical_path(&folder).unwrap(),
+                "a new repository goes where CtrlGit was started, in the home folder"
+            );
+            d.app.clone_repo_modal.is_open = false;
+            d.settle();
+            let context = d.app.palette_context();
+            for command in [
+                PaletteCommand::OpenRepo,
+                PaletteCommand::CloneRepo,
+                PaletteCommand::InitRepo,
+            ] {
+                assert_eq!(command.unavailable(&context), None, "{command:?}");
+            }
+
+            // Started again from `/`, as a launcher does: the same.
+            let root = folder.ancestors().last().unwrap().to_path_buf();
+            if !root.join(".git").exists() {
+                std::env::set_current_dir(&root).unwrap();
+                let before = last_git_command_id();
+                let app = CtrlGitApp::started(&egui::Context::default(), None, test_config());
+                assert_eq!(app.repo_root, "", "{} was opened", root.display());
+                // A clone or a new repository goes in the home folder, not in `/`.
+                assert_eq!(app.default_clone_dir(), canonical_path(area).ok());
+                assert_eq!(app.status_message.as_ref().map(|(m, _)| m.as_str()), None);
+                assert_eq!(
+                    ctrlgit_core::get_git_command_log()
+                        .into_iter()
+                        .filter(|entry| entry.id > before)
+                        .map(|entry| entry.command)
+                        .collect::<Vec<_>>(),
+                    Vec::<String>::new()
+                );
+            }
+            std::env::set_current_dir(area).unwrap();
+        }
+    );
+}
+
+/// A folder given at startup that holds no repository (Explorer's *Open in CtrlGit* on any
+/// folder) is said and not opened, as a folder picked in File > Open Repository or dropped on the
+/// window: it was opened as one, and every git there failed.
+#[test]
+fn e2e_a_folder_given_at_startup_outside_any_repository_is_said_and_not_opened() {
+    run_isolated!(
+        "e2e_a_folder_given_at_startup_outside_any_repository_is_said_and_not_opened",
+        |area| {
+            let folder = area.join("downloads");
+            fs::create_dir_all(&folder).unwrap();
+            // Started from a repository's folder (`cd repo && ctrlgit ~/Downloads`): the
+            // repository there is not saved as an empty last repository, which the next start
+            // took for one and showed the first screen in its place.
+            let repo = fixture_repo(area);
+            std::env::set_current_dir(&repo).unwrap();
+            let shown = canonical_path(&folder)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let before = last_git_command_id();
+            let app = CtrlGitApp::started(
+                &egui::Context::default(),
+                Some(folder.clone()),
+                test_config(),
+            );
+            assert_eq!(app.repo_root, "", "the folder was opened");
+            assert!(app.open_repo_tabs.is_empty(), "{:?}", app.open_repo_tabs);
+            let status = app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status.as_deref().is_some_and(|m| m
+                    .starts_with("Not opened: downloads is not a Git repository (")
+                    && m.contains(&*shown)),
+                "{status:?}"
+            );
+            assert_eq!(
+                ctrlgit_core::get_git_command_log()
+                    .into_iter()
+                    .filter(|entry| entry.id > before)
+                    .map(|entry| entry.command)
+                    .collect::<Vec<_>>(),
+                Vec::<String>::new(),
+                "git ran in a folder in no repository"
+            );
+            assert_eq!(app.config.last_opened_repo, None);
+            std::env::set_current_dir(area).unwrap();
         }
     );
 }

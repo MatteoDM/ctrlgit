@@ -11,7 +11,8 @@ const HELP: &str = concat!(
     "ctrlgit ",
     env!("CARGO_PKG_VERSION"),
     "\n\nUsage: ctrlgit [REPOSITORY]\n\n",
-    "Opens REPOSITORY, or the last opened repository when omitted.\n\n",
+    "Opens REPOSITORY, or the last opened repository when omitted (else the repository\n",
+    "the current directory is in, else the first screen).\n\n",
     "Options:\n  -h, --help     Print this help\n  -V, --version  Print the version"
 );
 

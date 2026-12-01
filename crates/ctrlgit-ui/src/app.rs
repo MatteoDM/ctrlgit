@@ -1239,41 +1239,45 @@ impl CtrlGitApp {
 
         // A folder inside a repository (Explorer's "Open in CtrlGit" on a subfolder) opens the
         // repository: a probe when it is the repository's own folder, else one git. A bare
-        // repository is said and not opened: it has no working tree, and git refuses it.
-        let mut bare_given = None;
+        // repository, or a folder in no repository, is said and not opened: it has no working
+        // tree, and every git there fails.
+        let mut not_opened_given = None;
         let given = initial_repo
             .as_ref()
             .and_then(|p| canonical_path(p).ok())
             .and_then(|p| {
                 if ctrlgit_core::git::discover::is_bare_repository(&p) {
-                    bare_given = Some(repo_tabs::bare_repository_not_opened(&p));
+                    not_opened_given = Some(repo_tabs::bare_repository_not_opened(&p));
                     return None;
                 }
-                let root = ctrlgit_core::git::discover::find_repo_root(&p)
-                    .and_then(|root| canonical_path(&root).ok())
-                    .unwrap_or(p);
+                let Some(root) = ctrlgit_core::git::discover::repository_to_open(&p) else {
+                    not_opened_given = Some(repo_tabs::not_a_repository_not_opened(&p));
+                    return None;
+                };
+                let root = canonical_path(&root).unwrap_or(root);
                 Some(root.to_string_lossy().to_string())
             });
         let startup = repo_tabs::startup_tabs(given, &config, repo_tabs::has_dot_git);
         let root_str = startup.active.unwrap_or_else(|| {
-            // A folder given and not opened (not there, a bare repository) leaves the first
-            // screen and the reason, not the folder CtrlGit was started in shown in its place.
+            // A folder given and not opened (not there, a bare repository, no repository) leaves
+            // the first screen and the reason, not the folder CtrlGit was started in shown in
+            // its place.
             if initial_repo.is_some() {
                 return String::new();
             }
             // The repository the folder is in, as for a folder given: a subfolder or a folder in
             // `.git` opened as a repository of its own, with no trust question, while git there
             // ran the settings of the repository above (counter-review of the screen tests of
-            // 2026-12-01). One git, only when nothing else opens.
+            // 2026-12-01). A folder in none (the home folder a terminal starts in, the `/` of a
+            // launcher) leaves the first screen: it was opened as a repository, and its fifteen
+            // reads failed at every refresh (first start, 2026-12-01). Git runs only when a
+            // `.git` is there to be found.
             std::env::current_dir()
                 .ok()
                 .filter(|d| !ctrlgit_core::git::discover::is_bare_repository(d))
-                .map(|d| {
-                    ctrlgit_core::git::discover::find_repo_root(&d)
-                        .and_then(|root| canonical_path(&root).ok())
-                        .unwrap_or(d)
-                })
-                .map(|d| d.to_string_lossy().to_string())
+                .and_then(|d| ctrlgit_core::git::discover::repository_to_open(&d))
+                .map(|root| canonical_path(&root).unwrap_or(root))
+                .map(|root| root.to_string_lossy().to_string())
                 .unwrap_or_default()
         });
 
@@ -1293,7 +1297,7 @@ impl CtrlGitApp {
             .as_ref()
             .filter(|path| canonical_path(path).is_err())
             .map(|path| format!("Not opened, not found: {}", path.display()))
-            .or(bare_given);
+            .or(not_opened_given);
         let not_reopened = match (not_found, not_reopened) {
             (Some(missing), Some(skipped)) => Some(format!("{missing}. {skipped}")),
             (missing, skipped) => missing.or(skipped),

@@ -1345,10 +1345,7 @@ impl CtrlGitApp {
                     items,
                 );
             }
-            PaletteCommand::InitRepo => {
-                self.open_clone_dialog();
-                self.clone_repo_modal.tab = crate::modals::clone_repo::RepoTab::Init;
-            }
+            PaletteCommand::InitRepo => self.open_init_dialog(),
             PaletteCommand::RevealInFileManager => {
                 let root = self.repo_root.clone();
                 self.set_status(format!("Opened '{root}' in file manager"));
