@@ -441,11 +441,9 @@ Sicurezza e flusso:
     Submodule…* e *Deinitialize* passino al loro job il Cestino che hanno detto (il core sì).
 
 - [ ] **Visti nella finestra vera il 01/12/2026** (prove a schermo di `main` `da18d67` dopo la
-  review 2026-12-01, su Xvfb; screenshot non conservati; tutti piccoli, quasi tutti di prima):
-  - il badge *Changes* della barra in alto ha larghezza fissa (`app/tabs.rs`, `vec2(20.0, 16.0)`):
-    con quattro cifre o più i numeri escono dalla pillola e toccano la parola ("Changes1600");
-  - l'intestazione *Unstaged (1600)* si tronca in "Unstaged (16…" con spazio libero prima di
-    *Discard*, e con righe selezionate il titolo si riduce a "..";
+  review 2026-12-01, su Xvfb; screenshot non conservati; tutti piccoli, quasi tutti di prima; il
+  badge *Changes*, le intestazioni troncate e *Open This Submodule* con l'errore grezzo di git sono
+  corretti lo stesso giorno, `ea4dc68` e `856a6ee`):
   - *Locally Ignored Files* con due righe o più si apre tagliata in fondo al pannello (la barra di
     scorrimento si vede solo passandoci sopra);
   - con il ctrl-clic una riga tolta dalla selezione resta evidenziata finché il suo diff è a
@@ -453,10 +451,9 @@ Sicurezza e flusso:
   - le domande che rifiutano (repository bare, nome non UTF-8) cominciano con *Nothing was
     discarded:*, al passato, prima di aver provato; la nota *Assume Unchanged* dice "which no list
     of changes shows" anche quando *Staged Files* lo elenca;
-  - *Open This Submodule* su un sottomodulo non estratto con file nella cartella lancia `git
-    submodule update --init` senza dirlo e mostra l'errore grezzo di git ("destination path
-    already exists"); *Show in File Manager* e *Open in Terminal* sono spenti anche se la cartella
-    c'è; dopo *Delete This Submodule…* la riga in stage ha l'icona di un file, non del sottomodulo;
+  - su un sottomodulo non estratto *Show in File Manager* e *Open in Terminal* sono spenti anche se
+    la cartella c'è; dopo *Delete This Submodule…* la riga in stage ha l'icona di un file, non del
+    sottomodulo;
   - la domanda di *Discard Submodule Changes…* a Cestino spento è goffa ("3 ignored files of yours
     where the commit recorded here has files are deleted: no commit has them, as going back writes
     over them"), e la barra dice "wrote over" per un file che git ha cancellato per rimettere una
