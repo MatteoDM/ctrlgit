@@ -129,9 +129,17 @@ fn lexically_normal(path: &str) -> String {
 
 /// Deinitializes a submodule: `git submodule deinit [-f] -- :(literal)<path>`.
 /// git deletes the submodule's files, the ignored ones and those marked *Assume Unchanged* even
-/// without `force` ([`super::working_tree_guard::deinit_submodule`]).
+/// without `force` ([`super::working_tree_guard::deinit_submodule`]). One not checked out whose
+/// folder holds files: `force` deletes them, after they went to the bin when discards go there
+/// (code review 2026-12-01, C4).
 pub fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
+    let binned = if force {
+        bin_not_checked_out(root, path, "The submodule was not deinitialized")?
+    } else {
+        Vec::new()
+    };
     super::working_tree_guard::deinit_submodule(root, path, force)
+        .map_err(|error| after_binning(&binned, error))
 }
 
 /// Synchronizes submodules' remote URL configuration: `git submodule sync [--recursive] [-- <paths>]`.
@@ -294,6 +302,13 @@ pub struct SubmoduleDiscardPreview {
     pub broken: Vec<String>,
     /// Bare repositories among its untracked files, kept the same way.
     pub bare: Vec<String>,
+    /// The user's ignored files (paths from its root, sorted) that going back to the recorded
+    /// commit writes over or deletes, as git's checkout takes an ignored file for expendable: one
+    /// where that commit has a file, or inside a folder where it has a file. No commit holds them:
+    /// with the bin on they go there first, with it off they are lost; the confirmation names them
+    /// either way (code review 2026-12-01, C3). Read only when the HEAD moves, with every
+    /// untracked file.
+    pub ignored_written_over: Vec<String>,
 }
 
 impl SubmoduleDiscardPreview {
@@ -342,7 +357,8 @@ impl SubmoduleDiscardPreview {
     /// Whether a discard by this preview, read when it runs, does what `shown` (the one its
     /// confirmation showed) said: the same HEAD going back to the same commit, the same branch
     /// left and commits left behind, the same changed files, the same nested submodules left at
-    /// another commit, and, when they are deleted, the same untracked files.
+    /// another commit, the same ignored files written over, and, when they are deleted, the same
+    /// untracked files.
     fn discards_as(&self, shown: &Self, remove_untracked: bool) -> bool {
         let sorted = |files: &[String]| {
             let mut files = files.to_vec();
@@ -355,6 +371,7 @@ impl SubmoduleDiscardPreview {
             && self.unreachable_commits == shown.unreachable_commits
             && sorted(&self.changed) == sorted(&shown.changed)
             && sorted(&self.nested_moved) == sorted(&shown.nested_moved)
+            && sorted(&self.ignored_written_over) == sorted(&shown.ignored_written_over)
             && (!remove_untracked || sorted(&self.untracked) == sorted(&shown.untracked))
     }
 }
@@ -466,6 +483,11 @@ fn read_discard_preview(
     }
     if every_untracked && preview.moves_head() {
         preview.in_the_way = untracked_in_the_way(&sub_root, &preview);
+        // Read here, on the confirmation's thread, whether the bin is on or off: the question
+        // names them either way.
+        if let Some(files) = written_by_going_back(&sub, &preview) {
+            preview.ignored_written_over = ignored_written_over(&sub, &files)?;
+        }
     }
     Ok(preview)
 }
@@ -798,7 +820,7 @@ fn collect_uncommitted(
 }
 
 /// What deleting a submodule loses with its folder ([`submodule_uncommitted`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubmoduleWorkLost {
     /// Its changed tracked files.
     pub changed: usize,
@@ -808,13 +830,101 @@ pub struct SubmoduleWorkLost {
     pub ignored: usize,
     /// Its files marked *Assume Unchanged* with local changes, which no list shows either.
     pub assumed: usize,
+    /// When it is not checked out: what its folder holds all the same (files the user put
+    /// there, a build's output), which no list shows and the deletion takes with the folder
+    /// ([`not_checked_out_contents`]; code review 2026-12-01, C4).
+    pub not_checked_out: Vec<String>,
 }
 
 impl SubmoduleWorkLost {
     /// Whether anything at all is lost.
     pub fn any(&self) -> bool {
         self.changed + self.untracked + self.ignored + self.assumed > 0
+            || !self.not_checked_out.is_empty()
     }
+}
+
+/// What the folder of the submodule at `path` holds when it is not checked out (no `.git` in
+/// it), which git deletes with `git rm -f` and `git submodule deinit -f` though no list shows it
+/// (`git status` does not look in the folder of a gitlink): each entry, paths from the top of
+/// `root`, sorted, a folder ending in `/` (a link is not followed). The path itself when a file or
+/// a link stands there. Empty when it is checked out, or when the folder is empty or missing. One
+/// look at the folder; its folders are not walked (each goes whole).
+fn not_checked_out_contents(root: &str, path: &str) -> Vec<String> {
+    let sub = Path::new(root).join(path);
+    if sub.join(".git").exists() {
+        return Vec::new();
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&sub) else {
+        return Vec::new();
+    };
+    if !meta.is_dir() {
+        return vec![path.to_string()];
+    }
+    let mut found: Vec<String> = std::fs::read_dir(&sub)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            format!("{path}/{name}{}", if folder { "/" } else { "" })
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Refuses, before anything is done, to hand the bin a name read with `\u{FFFD}` for bytes that
+/// are not UTF-8: it names nothing on disk, so the bin would skip it and git delete it without a
+/// copy. `files` are paths from `root`.
+fn refuse_bin_names_not_utf8(root: &str, files: &[String], nothing_done: &str) -> AppResult<()> {
+    let Some(file) = files
+        .iter()
+        .find(|file| super::index::name_not_utf8(root, file.trim_end_matches('/')))
+    else {
+        return Ok(());
+    };
+    let bin = crate::trash::bin_name();
+    Err(AppError::Refused(format!(
+        "{nothing_done}: '{file}' has a name that is not valid UTF-8, which CtrlGit can't hand to \
+         the {bin} before git deletes it. Rename it, or turn off Move discarded files to the \
+         {bin} in Settings, then try again."
+    )))
+}
+
+/// With the bin on, moves what the folder of the submodule at `path`, not checked out, holds
+/// ([`not_checked_out_contents`]) to the bin, before `git rm -f` or `git submodule deinit -f`
+/// deletes it (code review 2026-12-01, C4); with the bin off nothing is moved, and the
+/// confirmation said it is lost. A refusal of the bin starts with `nothing_done`. What went to
+/// the bin, as it was handed there (paths from `root`).
+fn bin_not_checked_out(root: &str, path: &str, nothing_done: &str) -> AppResult<Vec<String>> {
+    if !crate::trash::discards_go_to_trash() {
+        return Ok(Vec::new());
+    }
+    let contents = not_checked_out_contents(root, path);
+    refuse_bin_names_not_utf8(root, &contents, nothing_done)?;
+    let handed: Vec<String> = contents
+        .iter()
+        .map(|entry| entry.trim_end_matches('/').to_string())
+        .collect();
+    let moved = super::working_tree_guard::move_to_bin(root, &handed, nothing_done)?;
+    Ok(if moved { handed } else { Vec::new() })
+}
+
+/// An error of git after [`bin_not_checked_out`] moved `binned` to the bin: said with them, so
+/// the user knows where the files went (the counter-review of code review 2026-12-01, phase 2).
+fn after_binning(binned: &[String], error: AppError) -> AppError {
+    if binned.is_empty() {
+        return error;
+    }
+    let names: Vec<&String> = binned.iter().collect();
+    AppError::PartlyDone(format!(
+        "Moved {} to the {}, but then: {}",
+        super::working_tree_guard::quoted_names(&names),
+        crate::trash::bin_name(),
+        git_message(&error).trim()
+    ))
 }
 
 /// What deleting the submodule at `path` ([`delete_submodule`], `git submodule deinit -f`)
@@ -823,8 +933,9 @@ impl SubmoduleWorkLost {
 /// does not look inside a submodule set to `dirty` or `all`, and the deletion still deletes what
 /// is there); and what no list shows, which `deinit -f` deletes too: its ignored files and its
 /// files marked *Assume Unchanged* with changes (code review 2026-11-26, merge of wave 1, U5),
-/// in the submodule and in the submodules nested in it. Nothing for a submodule that is not
-/// checked out. Read when the confirmation opens, on a thread.
+/// in the submodule and in the submodules nested in it. For a submodule that is not checked out,
+/// what its folder holds ([`SubmoduleWorkLost::not_checked_out`]). Read when the confirmation
+/// opens, on a thread.
 pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWorkLost> {
     // Read in folders that may hold a repository git cannot use ([`discard_preview`]).
     crate::git::exec::refusing_bare_repositories(|| read_submodule_uncommitted(root, path))
@@ -834,7 +945,10 @@ pub fn submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWorkL
 fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWorkLost> {
     let sub = Path::new(root).join(path);
     if !sub.join(".git").exists() {
-        return Ok(SubmoduleWorkLost::default());
+        return Ok(SubmoduleWorkLost {
+            not_checked_out: not_checked_out_contents(root, path),
+            ..SubmoduleWorkLost::default()
+        });
     }
     // The files of the submodules nested in it too: the deletion takes their folders with it.
     let mut found = SubmoduleDiscardPreview::default();
@@ -912,6 +1026,16 @@ pub fn discard_submodule_changes(
     for (repo_root, _, untracked) in &work {
         super::index::refuse_names_not_utf8(&repo_root.to_string_lossy(), untracked)?;
     }
+    // The ignored files going back writes over, handed to the bin by name: one the bin can't be
+    // handed would be written over without a copy.
+    let bin_ignored = preview.moves_head() && crate::trash::discards_go_to_trash();
+    if bin_ignored {
+        refuse_bin_names_not_utf8(
+            &sub.to_string_lossy(),
+            &preview.ignored_written_over,
+            "Nothing was discarded",
+        )?;
+    }
     // What is done is said when a step after it fails: the files are gone by then.
     let mut discarded_in: Vec<String> = Vec::new();
     // The bin's files of the repositories done are said to be there (code review 2026-11-26,
@@ -928,9 +1052,13 @@ pub fn discard_submodule_changes(
     };
     // What the guard kept out of each clean (a broken or bare repository among the untracked
     // files, paths from the parent's root), and whether the bin took anything (code review
-    // 2026-11-26, merge of wave 1, U3).
-    let mut kept_out: Vec<super::working_tree_guard::KeptRepository> =
-        kept_git_would_delete(path, &preview);
+    // 2026-11-26, merge of wave 1, U3). Only when the untracked files are deleted: otherwise the
+    // discard never reaches them, and keeping them is no news (code review 2026-12-01, A2).
+    let mut kept_out: Vec<super::working_tree_guard::KeptRepository> = if remove_untracked {
+        kept_git_would_delete(path, &preview)
+    } else {
+        Vec::new()
+    };
     // What stood in the way of a file and stayed, said; and what went to the bin first, named
     // (section 13, R1 and R2): paths from the parent's root.
     let mut in_the_way_notes: Vec<String> = Vec::new();
@@ -973,23 +1101,24 @@ pub fn discard_submodule_changes(
         }));
         discarded_in.push(shown);
     }
-    if preview.moves_head() && crate::trash::discards_go_to_trash() {
+    if bin_ignored {
         // Its checkout writes over the ignored files where the recorded commit has a file: in
-        // the bin first, as the preview said (the invariant generator's class 2).
-        let ignored =
-            crate::git::exec::refusing_bare_repositories(|| {
-                match written_by_going_back(&sub, &preview) {
-                    Some(files) => ignored_written_over(&sub, &files),
-                    None => Ok(Vec::new()),
-                }
-            })
-            .map_err(|error| stopped(&discarded_in, binned, error))?;
-        if super::working_tree_guard::move_to_bin(
-            &sub.to_string_lossy(),
-            &ignored,
-            "Nothing was discarded",
-        )
-        .map_err(|error| stopped(&discarded_in, binned, error))?
+        // the bin first, as the confirmation said (the invariant generator's class 2; code review
+        // 2026-12-01, C3). The same files as it named: the read above compared them.
+        let ignored = &preview.ignored_written_over;
+        // Said true after the changes are discarded: those are, the HEAD is not.
+        let nothing_done = if discarded_in.is_empty() {
+            "Nothing was discarded".to_string()
+        } else {
+            format!(
+                "the ignored files going back to {} writes over could not go to the {}, so its \
+                 HEAD stayed where it is",
+                preview.target.as_deref().map(short_hash).unwrap_or("?"),
+                crate::trash::bin_name()
+            )
+        };
+        if super::working_tree_guard::move_to_bin(&sub.to_string_lossy(), ignored, &nothing_done)
+            .map_err(|error| stopped(&discarded_in, binned, error))?
         {
             binned = true;
             aside.extend(ignored.iter().map(|file| format!("{path}/{file}")));
@@ -1046,18 +1175,51 @@ pub fn discard_submodule_changes(
     ));
     notes.extend(in_the_way_notes);
     if !notes.is_empty() {
-        let done = if discarded_in.is_empty() {
+        // What was done, said before what stayed: the HEAD gone back and what is in the bin too,
+        // not only the repositories whose changes were discarded (code review 2026-12-01, A2).
+        let mut done: Vec<String> = Vec::new();
+        if !discarded_in.is_empty() {
+            done.push(format!(
+                "discarded the changes of {}",
+                and_list(&discarded_in)
+            ));
+        }
+        if preview.moves_head() {
+            let target = preview.target.as_deref().map(short_hash).unwrap_or("?");
+            done.push(format!(
+                "put submodule '{path}' back at {target}, the commit recorded here"
+            ));
+        }
+        let done = if done.is_empty() {
             String::new()
         } else {
             format!(
-                "Discarded the changes of {}{}. ",
-                and_list(&discarded_in),
-                super::working_tree_guard::in_the_bin_with(binned, &aside)
+                "{}.{} ",
+                capitalized(&done.join(", and ")),
+                in_the_bin_sentence(binned, !discarded_in.is_empty(), &aside)
             )
         };
         return Err(AppError::PartlyDone(format!("{done}{}", notes.join(" "))));
     }
     Ok(Discarded { binned, aside })
+}
+
+/// What a submodule discard says is in the bin, after what it did: its changes (`changes`, when
+/// files of it were discarded), and `aside` (paths from the top), what stood where git put back
+/// a file or an ignored file going back wrote over; nothing when the bin took nothing.
+fn in_the_bin_sentence(binned: bool, changes: bool, aside: &[String]) -> String {
+    if !binned {
+        return String::new();
+    }
+    let bin = crate::trash::bin_name();
+    let names: Vec<&String> = aside.iter().collect();
+    let names = super::working_tree_guard::quoted_names(&names);
+    match (changes, aside.len()) {
+        (_, 0) => format!(" Its changes are in the {bin}."),
+        (true, _) => format!(" Its changes are in the {bin}, with {names}."),
+        (false, 1) => format!(" {names} is in the {bin}."),
+        (false, _) => format!(" {names} are in the {bin}."),
+    }
 }
 
 /// The files (paths from the submodule's top) that going back from its HEAD to the commit the
@@ -1097,10 +1259,22 @@ fn written_by_going_back(sub: &Path, preview: &SubmoduleDiscardPreview) -> Optio
 /// index. Sorted. No commit holds them, so with the bin on they go there first. A `stat` of each
 /// folder above the paths, each once (a folder above is never handed to git, which would list
 /// every ignored file in it); one `git ls-files` per command line, which looks at the files.
+/// Compared without case where the submodule's `core.ignorecase` says the file system ignores it
+/// (Windows, macOS: the checkout of `Config.json` writes over an ignored `config.json`), as
+/// [`untracked_in_the_way`] does: one `git config` more.
 fn ignored_written_over(sub: &Path, written: &[String]) -> AppResult<Vec<String>> {
     if written.is_empty() {
         return Ok(Vec::new());
     }
+    let ignore_case = git_exec(sub, &["config", "--type=bool", "--get", "core.ignorecase"])
+        .is_ok_and(|value| value.trim() == "true");
+    let key = |path: &str| {
+        if ignore_case {
+            path.to_lowercase()
+        } else {
+            path.to_string()
+        }
+    };
     let mut asked: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = Default::default();
     for file in written {
@@ -1114,15 +1288,22 @@ fn ignored_written_over(sub: &Path, written: &[String]) -> AppResult<Vec<String>
         }
     }
     asked.extend(written.iter().cloned());
-    let wanted: std::collections::HashSet<&str> = asked.iter().map(String::as_str).collect();
-    let written_set: std::collections::HashSet<&str> = written.iter().map(String::as_str).collect();
+    let wanted: std::collections::HashSet<String> = asked.iter().map(|path| key(path)).collect();
+    let written_set: std::collections::HashSet<String> =
+        written.iter().map(|path| key(path)).collect();
     // A file listed under a path the commit has a file at: that path is a folder on disk.
     let in_a_folder_written_over = |file: &str| {
         file.match_indices('/')
             .any(|(at, _)| written_set.contains(&file[..at]))
     };
+    let magic = if ignore_case {
+        ":(literal,icase)"
+    } else {
+        ":(literal)"
+    };
+    let pathspecs: Vec<String> = asked.iter().map(|path| format!("{magic}{path}")).collect();
     let mut ignored = Vec::new();
-    for batch in command_line_batches(&literal_pathspecs(&asked)) {
+    for batch in command_line_batches(&pathspecs) {
         let mut args = vec![
             "ls-files",
             "-z",
@@ -1137,7 +1318,10 @@ fn ignored_written_over(sub: &Path, written: &[String]) -> AppResult<Vec<String>
             listed
                 .split('\0')
                 .filter(|file| !file.is_empty() && !file.ends_with('/'))
-                .filter(|file| wanted.contains(file) || in_a_folder_written_over(file))
+                .filter(|file| {
+                    let file = key(file);
+                    wanted.contains(&file) || in_a_folder_written_over(&file)
+                })
                 .map(str::to_string),
         );
     }
@@ -1211,13 +1395,17 @@ fn read_discard_submodule_preview(
             Some(files) => {
                 all.lost
                     .extend(files.iter().map(|file| format!("{path}/{file}")));
-                // With the bin on, the ignored files it writes over go there first.
+                // The ignored files it writes over or deletes, which the confirmation names:
+                // lost with the bin off (one inside a folder where the recorded commit has a file
+                // too, which `path/a` alone does not name), in the bin first with it on (code
+                // review 2026-12-01, C3).
+                let ignored: Vec<String> = preview
+                    .ignored_written_over
+                    .iter()
+                    .map(|file| format!("{path}/{file}"))
+                    .collect();
+                all.lost.extend(ignored.iter().cloned());
                 if crate::trash::discards_go_to_trash() {
-                    let ignored: Vec<String> = ignored_written_over(&sub, &files)?
-                        .into_iter()
-                        .map(|file| format!("{path}/{file}"))
-                        .collect();
-                    all.lost.extend(ignored.iter().cloned());
                     all.to_trash.extend(ignored.iter().cloned());
                     all.aside.extend(ignored);
                 }
@@ -1255,7 +1443,9 @@ fn read_discard_submodule_preview(
 /// goes whole (`path/`, with its ignored files, those marked *Assume Unchanged*, and a repository
 /// of its own inside it with its history; its own history stays in the parent's Git directory).
 /// Without `force` git refuses a submodule with changed or untracked files, said as the refusal.
-/// Nothing for a submodule that is not checked out.
+/// For a submodule that is not checked out, what its folder holds all the same
+/// ([`not_checked_out_contents`]): `deinit -f` deletes it (with the bin on it goes there first),
+/// and git refuses without `force` (code review 2026-12-01, C4); nothing for an empty folder.
 pub(crate) fn deinit_preview(
     root: &str,
     path: &str,
@@ -1264,7 +1454,29 @@ pub(crate) fn deinit_preview(
     use super::working_tree_preview::WorkingTreePreview;
     let sub = Path::new(root).join(path);
     if !sub.join(".git").exists() {
-        return Ok(WorkingTreePreview::default());
+        let contents = not_checked_out_contents(root, path);
+        if contents.is_empty() {
+            return Ok(WorkingTreePreview::default());
+        }
+        if !force {
+            return Ok(WorkingTreePreview::refused(format!(
+                "Submodule '{path}' is not checked out, but its folder holds files, which git \
+                 submodule deinit refuses to delete without --force."
+            )));
+        }
+        let to_trash = if crate::trash::discards_go_to_trash() {
+            contents
+                .iter()
+                .map(|entry| entry.trim_end_matches('/').to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        return Ok(WorkingTreePreview {
+            lost: contents,
+            to_trash,
+            ..WorkingTreePreview::default()
+        });
     }
     if !force {
         let lost = submodule_uncommitted(root, path)?;
@@ -2177,10 +2389,18 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     }
     // Literal: `deinit -f` and `rm -f` of `lib[1]` as a pattern also took `lib1` and its work.
     let pathspec = literal(path);
+    // Not checked out, what its folder holds is deleted by `git rm -f`: in the bin first when
+    // discards go there, as its confirmation said (code review 2026-12-01, C4).
+    let binned = if initialized {
+        Vec::new()
+    } else {
+        bin_not_checked_out(root, path, &format!("Submodule '{path}' was not deleted"))?
+    };
     if initialized {
         super::working_tree_guard::deinit_submodule(root, path, true)?;
     }
-    git_exec(root, &["rm", "-f", "-q", "--", &pathspec])?;
+    git_exec(root, &["rm", "-f", "-q", "--", &pathspec])
+        .map_err(|error| after_binning(&binned, error))?;
     // What git leaves of it: `git rm` keeps the section of `.gitmodules` of a name with `]`
     // (`lib[1]`), and `deinit` its settings in `.git/config`; a submodule never checked out had
     // no `deinit`, and may have them from `git submodule init`. Taken out, `.gitmodules` staged

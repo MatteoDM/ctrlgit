@@ -2540,3 +2540,307 @@ fn e2e_a_submodule_that_cant_be_read_is_named_in_the_push_question() {
         }
     );
 }
+
+/// A library whose second commit ignores `cfg` (the first had it tracked), a parent recording
+/// the first at `deps/lib`, and the submodule moved on to the second by hand with a `cfg` of the
+/// user's, ignored there: going back writes over it (code review 2026-12-01, C3). With `broken`,
+/// a broken repository among its untracked files too (A2). `(parent, submodule, first)`.
+fn going_back_over_an_ignored_file(area: &Path, broken: bool) -> (PathBuf, PathBuf, String) {
+    let f = fixture(area);
+    let library = &f.library;
+    fs::write(library.join("cfg"), "cfg of v1\n").unwrap();
+    git(library, &["add", "cfg"]);
+    git(library, &["commit", "-qm", "v3: cfg tracked"]);
+    let tracked = head_hash(library);
+    git(library, &["rm", "-q", "cfg"]);
+    fs::write(library.join(".gitignore"), "cfg\n").unwrap();
+    git(library, &["add", ".gitignore"]);
+    git(library, &["commit", "-qm", "v4: cfg is local"]);
+    let sub = f.parent.join("deps/lib");
+    git(&sub, &["fetch", "-q", "origin"]);
+    git(&sub, &["checkout", "-q", &tracked]);
+    git(&f.parent, &["add", "deps/lib"]);
+    git(&f.parent, &["commit", "-qm", "lib with cfg"]);
+    git(&sub, &["checkout", "-q", "origin/main"]);
+    fs::write(sub.join("cfg"), "MY LOCAL SECRET\n").unwrap();
+    if broken {
+        fs::create_dir_all(sub.join("vendor/broken/.git/refs")).unwrap();
+        fs::write(sub.join("vendor/broken/work.txt"), "work\n").unwrap();
+    }
+    (canonical_path(&f.parent).unwrap(), sub, tracked)
+}
+
+/// The user's `cfg` content, wherever the tests' bin keeps it.
+fn secret_in_the_bin(area: &Path) -> bool {
+    let mut stack = vec![area.join("trash")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if fs::read_to_string(&path).unwrap_or_default() == "MY LOCAL SECRET\n" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// *Discard Submodule Changes…* of `deps/lib` from its dialog, once read: what the dialog said,
+/// line by line, and the status bar after.
+fn discard_from_its_dialog(d: &mut Driver) -> (String, String) {
+    d.app.open_discard_submodule("deps/lib");
+    d.run_until("what would be discarded", |app| {
+        matches!(
+            &app.prompt_modal,
+            Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some()
+        )
+    });
+    d.settle();
+    let drawn = d.visible_labels().join("\n");
+    d.assert_window_on_screen("Discard Submodule Changes", "once read");
+    d.click_label("Discard Submodule Changes");
+    d.run_until("the discard", jobs_and_their_refresh_done);
+    d.settle();
+    (drawn, status_text(&d.app))
+}
+
+/// Code review 2026-12-01, C3: going back to the recorded commit writes over the user's ignored
+/// `cfg`. The question names it, as going to the bin with the bin on and as deleted with it off,
+/// and the status bar names it in the bin.
+fn ignored_file_named_by_the_question(area: &Path, bin: bool) {
+    let (parent, sub, tracked) = going_back_over_an_ignored_file(area, false);
+    let config = CtrlGitConfig {
+        discard_to_trash: bin,
+        ..test_config()
+    };
+    let mut d = Driver::open_with_config(&parent, config);
+    d.settle();
+    let (drawn, status) = discard_from_its_dialog(&mut d);
+    let bin_name = ctrlgit_core::trash::bin_name();
+    let said = if bin {
+        format!(
+            "1 ignored file of yours where the commit recorded here has files goes to the {bin_name} first"
+        )
+    } else {
+        "1 ignored file of yours where the commit recorded here has files is deleted".to_string()
+    };
+    assert!(
+        drawn
+            .lines()
+            .any(|line| line.contains("ignored") && line.contains(&said)),
+        "the question does not say the ignored file {said}: {drawn}"
+    );
+    assert!(
+        drawn.lines().any(|line| line.trim() == "cfg"),
+        "the question does not name cfg: {drawn}"
+    );
+    assert_eq!(head_hash(&sub), tracked, "{status}");
+    assert_eq!(fs::read_to_string(sub.join("cfg")).unwrap(), "cfg of v1\n");
+    assert_eq!(secret_in_the_bin(area), bin, "{status}");
+    if bin {
+        assert!(status.contains("deps/lib/cfg"), "{status}");
+    }
+    assert!(!status.contains("failed"), "{status}");
+}
+
+#[test]
+fn e2e_discard_submodule_with_the_bin_on_names_the_ignored_file_going_back_writes_over() {
+    run_isolated!(
+        "e2e_discard_submodule_with_the_bin_on_names_the_ignored_file_going_back_writes_over",
+        |area| ignored_file_named_by_the_question(area, true)
+    );
+}
+
+#[test]
+fn e2e_discard_submodule_with_the_bin_off_names_the_ignored_file_going_back_writes_over() {
+    run_isolated!(
+        "e2e_discard_submodule_with_the_bin_off_names_the_ignored_file_going_back_writes_over",
+        |area| ignored_file_named_by_the_question(area, false)
+    );
+}
+
+/// Code review 2026-12-01, A2: a broken repository among the submodule's untracked files, which
+/// the dialog names as kept and the discard (untracked files kept) never reaches. The HEAD goes
+/// back and `cfg` goes to the bin: the status bar says that, not "failed".
+#[test]
+fn e2e_discard_submodule_with_a_broken_repository_inside_says_what_it_did() {
+    run_isolated!(
+        "e2e_discard_submodule_with_a_broken_repository_inside_says_what_it_did",
+        |area| {
+            let (parent, sub, tracked) = going_back_over_an_ignored_file(area, true);
+            let config = CtrlGitConfig {
+                discard_to_trash: true,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&parent, config);
+            d.settle();
+            let (drawn, status) = discard_from_its_dialog(&mut d);
+            assert!(drawn.contains("vendor/broken"), "not named: {drawn}");
+            assert!(!drawn.contains("work.txt"), "its files listed: {drawn}");
+            assert_eq!(head_hash(&sub), tracked, "{status}");
+            assert!(sub.join("vendor/broken/work.txt").exists());
+            assert!(secret_in_the_bin(area));
+            assert!(!status.contains("failed"), "{status}");
+            assert!(status.contains("recorded commit"), "{status}");
+            assert!(status.contains("deps/lib/cfg"), "{status}");
+        }
+    );
+}
+
+/// Code review 2026-12-01, B5: the answer of *Discard Submodule Changes…*'s read belongs to the
+/// dialog that asked it. A first dialog closed while its read is held, the submodule committed
+/// meanwhile (nothing to discard now), the dialog opened again: the first read, late, never fills
+/// the second dialog, which says what the submodule is now.
+#[cfg(unix)]
+#[test]
+fn e2e_a_late_read_of_a_closed_discard_submodule_dialog_never_fills_the_next() {
+    run_isolated!(
+        "e2e_a_late_read_of_a_closed_discard_submodule_dialog_never_fills_the_next",
+        |area| {
+            use std::os::unix::fs::PermissionsExt;
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["checkout", "-q", &f.second]);
+            let real = String::from_utf8(
+                Command::new("sh")
+                    .args(["-c", "command -v git"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+            // The first read waits at its count of the commits on no branch (only a HEAD going
+            // back counts them), the second at its read of the recorded commit, each while its
+            // file is there.
+            let script = area.join("slow-git");
+            let a = area.display();
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in\n\
+                     *'rev-list --count '*' --not --branches --tags --remotes'*)\n\
+                     mkdir '{a}/l1' 2>/dev/null; while [ -e '{a}/h1' ]; do sleep 0.01; done;;\n\
+                     *'ls-files -s -z -- :(literal)deps/lib'*)\n\
+                     if ! mkdir '{a}/l0' 2>/dev/null; then mkdir '{a}/l2' 2>/dev/null; \
+                     while [ -e '{a}/h2' ]; do sleep 0.01; done; fi;;\n\
+                     esac\nexec '{real}' \"$@\"\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(area.join("h1"), "").unwrap();
+            fs::write(area.join("h2"), "").unwrap();
+            let config = CtrlGitConfig {
+                git_use_custom_executable: true,
+                git_executable_path: script.to_string_lossy().into_owned(),
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&f.parent, config);
+            d.settle();
+            let waits = |d: &mut Driver, lock: &str| {
+                let lock = area.join(lock);
+                for _ in 0..2000 {
+                    if lock.exists() {
+                        return;
+                    }
+                    d.step(Vec::new());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                panic!("the read never reached {}", lock.display());
+            };
+            // The first read has the recorded commit (the first) and waits.
+            d.app.open_discard_submodule("deps/lib");
+            waits(&mut d, "l1");
+            d.app.prompt_modal = None;
+            // Recorded at the submodule's HEAD: nothing to discard now.
+            git(&f.parent, &["add", "deps/lib"]);
+            d.app.open_discard_submodule("deps/lib");
+            waits(&mut d, "l2");
+            // The first read lands while the second dialog waits for its own.
+            fs::remove_file(area.join("h1")).unwrap();
+            for _ in 0..100 {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                matches!(
+                    &d.app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_none()
+                ),
+                "the first dialog's read filled the second: {:?}",
+                d.app.prompt_modal
+            );
+            fs::remove_file(area.join("h2")).unwrap();
+            d.run_until("the second read", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some()
+                )
+            });
+            d.settle();
+            assert!(
+                shows(&d, "at the recorded commit with no uncommitted changes"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// Code review 2026-12-01, C4: a submodule not checked out with files of the user's in its
+/// folder, which no list shows. *Delete This Submodule…* names them, as going to the bin, and
+/// puts them there before git deletes the folder.
+#[test]
+fn e2e_deleting_a_submodule_not_checked_out_names_the_files_in_its_folder() {
+    run_isolated!(
+        "e2e_deleting_a_submodule_not_checked_out_names_the_files_in_its_folder",
+        |area| {
+            let f = fixture(area);
+            let clone = area.join("clone");
+            git(area, &["clone", "-q", f.parent.to_str().unwrap(), "clone"]);
+            let clone = canonical_path(&clone).unwrap();
+            assert!(!clone.join("deps/lib/.git").exists());
+            fs::write(clone.join("deps/lib/notes.txt"), "MY LOCAL SECRET\n").unwrap();
+            fs::write(clone.join("change.txt"), "a change\n").unwrap();
+            let config = CtrlGitConfig {
+                discard_to_trash: true,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&clone, config);
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+            d.settle();
+            d.app.open_delete_submodule("deps/lib");
+            d.run_until("what the submodule holds", |app| app.reads_pending == 0);
+            d.settle();
+            let drawn = d.visible_labels().join("\n");
+            let bin_name = ctrlgit_core::trash::bin_name();
+            assert!(
+                drawn.lines().any(|line| line.contains("not checked out")
+                    && line.contains(&format!("go to the {bin_name}"))),
+                "{drawn}"
+            );
+            assert!(
+                drawn
+                    .lines()
+                    .any(|line| line.trim() == "deps/lib/notes.txt"),
+                "{drawn}"
+            );
+            d.click_label("Delete Submodule");
+            d.run_until("the submodule gone", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.submodules.is_empty())
+            });
+            assert!(!clone.join("deps/lib").exists());
+            let status = status_text(&d.app);
+            assert!(secret_in_the_bin(area), "{status}");
+            assert!(
+                status.contains(&format!("what its folder held is in the {bin_name}")),
+                "{status}"
+            );
+        }
+    );
+}

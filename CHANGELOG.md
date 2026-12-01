@@ -43,11 +43,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Skip Worktree*** (two or more of them), in it, under it and in the folder above it, and those
   of a folder a sparse checkout leaves out: the built-in reader showed none of them, `git status`
   lists them.
-- ***Discard Submodule Changes* with the bin on puts in the bin the ignored files of yours that
-  going back to the recorded commit writes over or deletes** (a `cfg` where that commit has a
-  file, or the ignored files of a folder where it has a file): they were gone for good, those of
-  such a folder without being named. The question now names them as going to the bin, and the
-  status bar says they went there.
+- ***Discard Submodule Changes* names the ignored files of yours that going back to the recorded
+  commit writes over or deletes** (a `cfg` where that commit has a file, or the ignored files of
+  a folder where it has a file), and with the bin on puts them there first: they were gone for
+  good, and its question never named them. The question now names them, as going to the bin when
+  it is on and as deleted when it is off, and the status bar says they went to the bin.
+- ***Discard Submodule Changes* says what it did when the submodule holds a broken repository**
+  among its untracked files: its HEAD went back and a file went to the bin, but the status bar
+  said only *Discard in submodule '…' failed: '…/broken/' stayed*. A repository the discard never
+  reaches (its untracked files kept) no longer turns the result into a failure, and one it keeps
+  is said after what was done.
+- **Deleting a submodule that is not checked out names the files you put in its folder**, which
+  no list shows: *Delete This Submodule…* said only that the folder goes, and `git rm -f` deleted
+  them, never to the bin. The dialog now names them, as going to the bin when discards go there
+  (they go there first) and as deleted otherwise, and the status bar says they are in the bin.
+- **A *Discard Submodule Changes* dialog opened again no longer shows the read of the one closed
+  before it** (the discard refused it, saying the submodule changed): each dialog waits for its
+  own read, and so does *Delete This Submodule…*.
 - **A restore with the bin on puts a file or a link marked *Skip Worktree* in the bin before
   writing over it**, as it does with a file marked *Assume Unchanged*: its local changes were gone
   for good.

@@ -18,12 +18,14 @@ pub struct WorkingTreePreview {
     /// the action runs in, sorted. Files (and links): a folder that goes whole is named by the
     /// files it holds when read, so a file saved in it since is not named. Only `deinit` and a
     /// submodule going back to a commit not fetched yet name a folder, ending in `/`, that goes
-    /// with all it holds. A superset: a file given exactly is named even when it holds nothing to
-    /// lose.
+    /// with all it holds; `deinit` of a submodule not checked out names each entry of its folder,
+    /// a folder ending in `/`. A superset: a file given exactly is named even when it holds nothing
+    /// to lose.
     pub lost: Vec<String>,
     /// Of [`Self::lost`], what *Move discarded files to the bin* puts there before git runs, as
     /// the bin is handed it (a folder without its `/`); empty with the bin off, or for an action
-    /// that never uses it (*Put Back*, the checkout's autostash, `deinit`).
+    /// that never uses it (*Put Back*, the checkout's autostash, `deinit` of a submodule checked
+    /// out).
     pub to_trash: Vec<String>,
     /// Of [`Self::lost`], what stands where git writes one of its files (a folder where a file
     /// goes, ending in `/`; a file where a folder goes) and goes to the bin first: no row of a
