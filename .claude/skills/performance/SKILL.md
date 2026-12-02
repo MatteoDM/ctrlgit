@@ -308,6 +308,57 @@ python scripts/bench_repos.py sparse <scratch>/big-sparse
 CTRLGIT_BENCH_REPO=<scratch>/big-sparse cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture
 ```
 
+**A change of up to ~10 % after a commit that doesn't touch the code being measured can be code
+layout, not a regression.** The linker puts ctrlgit-core's code before the dependencies' code, so
+any change in ctrlgit-core moves the code of zlib-rs, gix and the rest by a multiple of 16 bytes,
+and the same loops run faster or slower depending on where they fall in the processor's 32- and
+64-byte code blocks. `bench_status` on `big-sparse` went from 24.9 to 27.3 ms between `093ad79`
+and `438761a`, which changed nothing the status runs (code review 2026-12-01b, M6). A `#[cold]`
+that "fixed" it the same morning only moved the code again, and an `#[inline(never)]` would too.
+To recognize it:
+
+- **The sign in the binary.** The functions that run have the same sizes in the two binaries
+  (`nm -S -C`: the gix, zlib_rs and `tree_index_status` symbols), and only their addresses modulo
+  64 differ. `gdb` with a breakpoint shows whether the function blamed runs at all.
+- **The padding test (Linux).** Each file in `tests/` is a binary of its own, so the padding goes
+  in the same file as the timed code: a local, uncommitted edit of `bench_status.rs`, or a scratch
+  test with its own loop. That file's code is linked first, so 16–64 bytes of padding move
+  everything after it without changing the library:
+  `core::arch::global_asm!(".section .text.zzpad,\"ax\",@progbits", ".globl zzpad", ".p2align 6", "zzpad:", ".skip 16, 0x90", ".text");`
+  then `unsafe extern "C" { static zzpad: u8; }`, and, in the timed test,
+  `std::hint::black_box(&raw const zzpad);` so that the linker keeps it. Build it with 16, 32, 48
+  and 64. If the same commit's time moves by as much as the difference you were chasing, that
+  difference is layout. On `8a5766c` the padding alone moved the in-process status from 25.6 to
+  27.0 ms.
+
+**When you compare two commits, build both with every function on a 64-byte boundary.** Then a
+function's place relative to those blocks depends on its own code, not on what the linker put
+before it. Copy the binary aside after each build: the second commit's binary has the same name.
+
+```bash
+RUSTFLAGS="-C llvm-args=-align-all-functions=6" CARGO_TARGET_DIR=<scratch>/target-aligned cargo test --release -p ctrlgit-core --test bench_status --no-run --locked
+cp <scratch>/target-aligned/release/deps/bench_status-<hash> <scratch>/bench_status-<commit>
+```
+
+It costs a target folder of its own and, because the flags change, a full rebuild of every
+dependency the first time (about 20 minutes on a busy machine); after that, only ctrlgit is
+rebuilt. The shipped builds don't use it (Matteo's choice for M6): it is for measuring only. Report
+the aligned numbers next to the usual ones. The standard library comes compiled and stays
+unaligned.
+
+How M6 was closed (Linux, load 1.1–2.6, three alternated rounds, `bench_status` medians):
+
+| `big-sparse` | as built | aligned |
+| --- | --- | --- |
+| `185446d` (the review's baseline) | 24.6–24.8 ms | 25.1–25.4 ms |
+| `093ad79` (just before `438761a`) | 24.8–24.9 ms | 25.0–25.3 ms |
+| `8a5766c` | 27.2–27.3 ms | 25.0–25.5 ms |
+
+The alignment leaves the real costs in place. `big-assumed` is `big-history` with 3 000 of its
+files marked *Assume Unchanged* (`git update-index --assume-unchanged` on them). There, the
+handling of those entries added on 2026-12-01 (code review 2026-12-01, M5 and B3) still takes
+18.8–19.1 → 20.5–20.8 ms aligned, a cost that was accepted.
+
 A long listing of a hosting service (a GitLab group of 5 000 projects from a server on 127.0.0.1
 taking `CTRLGIT_BENCH_LATENCY_MS` a page), the `curl` processes it starts, and eight pages by one
 curl each against one curl for all:
