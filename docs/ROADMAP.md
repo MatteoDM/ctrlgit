@@ -105,9 +105,9 @@ Tra parentesi, i client che ce l'hanno.
      cosa perderebbe (voce "Fiducia oltre il controllo all'apertura" in *Bassa priorità*); `reset
      --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo;
      `git submodule update` senza `--checkout` (le azioni dell'utente, il lato di un conflitto di
-     sottomodulo) nemmeno; *Deinitialize* con *Force* non legge prima cosa perde (un repository
-     incorporato non tracciato nel sottomodulo va con la sua storia, come con git: l'anteprima
-     ora lo nomina, come la cartella intera, ma il dialogo non la usa ancora); il restore e *Undo
+     sottomodulo) nemmeno (*Deinitialize*, anche con *Force*, legge e nomina prima ciò che perde,
+     un repository incorporato non tracciato compreso, e lo mette nel Cestino dal 02/12/2026:
+     review 2026-12-01b, M2); il restore e *Undo
      Stash Apply* hanno l'anteprima ma la loro conferma resta la loro (`uncommitted_paths`, il
      piano dell'undo); `git/inproc.rs` legge il `gitdir:` di un annidato con `trim`, git solo senza i fine riga.
   2. **Fiducia a lista bianca**, ridotto il 30/11/2026: la tabella completa delle chiavi che
