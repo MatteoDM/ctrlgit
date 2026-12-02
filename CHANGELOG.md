@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-03
+
 ### Added
 - **A fifth startup animation, *Golden Bloom*.** A circle with a twelve-pointed star engraved in
   it; fifty-five commits bloom from its center at the golden angle, along eight spirals in the
@@ -4124,7 +4126,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.1...v0.26.0
 [0.25.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.0...v0.25.1
