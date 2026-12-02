@@ -826,9 +826,15 @@ pub(super) fn destructive_note(
         None if refused.is_some() => return refused,
         None => repositories_note(action),
     };
+    // What the read found going to the bin (nothing with the bin off): the discard confirmed
+    // uses the bin as the question said it, whatever the setting is by then.
+    let bin_time = read
+        .filter(|_| cfg!(windows))
+        .and_then(|read| bin_time_note(read.preview.to_trash.len()));
     let notes: Vec<String> = [
         listed,
         read.and_then(|read| read.note.clone()),
+        bin_time,
         submodules_note(action, repo),
         work_inside_note(action, repo),
     ]
@@ -837,6 +843,35 @@ pub(super) fn destructive_note(
     .collect();
     (!notes.is_empty()).then(|| notes.join("\n\n"))
 }
+
+/// How long Windows' Recycle Bin takes for `files` files, said when it is long: 10–25 ms a file
+/// there, one by one (Windows verification of 2026-12-02: 1 000 files 21 s, 20 000 files 3.3
+/// minutes, the rest of the discard a few seconds). `None` under [`BIN_TIME_FROM_FILES`].
+fn bin_time_note(files: usize) -> Option<String> {
+    if files < BIN_TIME_FROM_FILES {
+        return None;
+    }
+    let span = |ms: usize| {
+        let seconds = ms / 1000;
+        match seconds {
+            0..60 => format!("{seconds} seconds"),
+            _ => match (seconds + 30) / 60 {
+                1 => "a minute".to_string(),
+                minutes => format!("{minutes} minutes"),
+            },
+        }
+    };
+    Some(format!(
+        "Moving {files} files to the {} takes Windows {} to {}; the discard waits for it, and Cancel cannot stop it.",
+        ctrlgit_core::trash::bin_name(),
+        span(files * 10),
+        span(files * 25)
+    ))
+}
+
+/// From how many files a discard to Windows' Recycle Bin says how long it takes: 5 seconds or
+/// more.
+const BIN_TIME_FROM_FILES: usize = 500;
 
 /// The submodules at another commit a discard of files puts back at the commit this repository
 /// records (`git submodule update --checkout`, docs/reviews/GIT_SEMANTICS_AUDIT.md, 42), read
@@ -5366,6 +5401,26 @@ mod trust_question_tests {
         assert!(
             none.contains("run these commands") && !none.contains("another folder"),
             "{none}"
+        );
+    }
+
+    /// A discard to Windows' bin says how long the bin takes from 500 files on, as measured
+    /// there: 10–25 ms a file.
+    #[test]
+    fn a_long_move_to_the_bin_is_said_in_seconds_or_minutes() {
+        use super::bin_time_note;
+        assert_eq!(bin_time_note(499), None);
+        let said = bin_time_note(1000).expect("said");
+        assert!(
+            said.contains("1000 files") && said.contains("10 seconds to 25 seconds"),
+            "{said}"
+        );
+        let said = bin_time_note(5000).expect("said");
+        assert!(said.contains("50 seconds to 2 minutes"), "{said}");
+        let said = bin_time_note(20_000).expect("said");
+        assert!(
+            said.contains("3 minutes to 8 minutes") && said.contains("Cancel cannot stop it"),
+            "{said}"
         );
     }
 

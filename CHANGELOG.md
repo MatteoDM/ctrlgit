@@ -46,6 +46,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Settings saved before keep what they had.
 
 ### Fixed
+- **A discard to the Recycle Bin of Windows never loses what the question said you can restore.**
+  Past the bin's *Custom size*, Windows made room by deleting for good the files just moved: 300
+  changed files discarded with a small bin were gone, and the discard said it was done. With the
+  bin set to *Remove files immediately when deleted* (or turned off by a group policy), or on a removable drive, which has none, the
+  files went for good the same way. In those cases the discard now stops before it touches
+  anything and says why, as it already did on a network drive. From 500 files on, the confirmation
+  says how long the bin will take (10–25 ms a file on Windows), and once the bin has taken the
+  files *Cancel* no longer stops the discard (before, it left them deleted from the working tree, with
+  the committed versions not put back).
 - ***Trust This Repository?* says in full where a `core.worktree` takes Git.** Each line of its
   list was cut at 200 characters, mid-word and with no "…": with the long paths of Windows the
   sentence lost its end, *not in the folder opened*, and a long value could hide it on purpose.

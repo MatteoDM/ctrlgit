@@ -1292,6 +1292,15 @@ pub fn cancellable<T>(cancel: std::sync::Arc<AtomicBool>, f: impl FnOnce() -> T)
     f()
 }
 
+/// From here to the end of the [`cancellable`] run on this thread, *Cancel* no longer stops its
+/// git commands: what the run did before cannot be left half done. A discard whose files the
+/// bin already took runs its restore, or they stay deleted from the working tree with nothing in
+/// their place (Windows verification of 2026-12-02: the bin took 1 000 files, *Cancel* came
+/// meanwhile, and the `git restore` after it was cancelled).
+pub fn past_cancelling() {
+    CANCEL.with(|current| *current.borrow_mut() = None);
+}
+
 fn current_cancel() -> Option<std::sync::Arc<AtomicBool>> {
     CANCEL.with(|current| current.borrow().clone())
 }

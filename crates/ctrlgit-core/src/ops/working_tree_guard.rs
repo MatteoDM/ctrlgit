@@ -3167,6 +3167,8 @@ fn move_to_bin_then(
         .collect();
     crate::trash::move_to_trash(&full)
         .map_err(|error| bin_refused(root, files, nothing_done, &error))?;
+    // The files are in the bin: the discard runs to its end whatever *Cancel* says.
+    crate::git::exec::past_cancelling();
     Ok(true)
 }
 
@@ -4034,4 +4036,58 @@ pub(crate) fn put_submodules_back(root: &str, pathspecs: &[String]) -> AppResult
     ];
     args.extend(pathspecs.iter().map(String::as_str));
     super::partial::submodule_update_step(root, &args, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_to_bin;
+    use crate::git::exec::{cancellable, git_exec};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Once the bin took a discard's files, *Cancel* no longer stops the rest of it: the
+    /// restore after it put the committed versions back (Windows verification of 2026-12-02:
+    /// *Cancel* while the Recycle Bin worked left 1 000 files deleted from the working tree).
+    #[test]
+    fn cancel_after_the_bin_took_the_files_lets_the_discard_finish() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_guard_cancel_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::git::discover::canonical_path(&dir).unwrap();
+        let root = root.to_str().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "CtrlGit Tests"],
+            &["config", "user.email", "tests@example.invalid"],
+            &["config", "core.autocrlf", "false"],
+        ] {
+            git_exec(root, args).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+        git_exec(root, &["add", "a.txt"]).unwrap();
+        git_exec(root, &["commit", "-q", "-m", "a"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "my work\n").unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let set = cancel.clone();
+        let after = cancellable(cancel, || {
+            let moved = move_to_bin(root, &["a.txt".to_string()], "Nothing was discarded");
+            // *Cancel* clicked while the bin worked.
+            set.store(true, Ordering::Relaxed);
+            moved.map(|_| git_exec(root, &["restore", "--worktree", "--", "a.txt"]))
+        });
+        let restored = after.expect("the bin took the file");
+        assert!(restored.is_ok(), "the restore after the bin: {restored:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "committed\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

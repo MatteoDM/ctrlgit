@@ -53,7 +53,8 @@ pub fn with_the_bin_as_asked<T>(asked_the_bin: bool, discard: impl FnOnce() -> T
     discard()
 }
 
-/// Sends what is moved to the trash to the system's bin from now on. Only `main` calls it.
+/// Sends what is moved to the trash to the system's bin from now on. `main` calls it, and
+/// `bench_discard`'s `CTRLGIT_BENCH_SYSTEM_BIN`; no test does.
 pub fn use_system_trash() {
     SYSTEM.store(true, Ordering::Relaxed);
 }
@@ -89,6 +90,13 @@ fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
             "the Recycle Bin does not take files on a network drive ({}): they would be deleted for good",
             path.display()
         ));
+    }
+    // A bin that would not keep them (a removable drive, a bin set to delete at once, or one
+    // smaller than what it is given, which Windows empties to make room, the files just moved
+    // included): refused before anything is touched too (Windows verification of 2026-12-02).
+    #[cfg(windows)]
+    if let Some(why) = windows_bin::why_it_would_not_keep(paths) {
+        return Err(why);
     }
     // On a thread of its own: on Windows the bin is a COM object, and the thread that asks
     // must not be one whose COM was set up otherwise (the window's runs OLE for drag and drop).
@@ -143,6 +151,292 @@ fn on_a_network_drive(path: &Path) -> bool {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) == REMOTE }
 }
 
+/// What a drive's Recycle Bin does with what it is given, from Windows' settings for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct BinOfDrive {
+    /// A removable drive (a USB stick, a memory card) has no Recycle Bin.
+    removable: bool,
+    /// *Don't move files to the Recycle Bin. Remove files immediately when deleted.*
+    nuke_on_delete: bool,
+    /// The group policy *Do not move deleted files to the Recycle Bin*, of the user or the
+    /// machine.
+    off_by_policy: bool,
+    /// The bin's *Custom size*, in MB, when Windows has it for the drive.
+    max_capacity_mb: Option<u64>,
+}
+
+/// Why the bin of `drive` (`I:`) would not keep `bytes` of files (as they take room on the
+/// disk): Windows would delete them for good, and the discard's question said they go to the
+/// bin. `None` when it keeps them. Said inside "the Recycle Bin refused the files (…)".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn why_the_bin_would_not_keep(drive: &str, bin: BinOfDrive, bytes: u64) -> Option<String> {
+    const MB: u64 = 1024 * 1024;
+    if bin.removable {
+        return Some(format!(
+            "{drive} is a removable drive, which has none: Windows would delete them for good"
+        ));
+    }
+    if bin.off_by_policy {
+        return Some(
+            "a group policy of this computer turns it off: Windows would delete them for good"
+                .to_string(),
+        );
+    }
+    if bin.nuke_on_delete {
+        return Some(format!(
+            "on {drive} it is set to \"Remove files immediately when deleted\": Windows would delete them for good"
+        ));
+    }
+    match bin.max_capacity_mb {
+        // The files are measured only until they are past it: no size of theirs to say.
+        Some(capacity) if bytes > capacity.saturating_mul(MB) => Some(format!(
+            "on {drive} it holds at most {}, less than these files take on the disk: Windows would make room by deleting them for good. Make it larger in its Properties, or discard fewer files at a time",
+            megabytes(capacity.saturating_mul(MB))
+        )),
+        _ => None,
+    }
+}
+
+/// `bytes` in MB, or GB past a thousand MB, with one decimal.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+/// What Windows' Recycle Bin of each drive would do with the files: Windows' settings for it
+/// (the registry keys its *Properties* and the group policies write, read only) and the room the
+/// files take on the disk.
+#[cfg(windows)]
+mod windows_bin {
+    use super::{BinOfDrive, why_the_bin_would_not_keep};
+    use std::collections::HashMap;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    /// `GetDriveTypeW`'s answer for a removable drive (`DRIVE_REMOVABLE`).
+    const REMOVABLE: u32 = 2;
+
+    /// A cluster when the disk does not say: 4 KB, NTFS's. Counting the bytes alone, a thousand
+    /// 1 KB files would pass for 1 MB where they take 4 MB (counter-review); counting more only
+    /// refuses sooner.
+    const CLUSTER: u64 = 4096;
+
+    /// Why the bin would not keep `paths`, for the first drive where it would not; `None` when
+    /// it keeps them, or what it does could not be read (then it is left to the bin, as before).
+    /// The files are measured only on a drive whose bin has a size set, only until they are
+    /// over it, and from the listings of their folders: one listing per folder, no file opened
+    /// (a file open per path cost 1.2–2.5 s for 20 000 files under Defender).
+    pub(super) fn why_it_would_not_keep(paths: &[PathBuf]) -> Option<String> {
+        const MB: u64 = 1024 * 1024;
+        // The policy is the user's or the machine's, whatever the drive.
+        let off_by_policy = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+            .into_iter()
+            .any(|hive| {
+                dword(
+                    hive,
+                    r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+                    "NoRecycleFiles",
+                )
+                .is_some_and(|value| value != 0)
+            });
+        let mut drives: Vec<(String, Vec<&PathBuf>)> = Vec::new();
+        for path in paths {
+            let Some(drive) = drive_of(path) else {
+                continue;
+            };
+            match drives.iter_mut().find(|(seen, _)| *seen == drive) {
+                Some((_, on_it)) => on_it.push(path),
+                None => drives.push((drive, vec![path])),
+            }
+        }
+        for (drive, on_it) in drives {
+            let mut bin = bin_of(&drive).unwrap_or(BinOfDrive {
+                removable: false,
+                nuke_on_delete: false,
+                off_by_policy: false,
+                max_capacity_mb: None,
+            });
+            bin.off_by_policy = off_by_policy;
+            // A drive or a bin that keeps nothing refuses whatever the size.
+            if let Some(why) = why_the_bin_would_not_keep(&drive, bin, 0) {
+                return Some(why);
+            }
+            let Some(capacity) = bin.max_capacity_mb else {
+                continue;
+            };
+            let limit = capacity.saturating_mul(MB);
+            let bytes = room_taken(&on_it, cluster_of(&drive), limit);
+            if let Some(why) = why_the_bin_would_not_keep(&drive, bin, bytes) {
+                return Some(why);
+            }
+        }
+        None
+    }
+
+    /// `C:` for `C:\…` or `\\?\C:\…`; `None` for any other form (a share is refused before).
+    fn drive_of(path: &Path) -> Option<String> {
+        let text = path.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let bytes = text.as_bytes();
+        (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            .then(|| text[..2].to_ascii_uppercase())
+    }
+
+    /// The room `paths` take on the disk, in whole clusters, stopping once past `limit`. Each
+    /// path's size comes from the listing of its folder, which Windows gives with the names; a
+    /// folder is listed whole (links not followed).
+    fn room_taken(paths: &[&PathBuf], cluster: u64, limit: u64) -> u64 {
+        let on_disk = |len: u64| len.div_ceil(cluster).max(1).saturating_mul(cluster);
+        let mut by_folder: HashMap<&Path, Vec<&PathBuf>> = HashMap::new();
+        for path in paths {
+            if let Some(parent) = path.parent() {
+                by_folder.entry(parent).or_default().push(path);
+            }
+        }
+        let mut bytes = 0u64;
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for (parent, wanted) in by_folder {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                continue;
+            };
+            // Names compared without case, as Windows does.
+            let wanted: std::collections::HashSet<String> = wanted
+                .iter()
+                .filter_map(|path| path.file_name())
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .collect();
+            for entry in entries.flatten() {
+                if !wanted.contains(&entry.file_name().to_string_lossy().to_lowercase()) {
+                    continue;
+                }
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                        folders.push(entry.path());
+                    }
+                    Ok(meta) => bytes = bytes.saturating_add(on_disk(meta.len())),
+                    Err(_) => {}
+                }
+                if bytes > limit {
+                    return bytes;
+                }
+            }
+        }
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                        folders.push(entry.path());
+                    }
+                    Ok(meta) => bytes = bytes.saturating_add(on_disk(meta.len())),
+                    Err(_) => {}
+                }
+                if bytes > limit {
+                    return bytes;
+                }
+            }
+        }
+        bytes
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
+    }
+
+    /// The cluster of `drive` (`I:`), as its file system says; [`CLUSTER`] when it does not.
+    fn cluster_of(drive: &str) -> u64 {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceW;
+        let root = wide(&format!("{drive}\\"));
+        let (mut sectors, mut bytes, mut free, mut total) = (0u32, 0u32, 0u32, 0u32);
+        // SAFETY: a NUL-terminated wide string and four `u32`s, alive across the call.
+        let read = unsafe {
+            GetDiskFreeSpaceW(
+                root.as_ptr(),
+                &mut sectors,
+                &mut bytes,
+                &mut free,
+                &mut total,
+            )
+        };
+        match u64::from(sectors) * u64::from(bytes) {
+            size if read != 0 && size > 0 => size,
+            _ => CLUSTER,
+        }
+    }
+
+    /// The bin of `drive` (`I:`), as Windows' settings for it say; `None` when they can't be
+    /// read. The group policy is read by the caller, for every drive.
+    fn bin_of(drive: &str) -> Option<BinOfDrive> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetDriveTypeW, GetVolumeNameForVolumeMountPointW,
+        };
+        let root = wide(&format!("{drive}\\"));
+        // SAFETY: a NUL-terminated wide string, alive across the call.
+        let removable = unsafe { GetDriveTypeW(root.as_ptr()) } == REMOVABLE;
+        if removable {
+            return Some(BinOfDrive {
+                removable,
+                nuke_on_delete: false,
+                off_by_policy: false,
+                max_capacity_mb: None,
+            });
+        }
+        let mut name = [0u16; 64];
+        // SAFETY: a NUL-terminated wide string and a buffer with its length, alive across the
+        // call.
+        let named = unsafe {
+            GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+        };
+        if named == 0 {
+            return None;
+        }
+        let name = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0)?]);
+        // `\\?\Volume{…}\`: the bin's settings are under the volume's id, braces included.
+        let id = name.get(name.find('{')?..=name.find('}')?)?;
+        let key =
+            format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}");
+        Some(BinOfDrive {
+            removable,
+            nuke_on_delete: dword(HKEY_CURRENT_USER, &key, "NukeOnDelete")
+                .is_some_and(|value| value != 0),
+            off_by_policy: false,
+            max_capacity_mb: dword(HKEY_CURRENT_USER, &key, "MaxCapacity").map(u64::from),
+        })
+    }
+
+    /// A `REG_DWORD` of the registry, read only; `None` when it is not there.
+    fn dword(hive: HKEY, key: &str, value: &str) -> Option<u32> {
+        use windows_sys::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
+        let (key, value) = (wide(key), wide(value));
+        let mut data = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: NUL-terminated wide strings, and a `u32` with its size as the buffer.
+        let read = unsafe {
+            RegGetValueW(
+                hive,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&raw mut data).cast(),
+                &mut size,
+            )
+        };
+        (read == 0).then_some(data)
+    }
+}
 fn describe(error: &trash::Error) -> String {
     format!("the {} refused them ({error})", bin_name())
 }
@@ -181,4 +475,90 @@ fn stand_in_trash(paths: &[PathBuf]) -> Result<(), String> {
         std::fs::rename(path, &target).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BinOfDrive, why_the_bin_would_not_keep};
+
+    /// What the check before Windows' bin costs on `CTRLGIT_BENCH_REPO`'s first
+    /// `CTRLGIT_BENCH_MODIFIED` tracked files (default 20 000), on a drive whose bin is larger
+    /// than they are, so that every one is measured. Nothing is moved.
+    ///
+    /// `CTRLGIT_BENCH_REPO=<repo> cargo test --release -p ctrlgit-core --lib bench_the_check_before_the_bin -- --ignored --nocapture`
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs CTRLGIT_BENCH_REPO"]
+    fn bench_the_check_before_the_bin() {
+        let repo = std::env::var("CTRLGIT_BENCH_REPO").expect("CTRLGIT_BENCH_REPO");
+        let count = std::env::var("CTRLGIT_BENCH_MODIFIED")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(20_000);
+        let listed = crate::git::exec::git_exec(&repo, &["ls-files", "-z"]).expect("ls-files");
+        let paths: Vec<std::path::PathBuf> = listed
+            .split('\0')
+            .filter(|file| !file.is_empty())
+            .take(count)
+            .map(|file| std::path::Path::new(&repo).join(file))
+            .collect();
+        for round in 1..=3 {
+            let started = std::time::Instant::now();
+            let why = super::windows_bin::why_it_would_not_keep(&paths);
+            eprintln!(
+                "round {round}: {} paths checked in {:.1?} ({why:?})",
+                paths.len(),
+                started.elapsed()
+            );
+        }
+    }
+
+    const MB: u64 = 1024 * 1024;
+
+    /// Windows' Recycle Bin keeps what it is given only on a fixed drive whose bin is on and
+    /// large enough: past its capacity it makes room by deleting for good, the files just moved
+    /// included (Windows verification of 2026-12-02: 300 files of 20 KB in a bin of 1 MB were all
+    /// gone, the discard said done).
+    #[test]
+    fn the_bin_is_refused_where_windows_would_not_keep_the_files() {
+        let fixed = BinOfDrive {
+            removable: false,
+            nuke_on_delete: false,
+            off_by_policy: false,
+            max_capacity_mb: Some(1),
+        };
+        let policy = BinOfDrive {
+            off_by_policy: true,
+            ..fixed
+        };
+        let said = why_the_bin_would_not_keep("I:", policy, 1).expect("refused");
+        assert!(said.contains("group policy"), "{said}");
+        assert_eq!(why_the_bin_would_not_keep("I:", fixed, MB), None);
+        let too_big = why_the_bin_would_not_keep("I:", fixed, 6 * MB).expect("refused");
+        assert!(
+            too_big.contains("I:") && too_big.contains("1.0 MB") && too_big.contains("for good"),
+            "{too_big}"
+        );
+        // A capacity not set for the drive is Windows' default share of it: not refused.
+        let unknown = BinOfDrive {
+            max_capacity_mb: None,
+            ..fixed
+        };
+        assert_eq!(
+            why_the_bin_would_not_keep("I:", unknown, 500 * 1024 * MB),
+            None
+        );
+        let off = BinOfDrive {
+            nuke_on_delete: true,
+            ..fixed
+        };
+        let said = why_the_bin_would_not_keep("I:", off, 1).expect("refused");
+        assert!(said.contains("Remove files immediately"), "{said}");
+        let removable = BinOfDrive {
+            removable: true,
+            ..unknown
+        };
+        let said = why_the_bin_would_not_keep("E:", removable, 1).expect("refused");
+        assert!(said.contains("removable drive"), "{said}");
+    }
 }
