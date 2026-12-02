@@ -621,12 +621,13 @@ sistemi che mancavano. I passi dettagliati sono in
     restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
   - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
     con le scorciatoie di macOS).
-- [ ] **Windows: *Discard* con il Cestino, da decidere** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
-  sezioni 1 e 5): misurato il 02/12/2026, il Cestino di Windows costa 10–20 ms a file (*Discard all* di
-  1 000 file 23,7 s, 5 000 87 s, 20 000 213 s); con ciò che si scarta oltre la capienza del Cestino,
-  Windows lo svuota da sé e le versioni locali si perdono mentre la domanda le dà nel Cestino; *Cancel*
-  durante il Cestino lascia i file cancellati dal working tree. Non provato *Non spostare i file nel
-  Cestino* (`NukeOnDelete`).
+- [ ] **Windows: *Discard* con il Cestino, ciò che resta** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
+  sezioni 5 e 9): corretti il 02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
+  del tempo nella domanda e *Cancel* dopo il Cestino. Restano: la domanda lo dice solo alla conferma
+  (farlo nella lettura in background); un'azione che chiama il Cestino più volte è controllata pezzo
+  per pezzo; un volume montato in una cartella e il criterio *RecycleBinSize*; la stima per restore e
+  *Undo Stash Apply*. Il Cestino resta lento (10–25 ms a file): dopo il rilascio, valutare di salvare
+  in git il contenuto scartato (un `hash-object` per tutti) con una lista *Recently Discarded*.
 - [ ] **Graph, la colonna *Date* di una nuova installazione** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
   4.6): alla finestra iniziale (1280×820) si legge `2026-12-02…`, senza l'ora; quale colonna cede è da
   scegliere.

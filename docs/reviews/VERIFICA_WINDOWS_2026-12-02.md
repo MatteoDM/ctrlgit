@@ -12,6 +12,13 @@ Legenda: **fatto** (provato e passato) · **corretto** (fallito, corretto, con i
 
 ## 1. Cosa blocca il rilascio, cosa può aspettare
 
+**Aggiornamento, stesso giorno: i tre punti qui sotto sono corretti** (decisione di Matteo: "fai
+1–3"; commit C7, sezione 9). Il discard si ferma prima di toccare qualsiasi cosa quando il Cestino
+non terrebbe i file (unità rimovibile, *Remove files immediately when deleted*, il criterio di gruppo
+*NoRecycleFiles*, file oltre la capienza contati a cluster di 4 KB); la domanda dice quanto ci vorrà
+da 500 file in su; dopo che il Cestino ha preso i file, *Cancel* non ferma più il discard. Provato
+dal vivo (sezione 9). Il testo che segue è quello trovato prima delle correzioni.
+
 **Da decidere prima del rilascio** (sono scelte, non le ho fatte io):
 
 1. **Il Cestino di Windows può perdere ciò che la domanda promette di tenere** (sezione 5.3). Con
@@ -293,6 +300,7 @@ della camminata su disco all'avvio (servirebbe un benchmark apposta).
 | C4 | `fix: Trust This Repository? says in full where core.worktree takes Git` | `trust.rs`, `prompt_modal.rs`, test, CHANGELOG |
 | C5 | `test: bench_discard times the system's bin and each git command` | lo switch e le durate |
 | C6 | `docs: Windows verification of 2026-12-02` | questo documento e la roadmap |
+| C7 | `fix: a discard to Windows' Recycle Bin never loses what it says you can restore` | i punti 1–3 della sezione 1 (sezione 9) |
 
 Ogni correzione ha avuto una contro-revisione indipendente (un subagente nuovo con il diff, l'intento e
 cosa provare a rompere); i punti trovati sono corretti sopra o elencati come aperti.
@@ -308,3 +316,40 @@ cosa provare a rompere); i punti trovati sono corretti sopra o elencati come ape
   stay* e il pulsante spento del discard dei soli file di un repository tenuto: non c'era tempo.
 - *Non spostare i file nel Cestino* (5.3).
 - L'anteprima dopo un passo di zoom e *Create Pull Request* alla finestra minima (4.2).
+
+## 9. Le correzioni del Cestino (C7)
+
+Su tua scelta (punti 1–3 della sezione 1), con la stessa procedura: test che fallisce, correzione,
+verify completa, contro-revisione (due), CHANGELOG e guida. Verify: fmt e clippy `-D warnings`
+puliti (anche per Linux e macOS), suite **2623 passati, 0 falliti, 35 ignorati** (33 min).
+
+1. **Rifiuto prima di toccare qualsiasi cosa** (`trash::system_trash`, come già per le unità di rete):
+   unità rimovibile; *Remove files immediately when deleted* del volume o il criterio di gruppo
+   *Do not move deleted files to the Recycle Bin* (`NoRecycleFiles`, utente o macchina); ciò che va nel
+   Cestino oltre la sua *Custom size* (`MaxCapacity`), contato a cluster di 4 KB e solo finché non la
+   supera. Legge soltanto: `GetDriveTypeW`, `GetVolumeNameForVolumeMountPointW`, `RegGetValueW` su
+   `HKEY_CURRENT_USER` e `HKEY_LOCAL_MACHINE`; nessun diritto di amministratore. Dal vivo, sempre con il
+   Cestino di `I:` cambiato per pochi minuti e rimesso (`MaxCapacity` 97433, `NukeOnDelete` 0):
+   300 file da 20 KB con 1 MB, rifiutato, nulla toccato; 300 file da 1 KB con 1 MB (300 KB di byte, 1,2
+   MB su disco), rifiutato in 0,4 s; gli stessi con 2 MB, discard fatto e i 300 file nel Cestino di
+   `I:`; *Remove files immediately when deleted*, rifiutato con il motivo. Test unitario della
+   decisione. Il costo del controllo (`bench_the_check_before_the_bin`, 20 000 file di `big-discard`
+   su `C:`, tutti misurati, release): una apertura per file 1,2–2,5 s, poi un elenco per cartella
+   **130–149 ms** (la seconda contro-revisione aveva segnalato l'apertura per file).
+2. ***Cancel* dopo il Cestino** (`exec::past_cancelling`, chiamata appena il Cestino ha preso i
+   file): il resto del discard va fino in fondo. Dal vivo: 1 000 file, *Cancel* dopo 5 s, poi
+   *Working tree clean*. Test che fallisce senza la correzione (*Cancelled before it finished*). È una
+   scelta: un hook o un filtro appeso dopo il Cestino (`post-checkout`, uno *smudge* di LFS) non si
+   ferma più con *Cancel*; prima *Cancel* lasciava i file nel Cestino e il working tree senza.
+3. **La stima nella domanda** da 500 file in su, solo su Windows: *Moving 1000 files to the Recycle
+   Bin takes Windows 10 seconds to 25 seconds; the discard waits for it, and Cancel cannot stop it.*
+
+Restano aperti, dalla contro-revisione:
+- la domanda promette il Cestino anche quando il controllo poi rifiuterà (rifiuta senza toccare
+  nulla, come per le unità di rete; dirlo già nella domanda vuol dire fare il controllo nella lettura
+  in background);
+- un'azione che chiama il Cestino più volte (*Discard Submodule Changes* con repository annidati) è
+  controllata pezzo per pezzo, non nel suo insieme;
+- un volume montato in una cartella si controlla con l'unità che lo contiene; il criterio di gruppo
+  *RecycleBinSize* non è letto;
+- il restore e *Undo Stash Apply* non danno la stima del tempo.
