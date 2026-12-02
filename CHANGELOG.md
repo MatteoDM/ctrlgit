@@ -46,6 +46,24 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A submodule marked *Assume Unchanged* keeps its mark through *Discard all changes*.** With a
   new commit of it staged, the discard took the staged commit back and the mark with it; it now
   marks it again, as it already did for files.
+- **Opening a repository from a folder in it never waits on its settings, and runs no Git.** The
+  repository a folder is in (a subfolder given at start or CtrlGit started in, *File > Open
+  Repository*, a folder dropped on the window) is found on disk, from the nearest `.git`: it was
+  asked of `git rev-parse` on the window's thread, with no time limit, and a FIFO the
+  repository's settings include froze CtrlGit for good, before its window or after the pick. A
+  repository's `.git`, or a folder in it, no longer runs a Git command that fails first.
+- ***Don't Open* forgets the repository CtrlGit started with, and `Esc` is *Don't Open*.** Refused
+  at start, the repository stayed among the tabs and as the last repository, so every start
+  asked again, even when it was the only tab: it now leaves both. `Esc` on *Trust This
+  Repository?* closed it saying nothing; it now does what *Don't Open* does. The status bar says
+  *Not opened: <name> (<folder>)*, the name first, which a long path pushed out of the bar.
+- **A folder dropped on the window follows the rules of *File > Open Repository*.** A folder in no
+  repository is said with no Git run (a `git rev-parse` failed first), a bare repository is said
+  as one, and a folder whose `.git` is a link that leads nowhere asks *Trust This Repository?*, as
+  at start: the drop, and *File > Open Repository*, refused it as no repository.
+- **A `.git` you may not read is said as such.** *Trust This Repository?* said *its .git is not a
+  Git folder Git uses* for a `.git` whose permissions keep you out (an archive can leave it so);
+  it now says *permission denied on its .git*.
 - **The count on the *Changes* tab fits its pill.** From four digits the number came out of the
   pill and touched the label (*Changes1600*): the pill now takes the number's width, and the tab
   keeps room for it. Past 9 999 it reads *9999+*; the list's title says the count whole.
@@ -204,6 +222,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for a tracked file so named, which a discard with the bin off puts back.
 
 ### Security
+- **A folder with no `.git` of its own never opens without *Trust This Repository?*.** Given at
+  start or the folder CtrlGit started in, a folder that Git takes for a working tree through the
+  settings of another repository opened with no question, and Git ran that repository's
+  commands: a folder named by the `core.worktree` of the repository above it (its clean filter
+  ran on the first refresh), and a subfolder of a working tree whose settings say
+  `core.bare = true` (its `gpg.program` ran for a signed commit in the graph). CtrlGit now opens
+  the repository whose `.git` Git reads, with the question that repository asks, and never opens
+  a folder with no `.git` of its own as one with nothing to ask. A folder whose `.git` file names
+  the Git folder of a repository already found to run nothing in this session is looked at
+  itself: its own submodules were never read.
 - **The settings that run commands are one complete list.** Whether a repository opens without
   *Trust This Repository?* depended on a list of settings written by hand, where reviews kept
   finding one missing. CtrlGit now has a table of every setting Git, Git LFS and Git Credential

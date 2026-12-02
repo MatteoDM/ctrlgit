@@ -1009,8 +1009,8 @@ pub struct CtrlGitApp {
     /// The commit message edited in the operation panel of a repository left meanwhile, by root:
     /// the operation's key, summary and description, given back on return.
     operation_messages: HashMap<String, (String, String, String)>,
-    /// The working trees (by `trust::check_key`, their own Git folder) found this session to run
-    /// no command of their own: not looked at again until CtrlGit restarts.
+    /// The working trees (by their folder and `trust::check_key`, their own Git folder) found this
+    /// session to run no command of their own: not looked at again until CtrlGit restarts.
     trust_checked: HashSet<String>,
     /// What the reads of nested repositories found this session of their commands
     /// (`ops::NestedTrust`, without the trusted ones, taken from the settings when read): those
@@ -1018,11 +1018,12 @@ pub struct CtrlGitApp {
     /// at again until CtrlGit restarts.
     nested_answers: ctrlgit_core::ops::NestedTrust,
     /// The repository whose commands are being looked at before it opens
-    /// ([`Self::start_trust_check`]): its path, its trust key and the answer to come.
+    /// ([`Self::start_trust_check`]): its path, its trust key and the answer to come (the
+    /// commands, and the working tree's `trust::check_key` read with them when it did not change).
     trust_check: Option<(
         String,
         String,
-        crossbeam_channel::Receiver<Vec<ctrlgit_core::trust::RepoCommand>>,
+        crossbeam_channel::Receiver<(Vec<ctrlgit_core::trust::RepoCommand>, Option<String>)>,
     )>,
     /// The repository being looked at is the one CtrlGit started with: it opens as at startup.
     trust_at_startup: bool,
@@ -1315,9 +1316,9 @@ impl CtrlGitApp {
         );
         let diff_collapse_unchanged = config.flow_diff_collapse_unchanged;
         set_collapse_unchanged(diff_collapse_unchanged);
-        if repo_tabs::has_dot_git(&root_str) {
-            config.last_opened_repo = Some(root_str.clone());
-        }
+        // The last repository becomes the one shown once it opens (`open_at_startup`, or the
+        // trust question's *Trust and Open*): one refused with *Don't Open* was kept as the last
+        // and asked about again at every start (review 2026-12-01b, M3).
 
         let (tx, rx) = unbounded();
         let watcher_handle = if !root_str.is_empty() {
@@ -1703,33 +1704,49 @@ impl CtrlGitApp {
         }
 
         // A repository that runs commands of its own opens once the user trusts it; one not
-        // known yet opens once its commands are looked at, on a thread. The other tabs stay.
-        if !root_str.is_empty()
-            && let Some((key, false)) = app.trust_known(&root_str)
-        {
-            app.repo_root.clear();
-            if app.open_repo_tabs == [root_str.clone()] {
-                app.open_repo_tabs.clear();
+        // known yet opens once its commands are looked at, on a thread. The other tabs stay. A
+        // folder with no `.git` of its own has no trust key: it is never opened as "nothing to
+        // ask" (review 2026-12-01b, C1: git there reads the settings of another repository).
+        if !root_str.is_empty() {
+            match app.trust_known(&root_str) {
+                Some((_, true)) => app.open_at_startup(root_str),
+                Some((key, false)) => {
+                    app.repo_root.clear();
+                    if app.open_repo_tabs == [root_str.clone()] {
+                        app.open_repo_tabs.clear();
+                    }
+                    app.start_trust_check(root_str.clone(), key);
+                    app.trust_at_startup = true;
+                }
+                None => {
+                    app.repo_root.clear();
+                    app.open_repo_tabs.retain(|tab| *tab != root_str);
+                    app.remember_open_tabs();
+                    app.set_status(repo_tabs::not_a_repository_not_opened(
+                        std::path::Path::new(&root_str),
+                    ));
+                }
             }
-            app.start_trust_check(root_str.clone(), key);
-            app.trust_at_startup = true;
-        } else if !root_str.is_empty() {
-            app.open_at_startup(root_str);
         }
 
         app
     }
 
     /// Opens the repository CtrlGit started with, as it starts: once its commands were looked
-    /// at when it was not known yet ([`Self::take_trust_check`]).
+    /// at when it was not known yet ([`Self::take_trust_check`]). It becomes the last repository
+    /// and a saved tab only now that it opens.
     pub(super) fn open_at_startup(&mut self, root: String) {
         self.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root);
         self.inspector_state.gpg_sign_toggled = false;
         if self.repo_root.is_empty() {
             self.repo_root = root.clone();
             if !self.open_repo_tabs.contains(&root) {
-                self.open_repo_tabs.push(root);
+                self.open_repo_tabs.push(root.clone());
             }
+        }
+        if repo_tabs::has_dot_git(&root) {
+            self.config.last_opened_repo = Some(root);
+            self.remember_open_tabs();
         }
         self.restore_hidden_refs();
         self.refresh_state();
@@ -5383,6 +5400,7 @@ impl eframe::App for CtrlGitApp {
                 }
                 self.open_repository_now(path);
             }
+            Some(DialogRun::DontOpen { path, at_startup }) => self.dont_open(&path, at_startup),
             Some(DialogRun::SaveOverChangedFile { path, overwrite }) => {
                 if overwrite {
                     self.write_editor_file(&path);

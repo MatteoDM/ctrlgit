@@ -78,10 +78,13 @@ impl Drop for GlobalSettings {
 }
 
 /// The lock on the process's environment and empty global settings in `area`.
-fn isolated(area: &Area) -> (std::sync::MutexGuard<'static, ()>, GlobalSettings) {
+/// The settings come first: a tuple drops its fields in order, and the lock released before the
+/// settings were taken away let another test start with them still set, then lose them under it
+/// (its git read the user's own global settings; counter-review of review 2026-12-01b, phase 1).
+fn isolated(area: &Area) -> (GlobalSettings, std::sync::MutexGuard<'static, ()>) {
     let lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let settings = GlobalSettings::set(&area.0.join("empty-global"));
-    (lock, settings)
+    (settings, lock)
 }
 
 /// A script that touches `marker`.
@@ -1004,4 +1007,161 @@ impl NonBlocking for std::fs::OpenOptions {
         const O_NONBLOCK: i32 = 0x0004;
         self.custom_flags(O_NONBLOCK)
     }
+}
+
+/// Review 2026-12-01b, C1: a repository whose own `core.worktree` moves its working tree to a
+/// folder of it with no `.git` (`evil/w`). git's `--show-toplevel` there is `evil/w`, which has
+/// no trust key: CtrlGit opened it with no question and the first `git status` ran the
+/// repository's clean filter. The folder to open is now the one with the `.git` git reads,
+/// `evil`, whose check lists the filter and `core.worktree`; nothing runs.
+#[test]
+fn a_folder_core_worktree_names_opens_the_repository_whose_settings_git_reads() {
+    use ctrlgit_core::git::discover::repository_to_open;
+    let area = area("worktree-moved");
+    let _env = isolated(&area);
+    let evil = area.0.join("evil");
+    let w = evil.join("w");
+    std::fs::create_dir_all(w.join("deep")).unwrap();
+    git(&evil, &["init", "-q", "-b", "main"]);
+    git(&evil, &["config", "core.worktree", "../w"]);
+    std::fs::write(w.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    std::fs::write(w.join("a.txt"), "a\n").unwrap();
+    git(&w, &["add", "."]);
+    git(&w, &["commit", "-qm", "init"]);
+    let marker = area.0.join("PWNED");
+    let filter = payload(&area.0, "evil-filter", &marker);
+    git(
+        &evil,
+        &["config", "filter.evil.clean", filter.to_str().unwrap()],
+    );
+    for given in [w.clone(), w.join("deep"), w.join("a.txt")] {
+        let root = repository_to_open(&given).expect("a repository to open");
+        assert_eq!(std::fs::canonicalize(&root).unwrap(), evil, "{given:?}");
+        let root = root.to_str().unwrap();
+        assert!(trust_key(root).is_some(), "{given:?}");
+        let found = commands_run_by(root);
+        assert!(
+            sources(&found).contains(&"filter.evil.clean"),
+            "{given:?}: {found:?}"
+        );
+    }
+    assert!(!marker.exists(), "something ran the filter");
+}
+
+/// Review 2026-12-01b, C1: `core.bare = true` in a working tree's `.git/config`. In a subfolder
+/// `--show-toplevel` fails, and the subfolder was opened as given (no `.git`, no trust key)
+/// while git there used the `.git` above and its `gpg.program`. Now the repository above opens,
+/// with the question its `gpg.program` asks.
+#[test]
+fn a_subfolder_of_a_repository_set_bare_opens_the_repository_with_its_question() {
+    use ctrlgit_core::git::discover::{find_repo_root, repository_to_open};
+    let area = area("set-bare");
+    let _env = isolated(&area);
+    let evil = area.0.join("evil");
+    std::fs::create_dir_all(evil.join("sub")).unwrap();
+    git(&evil, &["init", "-q", "-b", "main"]);
+    let marker = area.0.join("PWNED");
+    let program = payload(&area.0, "evil-gpg", &marker);
+    git(&evil, &["config", "core.bare", "true"]);
+    git(&evil, &["config", "gpg.program", program.to_str().unwrap()]);
+    let sub = evil.join("sub");
+    for found in [find_repo_root(&sub), repository_to_open(&sub)] {
+        let root = found.expect("the repository above");
+        assert_eq!(std::fs::canonicalize(&root).unwrap(), evil);
+        let found = commands_run_by(root.to_str().unwrap());
+        assert!(sources(&found).contains(&"gpg.program"), "{found:?}");
+    }
+    assert!(!marker.exists());
+}
+
+/// Review 2026-12-01b, A1 and B4: a subfolder of a repository whose settings include a FIFO.
+/// The root was found with `git rev-parse --show-toplevel`, with no time limit, on the UI
+/// thread (startup, File > Open, a drop): git waited on the FIFO for good. It is found on disk
+/// now, with no git, as is the working tree of a folder in its `.git`.
+#[test]
+fn the_repository_to_open_is_found_without_git_and_a_fifo_cannot_stop_it() {
+    use ctrlgit_core::git::discover::{find_repo_root, repository_to_open};
+    let area = area("fifo-include");
+    let _env = isolated(&area);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(repo.join("sub/deep")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let fifo = repo.join(".git/inc");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    git(&repo, &["config", "include.path", "inc"]);
+    let before = ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id);
+    let given = [
+        repo.join("sub/deep"),
+        repo.join(".git"),
+        repo.join(".git/refs/heads"),
+    ];
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = given.clone();
+    std::thread::spawn(move || {
+        let found: Vec<_> = asked
+            .iter()
+            .map(|path| (repository_to_open(path), find_repo_root(path)))
+            .collect();
+        let _ = tx.send(found);
+    });
+    let found = rx.recv_timeout(std::time::Duration::from_secs(5));
+    // Whatever the answer, no git is left waiting on the FIFO.
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags_nonblocking()
+        .open(&fifo);
+    let found = found.expect("an answer within 5 s");
+    for ((to_open, root), path) in found.into_iter().zip(&given) {
+        for found in [to_open, root] {
+            let found = found.unwrap_or_else(|| panic!("{path:?}: none"));
+            assert_eq!(std::fs::canonicalize(found).unwrap(), repo, "{path:?}");
+        }
+    }
+    let ran: Vec<String> = ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > before && Path::new(&entry.repo_path).starts_with(&repo))
+        .map(|entry| entry.command)
+        .collect();
+    assert!(ran.is_empty(), "git ran: {ran:?}");
+}
+
+/// Review 2026-12-01b, B7: a `.git` the user may not read (permissions 000, as an archive can
+/// leave it) was said "not a Git folder Git uses", which sent them looking for a broken
+/// repository; the cause is a permission, and it is said.
+#[test]
+fn a_dot_git_closed_by_its_permissions_is_said_as_such() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = area("dot-git-closed");
+    let _env = isolated(&area);
+    if permissions_ignored(&area) {
+        return;
+    }
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::set_permissions(repo.join(".git"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let found = commands_run_by(repo.to_str().unwrap());
+    std::fs::set_permissions(repo.join(".git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        found
+            .iter()
+            .any(|c| c.command.contains("permission denied")),
+        "{found:?}"
+    );
+    // An empty `.git` folder is still said as one git does not use.
+    let empty = area.0.join("empty");
+    std::fs::create_dir_all(empty.join(".git")).unwrap();
+    let found = commands_run_by(empty.to_str().unwrap());
+    assert!(
+        found
+            .iter()
+            .any(|c| c.command.contains("not a Git folder Git uses")),
+        "{found:?}"
+    );
 }

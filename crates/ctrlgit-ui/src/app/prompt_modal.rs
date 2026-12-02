@@ -453,6 +453,9 @@ pub enum PromptModal {
         path: String,
         key: String,
         commands: Vec<ctrlgit_core::trust::RepoCommand>,
+        /// Asked of the repository CtrlGit started with: *Don't Open* takes it out of the tabs
+        /// and the last repository too.
+        at_startup: bool,
     },
     /// A lock file left by an interrupted Git command blocks the repository.
     RemoveStaleLock {
@@ -661,6 +664,11 @@ pub(super) enum DialogRun {
     TrustRepository {
         path: String,
         key: String,
+    },
+    /// *Don't Open* (or Esc) on the trust question of the repository at `path`.
+    DontOpen {
+        path: String,
+        at_startup: bool,
     },
     /// Check, changing nothing, whether the patch file at `path` applies as chosen.
     CheckPatch {
@@ -2203,7 +2211,7 @@ pub(super) fn render_prompt_modal(
                             );
                         });
                     }
-                    PromptModal::TrustRepository { path, key, commands } => {
+                    PromptModal::TrustRepository { path, key, commands, at_startup } => {
                         let name = std::path::Path::new(path.as_str())
                             .file_name()
                             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
@@ -2242,7 +2250,10 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Don't Open", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                status_update = Some(format!("Not opened: {path}"));
+                                *run = Some(DialogRun::DontOpen {
+                                    path: path.clone(),
+                                    at_startup: *at_startup,
+                                });
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

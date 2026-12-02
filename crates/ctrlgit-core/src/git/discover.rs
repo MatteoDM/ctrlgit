@@ -1,4 +1,3 @@
-use crate::git::exec::git_exec;
 use crate::types::RepoInfo;
 use std::collections::HashSet;
 use std::fs;
@@ -123,33 +122,75 @@ fn dot_git_component(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The working tree whose Git folder holds `path` (`/repo` for `/repo/.git` or a folder in it):
-/// git runs nothing there as in a working tree ("must be run in a work tree"), and a folder in
-/// `.git` given at startup opened as a repository of its own, without the trust question its
-/// working tree asks (counter-review of the screen tests of 2026-12-01). A few probes, no
-/// process.
-fn working_tree_of_git_folder(path: &Path) -> Option<PathBuf> {
-    let top = dot_git_component(path)?;
-    (crate::git::exec::dot_git_of(&top) == crate::git::exec::DotGit::Taken
-        && top.join(".git").is_dir())
-    .then_some(top)
+/// How long the one git [`find_repo_root`] may start (for a folder in a submodule's Git folder)
+/// waits before it is stopped: it runs on the UI thread, in a repository not trusted yet, whose
+/// settings may include a FIFO git waits on for good (review 2026-12-01b, A1).
+const ROOT_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The working tree whose Git folder holds `path`, `top` being the folder of the first `.git` in
+/// it (`/repo` for `/repo/.git` or a folder in it): git runs nothing there as in a working tree
+/// ("must be run in a work tree"), and a folder in `.git` given at startup opened as a repository
+/// of its own, without the trust question its working tree asks (counter-review of the screen
+/// tests of 2026-12-01). A folder in a Git folder below that `.git` (a submodule's
+/// `.git/modules/<name>`, a linked worktree's `.git/worktrees/<id>`) gives the working tree git
+/// finds for it (the submodule's, through its `core.worktree`), asked of git within
+/// [`ROOT_QUERY_TIMEOUT`]; else, and when that working tree has no `.git` of its own (which
+/// would open with no trust question, review 2026-12-01b, C1), `top`. No process for `.git`
+/// itself or a folder of the working tree's own Git folder (review 2026-12-01b, B4).
+fn working_tree_of_git_folder(path: &Path, top: &Path) -> Option<PathBuf> {
+    if !has_dot_git(top) {
+        return None;
+    }
+    let dot_git = top.join(".git");
+    let inner = path
+        .ancestors()
+        .take_while(|folder| *folder != dot_git)
+        .find(|folder| crate::git::exec::git_directory(folder) == Some(true));
+    let Some(inner) = inner else {
+        return Some(top.to_path_buf());
+    };
+    let found = crate::git::exec::git_exec_bytes_within(
+        inner,
+        &["rev-parse", "--show-toplevel"],
+        ROOT_QUERY_TIMEOUT,
+    )
+    .ok()
+    .map(|out| PathBuf::from(String::from_utf8_lossy(&out).trim()))
+    .filter(|root| !root.as_os_str().is_empty() && has_dot_git(root));
+    Some(found.unwrap_or_else(|| top.to_path_buf()))
 }
 
-/// Attempts to find the git repository top-level for a given path. A folder in a working tree's
-/// `.git` gives that working tree (a submodule's Git folder, whose `core.worktree` git follows,
-/// the submodule's).
+/// The working tree `path` is in: the nearest folder, `path` itself or one above it, that has a
+/// `.git` of its own (of any kind: one git skips or that leads nowhere opens with the trust
+/// question, never "not a repository"); a folder in a working tree's `.git` gives that working
+/// tree ([`working_tree_of_git_folder`]). `None` in no repository.
+///
+/// Found on disk, one `lstat` per folder up to the root, with no git: `git rev-parse
+/// --show-toplevel` ran on the UI thread with no time limit (a FIFO the settings include made it
+/// wait for good, review 2026-12-01b, A1), and answered with a folder git takes for the working
+/// tree but that has no `.git` of its own (`core.worktree` of the repository above, or a
+/// subfolder of one set `core.bare`), which had no trust key and opened with no question (C1).
+/// The answer always has a `.git` of its own, so the trust question is asked of the repository
+/// whose settings git would read. Unlike git, a `GIT_CEILING_DIRECTORIES` or a file system
+/// boundary between `path` and the working tree does not stop the walk: the repository opened is
+/// the one above, as asked.
 pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
-    if is_git_repo(path) {
-        return Some(path.to_path_buf());
+    if let Some(top) = dot_git_component(path) {
+        return working_tree_of_git_folder(path, &top);
     }
-    // Alternatively run git rev-parse --show-toplevel
-    if let Ok(output) = git_exec(path, &["rev-parse", "--show-toplevel"]) {
-        let trimmed = output.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
+    // The folders above as git walks them: those of the real path, not of the path as written
+    // (`link/sub`, `link` leading into another repository, is in that one). A path that is not
+    // there is walked as written.
+    let real = canonical_path(path).ok();
+    let path = real.as_deref().unwrap_or(path);
+    if let Some(top) = dot_git_component(path) {
+        return working_tree_of_git_folder(path, &top);
     }
-    working_tree_of_git_folder(path)
+    // A relative path ends with "", whose `.git` is the current folder's.
+    path.ancestors()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .find(|folder| has_dot_git(folder))
+        .map(Path::to_path_buf)
 }
 
 /// Whether `path` may be in a repository: it is in a `.git`, or it or a folder above it has a
@@ -166,20 +207,17 @@ fn has_dot_git(folder: &Path) -> bool {
 /// The working tree to open for `path`, given at startup or the folder CtrlGit started in: the
 /// folder itself when it has a `.git` of its own, whatever it leads to (one that leads nowhere
 /// asks the trust question, not "not a repository"); else the repository [`find_repo_root`] finds
-/// above it, or `path` as given when git does not say (git missing, a repository it refuses as
-/// someone else's, a ceiling): opened, git's own answer is shown. A folder in no repository (the
-/// home folder, the `/` a launcher starts in, a folder given to open) gives `None` and runs no
-/// git ([`may_be_in_a_repository`]).
+/// above it. Always a folder with a `.git` of its own, whose trust key the app looks up: never a
+/// folder git takes for a working tree through another repository's settings (review
+/// 2026-12-01b, C1). A folder in no repository (the home folder, the `/` a launcher starts in, a
+/// folder given to open) gives `None`. No git, but for a folder in a submodule's Git folder.
 pub fn repository_to_open(path: &Path) -> Option<PathBuf> {
     // A file given (`ctrlgit repo/README.md`): the folder it is in, where git can start.
     let path = match path.parent() {
         Some(folder) if path.is_file() => folder,
         _ => path,
     };
-    if has_dot_git(path) {
-        return Some(path.to_path_buf());
-    }
-    may_be_in_a_repository(path).then(|| find_repo_root(path).unwrap_or_else(|| path.to_path_buf()))
+    find_repo_root(path)
 }
 
 /// Derives a display name for the repository from its folder name.
@@ -276,6 +314,26 @@ mod tests {
         let found = repository_to_open(&repo.join("src/deep/a.txt")).expect("the working tree");
         assert_eq!(super::canonical_path(&found).unwrap(), repo);
         assert!(may_be_in_a_repository(&repo.join(".git/refs")));
+    }
+
+    /// The folders above are those of the real path, as git walks them: a link to a folder of a
+    /// repository is in that repository, not in the folder the link sits in.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_repository_is_walked_from_where_it_leads() {
+        let area = Folder::new("link");
+        let repo = area.0.join("repo");
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let elsewhere = area.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(repo.join("src"), elsewhere.join("link")).unwrap();
+        assert_eq!(
+            super::find_repo_root(&elsewhere.join("link/deep")),
+            Some(repo.clone())
+        );
+        assert_eq!(super::find_repo_root(&elsewhere), None);
+        assert_eq!(git_commands_in(&area.0), 0);
     }
 
     #[test]

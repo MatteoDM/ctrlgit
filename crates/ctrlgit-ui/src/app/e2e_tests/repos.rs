@@ -2524,3 +2524,401 @@ fn flows_shell_hidden_tabs_menu_stays_open_when_the_bar_is_laid_out_again() {
         }
     );
 }
+
+/// The trust question on screen: its repository and the sources of what it lists.
+fn trust_question(app: &CtrlGitApp) -> Option<(String, Vec<String>)> {
+    match &app.prompt_modal {
+        Some(PromptModal::TrustRepository { path, commands, .. }) => Some((
+            path.clone(),
+            commands
+                .iter()
+                .map(|c| format!("{} {}", c.source, c.command))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Review 2026-12-01b, C1: a folder with no `.git` of its own that git takes for a working tree
+/// through another repository's settings, given at startup or the folder CtrlGit starts in,
+/// opened with no *Trust This Repository?*, and git ran that repository's commands: a clean
+/// filter for a folder its `core.worktree` names, `gpg.program` for a subfolder of a repository
+/// set `core.bare`. The repository whose settings git reads is asked about now, and nothing
+/// runs.
+#[cfg(unix)]
+#[test]
+fn e2e_a_folder_with_no_git_of_its_own_never_opens_unasked() {
+    run_isolated!(
+        "e2e_a_folder_with_no_git_of_its_own_never_opens_unasked",
+        |area| {
+            // `core.worktree = ../w`, and a clean filter for the `.txt` files of `w`.
+            let evil = area.join("evil");
+            let w = evil.join("w");
+            fs::create_dir_all(w.join("deep")).unwrap();
+            git(&evil, &["init", "-q", "-b", "main"]);
+            git(&evil, &["config", "user.name", "T"]);
+            git(&evil, &["config", "user.email", "t@example.invalid"]);
+            git(&evil, &["config", "core.worktree", "../w"]);
+            fs::write(w.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+            fs::write(w.join("a.txt"), "a\n").unwrap();
+            git(&w, &["add", "."]);
+            git(&w, &["commit", "-qm", "init"]);
+            let marker = area.join("filter-ran");
+            let clean = format!("touch '{}'; cat", marker.display());
+            git(&evil, &["config", "filter.evil.clean", &clean]);
+            // Its time changes, not its content: a `git status` hashes it again, through the filter.
+            let later = SystemTime::now() + Duration::from_secs(5);
+            fs::File::options()
+                .write(true)
+                .open(w.join("a.txt"))
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+            let evil = fs::canonicalize(&evil).unwrap();
+            for given in [Some(w.clone()), Some(w.join("deep")), None] {
+                if given.is_none() {
+                    std::env::set_current_dir(&w).unwrap();
+                }
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let app = CtrlGitApp::started(&ctx, given.clone(), test_config());
+                let mut d = Driver::around(ctx, app);
+                d.settle();
+                d.settle_until_still();
+                let (path, listed) = trust_question(&d.app)
+                    .unwrap_or_else(|| panic!("{given:?}: opened {:?} unasked", d.app.repo_root));
+                assert_eq!(path, evil.to_string_lossy(), "{given:?}");
+                assert!(
+                    listed.iter().any(|c| c.starts_with("filter.evil.clean")),
+                    "{given:?}: {listed:?}"
+                );
+                assert_eq!(d.app.repo_root, "", "{given:?}");
+                assert!(!marker.exists(), "{given:?}: the filter ran");
+                std::env::set_current_dir(area).unwrap();
+            }
+
+            // `core.bare = true` in a working tree's settings, and a signed commit on screen.
+            let repo = fixture_repo(area);
+            let tree = git_stdout(&repo, &["rev-parse", "HEAD^{tree}"])
+                .trim()
+                .to_string();
+            let parent = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let object = area.join("commit.txt");
+            fs::write(
+                &object,
+                format!(
+                    "tree {tree}\nparent {parent}\nauthor A <a@b> 1700000000 +0000\ncommitter A <a@b> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n"
+                ),
+            )
+            .unwrap();
+            let hash = git_stdout(
+                &repo,
+                &[
+                    "hash-object",
+                    "-t",
+                    "commit",
+                    "-w",
+                    object.to_str().unwrap(),
+                ],
+            )
+            .trim()
+            .to_string();
+            git(&repo, &["update-ref", "refs/heads/main", &hash]);
+            let marker = area.join("gpg-ran");
+            let script = area.join("gpg.sh");
+            fs::write(
+                &script,
+                format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            git(&repo, &["config", "core.bare", "true"]);
+            git(&repo, &["config", "gpg.program", script.to_str().unwrap()]);
+            let repo = fs::canonicalize(&repo).unwrap();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let app = CtrlGitApp::started(&ctx, Some(repo.join("dir")), test_config());
+            let mut d = Driver::around(ctx, app);
+            d.settle();
+            d.settle_until_still();
+            let (path, listed) = trust_question(&d.app).expect("asked");
+            assert_eq!(path, repo.to_string_lossy());
+            assert!(
+                listed.iter().any(|c| c.starts_with("gpg.program")),
+                "{listed:?}"
+            );
+            assert_eq!(d.app.repo_root, "");
+            assert!(!marker.exists(), "gpg.program ran");
+        }
+    );
+}
+
+/// Review 2026-12-01b, M5, B4 and the roadmap's *File > Open* on a `.git` that leads nowhere: a
+/// folder dropped on the window follows the rules of File > Open Repository, and neither runs a
+/// git that can only fail. A folder in no repository and a bare repository are said with no git
+/// (the drop ran a failing `git rev-parse` and said a bare repository with the generic message);
+/// a `.git` that leads nowhere asks the trust question, as at startup (both refused it); a
+/// repository's `.git`, or a folder in it, opens its working tree with no `git rev-parse`.
+#[cfg(unix)]
+#[test]
+fn e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git() {
+    run_isolated!(
+        "e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git",
+        |area| {
+            let repo = fixture_repo(area);
+            let plain = area.join("plain");
+            fs::create_dir_all(&plain).unwrap();
+            let bare = area.join("server.git");
+            fs::create_dir_all(&bare).unwrap();
+            git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+            let dangling = area.join("dangling");
+            fs::create_dir_all(&dangling).unwrap();
+            std::os::unix::fs::symlink("nowhere", dangling.join(".git")).unwrap();
+            let [plain, bare, dangling] =
+                [plain, bare, dangling].map(|p| fs::canonicalize(p).unwrap());
+            let mut d = Driver::open_trusted(&repo);
+            d.settle_until_still();
+            let failed_since = |before: u64| -> Vec<String> {
+                ctrlgit_core::get_git_command_log()
+                    .into_iter()
+                    .filter(|entry| entry.id > before && !entry.success)
+                    .map(|entry| format!("{} $ {}", entry.repo_path, entry.command))
+                    .collect()
+            };
+            for drop in [true, false] {
+                for (folder, said) in [
+                    (&plain, "drop the folder of a Git repository"),
+                    (&bare, "bare repository"),
+                ] {
+                    let before = last_git_command_id();
+                    d.app.status_message = None;
+                    if drop {
+                        d.drop_paths(std::slice::from_ref(folder));
+                    } else {
+                        d.app.open_picked_folder(folder);
+                    }
+                    d.settle();
+                    assert_eq!(git_commands_since(folder, before), Vec::<String>::new());
+                    assert_eq!(failed_since(before), Vec::<String>::new(), "{folder:?}");
+                    let status = status_text(&d.app);
+                    let said = if drop { said } else { "Not opened: " };
+                    assert!(status.contains(said), "drop {drop}, {folder:?}: {status}");
+                    assert!(d.app.prompt_modal.is_none(), "{folder:?}");
+                }
+                if drop {
+                    d.drop_paths(std::slice::from_ref(&dangling));
+                } else {
+                    d.app.open_picked_folder(&dangling);
+                }
+                d.run_until("the trust question of the dangling .git", |app| {
+                    trust_question(app).is_some_and(|(path, _)| path == dangling.to_string_lossy())
+                });
+                d.settle();
+                d.click_label("Don't Open");
+                d.settle();
+            }
+
+            // A repository's `.git` and a folder in it: its working tree, with no `rev-parse`.
+            let repo = fs::canonicalize(&repo).unwrap();
+            for given in [repo.join(".git"), repo.join(".git/refs/heads")] {
+                let before = last_git_command_id();
+                d.app.open_picked_folder(&given);
+                d.drop_paths(std::slice::from_ref(&given));
+                d.settle();
+                let rev_parse: Vec<String> = ctrlgit_core::get_git_command_log()
+                    .into_iter()
+                    .filter(|entry| {
+                        entry.id > before && entry.command.contains("rev-parse --show-toplevel")
+                    })
+                    .map(|entry| entry.command)
+                    .collect();
+                assert_eq!(rev_parse, Vec::<String>::new(), "{given:?}");
+                assert_eq!(failed_since(before), Vec::<String>::new(), "{given:?}");
+                assert_eq!(d.app.repo_root, repo.to_string_lossy(), "{given:?}");
+            }
+        }
+    );
+}
+
+/// Review 2026-12-01b, M3, B5 and B6: *Don't Open* on the trust question of the repository
+/// CtrlGit started with kept it among the tabs and as the last repository, so every start asked
+/// again; Esc closed the question saying nothing; the message started with the whole path, which
+/// pushed the name out of the status bar. Now *Don't Open* and Esc both forget it, with another
+/// saved tab or as the only one, and say it with its name first.
+#[test]
+fn e2e_dont_open_at_startup_forgets_the_refused_repository() {
+    run_isolated!(
+        "e2e_dont_open_at_startup_forgets_the_refused_repository",
+        |area| {
+            let other = canonical_path(&fixture_repo(area))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let risky = area.join("risky");
+            fs::create_dir_all(&risky).unwrap();
+            git(&risky, &["init", "-q", "-b", "main"]);
+            git(&risky, &["config", "core.fsmonitor", "echo"]);
+            let risky = canonical_path(&risky).unwrap();
+            let risky_s = risky.to_string_lossy().into_owned();
+            // Started with nothing to open from a folder in no repository.
+            std::env::set_current_dir(area).unwrap();
+            for (tabs, escape) in [(true, false), (false, false), (true, true), (false, true)] {
+                let config = CtrlGitConfig {
+                    open_repo_tabs: if tabs {
+                        vec![other.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    last_opened_repo: tabs.then(|| other.clone()),
+                    reopen_tabs_at_startup: true,
+                    ..test_config()
+                };
+                let what = format!("tabs {tabs}, escape {escape}");
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let app = CtrlGitApp::started(&ctx, Some(risky.clone()), config);
+                let mut d = Driver::around(ctx, app);
+                d.settle();
+                assert!(
+                    trust_question(&d.app).is_some_and(|(path, _)| path == risky_s),
+                    "{what}: not asked"
+                );
+                if escape {
+                    d.key(Key::Escape, Modifiers::NONE);
+                } else {
+                    d.click_label("Don't Open");
+                }
+                d.settle();
+                assert!(d.app.prompt_modal.is_none(), "{what}");
+                assert_eq!(d.app.repo_root, "", "{what}");
+                assert!(!d.app.open_repo_tabs.contains(&risky_s), "{what}");
+                assert!(!d.app.config.open_repo_tabs.contains(&risky_s), "{what}");
+                assert_eq!(
+                    d.app.config.last_opened_repo,
+                    tabs.then(|| other.clone()),
+                    "{what}"
+                );
+                if tabs {
+                    assert_eq!(d.app.open_repo_tabs, std::slice::from_ref(&other), "{what}");
+                }
+                assert_eq!(
+                    status_text(&d.app),
+                    format!("Not opened: risky ({risky_s})"),
+                    "{what}"
+                );
+
+                // The next start does not ask again: the other tab opens, or the first screen.
+                let again =
+                    CtrlGitApp::started(&egui::Context::default(), None, d.app.config.clone());
+                assert!(again.prompt_modal.is_none(), "{what}: asked again");
+                assert_eq!(
+                    again.repo_root,
+                    if tabs { other.clone() } else { String::new() },
+                    "{what}"
+                );
+
+                // Opened again and trusted, it opens, and *Not opened* is no longer said.
+                d.app.open_repository(risky_s.clone());
+                d.run_until("the question again", |app| trust_question(app).is_some());
+                d.click_label("Trust and Open");
+                d.run_until("the trusted repository open", |app| {
+                    app.repo_root == risky_s && app.repo_state.is_some()
+                });
+                d.settle_until_still();
+                let status = status_text(&d.app);
+                assert!(!status.starts_with("Not opened"), "{what}: {status}");
+                assert_eq!(
+                    d.app.config.last_opened_repo.as_deref(),
+                    Some(risky_s.as_str())
+                );
+            }
+        }
+    );
+}
+
+/// Review 2026-12-01b, B7: a `.git` the user may not read (permissions 000) was said "not a Git
+/// folder Git uses"; the question says the permission now.
+#[cfg(unix)]
+#[test]
+fn e2e_a_dot_git_closed_by_its_permissions_is_said_in_the_question() {
+    run_isolated!(
+        "e2e_a_dot_git_closed_by_its_permissions_is_said_in_the_question",
+        |area| {
+            use std::os::unix::fs::PermissionsExt;
+            let repo = fs::canonicalize(fixture_repo(area)).unwrap();
+            let dot_git = repo.join(".git");
+            fs::set_permissions(&dot_git, fs::Permissions::from_mode(0o000)).unwrap();
+            // Root, or a file system that ignores permissions: nothing to say.
+            if fs::read_dir(&dot_git).is_ok() {
+                fs::set_permissions(&dot_git, fs::Permissions::from_mode(0o755)).unwrap();
+                return;
+            }
+            let app =
+                CtrlGitApp::started(&egui::Context::default(), Some(repo.clone()), test_config());
+            let question = trust_question(&app);
+            fs::set_permissions(&dot_git, fs::Permissions::from_mode(0o755)).unwrap();
+            let (path, listed) = question.expect("asked");
+            assert_eq!(path, repo.to_string_lossy());
+            assert!(
+                listed.iter().any(|c| c.contains("permission denied")),
+                "{listed:?}"
+            );
+            assert_eq!(app.repo_root, "");
+        }
+    );
+}
+
+/// Counter-review of review 2026-12-01b, phase 1: a folder whose `.git` file names the Git folder
+/// of a repository found this session to run nothing opened with no question, through that
+/// answer, while its own working tree has a submodule whose settings run a command (the check of
+/// the first repository never looked at it). The answer is remembered for the folder checked.
+#[test]
+fn e2e_a_folder_sharing_a_checked_git_folder_is_looked_at_itself() {
+    run_isolated!(
+        "e2e_a_folder_sharing_a_checked_git_folder_is_looked_at_itself",
+        |area| {
+            let r1 = fixture_repo(area);
+            let head = git_stdout(&r1, &["rev-parse", "HEAD"]).trim().to_string();
+            git(
+                &r1,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{head},sub"),
+                ],
+            );
+            git(&r1, &["commit", "-qm", "a gitlink"]);
+            let r2 = area.join("r2");
+            let sub = r2.join("sub");
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(
+                r2.join(".git"),
+                format!("gitdir: {}\n", r1.join(".git").display()),
+            )
+            .unwrap();
+            fs::write(
+                r2.join(".gitmodules"),
+                "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+            )
+            .unwrap();
+            git(&sub, &["init", "-q", "-b", "main"]);
+            git(&sub, &["config", "core.fsmonitor", "echo"]);
+            let r2 = canonical_path(&r2).unwrap().to_string_lossy().into_owned();
+
+            let mut d = Driver::open(&r1);
+            assert!(d.app.prompt_modal.is_none(), "the first one runs nothing");
+            d.app.open_repository(r2.clone());
+            d.run_until("the question for the second folder", |app| {
+                trust_question(app).is_some_and(|(path, _)| path == r2)
+            });
+            let (_, listed) = trust_question(&d.app).unwrap();
+            assert!(
+                listed.iter().any(|c| c.contains("core.fsmonitor")),
+                "{listed:?}"
+            );
+            assert_ne!(d.app.repo_root, r2);
+        }
+    );
+}
