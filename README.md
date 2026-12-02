@@ -175,7 +175,7 @@ ctrlgit-app/
 │           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
 │           ├── settings/         # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
-│           ├── splash/           # The startup animation over the window: four seals, the logo's ring
+│           ├── splash/           # The startup animation over the window: five seals, the logo's ring
 │           └── theme.rs          # Theme presets (13), palette tokens & typography
 └── docs/                         # Detailed architectural & user guides
     ├── ARCHITECTURE.md           # Deep dive into engine internals, lanes, and memory model

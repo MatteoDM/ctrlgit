@@ -12,6 +12,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **A fifth startup animation, *Golden Bloom*.** A circle with a twelve-pointed star engraved in
+  it; fifty-five commits bloom from its center at the golden angle, along eight spirals in the
+  branch colors; pulses of light run out along the spirals, and the commits spiral out to take
+  their orbit on the circle, which tilts into the logo's ring. It takes its turn after *Flamel
+  Convergence*.
+
+### Changed
+- **Every startup animation ends with motes of light around the logo**, as *Flamel Convergence*
+  did alone.
+
 ### Fixed
 - **The planet's ring is whole at its two ends, in the app icons and at the end of the startup
   animation.** The icons' ring had a notch and a seam where it turns at each end (the band that

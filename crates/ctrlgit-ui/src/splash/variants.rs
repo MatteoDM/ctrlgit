@@ -1,4 +1,4 @@
-//! The four seals, each in four phases of its time `p` (0 to 1): engraving (to 0.28), rotation
+//! The five seals, each in four phases of its time `p` (0 to 1): engraving (to 0.28), rotation
 //! (to 0.55), resonance (to 0.78), and the emblem (to 1). From the "Alchimia Geometrica" studio,
 //! in its multi-branch palette.
 
@@ -8,11 +8,12 @@ use egui::{FontId, Pos2, Rect, pos2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// The names of the seals, in the order they take turns.
-pub(super) const NAMES: [&str; 4] = [
+pub(super) const NAMES: [&str; 5] = [
     "Resonance Wave",
     "Control Astrolabe",
     "Portal Engraving",
     "Flamel Convergence",
+    "Golden Bloom",
 ];
 
 /// Draws seal `variant` at time `p` in `rect`. `zoom` enlarges the whole of it (as it fades
@@ -45,10 +46,19 @@ pub(super) fn draw(
         0 => resonance_wave(&c, center, base, p, &phases),
         1 => control_astrolabe(&c, center, base * 36.0 / 35.0, p, &phases),
         2 => portal_engraving(&c, center, base, p, &phases),
-        _ => flamel_convergence(&c, center, base, p, &phases),
+        3 => flamel_convergence(&c, center, base, p, &phases),
+        _ => golden_bloom(&c, center, base, p, &phases),
     }
     if phases.p4 > 0.005 {
-        // Every seal ends in the mark: its outer circle tilts into the planet's ring.
+        // Every seal ends in the mark, with motes of light around it: its outer circle tilts
+        // into the planet's ring.
+        c.motes(
+            center,
+            base * 0.78,
+            p,
+            ease_out_cubic(sub(phases.p4, 0.2, 0.85)) * 0.6,
+            c.pal.ice,
+        );
         emblem::draw(
             &c,
             center,
@@ -669,12 +679,163 @@ fn flamel_convergence(c: &Canvas<'_>, center: Pos2, base: f32, p: f32, ph: &Phas
 
     if ph.p4 > 0.005 {
         c.wave(center, base * 0.98, sub(ph.p4, 0.0, 0.72), c.pal.cyan, 2.0);
-        c.motes(
+    }
+}
+
+/// 05: a circle with a twelve-pointed star engraved in it, fifty-five commits blooming from its
+/// center at the golden angle, the bloom's eight spiral branches lit from the middle out, and the
+/// commits spiralling out to take their orbit on the circle the emblem's ring comes from.
+fn golden_bloom(c: &Canvas<'_>, center: Pos2, base: f32, p: f32, ph: &Phases) {
+    /// A Fibonacci number of commits, and the spirals that every eighth of them lie on.
+    const COMMITS: usize = 55;
+    const ARMS: usize = 8;
+    // The golden angle: each commit turned this far from the one before it.
+    let golden = PI * (3.0 - 5f32.sqrt());
+    let outer = 1.0 - ease_out_cubic(sub(ph.p4, 0.05, 0.6));
+    let r = base;
+
+    if outer > 0.005 {
+        // The circle, engraved from twelve o'clock.
+        let circle_p = ease_out_quart(sub(ph.p1, 0.0, 0.7));
+        c.glow_arc(
             center,
-            base * 0.78,
-            p,
-            ease_out_cubic(sub(ph.p4, 0.2, 0.85)) * 0.6,
-            c.pal.ice,
+            r,
+            -FRAC_PI_2,
+            -FRAC_PI_2 + TAU * circle_p,
+            c.pal.blue,
+            1.45,
+            outer * 0.9,
+            0.9,
         );
+        if circle_p > 0.01 && circle_p < 0.99 {
+            c.light_tip(
+                on_circle(center, r, -FRAC_PI_2 + TAU * circle_p),
+                outer,
+                c.pal.ice,
+                2.6,
+            );
+        }
+
+        // The bloom (see below) and the commits' flight to the circle.
+        let bloom = sub(p, 0.16, 0.52);
+        let orbit = ease_in_out_cubic(sub(ph.p3, 0.3, 1.0));
+
+        // The star {12/5}: twelve points, each joined to the fifth after it, one closed line
+        // through all of them; it turns half a point as the bloom opens, and steps back while
+        // the spirals are out.
+        let behind = 1.0 - 0.45 * ease_in_out_cubic(bloom) * (1.0 - orbit);
+        let spin = ease_in_out_cubic(ph.p2) * (PI / 12.0) + ph.p3 * 0.08;
+        let star: Vec<Pos2> = (0..=12)
+            .map(|i| {
+                let point = (i * 5 % 12) as f32;
+                on_circle(center, r * 0.9, spin - FRAC_PI_2 + point * TAU / 12.0)
+            })
+            .collect();
+        c.progressive(
+            &star,
+            ease_out_quart(sub(ph.p1, 0.18, 1.0)),
+            c.pal.cyan,
+            1.05,
+            outer * 0.55 * behind,
+            0.6,
+            ph.p1 < 1.0,
+        );
+        // The small circle the star's chords touch (cos 75° of its radius).
+        let inner_p = ease_out_cubic(sub(p, 0.2, 0.42));
+        c.glow_arc(
+            center,
+            r * 0.9 * (5.0 * PI / 12.0).cos(),
+            FRAC_PI_2,
+            FRAC_PI_2 + TAU * inner_p,
+            c.pal.purple,
+            0.95,
+            outer * 0.5,
+            0.55,
+        );
+
+        // The bloom: commit k at the golden angle from the one before, as far out as the root
+        // of k (each takes the same room), from the center to four fifths of the circle.
+        // Then each spirals out onto the circle, turning further the nearer the center it was.
+        let turn = -FRAC_PI_2 + ease_out_cubic(ph.p2) * 0.35;
+        let place = |k: usize, orbit: f32| {
+            let near = ((k as f32 + 0.5) / COMMITS as f32).sqrt();
+            let radius = lerp(r * 0.8 * near, r, orbit);
+            let angle = turn + k as f32 * golden + orbit * 0.9 * (1.0 - near);
+            on_circle(center, radius, angle)
+        };
+        let appear = |k: usize| {
+            let at = 0.62 * k as f32 / COMMITS as f32;
+            clamp01(ease_out_back(sub(bloom, at, at + 0.38)))
+        };
+
+        // The eight spirals, every eighth commit on one, in the branch colors: drawn out as
+        // the bloom reaches them, then charged with light from the middle out.
+        let arms_alpha = outer * (1.0 - orbit);
+        if arms_alpha > 0.005 && bloom > 0.0 {
+            for arm in 0..ARMS {
+                let pts: Vec<Pos2> = std::iter::once(center)
+                    .chain((arm..COMMITS).step_by(ARMS).map(|k| place(k, orbit)))
+                    .collect();
+                let color = c.pal.branches[arm % 4];
+                c.progressive(
+                    &pts,
+                    sub(bloom, 0.0, 0.62),
+                    color,
+                    0.95,
+                    arms_alpha * 0.55,
+                    0.55,
+                    false,
+                );
+                if ph.p3 > 0.005 {
+                    let env = (sub(ph.p3, 0.0, 0.7) * PI).sin();
+                    c.path_pulse(
+                        &pts,
+                        sub(ph.p3, 0.0, 0.7) * 1.25,
+                        0.3,
+                        color,
+                        1.8,
+                        env * arms_alpha,
+                    );
+                }
+            }
+        }
+
+        // The commits, the outer ones larger; a flash where each lands on the circle.
+        for k in 0..COMMITS {
+            let shown = appear(k);
+            if shown <= 0.01 {
+                continue;
+            }
+            let at = place(k, orbit);
+            let size = (1.3 + 2.4 * (k as f32 / COMMITS as f32).sqrt()) * c.k;
+            let color = c.pal.branches[(k % ARMS) % 4];
+            c.commit_node(at, size * shown, color, outer, k % 3 != 0, 0.8);
+            if orbit > 0.7 && orbit < 0.999 {
+                // A soft flash, not a ring: fifty-five rings of light were thrice the vertices of
+                // any other seal's frame.
+                let landed = sub(orbit, 0.7, 1.0);
+                c.radial(
+                    at,
+                    size * (3.0 + 5.0 * landed),
+                    color,
+                    (1.0 - landed) * 0.45 * outer,
+                );
+            }
+        }
+
+        // HEAD, the first commit, at the heart of the bloom.
+        if bloom > 0.0 {
+            let heart = ease_out_cubic(sub(bloom, 0.0, 0.3)) * (1.0 - orbit * 0.6);
+            c.light_tip(
+                center,
+                heart * outer,
+                c.pal.ice,
+                2.4 + 1.2 * (ph.p3 * PI).sin(),
+            );
+        }
+    }
+
+    if ph.p4 > 0.005 {
+        c.wave(center, base * 0.96, sub(ph.p4, 0.0, 0.7), c.pal.ice, 1.9);
     }
 }

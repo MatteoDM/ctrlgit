@@ -464,11 +464,14 @@ impl Canvas<'_> {
             return;
         }
         const RINGS: u32 = 8;
-        const STEPS: u32 = 48;
+        // As many sides as keep each within half a pixel of the circle, from 12 to 48: a small
+        // glow (a commit's, of which a seal may draw dozens) needs far fewer than a large one.
+        let pixels = (radius * self.painter.pixels_per_point()).max(1.0);
+        let steps = ((PI / (1.0 - 0.5 / pixels).max(-1.0).acos()).ceil() as u32).clamp(12, 48);
         // exp(-5 r²), lowered and stretched to end at exactly 0 on the rim.
         let falloff = |r: f32| ((-5.0 * r * r).exp() - (-5.0f32).exp()) / (1.0 - (-5.0f32).exp());
         let mut mesh = Mesh::default();
-        mesh.reserve_vertices((1 + RINGS * STEPS) as usize);
+        mesh.reserve_vertices((1 + RINGS * steps) as usize);
         mesh.colored_vertex(
             center,
             glow_color(color, intensity * self.opacity, self.pal.light),
@@ -476,17 +479,17 @@ impl Canvas<'_> {
         for ring in 1..=RINGS {
             let r = ring as f32 / RINGS as f32;
             let shade = glow_color(color, intensity * falloff(r) * self.opacity, self.pal.light);
-            for i in 0..STEPS {
-                let a = TAU * i as f32 / STEPS as f32;
+            for i in 0..steps {
+                let a = TAU * i as f32 / steps as f32;
                 mesh.colored_vertex(on_circle(center, radius * r, a), shade);
             }
         }
-        for i in 0..STEPS {
-            let j = (i + 1) % STEPS;
+        for i in 0..steps {
+            let j = (i + 1) % steps;
             mesh.add_triangle(0, 1 + i, 1 + j);
             for ring in 1..RINGS {
-                let inner = 1 + (ring - 1) * STEPS;
-                let outer = 1 + ring * STEPS;
+                let inner = 1 + (ring - 1) * steps;
+                let outer = 1 + ring * steps;
                 mesh.add_triangle(inner + i, outer + i, inner + j);
                 mesh.add_triangle(inner + j, outer + i, outer + j);
             }

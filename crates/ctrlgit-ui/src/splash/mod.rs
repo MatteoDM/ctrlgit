@@ -1,4 +1,4 @@
-//! The animation the window opens with: one of four geometric seals, drawn in the branch colors,
+//! The animation the window opens with: one of five geometric seals, drawn in the branch colors,
 //! that closes on CtrlGit's emblem and fades into the interface. The seals take turns, one per
 //! start (`ctrlgit.ui.startupAnimationNext`); `ctrlgit.ui.startupAnimation` sets its pace or
 //! turns it off (Settings → Appearance). Any key or click skips it.
@@ -265,7 +265,7 @@ mod tests {
             shown.push(variant);
             next = next_after(variant);
         }
-        assert_eq!(shown, vec![0, 1, 2, 3, 0]);
+        assert_eq!(shown, vec![0, 1, 2, 3, 4, 0]);
         // A value edited by hand past the last seal still names one.
         assert_eq!(variant_for(41), 1);
     }

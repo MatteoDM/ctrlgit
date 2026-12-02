@@ -625,7 +625,7 @@ fn render_startup_animation_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool
     labels.push("Play");
     let control_w = choices_width(ui, &labels);
     let title = "Startup Animation";
-    let desc = "Played over the window as it opens, one of four seals in turn; any key or click skips it. Quick takes 1.3 s, Cinematic 2.4 s";
+    let desc = "Played over the window as it opens, one of five seals in turn; any key or click skips it. Quick takes 1.3 s, Cinematic 2.4 s";
     if !row_shown(title, desc) {
         return false;
     }
