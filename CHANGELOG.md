@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-02
+
 ### Added
 - ***Git: Open Submodule…* and *Git: Deinitialize Submodule…* in the command palette**, as the
   submodule's menu has them: the second step lists the submodules (*Deinitialize* only those
@@ -4096,7 +4098,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.1...v0.26.0
 [0.25.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.24.1...v0.25.0
