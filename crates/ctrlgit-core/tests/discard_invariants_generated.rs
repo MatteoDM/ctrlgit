@@ -856,6 +856,28 @@ fn put_back_to_recorded(
     })
 }
 
+/// Whether `path`, in a submodule, is its `.git` link or a file of its HEAD as it was: a file its
+/// clone in the Git directory still holds when `deinit` deletes it (code review 2026-12-01b, M2:
+/// `deinit` puts in the bin only what neither a commit nor the clone holds).
+fn kept_by_its_clone(links: &[Gitlink], path: &str, before: &[u8]) -> bool {
+    links.iter().any(|link| {
+        let Some(inside) = path.strip_prefix(&format!("{}/", link.path)) else {
+            return false;
+        };
+        if inside == ".git" {
+            return true;
+        }
+        let (Some((git_dir, _)), Some(head)) = (&link.git_dir, &link.head) else {
+            return false;
+        };
+        let out = common::git()
+            .arg(format!("--git-dir={}", git_dir.display()))
+            .args(["cat-file", "blob", &format!("{head}:{inside}")])
+            .output();
+        out.is_ok_and(|out| out.status.success() && out.stdout == before)
+    })
+}
+
 /// The hash git gives `content` as a blob (nothing written).
 fn blob_hash(root: &Path, content: &[u8]) -> String {
     use std::io::Write;
@@ -1449,9 +1471,7 @@ fn run_case(case: &Case) -> Outcome {
     }
     let uses_bin = !matches!(
         resolved.action,
-        WorkingTreeAction::PutBack { .. }
-            | WorkingTreeAction::CheckoutWithAutostash
-            | WorkingTreeAction::Deinit { .. }
+        WorkingTreeAction::PutBack { .. } | WorkingTreeAction::CheckoutWithAutostash
     );
     if case.bin && uses_bin && !matches!(said, Said::Refused(_)) {
         let in_bin: HashSet<&Vec<u8>> = bin.values().collect();
@@ -1460,6 +1480,7 @@ fn run_case(case: &Case) -> Outcome {
             if in_bin.contains(content)
                 || committed(&root, &head, path).as_ref() == Some(content)
                 || put_back_to_recorded(&root, &links, path, content, after.get(path.as_str()))
+                || kept_by_its_clone(&links, path, content)
                 || built
                     .repositories
                     .iter()

@@ -310,3 +310,29 @@ fn a_gitlink_staged_again_is_seen_by_the_next_tick() {
         assert_eq!(paths, Some(vec!["deps/lib".to_string()]));
     });
 }
+
+/// The gitlink taken out of the index only (`git rm --cached`, not committed yet: `HEAD` still
+/// records it, `.gitmodules` keeps its section): git looks at the index, so `git submodule
+/// status` lists nothing and `git submodule update -- <path>` fails; CtrlGit listed it (the `HEAD`
+/// gitlink counted) and its *Update* failed (code review 2026-12-01b, M1). Staged again, it is
+/// listed again.
+#[test]
+fn a_gitlink_taken_out_of_the_index_only_is_no_longer_listed() {
+    both_ways(|| {
+        let area = Area::new("rm_cached_only");
+        let lib = library(&area, "lib");
+        let top = repo(&area, "top");
+        commit_file(&top, "a.txt", "a\n");
+        git(&top, &["submodule", "add", "-q", root(&lib), "deps/lib"]);
+        git(&top, &["commit", "-qm", "add lib"]);
+
+        git(&top, &["rm", "-q", "--cached", "deps/lib"]);
+        assert_eq!(git(&top, &["submodule", "status"]), "", "git lists none");
+        assert_eq!(listed(&top), Vec::<String>::new());
+        updates_each_listed(&top);
+
+        git(&top, &["add", "deps/lib"]);
+        assert_eq!(listed(&top), ["deps/lib"]);
+        updates_each_listed(&top);
+    });
+}

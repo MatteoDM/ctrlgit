@@ -3579,12 +3579,41 @@ fn what_the_stash_would_delete(root: &str) -> AppResult<Vec<String>> {
     Ok(found)
 }
 
+/// The files on disk marked *Assume Unchanged* or *Skip Worktree* (by hand or by a sparse
+/// checkout) whose content is not the one the index records, sorted: what `git submodule deinit`
+/// deletes with them though no status lists it (counter-review of code review 2026-12-01b, M2: a
+/// file marked *Skip Worktree* with local changes went for good). One `git ls-files -v` more
+/// than [`assumed_with_changes`], and its hashing.
+pub(crate) fn marked_with_changes_on_disk(root: &str) -> AppResult<Vec<String>> {
+    // `S`, or `s` with both marks; read with git, which names a sparse checkout's marks too.
+    let out = git_exec_bytes(root, &["ls-files", "-v", "-z"])?;
+    let skipped: BTreeSet<String> = out
+        .split(|&b| b == 0)
+        .filter(|entry| {
+            entry.len() >= 3 && entry[1] == b' ' && entry[0].eq_ignore_ascii_case(&b's')
+        })
+        .map(|entry| String::from_utf8_lossy(&entry[2..]).into_owned())
+        .collect();
+    let mut changed = assumed_with_changes(root)?;
+    changed.extend(differing_from_index(root, skipped.into_iter().collect())?);
+    changed.retain(|path| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok());
+    changed.sort();
+    changed.dedup();
+    Ok(changed)
+}
+
 /// The files marked *Assume Unchanged* whose content on disk is not the one the index records:
 /// local changes no `git status` lists. One `git hash-object --stdin-paths` (with the
 /// attributes' filters, as git stores the file) against one `git ls-files --stage`; nothing
 /// without such a file.
 fn assumed_with_changes(root: &str) -> AppResult<Vec<String>> {
-    let (assumed, odd): (Vec<String>, Vec<String>) = assume_unchanged_files(root)?
+    differing_from_index(root, assume_unchanged_files(root)?.into_iter().collect())
+}
+
+/// Of `files` (paths of the index), those whose content on disk is not the one the index
+/// records, a file gone from the disk and a name `hash-object` can't read included, sorted.
+fn differing_from_index(root: &str, files: Vec<String>) -> AppResult<Vec<String>> {
+    let (assumed, odd): (Vec<String>, Vec<String>) = files
         .into_iter()
         .partition(|path| !path.contains(['\n', '\r']) && !path.starts_with('"'));
     // A name `hash-object --stdin-paths` can't read as written (a line break, a leading quote)
@@ -3669,9 +3698,7 @@ pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
 /// for a submodule checked out; a failure stops before anything is deleted.
 pub(crate) fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
     let pathspec = format!(":(literal){path}");
-    if Path::new(root).join(path).join(".git").exists() {
-        git_exec(root, &["submodule", "absorbgitdirs", "--", &pathspec])?;
-    }
+    absorb_git_dirs(root, path)?;
     let mut args = vec!["submodule", "deinit"];
     if force {
         args.push("-f");
@@ -3680,11 +3707,24 @@ pub(crate) fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult
     git_exec(root, &args).map(|_| ())
 }
 
+/// `git submodule absorbgitdirs -- :(literal)<path>` for the submodule checked out at `path`:
+/// a `.git` folder in it, or in a submodule nested in it, goes to the Git directory, where
+/// `deinit` keeps it; nothing for one not checked out. Run before anything of it goes to the
+/// bin: git refuses some (a gitlink in it that `.gitmodules` does not name), and nothing must be
+/// binned for a `deinit` that does not run (counter-review of code review 2026-12-01b, M2).
+pub(crate) fn absorb_git_dirs(root: &str, path: &str) -> AppResult<()> {
+    if Path::new(root).join(path).join(".git").exists() {
+        let pathspec = format!(":(literal){path}");
+        git_exec(root, &["submodule", "absorbgitdirs", "--", &pathspec])?;
+    }
+    Ok(())
+}
+
 /// What `git submodule deinit -f` of the submodule checked out at `root` deletes that no `git
 /// status` there lists: its ignored files and folders (`git ls-files --others --ignored
 /// --exclude-standard --directory`, a folder counted once), and its files marked *Assume
-/// Unchanged* whose content is not the one the index records ([`assumed_with_changes`]; one
-/// already deleted from the disk loses nothing more). For the confirmation of *Delete
+/// Unchanged* or *Skip Worktree* whose content is not the one the index records
+/// ([`marked_with_changes_on_disk`]; one already deleted from the disk loses nothing more). For the confirmation of *Delete
 /// Submodule…* (U5). Two git commands, one more for the *Assume Unchanged* files when there are
 /// some; read on a thread, when the dialog opens.
 pub(crate) fn deleted_unlisted(root: &str) -> AppResult<(usize, usize)> {
@@ -3700,10 +3740,8 @@ pub(crate) fn deleted_unlisted(root: &str) -> AppResult<(usize, usize)> {
         ],
     )?)
     .len();
-    let assumed = assumed_with_changes(root)?
-        .into_iter()
-        .filter(|path| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok())
-        .count();
+    // *Skip Worktree* ones too (counter-review of code review 2026-12-01b, M2).
+    let assumed = marked_with_changes_on_disk(root)?.len();
     Ok((ignored, assumed))
 }
 

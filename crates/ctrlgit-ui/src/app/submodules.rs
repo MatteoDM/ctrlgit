@@ -350,6 +350,27 @@ pub struct SubmoduleDeleteForm {
     pub gitmodules_unstaged: bool,
 }
 
+/// *Deinitialize Submodule*.
+#[derive(Debug, Clone)]
+pub struct SubmoduleDeinitForm {
+    pub path: String,
+    pub force: bool,
+    /// What `git submodule deinit` deletes with its folder, read from the files when the dialog
+    /// opens (`ops::submodule_uncommitted`, as *Delete Submodule* reads it): `None` while it is
+    /// read (code review 2026-12-01b, M2).
+    pub lost: LostAnswer,
+    /// Whether git refuses it without *Force*, read with `lost` (`ops::deinit_needs_force`: also a
+    /// HEAD or a staged commit other than the one recorded, which `lost` does not count).
+    pub needs_force: bool,
+    /// The number of the read whose answer it waits for ([`deinit_lost_id`]).
+    pub reading: u64,
+}
+
+/// Where what deinitializing a submodule loses, read number `reading`, waits for its dialog.
+fn deinit_lost_id(reading: u64) -> egui::Id {
+    egui::Id::unique(("ctrlgit-submodule-deinit-lost", reading))
+}
+
 /// *Remove Worktree*, with its branch and that branch on its remote.
 #[derive(Debug, Clone)]
 pub struct WorktreeRemoveForm {
@@ -479,6 +500,47 @@ impl CtrlGitApp {
                 app.repaint.data_mut(|d| {
                     d.insert_temp::<(LostAnswer, CloneAnswer)>(id, (Some(lost), Some(clone)))
                 });
+                app.repaint.request_repaint();
+            },
+        );
+    }
+
+    /// Opens *Deinitialize Submodule* for the submodule at `path`, and reads on a thread what
+    /// `git submodule deinit` deletes with its folder, for the dialog to name before the click
+    /// (code review 2026-12-01b, M2).
+    pub(crate) fn open_deinit_submodule(&mut self, path: &str) {
+        let Some(sub) = self.submodule_named(path) else {
+            self.set_status(format!("No submodule at '{path}'"));
+            return;
+        };
+        let path = sub.path.clone();
+        let reading = next_reading();
+        let id = deinit_lost_id(reading);
+        self.prompt_modal = Some(PromptModal::DeinitSubmodule(Box::new(
+            SubmoduleDeinitForm {
+                path: path.clone(),
+                force: false,
+                lost: None,
+                needs_force: false,
+                reading,
+            },
+        )));
+        self.read_then(
+            "submodule's changes",
+            move |root| {
+                let lost = ctrlgit_core::ops::submodule_uncommitted(root, &path)
+                    .map_err(|e| e.to_string());
+                (lost, ctrlgit_core::ops::deinit_needs_force(root, &path))
+            },
+            move |app, (lost, needs_force)| {
+                let waits = |modal: &PromptModal| {
+                    matches!(modal, PromptModal::DeinitSubmodule(form) if form.reading == reading)
+                };
+                if !app.a_dialog_waits(waits) {
+                    return;
+                }
+                app.repaint
+                    .data_mut(|d| d.insert_temp::<(LostAnswer, bool)>(id, (Some(lost), needs_force)));
                 app.repaint.request_repaint();
             },
         );
@@ -1383,8 +1445,14 @@ fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
     }
     if lost.assumed > 0 {
         parts.push(format!(
-            "{} file(s) marked Assume Unchanged, with their changes",
+            "{} file(s) marked Assume Unchanged or Skip Worktree, with their changes",
             lost.assumed
+        ));
+    }
+    if lost.nested_not_checked_out > 0 {
+        parts.push(format!(
+            "{} item(s) in the folders of submodules nested in it that are not checked out",
+            lost.nested_not_checked_out
         ));
     }
     match parts.as_slice() {
@@ -1482,8 +1550,9 @@ pub(super) fn render_delete_submodule(
             sentence(
                 ui,
                 format!(
-                    "{} Its uncommitted work is lost: {}.",
+                    "{} What no commit holds goes with its folder, {}: {}.",
                     Codicon::Warning.glyph(),
+                    work_fate(),
                     work_lost_words(lost)
                 ),
                 warning(),
@@ -1581,9 +1650,10 @@ pub(super) fn render_delete_submodule(
             {
                 let (path, name, remove_clone) =
                     (form.path.clone(), form.name.clone(), form.remove_clone);
-                // Not checked out, with files in its folder: they went to the bin first (code
-                // review 2026-12-01, C4), and the status bar says so.
-                let held = matches!(&form.lost, Some(Ok(lost)) if !lost.not_checked_out.is_empty());
+                // Not checked out, with files in its folder, or checked out with work no commit
+                // holds: they went to the bin first (code review 2026-12-01, C4; 2026-12-01b,
+                // M2), and the status bar says so.
+                let held = matches!(&form.lost, Some(Ok(lost)) if lost.any());
                 // The bin as the dialog said it, even if the setting is turned off before the job
                 // runs (counter-review of the merge of review 2026-12-01, F2).
                 let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
@@ -1613,6 +1683,192 @@ pub(super) fn render_delete_submodule(
                                 format!("Submodule '{path}' was not deleted. {message}")
                             }
                             e => format!("Could not delete submodule '{path}': {e}"),
+                        })
+                    },
+                ));
+                *close = true;
+            }
+        });
+    });
+}
+
+/// Where the work a submodule's folder holds goes when `deinit` deletes the folder, as the
+/// setting is now: the bin, or nowhere (code review 2026-12-01b, M2).
+fn work_fate() -> String {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        format!("to the {} first", ctrlgit_core::trash::bin_name())
+    } else {
+        "deleted for good".to_string()
+    }
+}
+
+/// *Deinitialize Submodule*: what `git submodule deinit` deletes with the folder, read when the
+/// dialog opens, named before the click with where it goes (the bin when discards go there), and
+/// git's refusal without *Force* said before it (code review 2026-12-01b, M2).
+pub(super) fn render_deinit_submodule(
+    ui: &mut egui::Ui,
+    form: &mut SubmoduleDeinitForm,
+    focus_now: bool,
+    run: &mut Option<DialogRun>,
+    close: &mut bool,
+) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *close = true;
+    }
+    sentence(
+        ui,
+        format!(
+            "Deinitialize submodule '{}'? Its folder is emptied and it leaves this repository's settings; .gitmodules and its clone in the Git directory stay, so Initialize brings it back.",
+            form.path
+        ),
+        text_bright(),
+    );
+    if form.lost.is_none()
+        && let Some((lost, needs_force)) =
+            ui.data_mut(|d| d.remove_temp::<(LostAnswer, bool)>(deinit_lost_id(form.reading)))
+    {
+        form.lost = lost;
+        form.needs_force = needs_force;
+    }
+    // Whether git refuses it without Force, as git decides it (`git rm -qn`): uncommitted work,
+    // another commit checked out or staged, files in the folder of one not checked out.
+    let refused_without_force = form.needs_force;
+    match &form.lost {
+        None => {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Reading what '{}' holds\u{2026}", form.path));
+            });
+            ui.add_space(6.0);
+            if safe_choice(ui, "Cancel", focus_now) {
+                *close = true;
+            }
+            return;
+        }
+        Some(Ok(lost)) if !lost.not_checked_out.is_empty() => {
+            ui.add_space(4.0);
+            let what = if form.force {
+                format!("which Force deletes: these go {}:", work_fate())
+            } else {
+                "which git refuses to delete without Force:".to_string()
+            };
+            sentence(
+                ui,
+                format!(
+                    "{} It is not checked out, but its folder holds what no list shows, {what}",
+                    Codicon::Warning.glyph()
+                ),
+                warning(),
+            );
+            listed(ui, &lost.not_checked_out);
+        }
+        Some(Ok(lost)) if lost.any() || refused_without_force => {
+            ui.add_space(4.0);
+            let uncommitted = lost.changed + lost.untracked > 0;
+            let text = if refused_without_force && !form.force {
+                let why = if uncommitted {
+                    format!("It has uncommitted work ({})", work_lost_words(lost))
+                } else {
+                    "Its checked-out commit, or the one staged for it here, is not the one \
+                     recorded"
+                        .to_string()
+                };
+                format!(
+                    "{} {why}, which git refuses to delete without Force.",
+                    Codicon::Warning.glyph(),
+                )
+            } else if !lost.any() {
+                format!(
+                    "{} Force deinitializes it at another commit than the one recorded: that \
+                     commit stays in its clone.",
+                    Codicon::Warning.glyph(),
+                )
+            } else {
+                let even = if refused_without_force {
+                    ""
+                } else {
+                    " (git deletes it even without Force)"
+                };
+                format!(
+                    "{} What no commit holds goes with its folder{even}, {}: {}.",
+                    Codicon::Warning.glyph(),
+                    work_fate(),
+                    work_lost_words(lost)
+                )
+            };
+            sentence(ui, text, warning());
+        }
+        Some(Ok(_)) => {
+            sentence(
+                ui,
+                "It holds nothing that its commit does not: nothing is lost.",
+                text_secondary(),
+            );
+        }
+        Some(Err(error)) => {
+            ui.add_space(4.0);
+            sentence(
+                ui,
+                format!(
+                    "{} What it holds could not be read ({error}): any uncommitted work in it is lost.",
+                    Codicon::Warning.glyph(),
+                ),
+                warning(),
+            );
+        }
+    }
+    ui.add_space(8.0);
+    ui.add(crate::toggles::CheckBox::new(
+        &mut form.force,
+        "Force (--force: delete its uncommitted work too)",
+    ));
+    let blocked = refused_without_force && !form.force;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if safe_choice(ui, "Cancel", focus_now) {
+            *close = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    !blocked,
+                    solid_button("Deinitialize Submodule", Tone::Danger),
+                )
+                .on_disabled_hover_text(
+                    "Tick Force: git refuses to delete uncommitted work without --force",
+                )
+                .clicked()
+            {
+                let (path, force) = (form.path.clone(), form.force);
+                let held = matches!(&form.lost, Some(Ok(lost)) if lost.any());
+                // The bin as the dialog said it, even if the setting is turned off before the job
+                // runs (counter-review of the merge of review 2026-12-01, F2).
+                let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
+                *run = DialogRun::job(queue(
+                    format!("Deinitializing submodule '{path}'"),
+                    None,
+                    move |root| {
+                        ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                            ctrlgit_core::ops::deinit_submodule(root, &path, force)
+                        })
+                        .map(|_| {
+                            let binned = if held && asked_the_bin {
+                                format!(
+                                    "; what its folder held is in the {}",
+                                    ctrlgit_core::trash::bin_name()
+                                )
+                            } else {
+                                String::new()
+                            };
+                            format!("Deinitialized submodule '{path}'{binned}")
+                        })
+                        .map_err(|e| match e {
+                            // What went to the bin before git failed, said as is.
+                            ctrlgit_core::AppError::PartlyDone(message) => {
+                                format!("Submodule '{path}' was not deinitialized. {message}")
+                            }
+                            e => format!("Could not deinitialize submodule '{path}': {e}"),
                         })
                     },
                 ));
@@ -1742,7 +1998,7 @@ mod tests {
                 untracked,
                 ignored,
                 assumed,
-                not_checked_out: Vec::new(),
+                ..Default::default()
             })
         };
         assert_eq!(lost(1, 2, 0, 0), "1 changed and 2 untracked file(s)");
@@ -1750,7 +2006,7 @@ mod tests {
         assert_eq!(
             lost(1, 0, 2, 1),
             "1 changed and 0 untracked file(s), 2 ignored file(s) or folder(s) and 1 file(s) \
-             marked Assume Unchanged, with their changes"
+             marked Assume Unchanged or Skip Worktree, with their changes"
         );
     }
 

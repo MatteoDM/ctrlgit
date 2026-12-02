@@ -244,6 +244,9 @@ impl CtrlGitApp {
             }
             SidebarAction::PushTag(name) => self.push_tags(vec![name], false),
             SidebarAction::UpdateSubmodule { path, recursive } => {
+                if self.said_files_in_submodule_folder(&path, "Not initialized") {
+                    return;
+                }
                 self.queue_local_job(&format!("Updating submodule '{path}'"), None, move |root| {
                     update_submodules(root, Some(std::slice::from_ref(&path)), recursive)
                         .map(|_| format!("Submodule '{path}' is at its recorded commit"))
@@ -287,6 +290,9 @@ impl CtrlGitApp {
             SidebarAction::DiscardSubmodulePrompt(path) => self.open_discard_submodule(&path),
             SidebarAction::DeleteSubmodulePrompt(path) => self.open_delete_submodule(&path),
             SidebarAction::UpdateSubmoduleFromRemote(path) => {
+                if self.said_files_in_submodule_folder(&path, "Not updated") {
+                    return;
+                }
                 let recursive = self.config.submodules_recurse;
                 self.queue_local_job(
                     &format!("Updating submodule '{path}' from its remote branch"),
@@ -300,10 +306,7 @@ impl CtrlGitApp {
                     },
                 );
             }
-            SidebarAction::DeinitSubmodulePrompt(path) => {
-                self.prompt_modal =
-                    Some(PromptModal::DeinitSubmoduleConfirm { path, force: false });
-            }
+            SidebarAction::DeinitSubmodulePrompt(path) => self.open_deinit_submodule(&path),
             SidebarAction::OpenSubmodule(full_path) => {
                 if std::path::Path::new(&full_path).join(".git").exists() {
                     *next_open_repo = Some(full_path);
@@ -314,35 +317,9 @@ impl CtrlGitApp {
                         .strip_prefix(&self.repo_root)
                         .map(|r| r.to_string_lossy().replace('\\', "/"))
                         .unwrap_or_else(|_| full_path.clone());
-                    // git clones a submodule only into an empty folder: with files of the
-                    // user's there it refused in its own words, after the click (screen tests
-                    // of 2026-12-01). Said before, and nothing runs; one look at the folder,
-                    // on the click. Not when its clone is still there (deinitialized, or a
-                    // checkout that went without it and came back): git then checks it out
-                    // beside those files, cloning nothing (counter-review).
-                    let name = self.repo_state.as_ref().and_then(|state| {
-                        state
-                            .submodules
-                            .iter()
-                            .find(|sub| sub.path == rel_str)
-                            .map(|sub| sub.name.clone())
-                    });
-                    let no_clone = name.is_some_and(|name| {
-                        matches!(
-                            ctrlgit_core::ops::submodule_clone_dir(&self.repo_root, &name),
-                            Ok(None)
-                        )
-                    });
-                    if let Some(names) = no_clone
-                        .then(|| files_in_folder(std::path::Path::new(&full_path)))
-                        .flatten()
-                    {
-                        self.set_status(format!(
-                            "Not opened: submodule '{rel_str}' is not checked out, and its \
-                             folder holds files of yours ({names}): git checks a submodule out \
-                             only into an empty folder. Move them elsewhere first (Delete This \
-                             Submodule… names them too)"
-                        ));
+                    // Files of the user's in its folder: said before, and nothing runs (the
+                    // update refuses them too, `ops::update_submodules`).
+                    if self.said_files_in_submodule_folder(&rel_str, "Not opened") {
                         return;
                     }
                     let follow_up = Some(JobFollowUp::OpenRepository {
@@ -845,6 +822,8 @@ impl CtrlGitApp {
                     .iter()
                     .any(|s| s.initialized && (s.is_dirty() || s.is_moved()))
             }),
+            checked_out_submodules: repo
+                .is_some_and(|r| r.submodules.iter().any(|s| s.initialized)),
             nested_repositories: repo.is_some_and(|r| !r.working.nested_repositories.is_empty()),
             drifting_submodules: repo
                 .is_some_and(|r| r.submodules.iter().any(|s| s.url_drift.is_some())),
@@ -1117,6 +1096,16 @@ impl CtrlGitApp {
                 self.handle_sidebar_action(ctx, SidebarAction::SyncSubmodule(value))
             }
             PickKind::DeleteSubmodule => self.open_delete_submodule(&value),
+            // The same path as the menu's *Open This Submodule* / *Initialize and Open This
+            // Submodule* (code review 2026-12-01b, B12).
+            PickKind::OpenSubmodule => {
+                let full_path = std::path::Path::new(&self.repo_root)
+                    .join(&value)
+                    .to_string_lossy()
+                    .to_string();
+                self.handle_sidebar_action(ctx, SidebarAction::OpenSubmodule(full_path))
+            }
+            PickKind::DeinitSubmodule => self.open_deinit_submodule(&value),
             PickKind::RemoveWorktree => self.open_remove_worktree(&value, false, false),
         }
     }
@@ -1665,6 +1654,16 @@ impl CtrlGitApp {
             PaletteCommand::DeleteSubmodule => {
                 self.open_submodule_pick(PickKind::DeleteSubmodule, "Delete submodule", |_| true)
             }
+            PaletteCommand::OpenSubmodule => self.open_submodule_pick(
+                PickKind::OpenSubmodule,
+                "Open submodule (one not checked out is initialized first)",
+                |_| true,
+            ),
+            PaletteCommand::DeinitSubmodule => {
+                self.open_submodule_pick(PickKind::DeinitSubmodule, "Deinitialize submodule", |s| {
+                    s.initialized
+                })
+            }
             PaletteCommand::RemoveWorktree => self.open_worktree_pick(),
             PaletteCommand::PruneWorktrees => {
                 self.queue_local_job("Pruning worktrees", None, |root| {
@@ -1944,6 +1943,30 @@ fn check_out_first(root: &str, name: &str, what: &str) -> Result<(), String> {
 /// The names in `folder`, a submodule's not checked out, said in a sentence (`a.txt`, `b/`, three
 /// at most and how many more), or `None` when it is empty or not there: git clones a submodule
 /// only into an empty folder. One `read_dir`, on a click.
+impl CtrlGitApp {
+    /// Says in the status bar, before anything runs, that the submodule at `path` (from the top)
+    /// is not checked out and its folder holds files of the user's: without its clone git refuses
+    /// to clone into it, after the click (screen tests of 2026-12-01), and with its clone still in
+    /// the Git directory (deinitialized) git checks it out there with `checkout -f`, writing the
+    /// recorded commit's files over those of the same name (code review 2026-12-01b, C2). `true`
+    /// when it said so. One look at the folder, on the click.
+    fn said_files_in_submodule_folder(&mut self, path: &str, nothing_done: &str) -> bool {
+        let folder = std::path::Path::new(&self.repo_root).join(path);
+        if folder.join(".git").exists() {
+            return false;
+        }
+        let Some(names) = files_in_folder(&folder) else {
+            return false;
+        };
+        self.set_status(format!(
+            "{nothing_done}: submodule '{path}' is not checked out, and its folder holds files \
+             of yours ({names}), which git would write over where the submodule has a file of \
+             the same name. Move them elsewhere first (Delete This Submodule… names them too)"
+        ));
+        true
+    }
+}
+
 fn files_in_folder(folder: &std::path::Path) -> Option<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .ok()?
