@@ -3651,7 +3651,9 @@ impl CtrlGitApp {
 
     /// Shows the next question git or ssh asked, one at a time. A notice (touch the security
     /// key) waits for no answer: it goes to the status bar. A "Should I try again?" of a git
-    /// command whose files in use the user chose to skip all is answered no at once.
+    /// command whose files in use the user chose to skip all is answered no at once. One whose
+    /// command ended while it waited is dropped unseen; one on screen closes when its command
+    /// ends (`ui`).
     fn take_askpass_question(&mut self, ctx: &egui::Context) {
         if self.askpass_dialog.is_some() {
             return;
@@ -3664,6 +3666,10 @@ impl CtrlGitApp {
             else {
                 return;
             };
+            // Its git ended while it waited behind another question: never shown.
+            if request.withdrawn() {
+                continue;
+            }
             let skipped = matches!(
                 request.kind,
                 ctrlgit_core::askpass::PromptKind::Retry { .. }
@@ -4877,6 +4883,13 @@ impl eframe::App for CtrlGitApp {
         let ctx = ui.ctx().clone();
         self.shown_editor = crate::inspector::code_editor::shown_editor(&ctx);
         // First, so its Enter and Escape reach no other dialog or shortcut.
+        if let Some(dialog) = self.askpass_dialog.take_if(|dialog| dialog.withdrawn()) {
+            // Its git ended (Cancel, a time limit, any other end): nobody waits for an answer.
+            let said = dialog.close_withdrawn(&ctx);
+            self.set_status(said);
+            // The next question may be waiting already.
+            ctx.request_repaint();
+        }
         if let Some(dialog) = self.askpass_dialog.take() {
             let shown = dialog.show(&ctx);
             self.askpass_dialog = shown.dialog;

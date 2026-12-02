@@ -65,6 +65,25 @@ impl AskpassDialog {
         &self.request.kind
     }
 
+    /// Whether the program that asked is gone with its git command
+    /// ([`AskpassRequest::withdrawn`]): the dialog is to be closed ([`Self::close_withdrawn`]).
+    pub fn withdrawn(&self) -> bool {
+        self.request.withdrawn()
+    }
+
+    /// Closes the dialog of a question nobody waits for any more, as a cancel does: what was
+    /// typed is overwritten, and so is egui's undo history of it. Returns what the status bar
+    /// says.
+    pub fn close_withdrawn(self, ctx: &egui::Context) -> String {
+        ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(egui::Id::unique(INPUT_ID)));
+        let said = format!(
+            "Closed {}: the Git command that asked has ended",
+            title(&self.request.kind)
+        );
+        wipe(self.input);
+        said
+    }
+
     /// Draws the dialog over everything else, and says what the user chose ([`Shown`]).
     pub fn show(mut self, ctx: &egui::Context) -> Shown {
         let input_id = egui::Id::unique(INPUT_ID);

@@ -2062,3 +2062,210 @@ fn discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken() {
     let unnamed = lost_unnamed(&parent, &before, &preview);
     assert!(unnamed.is_empty(), "{unnamed:?}");
 }
+
+/// The roadmap's *Trovati dalla fase 4*, second point: a link marked *Assume Unchanged* the user
+/// pointed elsewhere is written over by a restore and by a discard of its path, like a link
+/// marked *Skip Worktree*; with the bin on it goes there first. The read took only files.
+#[cfg(unix)]
+#[test]
+fn a_restore_and_a_discard_bin_a_link_marked_assume_unchanged() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("assumed_link");
+    for action in ["restore", "discard"] {
+        let repo = area.0.join(action);
+        init(&repo);
+        std::os::unix::fs::symlink("first-target", repo.join("link")).unwrap();
+        git(&repo, &["add", "link"]);
+        git(&repo, &["commit", "-qm", "first"]);
+        fs::remove_file(repo.join("link")).unwrap();
+        std::os::unix::fs::symlink("second-target", repo.join("link")).unwrap();
+        git(&repo, &["commit", "-qam", "second"]);
+        git(&repo, &["update-index", "--assume-unchanged", "link"]);
+        fs::remove_file(repo.join("link")).unwrap();
+        let own = format!("users-own-target-{action}");
+        std::os::unix::fs::symlink(&own, repo.join("link")).unwrap();
+        let root = repo.to_str().unwrap();
+        let paths = vec!["link".to_string()];
+
+        let (shown, expected) = if action == "restore" {
+            let action = WorkingTreeAction::Restore {
+                rev: "HEAD~1".to_string(),
+                paths: paths.clone(),
+                remove_if_absent: false,
+            };
+            let preview = preview_of(&repo, &action);
+            ctrlgit_core::ops::restore_files_from(root, "HEAD~1", &paths, false)
+                .expect("the restore");
+            (preview, "first-target")
+        } else {
+            let preview = preview_of(&repo, &WorkingTreeAction::DiscardFiles(paths.clone()));
+            ctrlgit_core::ops::discard_files(root, &paths).expect("the discard");
+            (preview, "second-target")
+        };
+        assert!(
+            shown.to_trash.contains(&"link".to_string()),
+            "{action}: {shown:#?}"
+        );
+        assert_eq!(
+            fs::read_link(repo.join("link")).unwrap(),
+            PathBuf::from(expected),
+            "{action}"
+        );
+        assert!(
+            binned_contents().contains(&own.as_bytes().to_vec()),
+            "{action}: the user's link is not in the bin"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The roadmap's *Trovati dalla fase 4*, third point: in a sparse checkout whose files outside
+/// the patterns are expected (`sparse.expectFilesOutsideOfPatterns=true`), git keeps the Skip
+/// Worktree bit of such a file on disk, and a restore writes over it. The in-process read of the
+/// marks left out every Skip Worktree file of a sparse checkout, so the bin did not take it
+/// (with in-process reads off it did).
+#[test]
+fn with_files_expected_outside_the_patterns_a_restore_bins_a_skip_worktree_file() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("sparse_expected_outside");
+    let repo = area.0.join("repo");
+    init(&repo);
+    commit_file(&repo, "in/a.txt", "a\n");
+    commit_file(&repo, "out/c.txt", "first\n");
+    write(&repo, "out/c.txt", "second\n");
+    git(&repo, &["commit", "-qam", "second"]);
+    git(&repo, &["sparse-checkout", "set", "in"]);
+    assert!(!repo.join("out/c.txt").exists());
+    git(
+        &repo,
+        &["config", "sparse.expectFilesOutsideOfPatterns", "true"],
+    );
+    write(&repo, "out/c.txt", "local work outside the patterns\n");
+    let marks = git(&repo, &["ls-files", "-v", "--", "out/c.txt"]);
+    assert!(marks.starts_with("S "), "git keeps the bit: {marks}");
+
+    let paths = vec!["out/c.txt".to_string()];
+    let preview = preview_of(
+        &repo,
+        &WorkingTreeAction::Restore {
+            rev: "HEAD~1".to_string(),
+            paths: paths.clone(),
+            remove_if_absent: false,
+        },
+    );
+    assert!(
+        preview.to_trash.contains(&"out/c.txt".to_string()),
+        "{preview:#?}"
+    );
+    ctrlgit_core::ops::restore_files_from(repo.to_str().unwrap(), "HEAD~1", &paths, false)
+        .expect("the restore");
+    assert_eq!(
+        fs::read_to_string(repo.join("out/c.txt")).unwrap(),
+        "first\n"
+    );
+    assert!(
+        binned_contents().contains(&b"local work outside the patterns\n".to_vec()),
+        "the file's local version is not in the bin"
+    );
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The counter-review of the fixes of 02/12/2026: a file marked *Skip Worktree* with a staged
+/// change, under a folder discarded. `git restore --source=HEAD --staged --worktree -- <folder>`
+/// leaves such a file out only when HEAD's version is the index's: with a staged change it
+/// writes over it (and takes the mark off). The question said it was kept, and the bin did not
+/// take the local version. It now goes as any changed file: named, and to the bin first; in a
+/// sparse checkout whose files outside the patterns are expected too, where the in-process read
+/// of the marks now sees the bit, as git does. Two neighbours stay as they were (the second
+/// counter-review): a file the index adds, marked so, which git keeps in the index and on disk,
+/// is kept; one missing from disk loses nothing and is not named.
+#[test]
+fn a_folder_discard_bins_a_skip_worktree_file_with_a_staged_change() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("skip_worktree_staged_in_folder");
+    for sparse in [false, true] {
+        let repo = area.0.join(format!("sparse_{sparse}"));
+        init(&repo);
+        commit_file(&repo, "in/a.txt", "a\n");
+        commit_file(&repo, "d/f.txt", "one\n");
+        commit_file(&repo, "d/gone.txt", "gone\n");
+        commit_file(&repo, "d/o.txt", "o\n");
+        if sparse {
+            git(&repo, &["sparse-checkout", "set", "in"]);
+            git(
+                &repo,
+                &["config", "sparse.expectFilesOutsideOfPatterns", "true"],
+            );
+        }
+        // A staged change of each, made in the index (a `git add` of a file marked so, outside
+        // the patterns, stages nothing), then the mark, then the user's own version.
+        for (file, staged) in [("d/f.txt", "staged\n"), ("d/gone.txt", "staged gone\n")] {
+            write(&repo, "blob.tmp", staged);
+            let blob = git(&repo, &["hash-object", "-w", "blob.tmp"]);
+            fs::remove_file(repo.join("blob.tmp")).unwrap();
+            git(
+                &repo,
+                &[
+                    "update-index",
+                    "--cacheinfo",
+                    &format!("100644,{},{file}", blob.trim()),
+                ],
+            );
+            git(&repo, &["update-index", "--skip-worktree", file]);
+        }
+        let local = format!("local work, sparse {sparse}\n");
+        write(&repo, "d/f.txt", &local);
+        let _ = fs::remove_file(repo.join("d/gone.txt"));
+        // A file the index adds, marked too.
+        write(&repo, "d/new.txt", "added, then mine\n");
+        git(&repo, &["add", "--sparse", "d/new.txt"]);
+        git(&repo, &["update-index", "--skip-worktree", "d/new.txt"]);
+        write(&repo, "d/new.txt", "my own new file\n");
+        write(&repo, "d/o.txt", "o2\n");
+        for file in ["d/f.txt", "d/gone.txt", "d/new.txt"] {
+            let marks = git(&repo, &["ls-files", "-v", "--", file]);
+            assert!(marks.starts_with("S "), "sparse {sparse}: {marks}");
+        }
+        assert!(
+            !git(&repo, &["diff", "--cached", "--raw", "--", "d/f.txt"]).is_empty(),
+            "sparse {sparse}: a staged change"
+        );
+        let root = repo.to_str().unwrap();
+        let given = vec!["d".to_string()];
+
+        let preview = preview_of(&repo, &WorkingTreeAction::DiscardFiles(given.clone()));
+        assert!(preview.loses("d/f.txt"), "sparse {sparse}: {preview:#?}");
+        assert!(
+            preview.to_trash.contains(&"d/f.txt".to_string()),
+            "sparse {sparse}: {preview:#?}"
+        );
+        assert!(
+            !preview.loses("d/gone.txt"),
+            "sparse {sparse}: {preview:#?}"
+        );
+        assert!(!preview.loses("d/new.txt"), "sparse {sparse}: {preview:#?}");
+        assert!(
+            !preview.kept_for(KeptWhy::SkipWorktree).contains(&"d/f.txt"),
+            "sparse {sparse}: {preview:#?}"
+        );
+        let result = ctrlgit_core::ops::discard_files(root, &given);
+        let now = fs::read_to_string(repo.join("d/f.txt")).unwrap_or_default();
+        assert!(
+            now == local || binned_contents().contains(&local.as_bytes().to_vec()),
+            "sparse {sparse}: '{now}', and the local version is not in the bin: {result:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("d/new.txt")).unwrap(),
+            "my own new file\n",
+            "sparse {sparse}: {result:?}"
+        );
+        if !sparse {
+            result.expect("the discard");
+            assert_eq!(now, "one\n");
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}

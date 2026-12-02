@@ -274,15 +274,13 @@ corretti in `e0bbb40`):
   troppo lunga di quel ripiego, di `parse::declared_submodules` e di *Stage all* con le esclusioni
   è corretta dal 26/11/2026 (passata Windows; *Stage all* e Stage di una cartella all'unione con la
   fase 7, i pathspec su standard input oltre il limite).
-- [ ] **Una domanda di git resta aperta dopo *Cancel*** (tutti i sistemi; passata Windows del
-  26/11/2026, W5): un `AskpassRequest` non si chiude quando il comando che l'ha posta finisce, così
-  il dialogo *File in Use* (e ogni domanda askpass) resta aperto per un git che non c'è più e copre
-  *Checkout Cancelled*.
-- [ ] **Un repository rotto sotto una cartella dal nome non UTF-8 si perde con il discard**
-  (Linux e macOS; `ops/working_tree_guard.rs`, `kept_repositories`): la visita salta le cartelle
-  il cui nome non è UTF-8, quindi `u/<0xff>/broken/` non riceve il suo `-e` e `git clean -fd --
-  u/` lo cancella con gli oggetti (riprodotto con git dalla contro-revisione dell'unione del
-  26/11/2026; così anche prima).
+- [ ] **Restati dalle correzioni del 02/12/2026** (restore di file marcati, domande di git dopo
+  *Cancel*; dalle due contro-revisioni): una risposta data nell'istante in cui il client askpass se
+  ne va può restare nel canale e liberata senza essere cancellata dalla memoria (finestra di pochi
+  microsecondi dopo `try_recv`; chiuderla con un tipo per i segreti che si cancella da sé); dopo
+  *Cancel* la barra di stato mostra *Closed File in Use…* o *Checkout cancelled…*, quello arrivato
+  per ultimo; con le letture in processo spente `ops::marked_paths` legge `git ls-files -v` di tutto
+  l'indice per un file solo (sul thread della domanda).
 - [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
   `--allow-empty`): il `checkout -- .` di `discard_changes_in` fallisce con "pathspec '.' did not
   match any file(s) known to git" e il discard si ferma prima del `clean`, senza cancellare i file
@@ -385,17 +383,6 @@ Sicurezza e flusso:
     acceso un file ignorato dove git rimette una cartella va nel Cestino, nominato dalla conferma ma
     in nessuna riga. Fa quello che fa git (e il disegno di R1/R2); la decisione di Matteo è
     rimandata.
-- [ ] **Trovati dalla fase 4** (01/12/2026, fuori dal suo compito o da decidere):
-  - il restore chiede prima solo quando `git status` elenca il file (`uncommitted_paths`,
-    `app/restore_file.rs`), quindi un file *Skip Worktree* o *Assume Unchanged* cambiato in locale
-    si ripristina senza domanda (a Cestino acceso va nel Cestino, spento si perde);
-  - un link marcato *Assume Unchanged* dato a un restore non va nel Cestino (`assumed_given`
-    prende solo i file; usato anche dai discard, quindi non toccato dalla fase 4, che ha corretto
-    lo stesso per *Skip Worktree*);
-  - con `sparse.expectFilesOutsideOfPatterns=true` la lettura in processo dei file marcati
-    (`locally_ignored_files`) lascia fuori tutti i *Skip Worktree*, quindi un restore di uno di
-    loro non lo mette nel Cestino (letto con git sì).
-
 - [ ] **Punti aperti della review 2026-12-01** (sezione 12 di
   [`CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md), dai rapporti delle fasi; le due
   domande sui sottomoduli, decise e corrette il 02/12/2026, sono in `GIT_SEMANTICS_AUDIT.md`, 51):
@@ -500,10 +487,7 @@ Sicurezza e flusso:
   - un file *Assume Unchanged* con una modifica in stage e già cancellato dal disco, dopo *Discard
     all changes*, è marcato di nuovo e resta mancante, nascosto da `git status` (il segno nasconde
     le cancellazioni), dove `git reset --hard` lo rimetterebbe: come un file marcato e cancellato
-    senza modifica in stage, ma la domanda non lo nomina; da decidere;
-  - un file *Skip Worktree* o *Assume Unchanged* con modifiche locali si ripristina con *Restore*
-    senza domanda, perché `git status` non lo elenca (a Cestino spento la versione locale si
-    perde): è la prima voce di *Trovati dalla fase 4*.
+    senza modifica in stage, ma la domanda non lo nomina; da decidere.
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
   quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):
@@ -741,7 +725,10 @@ sistemi che mancavano. I passi dettagliati sono in
   con circa 600 sottomoduli nascosti (corretto all'unione, da riprovare su Windows); il pannello e
   il menu dei sottomoduli e dei repository annidati (fase 8 di quel piano) su Windows; *Undo Stash
   Apply* misurato con l'antivirus (le letture dei file; fase 4 di quel piano: la passata ha aggiunto
-  solo test di correttezza con giunzioni e link).
+  solo test di correttezza con giunzioni e link); W5 di nuovo dopo la correzione del 02/12/2026:
+  *Cancel* di un checkout fermo su *File in Use* chiude il dialogo (il job ferma anche
+  `ctrlgit.exe` come `GIT_ASK_YESNO`, e la domanda si ritira quando la sua connessione si chiude;
+  provato solo su Linux).
 - [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): le quattro varianti
   dell'animazione d'avvio una per una (due viste: non nella fase 7 del piano dopo la review); un
   SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora limitato da

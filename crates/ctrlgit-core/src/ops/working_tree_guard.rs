@@ -147,6 +147,11 @@ pub(crate) struct Tracked<'a> {
     pub gitlinks: &'a BTreeSet<String>,
     /// What the restore does with a file in conflict.
     pub conflicts: Conflicts,
+    /// Whether git writes over a file marked *Skip Worktree* under the pathspecs whose index
+    /// version is not `base`'s: `git restore --source=HEAD --staged --worktree` does (a discard
+    /// of files), `git reset` then `git checkout -- .` does not (*Discard all changes*), and a
+    /// restore from the index has nothing to write there.
+    pub writes_skip_worktree: bool,
 }
 
 /// What a restore does with a file in conflict, for [`Tracked::conflicts`].
@@ -440,6 +445,8 @@ impl<'r> Guard<'r> {
         let mut written_over: Vec<String> = Vec::new();
         // Gitlinks at another commit (staged, for one marked Assume Unchanged).
         let mut gitlinks_moved: Vec<String> = Vec::new();
+        // Of `changed`, the files `base` lacks (the index adds them).
+        let mut added_by_index: HashSet<String> = HashSet::new();
         if let Some(tracked) = &tracked {
             refuse_names_not_utf8(self.root, tracked.pathspecs).map_err(refused)?;
             // The gitlinks among the paths given are known: a folder with a `.git` among them
@@ -520,6 +527,7 @@ impl<'r> Guard<'r> {
                 }
                 written.extend(written_by(&diff, tracked.conflicts));
                 changed = diff.changed;
+                added_by_index = diff.added.into_iter().collect();
                 gitlinks_moved = diff.gitlinks_moved;
                 // Deleted from the index but still a file or a link on disk (a deletion staged
                 // with `git rm --cached`, an ignored `.env` say): the restore to `HEAD` writes
@@ -591,7 +599,37 @@ impl<'r> Guard<'r> {
                     .cloned()
                     .collect();
             }
-            changed.retain(|file| !marked.contains(file) || exact_set.contains(file));
+            // Of those, the ones marked Skip Worktree alone the diff lists with a staged change:
+            // `git restore --source=HEAD` leaves such a file out only while `HEAD`'s version is
+            // the index's, and writes over it otherwise (the counter-review of 02/12/2026: named
+            // as kept, it was written over and not binned). They go as any changed file, when
+            // they are on disk. One marked Assume Unchanged too is kept out of the restore by
+            // name; one the index adds, which `HEAD` lacks, git keeps in the index and on disk.
+            let written_skipped: HashSet<String> =
+                match (tracked.writes_skip_worktree, &self.skipped) {
+                    (true, Some(skipped)) => {
+                        let assumed = self.assumed.as_ref();
+                        changed
+                            .iter()
+                            .filter(|file| {
+                                marked.contains(*file)
+                                    && skipped.contains(*file)
+                                    && !assumed.is_some_and(|assumed| assumed.contains(*file))
+                                    && !added_by_index.contains(*file)
+                                    && std::fs::symlink_metadata(Path::new(self.root).join(file))
+                                        .is_ok_and(|meta| !meta.is_dir())
+                            })
+                            .cloned()
+                            .collect()
+                    }
+                    _ => HashSet::new(),
+                };
+            self.also_kept.retain(|kept| {
+                kept.why != KeptWhy::SkipWorktree || !written_skipped.contains(&kept.path)
+            });
+            changed.retain(|file| {
+                !marked.contains(file) || exact_set.contains(file) || written_skipped.contains(file)
+            });
             // A file given exactly is named as lost whatever its mark; the bin takes one marked
             // Assume Unchanged, which no diff lists.
             if bin {
@@ -1341,7 +1379,9 @@ impl<'r> Guard<'r> {
     }
 
     /// The files of `pathspecs` given exactly (not through a folder) that are marked *Assume
-    /// Unchanged* and are files on disk. Read only when there is a pathspec.
+    /// Unchanged* and are files or links on disk: a link too is written over (the roadmap's
+    /// *Trovati dalla fase 4*, as [`Guard::skip_worktree_given`]). Read only when there is a
+    /// pathspec.
     fn assumed_given(&mut self, pathspecs: &[String]) -> AppResult<Vec<String>> {
         if pathspecs.is_empty() {
             return Ok(Vec::new());
@@ -1353,7 +1393,7 @@ impl<'r> Guard<'r> {
             .map(|pathspec| plain(pathspec))
             .filter(|path| assumed.contains(*path))
             .filter(|path| {
-                std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|m| m.is_file())
+                std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|m| !m.is_dir())
             })
             .map(str::to_string)
             .collect())
@@ -1471,6 +1511,8 @@ fn written_by(diff: &WorktreeDiff, conflicts: Conflicts) -> Vec<(String, bool)> 
 struct WorktreeDiff {
     /// Changed, added or of another type: what the restore replaces.
     changed: Vec<String>,
+    /// Of `changed`, those `base` lacks (old mode `000000`): added by the index.
+    added: Vec<String>,
     /// Deleted: missing, or something else in the way of the file ([`in_the_way`]).
     deleted: Vec<String>,
     /// In conflict.
@@ -1498,6 +1540,7 @@ fn worktree_diff(
 ) -> AppResult<WorktreeDiff> {
     let mut diff = WorktreeDiff {
         changed: Vec::new(),
+        added: Vec::new(),
         deleted: Vec::new(),
         unmerged: Vec::new(),
         gitlinks_in_the_way: Vec::new(),
@@ -1540,7 +1583,12 @@ fn worktree_diff(
                 _ if old == "160000" || new == "160000" => continue,
                 Some('D') => &mut diff.deleted,
                 Some(_) if only_deleted => continue,
-                Some(_) => &mut diff.changed,
+                Some(_) => {
+                    if old == "000000" {
+                        diff.added.push(path.to_string());
+                    }
+                    &mut diff.changed
+                }
                 None => continue,
             };
             list.push(path.to_string());
@@ -1548,6 +1596,7 @@ fn worktree_diff(
     }
     for list in [
         &mut diff.changed,
+        &mut diff.added,
         &mut diff.deleted,
         &mut diff.unmerged,
         &mut diff.gitlinks_in_the_way,
@@ -1803,20 +1852,16 @@ fn assume_unchanged_files(root: &str) -> AppResult<BTreeSet<String>> {
     Ok(locally_marked_files(root)?.0)
 }
 
-/// The files of the index marked *Assume Unchanged*, and those marked *Skip Worktree* (by
-/// `git update-index --skip-worktree`, not by a sparse checkout when read in process): in
-/// process, or with one `git ls-files -v` (lowercase tags; `S`).
-fn locally_marked_files(root: &str) -> AppResult<(BTreeSet<String>, BTreeSet<String>)> {
+/// The files of the index marked *Assume Unchanged*, and those marked *Skip Worktree*, as `git
+/// ls-files -v` tags them: in process ([`crate::git::inproc::locally_marked_files`], which in a
+/// sparse checkout whose git clears the bit of a file on disk leaves out every Skip Worktree
+/// file, those not on disk too, since nothing writes over them), or with one `git ls-files -v`
+/// (lowercase tags; `S`).
+pub(super) fn locally_marked_files(root: &str) -> AppResult<(BTreeSet<String>, BTreeSet<String>)> {
     if crate::git::inproc::enabled()
-        && let Ok(files) = crate::git::inproc::locally_ignored_files(root)
+        && let Ok(marked) = crate::git::inproc::locally_marked_files(root)
     {
-        let (assumed, skipped): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|file| file.kind == LocalIgnoreKind::AssumeUnchanged);
-        return Ok((
-            assumed.into_iter().map(|file| file.path).collect(),
-            skipped.into_iter().map(|file| file.path).collect(),
-        ));
+        return Ok(marked);
     }
     let out = git_exec_bytes(root, &["ls-files", "-v", "-z"])?;
     let (mut assumed, mut skipped) = (BTreeSet::new(), BTreeSet::new());
@@ -3355,6 +3400,8 @@ pub(crate) fn plan_changes_in<'r>(
         only_in_head: &[],
         gitlinks: &no_gitlinks,
         conflicts: Conflicts::Restored,
+        // `reset`, then `checkout -- .`: a file marked Skip Worktree stays as it is.
+        writes_skip_worktree: false,
     });
     guard.plan_discarding(
         tracked,

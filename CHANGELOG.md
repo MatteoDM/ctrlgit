@@ -43,6 +43,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   launcher it proposed `/`, and on Windows the folder CtrlGit is installed in.
 
 ### Fixed
+- **Restoring a file marked *Skip Worktree* or *Assume Unchanged* asks first.** Git shows no change
+  of such a file, so *Restore This Version*, *Restore Version Before This Commit*, *Take File from
+  Branch…* and the palette's *File:* commands replaced its local version without a question (into
+  the bin with *Move discarded files to the bin* on, for good with it off). The question now comes,
+  and names the file and its mark.
+- **What a restore or a discard writes over goes to the bin in three more cases.** A link marked
+  *Assume Unchanged* that you pointed elsewhere, and, in a sparse checkout with
+  `sparse.expectFilesOutsideOfPatterns=true`, a file outside the patterns marked *Skip Worktree*:
+  both were named as lost but replaced for good, with the bin on. And a file marked *Skip
+  Worktree* with a staged change, in a folder you discard: the question said it was kept, but git
+  writes the committed version over it; it is now named, and goes to the bin first.
+- **A question of Git closes when the command that asked it ends.** After *Cancel* of a checkout
+  stopped on a file in use, the *File in Use* dialog stayed open over *Checkout cancelled*, waiting
+  for a Git that was gone; so did any question (a password, a passphrase, an SSH host) whose
+  command ended. It now closes (*Closed File in Use: the Git command that asked has ended*), and a
+  question waiting behind another one whose command ended is never shown.
 - **Putting a submodule back at its recorded commit never deletes or writes over a repository of
   yours.** Where that commit has a file and the submodule has an ignored folder holding a Git
   repository, `git submodule update --checkout` deleted the folder with the repository's history

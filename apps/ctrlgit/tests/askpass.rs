@@ -1388,3 +1388,62 @@ fn a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried
     drop(server);
     drop(dir);
 }
+
+/// Waits for the next question, while `git` runs.
+fn next_question(server: &AskpassServer) -> ctrlgit_core::askpass::AskpassRequest {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(request) = server.next_request() {
+            return request;
+        }
+        assert!(Instant::now() < deadline, "git asked nothing");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until `request` is withdrawn: the askpass client that asked it is gone.
+fn withdrawn_in_time(request: &ctrlgit_core::askpass::AskpassRequest) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !request.withdrawn() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// The Windows pass of 26/11/2026, W5: a question stayed open once the git that asked it was
+/// stopped by *Cancel*, waiting for an answer nobody would read. The askpass client goes with
+/// its git, and the question is withdrawn; an answer given after that reaches nobody.
+#[test]
+fn a_question_is_withdrawn_when_its_git_is_cancelled() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir();
+    init_repo(&dir);
+    let (url, _) = password_protected_remote();
+    let server = start_server();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let (root, stop) = (dir.clone(), cancel.clone());
+    let git = std::thread::spawn(move || {
+        ctrlgit_core::git::exec::cancellable(stop, || {
+            git_exec(&root, &["-c", "credential.helper=", "ls-remote", &url])
+        })
+    });
+    let request = next_question(&server);
+    assert!(matches!(request.kind, PromptKind::Username { .. }));
+    assert!(!request.withdrawn());
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let result = git.join().unwrap();
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|e| ctrlgit_core::git::exec::is_cancelled(&e.to_string())),
+        "{result:?}"
+    );
+    assert!(withdrawn_in_time(&request), "the question is still open");
+    request.answer("too late".to_string());
+    drop(server);
+    drop(dir);
+}

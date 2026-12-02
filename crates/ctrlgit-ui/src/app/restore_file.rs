@@ -37,8 +37,9 @@ impl CtrlGitApp {
     /// Brings `path` back as `rev` has it, staged (`ops::restore_file_from`); with
     /// `remove_if_absent`, a `rev` without the file removes it. A file with work no commit holds
     /// (changed, staged, untracked or ignored), which this replaces, is asked about first
-    /// (*Confirm before discarding changes of files*); one without is restored at once: what it
-    /// was is in the history.
+    /// (*Confirm before discarding changes of files*), and so is one marked *Skip Worktree* or
+    /// *Assume Unchanged*, whose changes no status shows; one without is restored at once: what
+    /// it was is in the history.
     pub(crate) fn restore_file_version(
         &mut self,
         rev: String,
@@ -56,38 +57,52 @@ impl CtrlGitApp {
         });
         // The status on screen may be older than the file, and never shows an ignored file
         // (a `.env`) or, with `status.showUntrackedFiles=no`, an untracked one: git says now
-        // whether the file holds work no commit has. A read that fails asks too.
+        // whether the file holds work no commit has. Nor does it show a file marked Skip
+        // Worktree or Assume Unchanged, changed or not: the index says whether it is marked (the
+        // roadmap's *Trovati dalla fase 4*). A read that fails asks too.
         self.read_then(
             "changes of the file",
             {
                 let path = path.clone();
-                move |root| ctrlgit_core::ops::uncommitted_paths(root, &[path])
+                move |root| {
+                    let uncommitted =
+                        ctrlgit_core::ops::uncommitted_paths(root, std::slice::from_ref(&path))?;
+                    let marked = ctrlgit_core::ops::marked_paths(root, &[path])?;
+                    Ok::<_, ctrlgit_core::AppError>((uncommitted, marked))
+                }
             },
-            move |app, uncommitted| {
+            move |app, read| {
                 // The paths besides the file itself (a folder's files where the file goes, a
                 // file where its folder goes) are named in the question and after (code review
                 // 2026-11-26, R2: one of them was deleted unnamed).
+                let (uncommitted, marked) = match &read {
+                    Ok((uncommitted, marked)) => (uncommitted.as_slice(), marked.as_slice()),
+                    Err(_) => (&[][..], &[][..]),
+                };
                 let also: Vec<String> = uncommitted
-                    .as_deref()
-                    .unwrap_or_default()
                     .iter()
                     .filter(|other| **other != path)
                     .cloned()
                     .collect();
+                let marked = marked
+                    .iter()
+                    .find(|file| file.path == path)
+                    .map(|file| file.kind);
+                let unasked = read.is_ok() && uncommitted.is_empty() && marked.is_none();
                 let action = DestructiveAction::RestoreFile {
                     rev,
                     path,
                     remove_if_absent,
                     also,
+                    marked,
                 };
                 // A file the list shows changed is asked about whatever the read says; the read
                 // still names what else the restore replaces (a folder where the deleted file
                 // goes, a file where its folder goes: both show only as ` D` of the file).
-                match uncommitted {
-                    Ok(paths) if paths.is_empty() && !changed => {
-                        app.queue_destructive(action, None)
-                    }
-                    _ => app.request_destructive(action),
+                if unasked && !changed {
+                    app.queue_destructive(action, None)
+                } else {
+                    app.request_destructive(action)
                 }
             },
         );

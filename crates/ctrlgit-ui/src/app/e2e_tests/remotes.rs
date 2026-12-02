@@ -672,6 +672,150 @@ fn e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command(
     );
 }
 
+/// A question as the askpass client sends it, on a connection the test holds: dropped, it is
+/// the client gone with the git that started it (stopped by *Cancel*, or ended otherwise).
+fn ask_and_hold(
+    endpoint: &ctrlgit_core::askpass::Endpoint,
+    prompt: &str,
+    command: &str,
+) -> std::io::BufReader<AskpassStream> {
+    use std::io::Write;
+    #[cfg(unix)]
+    let mut stream = AskpassStream::connect(&endpoint.address).expect("connect");
+    #[cfg(not(unix))]
+    let mut stream = AskpassStream::connect(endpoint.address.as_str()).expect("connect");
+    let question = serde_json::json!({
+        "token": endpoint.token,
+        "prompt": prompt,
+        "hint": null,
+        "command": command,
+    });
+    stream
+        .write_all(format!("{question}\n").as_bytes())
+        .expect("send the question");
+    std::io::BufReader::new(stream)
+}
+
+#[cfg(unix)]
+type AskpassStream = std::os::unix::net::UnixStream;
+#[cfg(not(unix))]
+type AskpassStream = std::net::TcpStream;
+
+/// The answer CtrlGit sent on a held connection: `Some(None)` for a question declined.
+fn answer_on(held: &mut std::io::BufReader<AskpassStream>) -> Option<Option<String>> {
+    use std::io::BufRead;
+    let mut line = String::new();
+    held.read_line(&mut line).ok()?;
+    let answer: serde_json::Value = serde_json::from_str(&line).ok()?;
+    Some(answer["answer"].as_str().map(str::to_string))
+}
+
+/// Hangs up as the askpass client does when its git is stopped, and waits until CtrlGit has
+/// let the question go: it closes its end, once the question is withdrawn, without an answer.
+fn hang_up(mut held: std::io::BufReader<AskpassStream>) {
+    held.get_ref()
+        .shutdown(std::net::Shutdown::Write)
+        .expect("hang up");
+    assert_eq!(answer_on(&mut held), None, "an answer to a client gone");
+}
+
+/// The Windows pass of 26/11/2026, W5: a question of git stayed open once the command that
+/// asked it was gone (*Cancel* of a checkout stopped on *File in Use* left the dialog over
+/// *Checkout Cancelled*, waiting for a git that no longer was). It closes when its command
+/// ends, and the status says so; over time too: an answer given as the command ends goes
+/// nowhere, a question waiting behind another one is never shown once its command is gone,
+/// and a switch of repository leaves a question of a command still running as it is.
+#[test]
+fn e2e_a_question_of_git_closes_when_its_command_ends() {
+    run_isolated!(
+        "e2e_a_question_of_git_closes_when_its_command_ends",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).unwrap();
+            let other = fixture_repo(&other);
+            let config = CtrlGitConfig {
+                trusted_repositories: vec![
+                    ctrlgit_core::trust::trust_key(other.to_str().unwrap()).unwrap(),
+                ],
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            let endpoint = d
+                .app
+                .askpass
+                .as_ref()
+                .expect("the askpass server runs")
+                .endpoint()
+                .clone();
+            let in_use =
+                |file: &str| format!("Unlink of file '{file}' failed. Should I try again?");
+            let closed = |app: &CtrlGitApp| {
+                app.askpass_dialog.is_none() && status_text(app).contains("has ended")
+            };
+
+            // The command stopped while its question is on screen.
+            let held = ask_and_hold(&endpoint, &in_use("dir/b.txt"), "1");
+            d.run_until("the retry dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            assert!(d.has("File in Use"), "{:?}", d.visible_labels());
+            drop(held);
+            d.run_until("the dialog closed, and said", closed);
+            d.settle();
+            assert!(!d.has("File in Use"), "{:?}", d.visible_labels());
+
+            // Retry clicked as the command ends: nothing is answered, nothing stays open.
+            let held = ask_and_hold(&endpoint, &in_use("dir/c.txt"), "2");
+            d.run_until("the second dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            hang_up(held);
+            assert!(
+                d.app
+                    .askpass_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.withdrawn())
+            );
+            d.click_label("Retry");
+            d.run_until("the dialog closed, and said", closed);
+
+            // Two questions in a row: the one waiting behind is gone before it is shown.
+            d.app.status_message = None;
+            let mut first = ask_and_hold(&endpoint, &in_use("dir/d.txt"), "3");
+            d.run_until("the first dialog", |app| app.askpass_dialog.is_some());
+            let second = ask_and_hold(&endpoint, &in_use("dir/e.txt"), "4");
+            let mut third = ask_and_hold(&endpoint, &in_use("dir/f.txt"), "5");
+            d.settle();
+            hang_up(second);
+            assert!(d.has("dir/d.txt"), "{:?}", d.visible_labels());
+            d.click_label("Retry");
+            assert_eq!(answer_on(&mut first), Some(Some("yes".to_string())));
+            d.run_until("the third dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            assert!(
+                d.has("dir/f.txt") && !d.has("dir/e.txt"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // A switch of repository: the command still runs, its question stays and is answered.
+            d.app
+                .open_repository_now(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                Path::new(&app.repo_root) == other && app.repo_state.is_some()
+            });
+            d.settle();
+            assert!(d.app.askpass_dialog.is_some(), "the question was closed");
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(answer_on(&mut third), Some(None), "Skip: git is told no");
+
+            // And one whose command ends once another repository is shown closes as well.
+            let held = ask_and_hold(&endpoint, &in_use("dir/g.txt"), "6");
+            d.run_until("the last dialog", |app| app.askpass_dialog.is_some());
+            drop(held);
+            d.run_until("the dialog closed, and said", closed);
+        }
+    );
+}
+
 #[test]
 fn e2e_git_and_ssh_questions_are_answered_in_a_dialog() {
     run_isolated!(

@@ -671,6 +671,8 @@ fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPla
             only_in_head: &split.only_in_head,
             gitlinks: &split.gitlink_paths,
             conflicts: Conflicts::Restored,
+            // `git restore --source=HEAD --staged --worktree`.
+            writes_skip_worktree: true,
         };
         (Some(restored), Vec::new())
     } else {
@@ -1049,6 +1051,7 @@ fn plan_discard_unstaged_files<'r>(
         gitlinks: &split.gitlink_paths,
         // `git restore --worktree` refuses a file in conflict: the bin must not take it first.
         conflicts: Conflicts::Refused,
+        writes_skip_worktree: false,
     };
     let restored = (!split.tracked.is_empty()).then_some(restored);
     guard.plan_discarding(
@@ -1165,6 +1168,7 @@ fn plan_discard_unstaged_changes<'r>(
         // A file in conflict stays as it is (`--ignore-unmerged` below): its resolution so far
         // must not go to the bin, which git would then not put back.
         conflicts: Conflicts::Kept,
+        writes_skip_worktree: false,
     };
     let untracked: &[String] = if cleans { &whole_tree } else { &[] };
     guard.keep_repositories_under(untracked)?;

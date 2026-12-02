@@ -91,3 +91,29 @@ fn bench_status() {
         );
     }
 }
+
+/// What the question of a Restore reads before it asks (`app/restore_file.rs`, on a thread): the
+/// status of the file (`ops::uncommitted_paths`, before 02/12/2026 the whole read) and its marks
+/// (`ops::marked_paths`, the index in process). `CTRLGIT_BENCH_PATH` names the file (`Makefile`
+/// by default).
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_restore_question() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        panic!("set CTRLGIT_BENCH_REPO to a repository");
+    };
+    let root = repo.to_string_lossy().to_string();
+    let path = std::env::var("CTRLGIT_BENCH_PATH").unwrap_or_else(|_| "Makefile".to_string());
+    let paths = vec![path];
+    let status = time(|| {
+        ctrlgit_core::ops::uncommitted_paths(&root, &paths).expect("the status");
+    });
+    let marks = time(|| {
+        ctrlgit_core::ops::marked_paths(&root, &paths).expect("the marks");
+    });
+    eprintln!(
+        "restore question of '{}': status {status:?}, marks {marks:?} (+{:.0}%)",
+        paths[0],
+        marks.as_secs_f64() / status.as_secs_f64() * 100.0
+    );
+}

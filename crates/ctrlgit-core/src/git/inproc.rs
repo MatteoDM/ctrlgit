@@ -2500,6 +2500,45 @@ pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::Local
     Ok(result)
 }
 
+/// The files of the index marked *Assume Unchanged*, and those marked *Skip Worktree*, as `git
+/// ls-files -v` tags them (lowercase; `S` or `s`), read in process for what a discard or a
+/// restore writes over. In a sparse checkout whose git clears the bit of a file it finds on
+/// disk (`core.sparseCheckout` on, `sparse.expectFilesOutsideOfPatterns` not) no file is
+/// *Skip Worktree*: git lists and discards one on disk as any other, and one that is not
+/// loses nothing. With `sparse.expectFilesOutsideOfPatterns=true` git keeps every bit, and so
+/// does this read: [`locally_ignored_files`] left them all out, and a restore wrote over such a
+/// file without the bin taking it (the roadmap's *Trovati dalla fase 4*, 02/12/2026).
+pub fn locally_marked_files(
+    root: &str,
+) -> InprocResult<(
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+)> {
+    let repo = open(root)?;
+    let config = repo.config_snapshot();
+    let git_clears_skip_worktree = config.try_boolean("core.sparseCheckout").map_err(err)?
+        == Some(true)
+        && config
+            .try_boolean("sparse.expectFilesOutsideOfPatterns")
+            .map_err(err)?
+            != Some(true);
+    let index = repo.index_or_empty().map_err(err)?;
+    use gix::index::entry::Flags;
+    let (mut assumed, mut skipped) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for entry in index.entries() {
+        if entry.flags.contains(Flags::ASSUME_VALID) {
+            assumed.insert(lossy(entry.path(&index)));
+        }
+        if entry.flags.contains(Flags::SKIP_WORKTREE) && !git_clears_skip_worktree {
+            skipped.insert(lossy(entry.path(&index)));
+        }
+    }
+    Ok((assumed, skipped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
