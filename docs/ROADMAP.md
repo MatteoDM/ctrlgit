@@ -365,9 +365,6 @@ Sicurezza e flusso:
   `crates/ctrlgit-core/tests/discard_invariants_generated.rs`, e il suo caso minimo nel piano,
   *Fase 3: com'è andata*; il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
   CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_KNOWN=fail` (comando in `docs/DEVELOPMENT.md`):
-  - 1, `submodule-put-back-writes-over-an-ignored-file` (`0x4f105aa64dd59803`): un discard che
-    rimette un sottomodulo al commit registrato riscrive un suo file ignorato, senza nominarlo né
-    metterlo nel Cestino;
   - 3, `checkout-writes-over-an-ignored-file-the-target-has` (`0x5b7317ce61feb`): il checkout
     (anche dopo l'autostash) scrive sopra un file ignorato dell'utente dove il ramo ha un file. Fa
     quello che fa git; la decisione di Matteo è rimandata;
@@ -387,45 +384,27 @@ Sicurezza e flusso:
   - 9, `an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row` (`0xdef67a5356d58fd`): a Cestino
     acceso un file ignorato dove git rimette una cartella va nel Cestino, nominato dalla conferma ma
     in nessuna riga. Fa quello che fa git (e il disegno di R1/R2); la decisione di Matteo è
-    rimandata;
-  - 12, `a-moved-submodule-with-a-broken-git-loses-its-files` (`0x35cd862575dca3bd`): *Discard All*
-    con un sottomodulo spostato con `git mv` e il `.git` rotto cancella i file alla nuova posizione,
-    senza nominarli.
+    rimandata.
 - [ ] **Trovati dalla fase 4** (01/12/2026, fuori dal suo compito o da decidere):
   - il restore chiede prima solo quando `git status` elenca il file (`uncommitted_paths`,
     `app/restore_file.rs`), quindi un file *Skip Worktree* o *Assume Unchanged* cambiato in locale
     si ripristina senza domanda (a Cestino acceso va nel Cestino, spento si perde);
-  - *Discard Submodule Changes* a Cestino acceso, quando il commit registrato non è ancora
-    scaricato: l'anteprima nomina la cartella intera, ma un file ignorato dell'utente dove quel
-    commit ne ha uno è riscritto senza passare dal Cestino (confermato dalla controrevisione).
-    Correggerlo vuol dire scaricare il commit prima di chiedere, o rifiutare finché non c'è:
-    **domanda a Matteo**;
   - un link marcato *Assume Unchanged* dato a un restore non va nel Cestino (`assumed_given`
     prende solo i file; usato anche dai discard, quindi non toccato dalla fase 4, che ha corretto
     lo stesso per *Skip Worktree*);
-  - **alta, domanda a Matteo**: *Discard Submodule Changes* quando il commit registrato ha un file
-    dove nel sottomodulo c'è una cartella con dentro un repository annidato *ignorato*: `git
-    submodule update --checkout` lo cancella con la sua storia (git lo conta come sacrificabile),
-    e l'anteprima non lo nomina. Proposta: rifiutare, come il restore rifiuta una cartella con un
-    repository dove va un file;
-  - *Discard Submodule Changes* che mette nel Cestino i file ignorati e poi trova `submodule
-    update --checkout` che rifiuta (un repository annidato non ignorato dove il commit ha un file):
-    il messaggio ora lo dice, ma l'anteprima dovrebbe prevedere il rifiuto e non toccare niente;
   - con `sparse.expectFilesOutsideOfPatterns=true` la lettura in processo dei file marcati
     (`locally_ignored_files`) lascia fuori tutti i *Skip Worktree*, quindi un restore di uno di
     loro non lo mette nel Cestino (letto con git sì).
 
 - [ ] **Punti aperti della review 2026-12-01** (sezione 12 di
   [`CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md), dai rapporti delle fasi; le due
-  domande sui sottomoduli sono in *Trovati dalla fase 4* qui sopra):
+  domande sui sottomoduli, decise e corrette il 02/12/2026, sono in `GIT_SEMANTICS_AUDIT.md`, 51):
   - fiducia (fase 1): la domanda compare ora anche su repository normali, com'è giusto, ma va vista
     nell'uso: un `help.autocorrect` globale che esegue il suggerimento con alias locali; un
     `core.hooksPath` globale relativo (`.githooks`, `.husky`) dove il repository traccia hook; Git
     directory rimaste sotto `.git/modules/` o repository incorporati con hook propri. Un sottomodulo
     o un annidato con il `.git` rotto ora fa fallire le letture invece di leggere il repository sopra;
-  - sottomoduli (fase 2): con `submodule.recurse=true` `git submodule update --checkout` sposta anche i
-    sottomoduli annidati e ne riscrive i file ignorati senza nominarli (la correzione è `-c
-    submodule.recurse=false` in `ops/working_tree_guard.rs`); con il Cestino spento un file salvato
+  - sottomoduli (fase 2): con il Cestino spento un file salvato
     nella cartella di un sottomodulo non estratto dopo la lettura di *Delete This Submodule…* va senza
     essere nominato (come per un sottomodulo estratto); non misurato: a Cestino spento il dialogo di
     *Discard Submodule Changes* fa un `git ls-files --ignored` per ogni blocco di righe di comando, una

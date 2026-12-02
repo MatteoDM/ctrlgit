@@ -97,7 +97,27 @@ Changes* does what its dialog showed or nothing: the job carries the preview sho
 *Also delete* it cleans the untracked files listed, `:(literal)`, never a `git clean -fd` of the
 tree (a folder git lists as untracked as a whole goes as one when everything git finds in it is
 listed and it holds no `.git`: `ops::untracked_pathspecs`); a file the index adds goes too
-(`clean -f -x`, `-N` and `-f` ones included). *Delete Submodule* and that preview list untracked files whatever the submodule's
+(`clean -f -x`, `-N` and `-f` ones included). Going back to the recorded commit never costs what no commit holds
+and the question can't name or bin (`read_going_back`, one rule for every discard that puts a
+submodule back): a folder holding a repository where that commit has a file, or a repository of
+the user's holding a file where it has one (git deletes or writes over an ignored one), refuses
+*Discard Submodule Changes* before anything is touched, and so does a recorded commit not fetched
+yet (Matteo, 2026-12-02: never fetched behind the question; it says to fetch); a discard of files
+leaves such a submodule at its commit, and one whose going back writes over an ignored file too,
+with why (`why_a_submodule_stays`). Going back runs with `-c submodule.recurse=false`
+(`put_submodules_back`): with it on, git also moved the nested submodules and wrote over their
+ignored files. A gitlink the index adds (a submodule moved with `git mv`; every one before the
+first commit) whose folder has a `.git` git does not open is kept out of *Discard all changes*'
+clean and named (`Guard::keep_gitlinks_git_would_delete`); one with no `.git` that holds files is
+in the way, as a folder where an added file was (to the bin first, or kept with it off). Tests:
+`discard_submodule_changes_refuses_to_go_back_over_an_ignored_repository`,
+`a_submodule_discard_waits_for_the_recorded_commit_to_be_fetched`,
+`a_discard_of_files_leaves_a_submodule_whose_going_back_writes_over_an_ignored_file`,
+`discard_all_keeps_a_moved_submodule_whose_git_is_broken`,
+`going_back_refuses_to_replace_a_file_of_an_ignored_repository_with_a_folder`,
+`going_back_does_not_move_a_nested_submodule_with_submodule_recurse`,
+`discard_all_names_a_moved_submodule_folder_with_no_git`,
+`discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken`. *Delete Submodule* and that preview list untracked files whatever the submodule's
 `status.showUntrackedFiles` hides (`deinit -f` and `clean` delete them all the same). Tests:
 `deleting_a_submodule_named_with_brackets_leaves_the_one_its_pattern_matches`,
 `discarding_untracked_files_deletes_only_the_ones_listed`,

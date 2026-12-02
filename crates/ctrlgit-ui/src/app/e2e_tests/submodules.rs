@@ -762,8 +762,9 @@ fn e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back() {
             d.settle();
             let note = format!(
                 "Submodule 'deps/lib' goes back to the commit this repository records (not to \
-                 the {}); with commits on no branch it stays where it is, and the status bar \
-                 says so.",
+                 the {}); with commits on no branch, or when going back would write over what \
+                 no commit holds (an ignored file, a repository of its own) or needs a fetch \
+                 first, it stays where it is, and the status bar says so.",
                 ctrlgit_core::trash::bin_name()
             );
             assert!(d.has_text_starting_with(&note), "{:?}", d.visible_labels());

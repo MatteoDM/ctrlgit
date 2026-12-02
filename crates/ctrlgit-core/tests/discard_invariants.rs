@@ -1233,12 +1233,13 @@ fn a_restore_bins_a_link_marked_skip_worktree() {
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
 
-/// Class 2 when git then refuses to go back (the second counter-review of phase 4): the ignored
-/// file went to the bin, then `git submodule update --checkout` refused (a repository of its
-/// own, not ignored, in a folder where the recorded commit has a file). The message says the
-/// file is in the bin, not git's error alone.
+/// Class 2 when git would then refuse (the second counter-review of phase 4): `git submodule
+/// update --checkout` refuses a repository of its own, not ignored, in a folder where the
+/// recorded commit has a file. The ignored `cfg` used to go to the bin first, and the message
+/// said so after git's error; the preview now foresees the refusal (the roadmap's *Trovati
+/// dalla fase 4*, 02/12/2026) and nothing is touched, the bin included.
 #[test]
-fn discard_submodule_changes_says_what_went_to_the_bin_when_git_then_refuses() {
+fn discard_submodule_changes_refuses_what_git_would_refuse_before_the_bin_takes_anything() {
     let _bin = one_at_a_time();
     ctrlgit_core::trash::set_discard_to_trash(true);
     let area = Area::new("submodule_ignored_then_refused");
@@ -1275,19 +1276,25 @@ fn discard_submodule_changes_says_what_went_to_the_bin_when_git_then_refuses() {
     commit_file(&nested, "n.txt", "a repository of its own\n");
 
     let root = parent.to_str().unwrap();
+    let before = snapshot(&parent);
     let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+    assert!(
+        shown
+            .refusal
+            .as_deref()
+            .is_some_and(|refusal| refusal.contains("'sub/b/'")),
+        "{shown:#?}"
+    );
     let result = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
-    let Err(AppError::PartlyDone(message)) = &result else {
-        panic!("not said as done in part: {result:?}");
+    let Err(AppError::Refused(message)) = &result else {
+        panic!("not refused: {result:?}");
     };
+    assert!(message.contains("'sub/b/'"), "{message}");
     assert!(
-        message.contains("'sub/cfg'") && message.contains(ctrlgit_core::trash::bin_name()),
-        "{message}"
+        !ctrlgit_core::trash::stand_in_folder().exists() || binned_contents().is_empty(),
+        "the bin took something"
     );
-    assert!(
-        binned_contents().contains(&b"the user's own cfg, ignored\n".to_vec()),
-        "the user's cfg is not in the bin"
-    );
+    assert_eq!(snapshot(&parent), before, "something changed");
     assert!(
         nested.join("n.txt").is_file(),
         "the repository of its own stays"
@@ -1468,4 +1475,590 @@ fn the_apps_list_of_files_marked_assume_unchanged_is_gits() {
         assert_eq!(app, git(&repo, ctrlgit_core::git::parse::STATUS_ARGS));
         assert!(app.contains("?? build.log\0"), "{app:?}");
     }
+}
+
+/// A parent repository at `area/parent` with the submodule `sub` cloned from `source`, recorded
+/// at `source`'s last commit and checked out at the one before it.
+fn parent_with_sub_one_commit_back(area: &Area, source: &Path) -> PathBuf {
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    git(&parent.join("sub"), &["checkout", "-q", "HEAD~1"]);
+    parent
+}
+
+/// The roadmap's *Trovati dalla fase 4*, high: *Discard Submodule Changes* of a submodule whose
+/// recorded commit has a file `b` where the submodule has an ignored folder `b/` holding a
+/// repository of its own, and files `c/x` where an ignored repository `c/` has its own `x`.
+/// `git submodule update --checkout` deletes `b/` with the repository's history and writes over
+/// `c/x` (git takes ignored paths for expendable), and the preview named neither. Now the preview
+/// refuses, naming both, and the discard touches nothing, with the bin on or off.
+#[test]
+fn discard_submodule_changes_refuses_to_go_back_over_an_ignored_repository() {
+    let _bin = one_at_a_time();
+    let area = Area::new("submodule_ignored_repository");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "b/\nc/\n");
+    commit_file(&source, "lib.rs", "lib\n");
+    write(&source, "b", "the recorded commit's file b\n");
+    write(&source, "c/x", "the recorded commit's c/x\n");
+    git(&source, &["add", "-f", "b", "c/x"]);
+    git(&source, &["commit", "-qm", "b and c/x"]);
+    let parent = parent_with_sub_one_commit_back(&area, &source);
+    let sub = parent.join("sub");
+    for repo in ["b/n", "c"] {
+        let nested = sub.join(repo);
+        init(&nested);
+        commit_file(&nested, "x", "the nested repository's own x\n");
+        write(&nested, "x", "uncommitted work in the nested repository\n");
+    }
+    let before = snapshot(&parent);
+    let root = parent.to_str().unwrap();
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        for remove_untracked in [false, true] {
+            let preview = preview_of(
+                &parent,
+                &WorkingTreeAction::DiscardSubmodule {
+                    path: "sub".to_string(),
+                    remove_untracked,
+                },
+            );
+            let refusal = preview.refusal.clone().unwrap_or_default();
+            assert!(
+                refusal.contains("'sub/b/'") && refusal.contains("'sub/c/'"),
+                "bin {bin}, untracked {remove_untracked}: not refused, or not naming both: \
+                 {preview:#?}"
+            );
+            let shown =
+                ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+            assert!(shown.refusal.is_some(), "{shown:#?}");
+            let result =
+                ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, remove_untracked);
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(snapshot(&parent), before, "something changed");
+            assert!(sub.join("b/n/.git").is_dir() && sub.join("c/.git").is_dir());
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The roadmap's *Trovati dalla fase 4*: *Discard Submodule Changes* of a submodule whose
+/// recorded commit is not fetched in it yet. `git submodule update --checkout` fetches it and
+/// writes over an ignored `cfg` where that commit has one, and the preview could only name the
+/// submodule's folder whole, nothing in the bin. Decided by Matteo (02/12/2026): refused until the
+/// commit is there, saying to fetch first. A discard of files leaves the submodule at its commit
+/// the same way, and says why. Once fetched, the ignored file is named and goes to the bin.
+#[test]
+fn a_submodule_discard_waits_for_the_recorded_commit_to_be_fetched() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let area = Area::new("submodule_not_fetched");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "cfg\n");
+    commit_file(&source, "lib.rs", "lib\n");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    // A commit the parent records that the submodule's clone has not fetched.
+    write(&source, "cfg", "the recorded commit's cfg\n");
+    git(&source, &["add", "-f", "cfg"]);
+    git(&source, &["commit", "-qm", "cfg"]);
+    let recorded = git(&source, &["rev-parse", "HEAD"]).trim().to_string();
+    git(
+        &parent,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("160000,{recorded},sub"),
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub at a commit not fetched"]);
+    let sub = parent.join("sub");
+    write(&sub, "cfg", "the user's own cfg, ignored\n");
+    let before = snapshot(&parent);
+    let root = parent.to_str().unwrap();
+
+    let preview = preview_of(
+        &parent,
+        &WorkingTreeAction::DiscardSubmodule {
+            path: "sub".to_string(),
+            remove_untracked: false,
+        },
+    );
+    let refusal = preview.refusal.clone().unwrap_or_default();
+    assert!(
+        refusal.contains(&recorded[..7]) && refusal.contains("Fetch"),
+        "not refused until fetched: {preview:#?}"
+    );
+    let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+    let result = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(snapshot(&parent), before, "something changed");
+
+    // A discard of files leaves it where it is and says why.
+    let why = ctrlgit_core::ops::why_a_discard_keeps_submodule(root, "sub").expect("read");
+    assert!(
+        why.as_deref()
+            .is_some_and(|why| why.contains(&recorded[..7])),
+        "{why:?}"
+    );
+    let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+    let result = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    let message = match &result {
+        Err(AppError::Refused(message) | AppError::PartlyDone(message)) => message.clone(),
+        other => panic!("not said as left: {other:?}"),
+    };
+    assert!(message.contains("'sub'"), "{message}");
+    assert_eq!(snapshot(&parent), before, "something changed");
+
+    // Fetched, the ignored file is named and goes to the bin.
+    git(&sub, &["fetch", "-q", "origin"]);
+    let preview = preview_of(
+        &parent,
+        &WorkingTreeAction::DiscardSubmodule {
+            path: "sub".to_string(),
+            remove_untracked: false,
+        },
+    );
+    assert!(preview.refusal.is_none(), "{preview:#?}");
+    assert!(
+        preview.to_trash.contains(&"sub/cfg".to_string()),
+        "{preview:#?}"
+    );
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 1 of the invariant generator (`submodule-put-back-writes-over-an-ignored-file`, seed
+/// `0x4f105aa64dd59803`): a discard of files puts a submodule at another commit back at the one
+/// recorded, and `git submodule update --checkout` wrote over an ignored `cfg` of the user's
+/// where that commit has one: not named, not in the bin. A discard of files puts a submodule back
+/// only when that costs nothing no commit holds; this one stays, said with why, and *Discard
+/// Submodule Changes* names the file (and bins it). With the bin on or off.
+#[test]
+fn a_discard_of_files_leaves_a_submodule_whose_going_back_writes_over_an_ignored_file() {
+    let _bin = one_at_a_time();
+    let area = Area::new("put_back_ignored");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "cfg\n");
+    commit_file(&source, "lib.rs", "lib\n");
+    write(&source, "cfg", "the recorded commit's cfg\n");
+    git(&source, &["add", "-f", "cfg"]);
+    git(&source, &["commit", "-qm", "cfg"]);
+    let parent = parent_with_sub_one_commit_back(&area, &source);
+    let sub = parent.join("sub");
+    write(&sub, "cfg", "the user's own cfg, ignored\n");
+    let head = git(&sub, &["rev-parse", "HEAD"]);
+    let before = snapshot(&parent);
+    let root = parent.to_str().unwrap();
+    let why = ctrlgit_core::ops::why_a_discard_keeps_submodule(root, "sub").expect("read");
+    assert!(
+        why.as_deref().is_some_and(|why| why.contains("'cfg'")),
+        "{why:?}"
+    );
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let given = vec!["sub".to_string()];
+        for action in [
+            WorkingTreeAction::DiscardUnstagedFiles(given.clone()),
+            WorkingTreeAction::DiscardFiles(given.clone()),
+            WorkingTreeAction::DiscardAll,
+        ] {
+            let preview = preview_of(&parent, &action);
+            let result = match &action {
+                WorkingTreeAction::DiscardUnstagedFiles(_) => {
+                    ctrlgit_core::ops::discard_unstaged_files_asked(root, &given, &preview)
+                        .map(|_| ())
+                }
+                WorkingTreeAction::DiscardFiles(_) => {
+                    ctrlgit_core::ops::discard_files_asked(root, &given, &preview)
+                }
+                _ => ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ()),
+            };
+            let message = match &result {
+                Err(AppError::Refused(message) | AppError::PartlyDone(message)) => message.clone(),
+                other => panic!("bin {bin}, {action:?}: not said as left: {other:?}"),
+            };
+            assert!(
+                message.contains("'sub'") && message.contains("'cfg'"),
+                "bin {bin}, {action:?}: {message}"
+            );
+            assert_eq!(
+                snapshot(&parent),
+                before,
+                "bin {bin}, {action:?}: something changed"
+            );
+            assert_eq!(git(&sub, &["rev-parse", "HEAD"]), head);
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 12 of the invariant generator (`a-moved-submodule-with-a-broken-git-loses-its-files`,
+/// seed `0x35cd862575dca3bd`): a submodule moved with `git mv` whose `.git` is broken (it names a
+/// Git directory that is not there). *Discard All* takes the move back, and the folder at the new
+/// path, untracked once the `reset` ran, went with `git clean -fd` (git does not take it for a
+/// repository): its files were not named, nor in the bin. A folder whose `.git` git does not open
+/// is kept and named, as every discard keeps one among the untracked files.
+#[test]
+fn discard_all_keeps_a_moved_submodule_whose_git_is_broken() {
+    let _bin = one_at_a_time();
+    let area = Area::new("moved_broken_submodule");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, "lib.rs", "lib\n");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let root = parent.to_str().unwrap();
+    for bin in [true, false] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        git(&parent, &["mv", "sub", "sub-moved"]);
+        let moved = parent.join("sub-moved");
+        fs::write(moved.join(".git"), "gitdir: ../no-such-folder\n").unwrap();
+        write(&moved, "work.txt", "the user's work at the new path\n");
+        let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+        assert!(
+            preview
+                .kept
+                .iter()
+                .any(|kept| kept.path == "sub-moved/" && kept.why == KeptWhy::BrokenRepository),
+            "bin {bin}: {preview:#?}"
+        );
+        let result = ctrlgit_core::ops::discard_all_asked(root, &preview);
+        for file in ["lib.rs", "work.txt", ".git"] {
+            assert!(
+                moved.join(file).is_file(),
+                "bin {bin}: 'sub-moved/{file}' went: {result:?}"
+            );
+        }
+        let message = match &result {
+            Err(AppError::PartlyDone(message) | AppError::Refused(message)) => message.clone(),
+            other => panic!("bin {bin}: what stayed is not said: {other:?}"),
+        };
+        assert!(message.contains("'sub-moved/'"), "bin {bin}: {message}");
+        // For the next turn: the move again from a clean state.
+        fs::remove_dir_all(&moved).unwrap();
+        git(&parent, &["submodule", "update", "-q", "--checkout"]);
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// What changed or went in `parent` since `before` that `preview` did not name as lost.
+fn lost_unnamed(
+    parent: &Path,
+    before: &BTreeMap<String, Vec<u8>>,
+    preview: &WorkingTreePreview,
+) -> Vec<String> {
+    let after = snapshot(parent);
+    before
+        .iter()
+        .filter(|(path, content)| after.get(*path) != Some(*content) && !preview.loses(path))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The counter-review of the fix above (F1): the recorded commit has `a/b/c` where an ignored
+/// repository `a/` has its own file `a/b`. git deletes that file to make the folder `a/b/`, and
+/// its uncommitted work went: nothing is on disk at `a/b/c`, so the first version of the rule
+/// never looked above it. *Discard Submodule Changes* refuses, a discard of everything leaves the
+/// submodule, and nothing goes.
+#[test]
+fn going_back_refuses_to_replace_a_file_of_an_ignored_repository_with_a_folder() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("nested_file_becomes_folder");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, ".gitignore", "a/\n");
+    commit_file(&source, "lib.rs", "lib\n");
+    write(&source, "a/b/c", "the recorded commit's a/b/c\n");
+    git(&source, &["add", "-f", "a/b/c"]);
+    git(&source, &["commit", "-qm", "a/b/c"]);
+    let parent = parent_with_sub_one_commit_back(&area, &source);
+    let nested = parent.join("sub/a");
+    init(&nested);
+    commit_file(&nested, "b", "the nested repository's b\n");
+    write(&nested, "b", "uncommitted work in b\n");
+    let before = snapshot(&parent);
+    let root = parent.to_str().unwrap();
+
+    let shown = ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+    assert_eq!(shown.repositories_in_the_way, vec!["a/".to_string()]);
+    let result = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
+    assert!(matches!(result, Err(AppError::Refused(_))), "{result:?}");
+    assert_eq!(snapshot(&parent), before, "something changed");
+
+    let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+    let result = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    assert!(
+        result.is_err(),
+        "the submodule is not said as left: {result:?}"
+    );
+    assert_eq!(snapshot(&parent), before, "something changed");
+}
+
+/// The counter-review (F2): with `submodule.recurse=true` (a user's global setting) going back
+/// also moved a submodule nested in it to the commit it records there, and wrote over the user's
+/// ignored `cfg` in it, which no question named. Going back is `-c submodule.recurse=false`: the
+/// nested one stays where it is, as without the setting.
+#[test]
+fn going_back_does_not_move_a_nested_submodule_with_submodule_recurse() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("going_back_recurse");
+    let inner = area.0.join("inner");
+    init(&inner);
+    commit_file(&inner, ".gitignore", "cfg\n");
+    write(&inner, "cfg", "the recorded cfg\n");
+    git(&inner, &["add", "-f", "cfg"]);
+    git(&inner, &["commit", "-qm", "cfg"]);
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, "s", "s\n");
+    git(
+        &source,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            inner.to_str().unwrap(),
+            "n",
+        ],
+    );
+    git(&source, &["commit", "-qm", "n with cfg"]);
+    git(&source.join("n"), &["checkout", "-q", "HEAD~1"]);
+    git(&source, &["add", "n"]);
+    git(&source, &["commit", "-qm", "n before cfg"]);
+    // The parent records the commit whose `n` has `cfg`; the submodule is at the next one.
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let sub = parent.join("sub");
+    git(&sub, &["checkout", "-q", "HEAD~1"]);
+    git(&parent, &["add", "sub"]);
+    git(&parent, &["commit", "-qm", "sub"]);
+    git(&sub, &["checkout", "-q", "main"]);
+    git(
+        &sub,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+    git(&sub, &["config", "submodule.recurse", "true"]);
+    git(&sub, &["config", "protocol.file.allow", "always"]);
+    write(&sub.join("n"), "cfg", "the user's ignored cfg\n");
+    let root = parent.to_str().unwrap();
+    for action in ["submodule", "all"] {
+        let before = snapshot(&parent);
+        let preview = if action == "submodule" {
+            let preview = preview_of(
+                &parent,
+                &WorkingTreeAction::DiscardSubmodule {
+                    path: "sub".to_string(),
+                    remove_untracked: false,
+                },
+            );
+            let shown =
+                ctrlgit_core::ops::submodule_discard_preview(root, "sub").expect("its preview");
+            let _ = ctrlgit_core::ops::discard_submodule_changes(root, "sub", &shown, false);
+            preview
+        } else {
+            git(&sub, &["checkout", "-q", "main"]);
+            let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+            let _ = ctrlgit_core::ops::discard_all_asked(root, &preview);
+            preview
+        };
+        assert_eq!(
+            fs::read_to_string(sub.join("n/cfg")).unwrap(),
+            "the user's ignored cfg\n",
+            "{action}"
+        );
+        assert!(
+            lost_unnamed(&parent, &before, &preview).is_empty(),
+            "{action}: {:?}",
+            lost_unnamed(&parent, &before, &preview)
+        );
+    }
+}
+
+/// The counter-review (F3): class 12 with a moved submodule whose folder has no `.git` at all
+/// but files of the user's. Taking the move back left the folder untracked and the clean deleted
+/// it, none of it named. It is what stands where the index had an entry, as a folder where an
+/// added file was: with the bin on it goes there first, named; with it off it stays, named.
+#[test]
+fn discard_all_names_a_moved_submodule_folder_with_no_git() {
+    let _bin = one_at_a_time();
+    let area = Area::new("moved_no_git");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, "lib.rs", "lib\n");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "readme.txt", "parent\n");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "sub"]);
+    let root = parent.to_str().unwrap();
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        git(&parent, &["mv", "sub", "sub-moved"]);
+        let moved = parent.join("sub-moved");
+        fs::remove_file(moved.join(".git")).unwrap();
+        write(&moved, "work.txt", "the user's work at the new path\n");
+        let before = snapshot(&parent);
+        let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+        let result = ctrlgit_core::ops::discard_all_asked(root, &preview);
+        let unnamed = lost_unnamed(&parent, &before, &preview);
+        assert!(unnamed.is_empty(), "bin {bin}: {unnamed:?} {result:?}");
+        if bin {
+            assert!(
+                preview.aside.contains(&"sub-moved/".to_string()),
+                "{preview:#?}"
+            );
+            assert!(
+                binned_contents().contains(&b"the user's work at the new path\n".to_vec()),
+                "not in the bin: {result:?}"
+            );
+        } else {
+            assert!(moved.join("work.txt").is_file(), "{result:?}");
+            let message = match &result {
+                Err(AppError::PartlyDone(message) | AppError::Refused(message)) => message.clone(),
+                other => panic!("what stayed is not said: {other:?}"),
+            };
+            assert!(message.contains("'sub-moved/'"), "{message}");
+        }
+        let _ = fs::remove_dir_all(&moved);
+        let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        git(&parent, &["reset", "-q", "--hard"]);
+        git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "-q",
+                "--init",
+            ],
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// The counter-review (F4): class 12 before the first commit, where every gitlink of the index
+/// is one it adds: *Discard All* (`read-tree --empty`, then the clean) deleted a submodule whose
+/// `.git` git does not open, with its files. It is kept and named.
+#[test]
+fn discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("no_head_broken_submodule");
+    let source = area.0.join("source");
+    init(&source);
+    commit_file(&source, "lib.rs", "lib\n");
+    let parent = area.0.join("parent");
+    init(&parent);
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let sub = parent.join("sub");
+    fs::write(sub.join(".git"), "gitdir: ../no-such-folder\n").unwrap();
+    write(&sub, "work.txt", "work\n");
+    let before = snapshot(&parent);
+    let root = parent.to_str().unwrap();
+    let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+    assert!(
+        preview
+            .kept
+            .iter()
+            .any(|kept| kept.path == "sub/" && kept.why == KeptWhy::BrokenRepository),
+        "{preview:#?}"
+    );
+    let result = ctrlgit_core::ops::discard_all_asked(root, &preview);
+    for file in ["lib.rs", "work.txt", ".git"] {
+        assert!(sub.join(file).is_file(), "'sub/{file}' went: {result:?}");
+    }
+    let unnamed = lost_unnamed(&parent, &before, &preview);
+    assert!(unnamed.is_empty(), "{unnamed:?}");
 }

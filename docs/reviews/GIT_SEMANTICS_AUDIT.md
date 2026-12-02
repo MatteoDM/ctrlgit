@@ -2102,3 +2102,61 @@ lo mostra (Matteo, 26/11/2026). Test: `an_embedded_repository_at_another_commit_
 `a_discard_says_an_embedded_repository_at_another_commit_stays_where_it_is`,
 `an_embedded_repository_left_by_a_discard_is_named_in_both_modes`,
 `e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded`.
+
+### 51. Rimettere un sottomodulo al commit registrato: ciò che git cancella o riscrive senza dirlo
+
+`git submodule update --checkout` (ogni discard che rimette un sottomodulo, `ops::put_submodules_back`)
+prende per sacrificabile tutto ciò che è ignorato. Provato con git 2.56, il 02/12/2026: dove il
+commit registrato ha un file `b` e il sottomodulo ha una cartella ignorata `b/` con dentro un
+repository (`b/n/.git`, con commit suoi), il checkout cancella la cartella con tutta la storia di
+quel repository ed esce con 0; dove il commit ha `c/x` e `c/` è un repository ignorato con il suo
+`x`, lo riscrive. Con un repository non ignorato git invece rifiuta (*untracked working tree
+files would be overwritten*), dopo che CtrlGit aveva già messo nel Cestino i file ignorati. E
+quando il commit registrato non è ancora nel clone del sottomodulo, `submodule update` lo scarica e
+scrive i suoi file sopra quelli ignorati dell'utente, che nessuna anteprima poteva leggere prima.
+Un discard di file (*Discard*, *Discard all*, *Discard all changes*) rimetteva il sottomodulo nello
+stesso modo, riscrivendo un `cfg` ignorato dove il commit ne ha uno (classe 1 del generatore di
+invarianti, `0x4f105aa64dd59803`). Nessuna GUI controlla: VS Code, GitHub Desktop e GitKraken
+lanciano `submodule update` e basta.
+
+Ora una regola sola (`read_going_back` in `ops/submodule.rs`, letta da ogni anteprima di un
+sottomodulo che torna indietro): i file che il commit registrato scrive sono guardati sul disco
+(un `lstat` ciascuno); una cartella al loro posto che contiene un repository a qualsiasi
+profondità (la regola del restore, `holds_a_repository_at`), o un repository dell'utente sopra un
+file che c'è, è nominata, e *Discard Submodule Changes* rifiuta prima di toccare indice o Cestino,
+come il restore rifiuta una cartella con un repository dove va un file. Un commit registrato che
+non c'è rifiuta allo stesso modo e dice di aprire il sottomodulo e fare *Fetch* (Matteo,
+02/12/2026: rifiutare invece di scaricare prima di chiedere; vale anche a Cestino spento, perché
+senza il commit nemmeno un repository di mezzo si può vedere). Un discard di file lascia il
+sottomodulo al suo commit in questi tre casi, e anche quando tornare indietro riscriverebbe un suo
+file ignorato, e lo dice con il motivo (`why_a_submodule_stays`): *Discard Submodule Changes*
+nomina quei file e li mette nel Cestino. La domanda dei discard lo dice prima (`submodules_note`).
+
+Lo stesso giorno, la classe 12 (`0x35cd862575dca3bd`): un sottomodulo spostato con `git mv` il cui
+`.git` nomina una Git directory che non c'è. *Discard all changes* toglie lo spostamento con `git
+reset`, la cartella nuova diventa non tracciata, e `git clean -fd` la cancellava (per git non è un
+repository) con tutti i suoi file, senza nominarli. Ora la cartella di un gitlink che l'indice
+aggiunge e che `HEAD` non ha, con un `.git` che git non apre, è tenuta fuori dal clean e nominata
+(`Guard::keep_gitlinks_git_would_delete`), come ogni repository rotto fra i non tracciati.
+
+La contro-revisione ha trovato altre quattro perdite della stessa famiglia, corrette nello stesso
+commit: un file del commit registrato sotto un file di un repository ignorato (`a/b/c` dove il
+repository `a/` ha il file `a/b`: git lo cancella per fare la cartella; la regola guarda ora ogni
+cartella sopra, non solo il percorso); con `submodule.recurse=true` il ritorno spostava anche i
+sottomoduli annidati e ne riscriveva i file ignorati (ora `-c submodule.recurse=false`, che arriva
+al checkout dentro il sottomodulo); la cartella di un sottomodulo spostato senza nessun `.git` ma
+con file dell'utente (ora è ciò che sta dove l'indice aveva una voce, come una cartella dove c'era
+un file aggiunto: nel Cestino prima, o tenuta a Cestino spento, e nominata); e, prima del primo
+commit, un sottomodulo con il `.git` rotto (`read-tree --empty` e il clean: ora ogni gitlink
+dell'indice conta come aggiunto).
+
+Test: `discard_submodule_changes_refuses_to_go_back_over_an_ignored_repository`,
+`a_submodule_discard_waits_for_the_recorded_commit_to_be_fetched`,
+`a_discard_of_files_leaves_a_submodule_whose_going_back_writes_over_an_ignored_file`,
+`discard_all_keeps_a_moved_submodule_whose_git_is_broken`,
+`discard_submodule_changes_refuses_what_git_would_refuse_before_the_bin_takes_anything`,
+`going_back_refuses_to_replace_a_file_of_an_ignored_repository_with_a_folder`,
+`going_back_does_not_move_a_nested_submodule_with_submodule_recurse`,
+`discard_all_names_a_moved_submodule_folder_with_no_git`,
+`discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken`
+(`tests/discard_invariants.rs`); i filtri delle classi 1 e 12 tolti da `KNOWN`.

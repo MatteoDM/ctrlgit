@@ -17,7 +17,7 @@ pub struct WorkingTreePreview {
     /// What goes from the working tree or is written over, paths from the top of the repository
     /// the action runs in, sorted. Files (and links): a folder that goes whole is named by the
     /// files it holds when read, so a file saved in it since is not named. Only `deinit` and a
-    /// submodule going back to a commit not fetched yet name a folder, ending in `/`, that goes
+    /// submodule going back to a commit git could not compare name a folder, ending in `/`, that goes
     /// with all it holds; `deinit` of a submodule not checked out names each entry of its folder,
     /// a folder ending in `/`. A superset: a file given exactly is named even when it holds nothing
     /// to lose.
@@ -64,9 +64,10 @@ pub enum KeptWhy {
     /// A bare repository (a local remote), which `git clean -fd` would delete: CtrlGit keeps it.
     BareRepository,
     /// A submodule or an embedded repository (a gitlink): nothing inside it is discarded. One at
-    /// another commit may be checked out at the commit recorded, only when it has no uncommitted
-    /// changes: its tracked files are then those of a commit, and git's checkout writes over an
-    /// ignored file where that commit has a file (not named as lost: a case for phase 4).
+    /// another commit may be checked out at the commit recorded, only when that costs nothing no
+    /// commit holds: no uncommitted changes, no commits on no branch, no ignored file it writes
+    /// over, no repository in its way, and the commit fetched (`why_a_submodule_stays`); its
+    /// tracked files are then those of a commit.
     Submodule,
     /// Marked *Assume Unchanged*, in a folder the action rewrites: left out of it.
     AssumeUnchanged,

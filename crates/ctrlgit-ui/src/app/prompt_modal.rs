@@ -838,7 +838,8 @@ pub(super) fn destructive_note(
 /// The submodules at another commit a discard of files puts back at the commit this repository
 /// records (`git submodule update --checkout`, docs/reviews/GIT_SEMANTICS_AUDIT.md, 42), read
 /// from the sidebar's state: one with uncommitted changes stays where it is, and so does one
-/// with commits on no branch, which only the job can count; neither goes to the bin.
+/// with commits on no branch, which only the job can count, or whose going back would write over
+/// what no commit holds or needs a fetch (`why_a_submodule_stays`); neither goes to the bin.
 fn submodules_note(
     action: &DestructiveAction,
     repo: Option<&ctrlgit_core::types::RepoState>,
@@ -906,7 +907,9 @@ fn submodules_note(
         sentences.push(match going.as_slice() {
             [one] => format!(
                 "Submodule '{}' goes back to the commit this repository records{bin}{}; with \
-                 commits on no branch it stays where it is, and the status bar says so.",
+                 commits on no branch, or when going back would write over what no commit holds \
+                 (an ignored file, a repository of its own) or needs a fetch first, it stays \
+                 where it is, and the status bar says so.",
                 one.path,
                 one.head_branch
                     .as_ref()
@@ -915,7 +918,9 @@ fn submodules_note(
             ),
             more => format!(
                 "Submodules {} go back to the commits this repository records{bin}; one with \
-                 commits on no branch stays where it is, and the status bar says so.",
+                 commits on no branch, or whose going back would write over what no commit holds \
+                 (an ignored file, a repository of its own) or needs a fetch first, stays where \
+                 it is, and the status bar says so.",
                 quoted(more)
             ),
         });
