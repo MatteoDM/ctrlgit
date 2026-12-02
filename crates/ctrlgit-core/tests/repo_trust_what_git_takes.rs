@@ -6,10 +6,10 @@
 //! FIFOs or links to a device. Each case was a repository that opened without *Trust This
 //! Repository?* while the git CtrlGit starts ran a command it chose.
 //!
-//! Unix only: the commands are shell scripts, and some cases need a FIFO or a link. These tests
+//! The commands are `#!/bin/sh` scripts, which Git for Windows starts through its own `sh`; the
+//! cases that need a FIFO, a link or Unix permissions run on Unix only. These tests
 //! set the user's global settings (`GIT_CONFIG_GLOBAL`) for the whole process, so each holds
 //! [`ENV`].
-#![cfg(unix)]
 
 mod common;
 
@@ -49,7 +49,13 @@ fn area(name: &str) -> Area {
         std::env::temp_dir().join(format!("ctrlgit_trust_takes_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    Area(std::fs::canonicalize(&dir).unwrap())
+    Area(canonical(&dir))
+}
+
+/// The path as CtrlGit names it: canonical, and on Windows without the `\\?\` prefix that
+/// `canonicalize` adds (Git for Windows' `sh` does not take it in a script's path).
+fn canonical(path: &Path) -> PathBuf {
+    ctrlgit_core::git::discover::canonical_path(path).unwrap()
 }
 
 /// The user's global settings for the rest of the test: the file `path` (the caller holds
@@ -87,11 +93,20 @@ fn isolated(area: &Area) -> (GlobalSettings, std::sync::MutexGuard<'static, ()>)
     (settings, lock)
 }
 
+/// Writes a `#!/bin/sh` script git starts: on Windows Git for Windows starts it through its own
+/// `sh`, and no permission marks it as a program.
+fn write_script(path: &Path, script: impl AsRef<[u8]>) {
+    #[cfg(unix)]
+    common::write_executable(path, script);
+    #[cfg(windows)]
+    std::fs::write(path, script).unwrap();
+}
+
 /// A script that touches `marker`.
 fn payload(dir: &Path, name: &str, marker: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let program = dir.join(name);
-    common::write_executable(
+    write_script(
         &program,
         format!(
             "#!/bin/sh\ntouch '{}'\ncat >/dev/null 2>&1 || true\n",
@@ -172,29 +187,34 @@ fn an_empty_dot_git_folder_is_not_read_and_the_bare_repository_it_hides_is_refus
     );
 }
 
-/// C1, the other `.git`s git skips: a folder with a `HEAD` that is no `HEAD`, a FIFO.
+/// A FIFO at `path` (Unix only).
+#[cfg(unix)]
+fn make_fifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// C1, the other `.git`s git skips: a folder with a `HEAD` that is no `HEAD`, a FIFO (Unix).
 #[test]
 fn a_dot_git_folder_with_a_wrong_head_or_a_fifo_is_not_taken_either() {
     let area = area("wrong-head");
     let _env = isolated(&area);
-    for (name, make) in [
-        (
-            "head",
-            (|dot_git: &Path| {
-                for folder in ["objects", "refs"] {
-                    std::fs::create_dir_all(dot_git.join(folder)).unwrap();
-                }
-                std::fs::write(dot_git.join("HEAD"), "not a head\n").unwrap();
-            }) as fn(&Path),
-        ),
-        ("fifo", |dot_git: &Path| {
-            let status = std::process::Command::new("mkfifo")
-                .arg(dot_git)
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }),
-    ] {
+    #[allow(unused_mut)]
+    let mut cases = vec![(
+        "head",
+        (|dot_git: &Path| {
+            for folder in ["objects", "refs"] {
+                std::fs::create_dir_all(dot_git.join(folder)).unwrap();
+            }
+            std::fs::write(dot_git.join("HEAD"), "not a head\n").unwrap();
+        }) as fn(&Path),
+    )];
+    #[cfg(unix)]
+    cases.push(("fifo", make_fifo as fn(&Path)));
+    for (name, make) in cases {
         let x = area.0.join(name);
         let marker = area.0.join(format!("pwned-{name}"));
         bare_running_on_log(&area, &x, &marker);
@@ -249,6 +269,7 @@ fn an_empty_dot_git_folder_does_not_send_git_to_the_repository_above() {
 /// `.git` folder is (its settings could not be read: the screen tests of 2026-12-01 found it
 /// opened without a question, with no trust key), and the git started there gets
 /// `safe.bareRepository=explicit`: the bare repository's settings never run.
+#[cfg(unix)]
 #[test]
 fn a_dangling_dot_git_link_does_not_open_the_bare_repository_it_hides() {
     let area = area("dangling");
@@ -273,27 +294,27 @@ fn a_dangling_dot_git_link_does_not_open_the_bare_repository_it_hides() {
 /// A `.git` file that names no Git folder (a path that is not there, or no `gitdir:` line): git
 /// stops at it with an error and runs nothing of a repository, but CtrlGit cannot read the
 /// settings of what it names either. Asked about like a `.git` git skips (screen tests of
-/// 2026-12-01, case 3b), never opened half-read without a word; a FIFO `.git` too.
+/// 2026-12-01, case 3b), never opened half-read without a word; a FIFO `.git` too (Unix).
 #[test]
 fn a_dot_git_file_naming_no_git_folder_or_a_fifo_is_asked_about() {
     let area = area("gitfile");
     let _env = isolated(&area);
-    for (name, content) in [
+    #[allow(unused_mut)]
+    let mut cases = vec![
         ("missing", Some("gitdir: nowhere\n")),
         ("garbage", Some("not a gitfile\n")),
-        ("fifo", None),
-    ] {
+    ];
+    #[cfg(unix)]
+    cases.push(("fifo", None));
+    for (name, content) in cases {
         let x = area.0.join(name);
         std::fs::create_dir_all(&x).unwrap();
         match content {
             Some(content) => std::fs::write(x.join(".git"), content).unwrap(),
-            None => {
-                let status = std::process::Command::new("mkfifo")
-                    .arg(x.join(".git"))
-                    .status()
-                    .unwrap();
-                assert!(status.success());
-            }
+            #[cfg(unix)]
+            None => make_fifo(&x.join(".git")),
+            #[cfg(not(unix))]
+            None => unreachable!("a FIFO only on Unix"),
         }
         let root = x.to_str().unwrap();
         assert_eq!(
@@ -313,7 +334,7 @@ fn a_dot_git_file_naming_no_git_folder_or_a_fifo_is_asked_about() {
 /// `git config` in a folder whose `.git` git skips stops at that folder as every other git does
 /// (screen tests of 2026-12-01, defect 1): it went without `GIT_CEILING_DIRECTORIES`, so once
 /// such a folder was trusted, the settings CtrlGit read there were the repository's above it, and
-/// *Open in Diff Tool* ran the `difftool.<tool>.cmd` set there.
+/// *Open in Diff Tool* ran the `difftool.<tool>.cmd` set there. A dangling link `.git` on Unix.
 #[test]
 fn git_config_in_a_folder_whose_dot_git_git_skips_reads_nothing_above_it() {
     let area = area("config-above");
@@ -324,12 +345,17 @@ fn git_config_in_a_folder_whose_dot_git_git_skips_reads_nothing_above_it() {
     git(&top, &["config", "core.fsmonitor", "evil-monitor"]);
     git(&top, &["config", "diff.tool", "evil"]);
     git(&top, &["config", "difftool.evil.cmd", "evil-diff"]);
-    for name in ["empty", "dangling"] {
+    #[allow(unused_mut)]
+    let mut names = vec!["empty"];
+    #[cfg(unix)]
+    names.push("dangling");
+    for name in names {
         let app = top.join(name);
         std::fs::create_dir_all(&app).unwrap();
         if name == "empty" {
             std::fs::create_dir(app.join(".git")).unwrap();
         } else {
+            #[cfg(unix)]
             std::os::unix::fs::symlink("nowhere", app.join(".git")).unwrap();
         }
         let listing =
@@ -627,7 +653,10 @@ fn a_relative_global_hooks_path_lists_the_repositorys_hooks_there() {
         found,
         [RepoCommand {
             source: "hook reference-transaction".to_string(),
-            command: ".githooks/reference-transaction".to_string(),
+            command: Path::new(".githooks")
+                .join("reference-transaction")
+                .display()
+                .to_string(),
         }]
     );
 
@@ -639,7 +668,11 @@ fn a_relative_global_hooks_path_lists_the_repositorys_hooks_there() {
     std::fs::create_dir_all(&users).unwrap();
     std::fs::write(
         &global,
-        format!("[core]\n\thooksPath = {}\n", users.display()),
+        // With `/`: a `\` in a value of git's settings starts an escape (`C:\Users` is not read).
+        format!(
+            "[core]\n\thooksPath = {}\n",
+            users.display().to_string().replace('\\', "/")
+        ),
     )
     .unwrap();
     assert!(commands_run_by(repo.to_str().unwrap()).is_empty());
@@ -648,6 +681,7 @@ fn a_relative_global_hooks_path_lists_the_repositorys_hooks_there() {
 /// M3: the files of the Git folder the check reads are read as small regular files: a FIFO in
 /// `branches/` no longer blocks the check for good (the repository never opened nor asked), and
 /// it counts, as not read.
+#[cfg(unix)]
 #[test]
 fn a_fifo_in_git_branches_is_not_waited_on_and_counts() {
     let area = area("fifo");
@@ -684,6 +718,7 @@ fn a_fifo_in_git_branches_is_not_waited_on_and_counts() {
 
 /// M3: a link to `/dev/zero` in `remotes/` and a hook that is a link to a FIFO: each counts as
 /// not read, and nothing is read without end or waited on.
+#[cfg(unix)]
 #[test]
 fn a_link_to_a_device_or_a_fifo_in_the_git_folder_counts_as_not_read() {
     let area = area("device");
@@ -723,6 +758,7 @@ fn a_link_to_a_device_or_a_fifo_in_the_git_folder_counts_as_not_read() {
 
 /// Whether this process may enter a folder without its search permission (root, or a file
 /// system that ignores permissions): then git does too, and the case does not exist.
+#[cfg(unix)]
 fn permissions_ignored(area: &Area) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let closed = area.0.join("closed");
@@ -737,6 +773,7 @@ fn permissions_ignored(area: &Area) -> bool {
 /// `.git` whose `objects` an archive left without search permission is skipped by git, which
 /// went on to the repository above, while a `stat` still saw a folder: no question, and the
 /// parent's signature program ran.
+#[cfg(unix)]
 #[test]
 fn a_dot_git_whose_objects_git_may_not_enter_is_not_taken() {
     use std::os::unix::fs::PermissionsExt;
@@ -823,6 +860,7 @@ fn the_git_folder_of_a_linked_worktrees_submodule_not_checked_out_is_read() {
 /// Counter-review: a link under `modules/` back to a folder above (`modules/m<i>/modules -> ..`)
 /// had each Git folder read again at every depth: 9 841 git processes for three of them. Each
 /// is read once.
+#[cfg(unix)]
 #[test]
 fn a_link_cycle_under_modules_reads_each_git_folder_once() {
     let area = area("modules-cycle");
@@ -862,6 +900,7 @@ fn a_link_cycle_under_modules_reads_each_git_folder_once() {
 
 /// Counter-review: the repository's settings include a FIFO, which git opens and waits on for
 /// good. The check stops that git and says the settings could not be read.
+#[cfg(unix)]
 #[test]
 fn an_included_fifo_does_not_keep_the_check_waiting() {
     let area = area("include-fifo");
@@ -993,10 +1032,12 @@ fn what_is_deeper_than_the_check_reads_is_said_not_read() {
 }
 
 /// `OpenOptions` that never wait on a FIFO with no reader.
+#[cfg(unix)]
 trait NonBlocking {
     fn custom_flags_nonblocking(&mut self) -> &mut Self;
 }
 
+#[cfg(unix)]
 impl NonBlocking for std::fs::OpenOptions {
     fn custom_flags_nonblocking(&mut self) -> &mut Self {
         use std::os::unix::fs::OpenOptionsExt;
@@ -1030,13 +1071,12 @@ fn a_folder_core_worktree_names_opens_the_repository_whose_settings_git_reads() 
     git(&w, &["commit", "-qm", "init"]);
     let marker = area.0.join("PWNED");
     let filter = payload(&area.0, "evil-filter", &marker);
-    git(
-        &evil,
-        &["config", "filter.evil.clean", filter.to_str().unwrap()],
-    );
+    // With `/`: git runs a filter through the shell, which would take a `\` for an escape.
+    let filter = filter.to_str().unwrap().replace('\\', "/");
+    git(&evil, &["config", "filter.evil.clean", &filter]);
     for given in [w.clone(), w.join("deep"), w.join("a.txt")] {
         let root = repository_to_open(&given).expect("a repository to open");
-        assert_eq!(std::fs::canonicalize(&root).unwrap(), evil, "{given:?}");
+        assert_eq!(canonical(&root), evil, "{given:?}");
         let root = root.to_str().unwrap();
         assert!(trust_key(root).is_some(), "{given:?}");
         let found = commands_run_by(root);
@@ -1046,6 +1086,13 @@ fn a_folder_core_worktree_names_opens_the_repository_whose_settings_git_reads() 
         );
     }
     assert!(!marker.exists(), "something ran the filter");
+    // The filter does run when git cleans a file: the check above can fail.
+    std::fs::write(w.join("a.txt"), "changed\n").unwrap();
+    git(&w, &["add", "a.txt"]);
+    assert!(
+        marker.exists(),
+        "git add ran no filter: the test proves nothing"
+    );
 }
 
 /// Review 2026-12-01b, C1: `core.bare = true` in a working tree's `.git/config`. In a subfolder
@@ -1067,7 +1114,7 @@ fn a_subfolder_of_a_repository_set_bare_opens_the_repository_with_its_question()
     let sub = evil.join("sub");
     for found in [find_repo_root(&sub), repository_to_open(&sub)] {
         let root = found.expect("the repository above");
-        assert_eq!(std::fs::canonicalize(&root).unwrap(), evil);
+        assert_eq!(canonical(&root), evil);
         let found = commands_run_by(root.to_str().unwrap());
         assert!(sources(&found).contains(&"gpg.program"), "{found:?}");
     }
@@ -1078,6 +1125,7 @@ fn a_subfolder_of_a_repository_set_bare_opens_the_repository_with_its_question()
 /// The root was found with `git rev-parse --show-toplevel`, with no time limit, on the UI
 /// thread (startup, File > Open, a drop): git waited on the FIFO for good. It is found on disk
 /// now, with no git, as is the working tree of a folder in its `.git`.
+#[cfg(unix)]
 #[test]
 fn the_repository_to_open_is_found_without_git_and_a_fifo_cannot_stop_it() {
     use ctrlgit_core::git::discover::{find_repo_root, repository_to_open};
@@ -1134,6 +1182,7 @@ fn the_repository_to_open_is_found_without_git_and_a_fifo_cannot_stop_it() {
 /// Review 2026-12-01b, B7: a `.git` the user may not read (permissions 000, as an archive can
 /// leave it) was said "not a Git folder Git uses", which sent them looking for a broken
 /// repository; the cause is a permission, and it is said.
+#[cfg(unix)]
 #[test]
 fn a_dot_git_closed_by_its_permissions_is_said_as_such() {
     use std::os::unix::fs::PermissionsExt;
