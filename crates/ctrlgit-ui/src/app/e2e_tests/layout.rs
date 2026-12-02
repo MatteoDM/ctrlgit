@@ -1082,3 +1082,15 @@ fn e2e_the_sidebar_and_the_ignored_files_dialog_keep_their_buttons_clear_of_the_
         }
     );
 }
+
+/// eframe saves the window's place and size (the app's `persistence` feature, corrected by
+/// `window_state`), and nothing of egui's memory: that changes with every frame and would rewrite
+/// the file every 30 seconds.
+#[test]
+fn e2e_eframe_keeps_only_the_window() {
+    run_isolated!("e2e_eframe_keeps_only_the_window", |area| {
+        let repo = fixture_repo(area);
+        let d = Driver::open(&repo);
+        assert!(!eframe::App::persist_egui_memory(&d.app));
+    });
+}

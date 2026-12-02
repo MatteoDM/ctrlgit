@@ -7,14 +7,19 @@
 //! - Position: Windows puts a new window at a cascading spot near the top left corner; it opens
 //!   centered on the work area of the monitor Windows chose for it instead (`placement`). Only
 //!   moved, unless it opened on another monitor too small for it.
+//! - First launch: centered, then maximized while still hidden (`maximize_hidden`), so that
+//!   restoring it down gives that centered window. Later launches: eframe has already put the
+//!   window back where it was closed (the `persistence` feature), left as it is.
 //! - Icons: eframe would scale `icon.png` (256 pixels) down to the title bar's and the taskbar's
 //!   sizes; Windows loads instead the size it asks from the `.ico` that `build.rs` embeds, drawn
 //!   for that size (the 16-32 pixels ones are `icon-small.svg`).
 
 use crate::placement::{self, Frame, Rect};
+use ctrlgit_ui::window_state::{Geometry, Xy};
 use eframe::egui::Vec2;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     MONITORINFO, MonitorFromPoint, MonitorFromWindow,
@@ -26,8 +31,8 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
-    SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetWindowPos, WM_SETICON, WS_OVERLAPPEDWINDOW,
+    SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MAXIMIZE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindow, WM_SETICON, WS_OVERLAPPEDWINDOW,
 };
 
 /// The id `build.rs` gives the application icon (winresource's default, `1 ICON "icon.ico"`).
@@ -104,24 +109,63 @@ fn rect(rect: RECT) -> Rect {
     }
 }
 
-/// Centers the new, still hidden window and gives it the `.exe`'s icons. `min_size` is the
-/// window's minimum client size in points. Anything Windows refuses leaves the window as it was.
-pub fn prepare(cc: &eframe::CreationContext<'_>, min_size: Vec2) {
+/// Gives the new, still hidden window the `.exe`'s icons; unless eframe `restored` it where it was
+/// closed, centers and maximizes it, and returns where it was centered (the window's normal
+/// geometry, which `WindowState` saves while it stays maximized). `min_size` is the window's
+/// minimum client size in points. Anything Windows refuses leaves the window as it was.
+pub fn prepare(
+    cc: &eframe::CreationContext<'_>,
+    min_size: Vec2,
+    restored: bool,
+) -> Option<Geometry> {
     let Ok(handle) = cc.window_handle() else {
-        return;
+        return None;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return;
+        return None;
     };
     let hwnd = handle.hwnd.get() as HWND;
     // SAFETY: `hwnd` is eframe's window, alive while the app is created; the calls only read it,
     // or set its icons and its rectangle.
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     if dpi == 0 {
-        return;
+        return None;
     }
     set_icons(hwnd, dpi);
-    center(hwnd, dpi, min_size);
+    if restored {
+        return None;
+    }
+    let centered = center(hwnd, dpi, min_size)?;
+    maximize_hidden(hwnd);
+    Some(centered)
+}
+
+/// Maximizes the hidden window without showing it. `ShowWindow(SW_MAXIMIZE)` also shows it, so it
+/// is hidden again at once, cloaked meanwhile so the compositor never draws it (as egui-winit
+/// does for a window eframe restores maximized). Windows sends `WM_SIZE`: winit learns the window
+/// is maximized and its size, and maximizes it again when eframe shows it after the first frame,
+/// painted at that size.
+fn maximize_hidden(hwnd: HWND) {
+    let cloak = |cloaked: i32| {
+        // SAFETY: our own window; DWMWA_CLOAK takes a BOOL, a local here.
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK as u32,
+                (&raw const cloaked).cast(),
+                size_of::<i32>() as u32,
+            )
+        }
+    };
+    let cloaked = cloak(1) >= 0;
+    // SAFETY: our own window, hidden before and after.
+    unsafe {
+        ShowWindow(hwnd, SW_MAXIMIZE);
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    if cloaked {
+        cloak(0);
+    }
 }
 
 fn set_icons(hwnd: HWND, dpi: u32) {
@@ -146,7 +190,8 @@ fn set_icons(hwnd: HWND, dpi: u32) {
     }
 }
 
-fn center(hwnd: HWND, dpi: u32, min_size: Vec2) {
+/// Centers the window on its monitor's work area; returns where, as `WindowState` saves it.
+fn center(hwnd: HWND, dpi: u32, min_size: Vec2) -> Option<Geometry> {
     let mut outer = RECT::default();
     let mut client = RECT::default();
     let mut origin = POINT::default();
@@ -165,7 +210,7 @@ fn center(hwnd: HWND, dpi: u32, min_size: Vec2) {
             ) != 0
     };
     if !measured {
-        return;
+        return None;
     }
     // The frame as this window has it (its style, this DPI, this Windows version), not a guess.
     let frame = Frame {
@@ -174,7 +219,8 @@ fn center(hwnd: HWND, dpi: u32, min_size: Vec2) {
         right: outer.right - (origin.x + client.right),
         bottom: outer.bottom - (origin.y + client.bottom),
     };
-    let min = pixels(min_size, dpi as f32 / 96.0);
+    let scale = dpi as f32 / 96.0;
+    let min = pixels(min_size, scale);
     let target = placement::centered(
         rect(monitor.rcWork),
         frame,
@@ -199,4 +245,15 @@ fn center(hwnd: HWND, dpi: u32, min_size: Vec2) {
             flags,
         );
     }
+    Some(Geometry {
+        outer_position_pixels: Some(Xy {
+            x: target.left as f32,
+            y: target.top as f32,
+        }),
+        scale_factor: scale,
+        inner_size_points: Xy {
+            x: (target.width() - frame.left - frame.right) as f32 / scale,
+            y: (target.height() - frame.top - frame.bottom) as f32 / scale,
+        },
+    })
 }

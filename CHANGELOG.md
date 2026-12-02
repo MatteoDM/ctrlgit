@@ -18,6 +18,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   branch colors; pulses of light run out along the spirals, and the commits spiral out to take
   their orbit on the circle, which tilts into the logo's ring. It takes its turn after *Flamel
   Convergence*.
+- **The window opens as you left it.** CtrlGit remembers the window's size, its position (on
+  the monitor it was on) and whether it was maximized, and opens it that way the next time, at
+  any interface zoom; restoring down a window that was maximized gives back the size and place
+  it had before. On Windows and macOS a window left on a monitor that is no longer connected
+  comes back onto the screens there are (on Wayland the compositor places windows). The first
+  time, it opens maximized (on Windows, restoring it down gives a window centered on the
+  screen). It is kept in `window.ron`, beside `config.json`.
 
 ### Changed
 - **Every startup animation ends with motes of light around the logo**, as *Flamel Convergence*

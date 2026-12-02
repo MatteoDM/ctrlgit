@@ -1055,6 +1055,8 @@ pub struct CtrlGitApp {
     applied_accounts: Option<ctrlgit_core::config::IntegrationsConfig>,
     /// The UI zoom factor last applied, kept in sync with `config.ui_zoom_factor` and `ctx.zoom_factor()`.
     applied_zoom: f32,
+    /// The window's state between launches, saved here (`window_state`).
+    window_state: crate::window_state::WindowState,
     /// How wide the title bar's right zone (the panel toggles and the Settings gear) was drawn on
     /// the last frame: the next frame keeps it that much room (`render_top_bar`). 0 before the
     /// first frame.
@@ -1182,6 +1184,9 @@ impl CtrlGitApp {
         // (`fill_pending_secrets`), and the reads that need them wait on their own threads.
         let (config, problem) = load_config_checked_without_waiting();
         let mut app = Self::from_context(&cc.egui_ctx, initial_repo, config);
+        if let Some(saved) = crate::window_state::WindowState::restored(cc.storage) {
+            app.window_state.seed(saved.normal_geometry);
+        }
         if let Some(problem) = problem {
             app.set_status(config_problem_message(&problem));
         }
@@ -1198,6 +1203,12 @@ impl CtrlGitApp {
         let pace = crate::splash::Pace::from_setting(&app.config.startup_animation);
         app.play_startup_animation(pace);
         app
+    }
+
+    /// The window's state for eframe's saves: the executable tells it how the window was
+    /// created (`apps/ctrlgit/src/main.rs`).
+    pub fn window_state(&mut self) -> &mut crate::window_state::WindowState {
+        &mut self.window_state
     }
 
     /// Plays the next of the startup animation's seals at `pace` over the window, and makes
@@ -1639,6 +1650,7 @@ impl CtrlGitApp {
             applied_theme: None,
             applied_accounts: None,
             applied_zoom: initial_zoom,
+            window_state: Default::default(),
             top_bar_right_w: 0.0,
             tab_bar: Default::default(),
             status_after_refresh: None,
@@ -4869,7 +4881,21 @@ impl CtrlGitApp {
 
 impl eframe::App for CtrlGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.window_state.track(ctx);
         self.run_logic(ctx);
+    }
+
+    /// On exit and every 30 seconds: the window's state, where eframe restores it from
+    /// (`window_state`; the executable turns eframe's own save of it off).
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.window_state.save(storage);
+    }
+
+    /// The app's `persistence` feature keeps only the window's place and size: egui's own memory
+    /// (scroll offsets, popups, the size of each panel) changes with every frame, and would
+    /// rewrite the file every 30 seconds for state the config already keeps where it counts.
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 
     /// While the startup animation plays, its keys and clicks skip it and reach nothing else.

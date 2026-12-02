@@ -6,6 +6,8 @@ use ctrlgit_ui::CtrlGitApp;
 use eframe::egui::{ViewportBuilder, vec2};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const HELP: &str = concat!(
     "ctrlgit ",
@@ -117,11 +119,31 @@ fn main() -> eframe::Result {
         .with_inner_size(initial_size)
         .with_min_inner_size(MIN_SIZE)
         .with_icon(app_icon());
+    // The first time, maximized: a git client wants the whole screen. Afterwards the window as it
+    // was closed, which eframe restores over this. On Windows `windows_window::prepare` maximizes
+    // it once centered, so that restoring it down gives a centered window; on X11 the app asks
+    // again once it is shown (`WindowState::maximize_once_shown`).
+    #[cfg(not(windows))]
+    let viewport = viewport.with_maximized(true);
 
     let mut native_options = eframe::NativeOptions {
         viewport,
+        // Where the window was, its size and whether it was maximized: restored by eframe from
+        // this file, written by the app (`ctrlgit_ui::window_state`) on exit and every 30 seconds
+        // when it changed. eframe's own save of it saves the size at the wrong zoom.
+        persistence_path: Some(window_state_path()),
+        persist_window: false,
         ..Default::default()
     };
+    // Whether eframe restored the window from that file, for `windows_window::prepare`.
+    let restored = Arc::new(AtomicBool::new(false));
+    native_options.window_builder = Some(Box::new({
+        let restored = Arc::clone(&restored);
+        move |builder| {
+            restored.store(was_restored(&builder), Ordering::Relaxed);
+            builder
+        }
+    }));
     // egui asks the GPU for textures up to 8192 pixels a side, whatever it can do: a window
     // taller or wider than that (a 4K screen at 2x spanning two monitors, a script that sizes
     // it) made `Surface::configure` panic. The surface may be as large as the GPU allows.
@@ -146,12 +168,38 @@ fn main() -> eframe::Result {
         "CtrlGit",
         native_options,
         Box::new(move |cc| {
+            let restored = restored.load(Ordering::Relaxed);
             // Before the first frame, while the window is still hidden.
             #[cfg(windows)]
-            windows_window::prepare(cc, MIN_SIZE);
-            Ok(Box::new(CtrlGitApp::new(cc, repo_arg)))
+            let centered = windows_window::prepare(cc, MIN_SIZE, restored);
+            let mut app = CtrlGitApp::new(cc, repo_arg);
+            let window = app.window_state();
+            window.new_window(initial_size);
+            #[cfg(windows)]
+            if let Some(normal) = centered {
+                window.seed(normal);
+            }
+            #[cfg(target_os = "linux")]
+            if !restored {
+                window.maximize_once_shown();
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let _ = restored;
+            Ok(Box::new(app))
         }),
     )
+}
+
+/// The file eframe keeps the window's state in: next to `config.json`, so `CTRLGIT_CONFIG_DIR`
+/// moves it too (a run on a scratch folder never moves the real window).
+fn window_state_path() -> PathBuf {
+    ctrlgit_core::config::get_config_path().with_file_name("window.ron")
+}
+
+/// Whether eframe made `builder` from the state it saved (`window_state_path`): it sets the
+/// fullscreen flag only then (`WindowSettings::initialize_viewport_builder`), never ours.
+fn was_restored(builder: &ViewportBuilder) -> bool {
+    builder.fullscreen.is_some()
 }
 
 /// The limits asked of the GPU: egui's, with textures as large as the adapter allows (at
@@ -170,6 +218,36 @@ fn surface_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window eframe restores is told apart from a new one, maximized or not.
+    #[test]
+    fn a_restored_window_is_told_apart_from_a_new_one() {
+        let ours = ViewportBuilder::default()
+            .with_inner_size(INITIAL_SIZE)
+            .with_maximized(true);
+        assert!(!was_restored(&ours));
+        for maximized in [false, true] {
+            let saved: egui_winit::WindowSettings = ron::from_str(&format!(
+                "(normal_geometry:(outer_position_pixels:Some((x:3600.0,y:400.0)),{}{maximized})",
+                "scale_factor:1.0,inner_size_points:(x:1084.0,y:861.0)),fullscreen:false,maximized:"
+            ))
+            .expect("eframe's format");
+            assert!(was_restored(
+                &saved.initialize_viewport_builder(1.0, ours.clone())
+            ));
+        }
+    }
+
+    #[test]
+    fn the_window_state_is_kept_next_to_the_config() {
+        let path = window_state_path();
+        assert_eq!(path.file_name(), Some(std::ffi::OsStr::new("window.ron")));
+        assert_eq!(
+            path.parent(),
+            ctrlgit_core::config::get_config_path().parent(),
+            "CTRLGIT_CONFIG_DIR must move it with config.json"
+        );
+    }
 
     #[test]
     fn the_surface_may_be_as_large_as_the_gpu_draws() {

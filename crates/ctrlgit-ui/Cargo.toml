@@ -34,11 +34,18 @@ resvg = { workspace = true }
 ab_glyph = { workspace = true }
 epaint_default_fonts = { workspace = true }
 serde_json = { workspace = true }
+# The window's state as eframe saves it (window_state.rs), in its format.
+serde = { workspace = true }
+ron = "0.12"
 syntect = { workspace = true }
 two-face = { workspace = true }
 image = { workspace = true }
 portable-pty = "0.9"
 vt100 = "0.18"
+
+[dev-dependencies]
+# egui-winit reads what window_state.rs writes (its tests).
+egui-winit = { version = "0.37.0", default-features = false, features = ["serde"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # The e2e test of a file linked to `/dev/zero` limits its child's address space
