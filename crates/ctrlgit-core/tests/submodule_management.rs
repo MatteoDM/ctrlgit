@@ -2356,6 +2356,7 @@ fn deleting_a_submodule_counts_the_untracked_files_its_own_setting_hides() {
         submodule_uncommitted(root(&parent), "sub").unwrap(),
         SubmoduleWorkLost {
             untracked: 1,
+            named: vec!["notes.txt".to_string()],
             ..Default::default()
         },
         "the confirmation does not say notes.txt is lost"
@@ -2735,6 +2736,8 @@ fn an_untracked_repository_inside_a_submodule_is_said_to_stay() {
         submodule_uncommitted(root(&parent), "sub").unwrap(),
         SubmoduleWorkLost {
             untracked: 2,
+            // The repository of its own named as the folder it is.
+            named: vec!["notes.txt".to_string(), "vendor/".to_string()],
             ..Default::default()
         },
         "the deletion loses both"

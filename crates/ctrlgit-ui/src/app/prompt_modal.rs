@@ -1128,23 +1128,32 @@ pub(super) fn destructive_question_read(
     action: &DestructiveAction,
     read: &GuardRead,
 ) -> (String, &'static str) {
-    let kept = match read {
-        GuardRead::Read(Ok(read)) => read.kept_rows,
-        _ => 0,
+    let (kept, refused) = match read {
+        GuardRead::Read(Ok(read)) => (read.kept_rows, read.preview.refused_by_the_bin),
+        _ => (0, false),
     };
-    if kept == 0 {
-        return destructive_question(action);
-    }
-    let count = |total: usize| format!("{total} file(s), {kept} of them in repositories that stay");
-    match action {
-        DestructiveAction::DiscardFiles(paths) => {
-            destructive_question_counting(action, &count(paths.len()))
+    let (question, label) = if kept == 0 {
+        destructive_question(action)
+    } else {
+        let count =
+            |total: usize| format!("{total} file(s), {kept} of them in repositories that stay");
+        match action {
+            DestructiveAction::DiscardFiles(paths) => {
+                destructive_question_counting(action, &count(paths.len()))
+            }
+            DestructiveAction::DiscardUnstaged(files) => {
+                destructive_question_counting(action, &count(files.len()))
+            }
+            _ => destructive_question(action),
         }
-        DestructiveAction::DiscardUnstaged(files) => {
-            destructive_question_counting(action, &count(files.len()))
-        }
-        _ => destructive_question(action),
+    };
+    // Refused because the bin would not keep the files: the question no longer promises they go
+    // there, the note says why nothing can run (Windows verification of 2026-12-02).
+    if refused {
+        let promise = undo_note();
+        return (question.replace(&format!(" {promise}"), ""), label);
     }
+    (question, label)
 }
 
 /// Explains what a destructive action will do, and names its confirm button.
@@ -5402,6 +5411,41 @@ mod trust_question_tests {
             none.contains("run these commands") && !none.contains("another folder"),
             "{none}"
         );
+    }
+
+    /// Refused because the bin would not keep the files, a discard's question no longer says
+    /// they go there; refused for another reason, it still says where they would have gone.
+    #[test]
+    fn a_question_the_bin_refuses_no_longer_promises_the_bin() {
+        use super::{DestructiveAction, GuardPreview, GuardRead, destructive_question_read};
+        let action = DestructiveAction::DiscardUnstaged(vec![ctrlgit_core::types::FileChange {
+            status: "M".into(),
+            path: "a.txt".into(),
+            old_path: None,
+        }]);
+        let read = |by_the_bin: bool| {
+            GuardRead::Read(Ok(GuardPreview {
+                preview: ctrlgit_core::ops::WorkingTreePreview {
+                    refusal: Some("refused".into()),
+                    refused_by_the_bin: by_the_bin,
+                    ..Default::default()
+                },
+                note: None,
+                kept_rows: 0,
+            }))
+        };
+        ctrlgit_core::trash::with_the_bin_as_asked(true, || {
+            let (question, _) = destructive_question_read(&action, &read(true));
+            assert!(
+                !question.contains("where you can restore them"),
+                "{question}"
+            );
+            let (question, _) = destructive_question_read(&action, &read(false));
+            assert!(
+                question.contains("where you can restore them"),
+                "{question}"
+            );
+        });
     }
 
     /// A discard to Windows' bin says how long the bin takes from 500 files on, as measured

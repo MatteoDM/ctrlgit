@@ -4969,9 +4969,14 @@ fn e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet() {
                 d.visible_labels()
             );
             d.click_label("Discard unstaged changes");
-            d.run_until("the discard", |_| !repo.join("late.txt").exists());
-            assert!(!repo.join("scratch.txt").exists());
-            assert!(!repo.join("drafts").exists());
+            // The bin takes them one by one (`late.txt` before `scratch.txt`): waited for all,
+            // or a loaded machine sees the first gone and the second not yet (Windows
+            // verification of 2026-12-02).
+            d.run_until("the discard", |_| {
+                !repo.join("late.txt").exists()
+                    && !repo.join("scratch.txt").exists()
+                    && !repo.join("drafts").exists()
+            });
         },
     );
 }

@@ -85,9 +85,10 @@ fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
 
 /// Whether exit code 1 of `args` is git's "no" to a question, not an error: a config key not
 /// set (`config --get`), a commit not an ancestor (`merge-base --is-ancestor`), no differences
-/// (`diff --quiet`), a revision that doesn't exist (`rev-parse --verify --quiet`).
+/// (`diff --quiet`), a revision that doesn't exist (`rev-parse --verify --quiet`); and a dry run
+/// of `git rm` that git refuses, which says why on stderr (exit 128 is still an error).
 fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bool {
-    if exit_code != Some(1) || !stderr.trim().is_empty() {
+    if exit_code != Some(1) {
         return false;
     }
     let has = |flag: &str| args.contains(&flag);
@@ -96,6 +97,18 @@ fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bo
         .find(|a| !a.starts_with('-') && **a != "-c")
         .copied()
         .unwrap_or("");
+    // Its options only, before `--`: what follows is paths.
+    let options = args.split(|arg| *arg == "--").next().unwrap_or(args);
+    if command == "rm"
+        && options
+            .iter()
+            .any(|arg| *arg == "-n" || *arg == "--dry-run")
+    {
+        return true;
+    }
+    if !stderr.trim().is_empty() {
+        return false;
+    }
     match command {
         "config" => has("--get") || has("--get-all") || has("--get-regexp"),
         "merge-base" => has("--is-ancestor"),
@@ -2657,6 +2670,25 @@ mod tests {
             &["config", "--get", "x"],
             Some(128),
             ""
+        ));
+        // A dry run of `git rm` that git refuses is its answer, with why on stderr: *Deinitialize*
+        // asks it whether `deinit` needs `--force` (Windows verification of 2026-12-02, where it
+        // showed as a failed command).
+        let refused = "error: the following file has local modifications:\n    lib\n(use --cached to keep the file, or -f to force removal)";
+        assert!(is_negative_answer(
+            &["rm", "-q", "-n", "--", ":(literal)lib"],
+            Some(1),
+            refused
+        ));
+        assert!(!is_negative_answer(
+            &["rm", "-q", "--", ":(literal)lib"],
+            Some(1),
+            refused
+        ));
+        assert!(!is_negative_answer(
+            &["rm", "-q", "-n", "--", "nowhere"],
+            Some(128),
+            "fatal: pathspec 'nowhere' did not match any files"
         ));
     }
 

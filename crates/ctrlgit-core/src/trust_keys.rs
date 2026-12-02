@@ -927,8 +927,11 @@ const GIT_FOR_WINDOWS: &[(&str, Class)] = &[
     ("core.useBuiltinFSMonitor", Nothing),
     ("core.WSLCompat", Nothing),
     // Git for Windows 2.56: a yes or no, a number of paths for `git repo structure`, and the
-    // `survey.*` settings `git survey` reads no more.
-    ("http.allowNTLMAuth", Nothing),
+    // `survey.*` settings `git survey` reads no more. Turned on, `http.allowNTLMAuth` gives the
+    // logged-on Windows user's NTLM answer to the server the repository names (with
+    // `http.emptyAuth`, on the background fetch): the user's credentials to whoever answers, as
+    // `http.sslVerify=false` (Windows verification of 2026-12-02).
+    ("http.allowNTLMAuth", RunsIf(rules::not_a_false_boolean)),
     ("http.sslAutoClientCert", Nothing),
     ("repo.structure.*", Nothing),
     ("sendpack.sideband", Nothing),
@@ -1806,6 +1809,10 @@ mod tests {
             ("http.https://h.example.sslVerify", "no"),
             ("http.sslCAInfo", "/tmp/ca.pem"),
             ("http.https://h.example.sslCAPath", "/tmp/cas"),
+            // Git for Windows: the logged-on user's NTLM answer to the repository's server
+            // (Windows verification of 2026-12-02).
+            ("http.allowNTLMAuth", "true"),
+            ("http.https://h.example.allowNTLMAuth", "yes"),
             ("credential.traceSecrets", "true"),
             // Second counter-review of phase 1: a push to a repository that came with this one
             // runs its hooks; a cookie jar or a log written where the repository chose.
@@ -1838,6 +1845,7 @@ mod tests {
             ("help.autocorrect", "show"),
             ("help.autocorrect", "false"),
             ("http.sslVerify", "true"),
+            ("http.allowNTLMAuth", "false"),
             ("credential.traceSecrets", "false"),
             ("credential.trace", "true"),
             ("credential.trace", "1"),

@@ -61,9 +61,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 /// case starts some 60 git processes (the repository's construction, the oracle, the action, the
 /// checks), about 11 s for 100 cases on Linux; each costs far more on macOS, and on Windows (an
 /// antivirus looks at every process), so fewer there: the same kinds of repository, fewer of
-/// them, every action still tried (the seeds make the actions turn).
+/// them, every action still tried (the seeds make the actions turn, one in ten cases each, so
+/// never fewer than 10). Windows 11 with Defender, 2026-12-02: 15 cases took 59.5 s, about 4 s
+/// a case, so 10.
 const DEFAULT_CASES: u64 = if cfg!(windows) {
-    15
+    10
 } else if cfg!(target_os = "macos") {
     50
 } else {

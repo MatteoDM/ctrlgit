@@ -651,13 +651,17 @@ fn sentence(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(egui::RichText::new(text.into()).color(color)).wrap());
 }
 
-/// A few of `names`, one per line, with how many more.
+/// A few of `names`, one per line (a long path shortened with "…", so the dialog keeps its
+/// buttons in the smallest window), with how many more.
 fn listed(ui: &mut egui::Ui, names: &[String]) {
     for name in names.iter().take(6) {
-        ui.label(
-            egui::RichText::new(format!("    {name}"))
-                .font(font_small())
-                .color(text_secondary()),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("    {name}"))
+                    .font(font_small())
+                    .color(text_secondary()),
+            )
+            .truncate(),
         );
     }
     if names.len() > 6 {
@@ -1557,6 +1561,7 @@ pub(super) fn render_delete_submodule(
                 ),
                 warning(),
             );
+            listed(ui, &lost.named);
         }
         Some(Ok(_)) => {}
         Some(Err(error)) => {
@@ -1798,6 +1803,7 @@ pub(super) fn render_deinit_submodule(
                 )
             };
             sentence(ui, text, warning());
+            listed(ui, &lost.named);
         }
         Some(Ok(_)) => {
             sentence(

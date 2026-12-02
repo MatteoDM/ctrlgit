@@ -819,6 +819,7 @@ impl<'r> Guard<'r> {
             written_over: self.written_over.clone(),
             kept,
             refusal: None,
+            refused_by_the_bin: false,
         }
     }
 

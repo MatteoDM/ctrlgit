@@ -529,6 +529,14 @@ fn e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost() 
                     .ends_with(": 1 changed and 1 untracked file(s).")),
                 "{drawn}"
             );
+            // Named, as *Discard Submodule Changes…* names them (Windows verification of
+            // 2026-12-02).
+            for name in ["lib.txt", "notes.txt"] {
+                assert!(
+                    drawn.lines().any(|line| line.trim() == name),
+                    "{name}: {drawn}"
+                );
+            }
             d.click_label("Cancel");
             assert!(f.parent.join("deps/lib/notes.txt").is_file());
         }
@@ -2984,6 +2992,11 @@ fn deinitialize_names_the_work_and_bins_it_as_said(area: &Path, bin: bool) {
         )),
         "{drawn}"
     );
+    // Named, as *Discard Submodule Changes…* names them (Windows verification of 2026-12-02).
+    assert!(
+        drawn.lines().any(|line| line.trim() == "lib.txt"),
+        "{drawn}"
+    );
     d.click_label("Deinitialize Submodule");
     d.settle();
     assert!(sub.join(".git").exists(), "the button is off without Force");
@@ -3006,6 +3019,10 @@ fn deinitialize_names_the_work_and_bins_it_as_said(area: &Path, bin: bool) {
             "{warning} What no commit holds goes with its folder, {fate}: 1 changed and 0 \
              untracked file(s)."
         )),
+        "{drawn}"
+    );
+    assert!(
+        drawn.lines().any(|line| line.trim() == "lib.txt"),
         "{drawn}"
     );
     d.click_label("Deinitialize Submodule");

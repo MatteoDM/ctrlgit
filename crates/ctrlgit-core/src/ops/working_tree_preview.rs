@@ -41,6 +41,9 @@ pub struct WorkingTreePreview {
     /// Why the action would be refused before it touches anything; `lost` and `to_trash` are
     /// then empty.
     pub refusal: Option<String>,
+    /// Whether [`Self::refusal`] is the system's bin's, which would not keep the files: a
+    /// question then no longer says they go there.
+    pub refused_by_the_bin: bool,
 }
 
 /// Something an action reaches and leaves as it is ([`WorkingTreePreview::kept`]).
@@ -514,7 +517,37 @@ pub fn working_tree_preview(
             super::submodule::deinit_preview(root, path, *force)
         }
     };
-    as_preview(previewed)
+    as_preview(previewed).map(|preview| refused_by_the_bin(root, preview))
+}
+
+/// `preview`, refused when the system's bin would not keep what it puts there
+/// ([`crate::trash::why_the_bin_would_not_keep_them`]): the action would stop at the bin with
+/// nothing touched, and its question says so before the click instead of promising the bin
+/// (Windows verification of 2026-12-02).
+fn refused_by_the_bin(root: &str, preview: WorkingTreePreview) -> WorkingTreePreview {
+    if preview.refusal.is_some() || preview.to_trash.is_empty() {
+        return preview;
+    }
+    let full: Vec<std::path::PathBuf> = preview
+        .to_trash
+        .iter()
+        .map(|path| Path::new(root).join(path))
+        .collect();
+    match crate::trash::why_the_bin_would_not_keep_them(&full) {
+        Some(why) => {
+            let bin = crate::trash::bin_name();
+            WorkingTreePreview {
+                refused_by_the_bin: true,
+                ..WorkingTreePreview::refused(format!(
+                    "Nothing can be discarded with the {bin}: it would not keep these files \
+                     ({why}). To go on without the {bin}, turn off Settings → Confirmations → \
+                     Move discarded files to the {bin} (the palette's Preferences: \
+                     Confirmations)."
+                ))
+            }
+        }
+        None => preview,
+    }
 }
 
 /// A read that the action would refuse as [`WorkingTreePreview::refused`]; any other error stays.

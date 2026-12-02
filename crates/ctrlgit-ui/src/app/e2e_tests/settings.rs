@@ -165,6 +165,78 @@ fn e2e_settings_choose_how_the_date_column_writes_day_and_time() {
     );
 }
 
+/// At the window a new installation opens with (1280×820) the Date column is narrower than the
+/// day and the time: it cut the time off behind "…" (Windows verification of 2026-12-02). A
+/// commit of this year now loses its year instead, an older one its time.
+#[test]
+fn e2e_a_narrow_date_column_drops_the_year_of_this_years_commits() {
+    run_isolated!(
+        "e2e_a_narrow_date_column_drops_the_year_of_this_years_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            for (clock, time) in [("24h", "%H:%M"), ("12h", "%I:%M %p")] {
+                let config = CtrlGitConfig {
+                    graph_time_format: clock.to_string(),
+                    ..test_config()
+                };
+                let mut d = Driver::open_with_config(&repo, config);
+                let head_date = d
+                    .app
+                    .repo_state
+                    .as_ref()
+                    .and_then(|r| r.rows.iter().find(|row| row.date > 0))
+                    .map(|row| row.date)
+                    .expect("a commit in the graph");
+                let local = chrono::DateTime::from_timestamp(head_date, 0)
+                    .expect("commit time")
+                    .with_timezone(&chrono::Local);
+                // The panels the window opens with leave the graph less room than here:
+                // narrowing the window, the column goes from the whole date to the short ones,
+                // then away, and never shows the date cut.
+                let whole = local.format(&format!("%Y-%m-%d {time}")).to_string();
+                let short = local.format(&format!("%m-%d {time}")).to_string();
+                let day = local.format("%m-%d").to_string();
+                let month = local.format("%m-").to_string();
+                let mut short_seen = false;
+                for width in (900..=1280).rev().step_by(10) {
+                    d.viewport = vec2(width as f32, 760.0);
+                    d.settle();
+                    for hit in d
+                        .texts
+                        .iter()
+                        .filter(|hit| hit.text.contains(&month) || hit.text.contains(&day))
+                    {
+                        assert!(
+                            !hit.text.contains('\u{2026}'),
+                            "{clock} at {width}: the Date column cut to `{}`",
+                            hit.text
+                        );
+                        if hit.text.contains(&day) {
+                            assert!(
+                                hit.text == whole || hit.text == short || hit.text == day,
+                                "{clock} at {width}: the Date column shows `{}`",
+                                hit.text
+                            );
+                        }
+                        short_seen |= hit.text == short || hit.text == day;
+                    }
+                }
+                assert!(
+                    short_seen,
+                    "{clock}: the narrow Date column never showed `{short}`"
+                );
+                // Wide again, the year and the time.
+                d.viewport = vec2(1920.0, 1080.0);
+                d.settle();
+                assert!(
+                    d.texts.iter().any(|hit| hit.text == whole),
+                    "{clock}: the wide Date column shows `{whole}`"
+                );
+            }
+        },
+    );
+}
+
 #[test]
 fn e2e_commits_show_their_author_avatar_and_settings_turn_it_off() {
     run_isolated!(

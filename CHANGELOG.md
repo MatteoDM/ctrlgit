@@ -43,15 +43,29 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   launcher it proposed `/`, and on Windows the folder CtrlGit is installed in.
 - **A new installation shows the time of each commit in the graph**, after its day, in 24 hours
   (*Settings → Graph View → Time*, `ctrlgit.graph.timeFormat`): the column showed the day alone.
-  Settings saved before keep what they had.
+  Settings saved before keep what they had. Where the window leaves the column too narrow for
+  both (the window a new installation opens with, for one), a commit of this year shows its day
+  and time without the year (its day alone where even that does not fit), an older one its day
+  with the year, instead of the time cut off
+  behind "…".
 
 ### Fixed
+- ***Deinitialize Submodule…* and *Delete This Submodule…* name the files they take.** They
+  counted them (*1 changed and 1 untracked file(s)*); the changed and untracked files are now
+  listed by name under it, the first six and how many more, as *Discard Submodule Changes…*
+  lists them.
+- **The Git Console no longer counts *Deinitialize*'s check as a failed command.** Opening the
+  dialog asks Git, with a dry run of `git rm`, whether the submodule needs *Force*; Git's "no"
+  showed as an error and raised the console's warning count.
 - **A discard to the Recycle Bin of Windows never loses what the question said you can restore.**
   Past the bin's *Custom size*, Windows made room by deleting for good the files just moved: 300
   changed files discarded with a small bin were gone, and the discard said it was done. With the
   bin set to *Remove files immediately when deleted* (or turned off by a group policy), or on a removable drive, which has none, the
-  files went for good the same way. In those cases the discard now stops before it touches
-  anything and says why, as it already did on a network drive. From 500 files on, the confirmation
+  files went for good the same way. In those cases a discard stops before it touches anything,
+  as it already did on a network drive, and the confirmation of *Discard*, *Discard all* and
+  *Discard all changes* says so before you click, with why and its button off (the other actions
+  that use the bin, a restore, *Undo Stash Apply* and the submodule dialogs, stop at the click,
+  with why). From 500 files on, the confirmation
   says how long the bin will take (10–25 ms a file on Windows), and once the bin has taken the
   files *Cancel* no longer stops the discard (before, it left them deleted from the working tree, with
   the committed versions not put back).
@@ -306,6 +320,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for a tracked file so named, which a discard with the bin off puts back.
 
 ### Security
+- **A repository that turns on `http.allowNTLMAuth` asks to be trusted.** With Git for Windows
+  it lets Git answer the repository's server with your Windows logon (NTLM), on the background
+  fetch too; it opened with no question. It is now listed in *Trust This Repository?*, as
+  `http.sslVerify=false` is.
 - **A folder with no `.git` of its own never opens without *Trust This Repository?*.** Given at
   start or the folder CtrlGit started in, a folder that Git takes for a working tree through the
   settings of another repository opened with no question, and Git ran that repository's

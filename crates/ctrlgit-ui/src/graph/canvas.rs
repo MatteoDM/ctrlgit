@@ -1716,6 +1716,61 @@ pub fn commit_date_pattern(date_format: &str, time_format: &str) -> String {
     }
 }
 
+/// The patterns of a Date column too narrow for the day and the time: a commit of this year
+/// without its year (`12-02 14:08`), or, narrower still, its day alone (`12-02`); an older one
+/// without its time (`2023-11-14`), as mail clients and file managers shorten a date. `None`
+/// when the column writes the day alone, which is short already (Windows verification of
+/// 2026-12-02: at the window a new installation opens with, the time was cut off behind "…").
+pub fn compact_date_patterns(date_format: &str, time_format: &str) -> Option<CompactDates> {
+    let (day, day_and_month) = match date_format {
+        "dd/mm/yyyy" => ("%d/%m/%Y", "%d/%m"),
+        "mm/dd/yyyy" => ("%m/%d/%Y", "%m/%d"),
+        _ => ("%Y-%m-%d", "%m-%d"),
+    };
+    let time = match time_format {
+        "24h" => "%H:%M",
+        "12h" => "%I:%M %p",
+        _ => return None,
+    };
+    Some(CompactDates {
+        this_year: format!("{day_and_month} {time}"),
+        this_year_day: day_and_month.to_string(),
+        older: day.to_string(),
+    })
+}
+
+/// [`compact_date_patterns`]' patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactDates {
+    /// A commit of this year: its day and month, and its time.
+    pub this_year: String,
+    /// The same where even that does not fit: its day and month.
+    pub this_year_day: String,
+    /// An older commit: its day with the year.
+    pub older: String,
+}
+
+/// A commit's date as a narrow Date column writes it ([`compact_date_patterns`]): `this_year`'s
+/// pattern for a commit of `year`, `older`'s for any other.
+fn format_compact_commit_date(
+    timestamp: i64,
+    year: i32,
+    (this_year, older): (&str, &str),
+) -> String {
+    use chrono::Datelike;
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|dt| {
+            let local = dt.with_timezone(&chrono::Local);
+            let pattern = if local.year() == year {
+                this_year
+            } else {
+                older
+            };
+            local.format(pattern).to_string()
+        })
+        .unwrap_or_default()
+}
+
 /// A commit's time in the computer's time zone, as `pattern` writes it.
 fn format_commit_date(timestamp: i64, pattern: &str) -> String {
     chrono::DateTime::from_timestamp(timestamp, 0)
@@ -2324,6 +2379,29 @@ pub fn render_graph_canvas(
     );
     let graph_col_width = columns.graph_width;
     let refs_col_width = columns.refs_width;
+    // Narrower than the day and the time: this year's commits lose their year, older ones their
+    // time, instead of the time going behind "…"; narrower still (the 12-hour clock, the column
+    // at its least), this year's commits show their day alone. The patterns of the frame, by the
+    // same sample date as `date_fit`.
+    let compact_dates = (columns.date_width + 0.5 < date_fit)
+        .then(|| compact_date_patterns(&state.date_format, &state.time_format))
+        .flatten()
+        .map(|patterns| {
+            use chrono::Datelike;
+            let fits = |pattern: &str| {
+                let sample = chrono::NaiveDate::from_ymd_opt(2000, 12, 28)
+                    .and_then(|day| day.and_hms_opt(20, 58, 0))
+                    .map(|at| at.format(pattern).to_string())
+                    .unwrap_or_default();
+                crate::fit::text_width(ui, &sample, font_small()) + 16.0 <= columns.date_width + 0.5
+            };
+            let this_year = if fits(&patterns.this_year) {
+                patterns.this_year
+            } else {
+                patterns.this_year_day
+            };
+            (chrono::Local::now().year(), this_year, patterns.older)
+        });
     // A history with more branches open at once than the column is wide for (the Linux kernel
     // has hundreds) scrolls its lanes sideways inside the column instead of cutting them off.
     // How far, from the lanes of the rows in view: last frame's until this frame's rows are
@@ -4032,7 +4110,14 @@ pub fn render_graph_canvas(
                 if columns.show_date && columns.date_width > 0.0 {
                     let col_w = columns.date_width;
                     let left_x = (right_cursor - col_w).max(rect.left());
-                    let date_str = format_commit_date(row.date, &date_pattern);
+                    let date_str = match &compact_dates {
+                        Some((year, this_year, older)) => format_compact_commit_date(
+                            row.date,
+                            *year,
+                            (this_year.as_str(), older.as_str()),
+                        ),
+                        None => format_commit_date(row.date, &date_pattern),
+                    };
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
                     crate::fit::paint_elided(
                         &row_painter.with_clip_rect(clip),
@@ -4427,6 +4512,33 @@ mod tests {
         assert_eq!(show("mm/dd/yyyy", "24h"), "03/07/2026 14:05");
         assert_eq!(show("dd/mm/yyyy", "12h"), "07/03/2026 02:05 PM");
         assert_eq!(show("whatever", "never"), "2026-03-07");
+    }
+
+    /// A narrow column: this year's commits without the year, older ones without the time, in
+    /// the day order and the clock chosen; the day alone has no shorter form.
+    #[test]
+    fn a_narrow_date_column_shortens_the_date_by_how_old_the_commit_is() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 3, 7)
+            .and_then(|day| day.and_hms_opt(14, 5, 0))
+            .expect("valid time");
+        let all = |date: &str, time: &str| {
+            let patterns = super::compact_date_patterns(date, time).expect("a short form");
+            [patterns.this_year, patterns.this_year_day, patterns.older]
+                .map(|pattern| at.format(&pattern).to_string())
+        };
+        assert_eq!(
+            all("yyyy-mm-dd", "24h"),
+            ["03-07 14:05", "03-07", "2026-03-07"]
+        );
+        assert_eq!(
+            all("dd/mm/yyyy", "12h"),
+            ["07/03 02:05 PM", "07/03", "07/03/2026"]
+        );
+        assert_eq!(
+            all("mm/dd/yyyy", "24h"),
+            ["03/07 14:05", "03/07", "03/07/2026"]
+        );
+        assert_eq!(super::compact_date_patterns("yyyy-mm-dd", "none"), None);
     }
     use ctrlgit_core::types::{Branch, GraphRow, RepoState, Row};
 

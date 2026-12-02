@@ -1232,6 +1232,10 @@ pub struct SubmoduleWorkLost {
     pub changed: usize,
     /// Its untracked files, and the repositories of their own in it.
     pub untracked: usize,
+    /// The changed and untracked ones by name, paths from the submodule's top, sorted: the
+    /// dialogs name them, as *Discard Submodule Changes…* does (Windows verification of
+    /// 2026-12-02: they only counted them).
+    pub named: Vec<String>,
     /// Its ignored files and folders (a folder counted once), which no list shows.
     pub ignored: usize,
     /// Its files marked *Assume Unchanged* or *Skip Worktree* with local changes, which no list
@@ -1489,9 +1493,26 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
         .iter()
         .filter(|repository| !found.changed.contains(repository))
         .count();
+    // A repository of its own named as the folder it is, with its `/`.
+    let mut named: Vec<String> = found
+        .changed
+        .iter()
+        .chain(&found.untracked)
+        .cloned()
+        .chain(found.kept_repositories.iter().map(|repository| {
+            if repository.ends_with('/') {
+                repository.clone()
+            } else {
+                format!("{repository}/")
+            }
+        }))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
     let mut lost = SubmoduleWorkLost {
         changed: found.changed.len(),
         untracked: found.untracked.len() + untracked_repositories,
+        named,
         ..Default::default()
     };
     // Every repository checked out in it, its nested submodules with nothing listed too: what

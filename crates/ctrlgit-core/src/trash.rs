@@ -81,21 +81,35 @@ pub fn move_to_trash(paths: &[PathBuf]) -> Result<(), String> {
     }
 }
 
-fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
-    // A network drive has no Recycle Bin: Windows deletes the files there for good, and would
-    // still say they were moved. Refused before anything is touched, with why.
-    #[cfg(windows)]
-    if let Some(path) = paths.iter().find(|path| on_a_network_drive(path)) {
-        return Err(format!(
-            "the Recycle Bin does not take files on a network drive ({}): they would be deleted for good",
-            path.display()
-        ));
+/// Why the system's bin would not keep `paths` (absolute), which [`move_to_trash`] then refuses
+/// before touching anything: a network drive, and on Windows a removable drive, a bin set to
+/// delete at once or turned off by a group policy, or one smaller than what it is given, which
+/// Windows empties to make room, the files just moved included (Windows verification of
+/// 2026-12-02). A discard's question reads it with what goes to the bin, so that it says it
+/// before the click. `None` with the tests' bin, or where the bin keeps them.
+pub fn why_the_bin_would_not_keep_them(paths: &[PathBuf]) -> Option<String> {
+    if !SYSTEM.load(Ordering::Relaxed) || paths.is_empty() {
+        return None;
     }
-    // A bin that would not keep them (a removable drive, a bin set to delete at once, or one
-    // smaller than what it is given, which Windows empties to make room, the files just moved
-    // included): refused before anything is touched too (Windows verification of 2026-12-02).
     #[cfg(windows)]
-    if let Some(why) = windows_bin::why_it_would_not_keep(paths) {
+    {
+        // A network drive has no Recycle Bin: Windows deletes the files there for good, and
+        // would still say they were moved.
+        if let Some(path) = paths.iter().find(|path| on_a_network_drive(path)) {
+            return Some(format!(
+                "the Recycle Bin does not take files on a network drive ({}): they would be deleted for good",
+                path.display()
+            ));
+        }
+        windows_bin::why_it_would_not_keep(paths)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
+    // Refused before anything is touched, with why.
+    if let Some(why) = why_the_bin_would_not_keep_them(paths) {
         return Err(why);
     }
     // On a thread of its own: on Windows the bin is a COM object, and the thread that asks

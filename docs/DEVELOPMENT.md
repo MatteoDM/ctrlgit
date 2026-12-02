@@ -122,7 +122,7 @@ It is out of the normal run (`#[ignore]`): run it by hand **before a release** a
 change to the guard** (`crates/ctrlgit-core/src/ops/working_tree_guard.rs`,
 `working_tree_preview.rs`) **or to the discards** (the actions above, in `ops/index.rs`,
 `restore.rs`, `stash.rs`, `branch.rs`, `submodule.rs`). Alone it runs 100 cases from a fixed seed
-(about 11 s on Linux; 50 on macOS, 15 on Windows); a longer run, or the one case a failure printed
+(about 11 s on Linux; 50 on macOS, 10 on Windows, about 40 s there: one case per action, the fewest that tries them all); a longer run, or the one case a failure printed
 and its smallest case by the ids of its elements:
 
 ```bash
