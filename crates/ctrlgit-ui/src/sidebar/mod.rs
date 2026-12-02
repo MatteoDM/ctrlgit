@@ -1396,7 +1396,13 @@ pub fn render_sidebar(
         ui.add_space(6.0);
         ui.separator();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // As wide as the panel whatever the rows' width: a scroll area that shrinks to its
+        // content would take the scroll bar's lane with it.
+        let list = egui::ScrollArea::vertical().auto_shrink([false, true]);
+        list.show(ui, |ui| {
+            // The buttons at the right end of the rows and headers stay left of the scroll bar
+            // (review 2026-12-01b, B13).
+            crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
             let filter_lower = state.repos_filter.to_lowercase();
             let mut group_to_delete = None;
             let mut group_rename = None;
@@ -2231,7 +2237,13 @@ pub fn render_sidebar(
 
     let filter_lower = state.refs_filter.to_lowercase();
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    // As wide as the panel whatever the rows' width: a scroll area that shrinks to its content
+    // would take the scroll bar's lane with it.
+    let list = egui::ScrollArea::vertical().auto_shrink([false, true]);
+    list.show(ui, |ui| {
+        // The sections' buttons and the rows' eyes and menus stay left of the scroll bar
+        // (review 2026-12-01b, B13).
+        crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
         // Active Branch summary
         if let Some(ref active) = repo.branch {
             ui.add_space(4.0);
@@ -3017,11 +3029,17 @@ Push:  {push}"));
                 prs_header.toggle();
             }
             let (arrow, _, body_opt) = prs_header.body(|ui| {
+                // A note, then on the line under it the button that fixes it: after a note of
+                // several lines, egui put the button on the note's last line, over it where that
+                // line was long, depending on the sidebar's width.
                 if let Some(note) = &state.pull_requests_account_note {
                     // Said before the list fails, with the page that fixes it.
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(egui::RichText::new(note).font(font_small()).color(warning())).wrap());
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
                         if ui.small_button("Add Account…").on_hover_text("Settings → Cloud & Forge Integrations").clicked() {
                             requested_action = Some(SidebarAction::OpenIntegrationsSettings);
                         }
@@ -3029,9 +3047,12 @@ Push:  {push}"));
                 }
                 if let Some(problem) = &state.ci_problem {
                     // Said where the marks would be, with the page that fixes it.
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(egui::RichText::new(problem.message()).font(font_small()).color(warning())).wrap());
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
                         let fix = if matches!(problem, ctrlgit_core::ci_status::CiError::NeedsAccount(_)) { "Add Account…" } else { "Accounts…" };
                         if ui.small_button(fix).on_hover_text("Settings → Cloud & Forge Integrations").clicked() {
                             requested_action = Some(SidebarAction::OpenIntegrationsSettings);

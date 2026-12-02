@@ -3592,6 +3592,15 @@ impl CtrlGitApp {
             && self.editor_file_path.is_some()
     }
 
+    /// Nothing open and nothing being opened, outside Settings: the window holds the first screen
+    /// alone (`render_graph_tab`), its ways in in the middle. The sidebar and the inspector would
+    /// be empty: they are not drawn and give it their room, and come back with a repository as
+    /// their settings say (review 2026-12-01b, M4: at the window's smallest size they left it
+    /// 160 points, its buttons out of view and the toolbar over five rows).
+    pub(crate) fn first_screen_alone(&self) -> bool {
+        self.repo_state.is_none() && !self.is_refreshing && self.active_tab != AppTab::Settings
+    }
+
     /// Whether the inspector on the right should be shown in the current view.
     pub fn is_inspector_visible(&self) -> bool {
         if self.files_view_open() {
@@ -5088,7 +5097,7 @@ impl eframe::App for CtrlGitApp {
         }
 
         // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
-        if self.is_sidebar_visible() {
+        if self.is_sidebar_visible() && !self.first_screen_alone() {
             let sb_width = self.config.sidebar_width.clamp(140.0, 600.0);
             let sidebar_response = egui::Panel::left("sidebar_panel")
                 .frame(chrome_frame(ui.style()))
@@ -5119,27 +5128,15 @@ impl eframe::App for CtrlGitApp {
                         ) {
                             self.dispatch_sidebar_action(ui.ctx(), action, &mut next_open_repo);
                         }
-                    } else if self.is_refreshing {
+                    } else {
+                        // Being opened: with nothing open the panel is not drawn
+                        // (`first_screen_alone`).
                         ui.vertical_centered(|ui| {
                             ui.add_space(30.0);
                             ui.spinner();
                             ui.add_space(8.0);
                             ui.label(
                                 egui::RichText::new("Loading repository...").color(text_dim()),
-                            );
-                        });
-                    } else {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(30.0);
-                            // The ways in are in the middle of the window (`render_graph_tab`):
-                            // two buttons side by side never fitted this panel's width.
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new("Branches, tags and stashes show here")
-                                        .font(font_small())
-                                        .color(text_muted()),
-                                )
-                                .wrap(),
                             );
                         });
                     }

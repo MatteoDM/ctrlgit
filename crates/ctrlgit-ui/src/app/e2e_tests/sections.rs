@@ -400,3 +400,186 @@ fn e2e_a_hand_over_the_arrows_of_the_sidebar_and_of_compare() {
         }
     );
 }
+
+/// The label of the widget that has the keyboard, found where it is drawn.
+fn focused_label(d: &Driver) -> String {
+    let id = d
+        .ctx
+        .memory(|m| m.focused())
+        .expect("a widget has the keyboard");
+    let rect = d.ctx.read_response(id).expect("the focused widget").rect;
+    d.widgets
+        .iter()
+        .find(|w| (w.rect.center() - rect.center()).length() < 0.5)
+        .map_or_else(|| format!("<no widget at {rect:?}>"), |w| w.label.clone())
+}
+
+/// Gives the keyboard to the title of the section kept under `section` (its arrow and title,
+/// `disclosure::section_title`), then presses Tab `steps` times: the labels Tab went through.
+fn tab_from_title(d: &mut Driver, section: egui::Id, steps: usize) -> (String, Vec<String>) {
+    let title = section.with("disclosure");
+    d.ctx.memory_mut(|m| m.request_focus(title));
+    d.settle();
+    let start = focused_label(d);
+    let mut went = Vec::new();
+    for _ in 0..steps {
+        d.key(Key::Tab, Modifiers::NONE);
+        went.push(focused_label(d));
+    }
+    (start, went)
+}
+
+/// Where the title of the section kept under `section` is drawn: the arrow, the title and the
+/// room after it, up to the header's buttons.
+fn title_rect(d: &Driver, section: egui::Id) -> Rect {
+    d.ctx
+        .read_response(section.with("disclosure"))
+        .expect("the section's title")
+        .rect
+}
+
+/// The one widget named `label`.
+fn widget_rect(d: &Driver, label: &str) -> Rect {
+    match d.widget_matches(label).as_slice() {
+        [only] => only.rect,
+        other => panic!(
+            "{} widgets `{label}`; visible: {:?}",
+            other.len(),
+            d.visible_labels()
+        ),
+    }
+}
+
+/// Review 2026-12-01b, B14: Tab went through a section's header from right to left, its
+/// buttons first (*Stage all*, *Discard all*) and its title last, because the row was laid out
+/// from its right edge and egui hands the keyboard on in the order widgets are laid out. Tab
+/// now reads a header as the eye does, the title, then the buttons from left to right, and the
+/// header looks as it did: the buttons flush right, the title in what they leave.
+#[test]
+fn e2e_tab_goes_through_a_sections_header_as_it_reads() {
+    run_isolated!(
+        "e2e_tab_goes_through_a_sections_header_as_it_reads",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "changed\n").expect("edit a.txt");
+            fs::write(repo.join("staged.txt"), "staged\n").expect("write staged.txt");
+            git(&repo, &["add", "staged.txt"]);
+            git(&repo, &["update-index", "--assume-unchanged", "dir/c.txt"]);
+            // Wide enough for the buttons' words.
+            let mut d = Driver::open_with(&repo, |app| {
+                app.inspector_state.tree_mode = false;
+                app.config.inspector_width = 640.0;
+            });
+            d.run_until("the three lists", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working.unstaged.len() == 2
+                        && r.working.staged.len() == 1
+                        && r.working.assume_unchanged.len() == 1
+                })
+            });
+            // Two files picked: their own buttons join the header's.
+            d.app.inspector_state.selected_files = ["a.txt", "dir/b.txt"]
+                .map(String::from)
+                .into_iter()
+                .collect();
+            d.settle_until_still();
+
+            let unstaged = egui::Id::unique(crate::inspector::UNSTAGED_SECTION);
+            let staged = egui::Id::unique(crate::inspector::STAGED_SECTION);
+            let ignored = egui::Id::unique(crate::inspector::IGNORED_SECTION);
+            let buttons = ["Stage (2)", "Discard (2)", "Discard all", "Stage all"];
+            let (start, went) = tab_from_title(&mut d, unstaged, 4);
+            assert!(start.ends_with("(2)"), "{start}");
+            assert_eq!(went, buttons, "Tab from the Unstaged title");
+            d.key(Key::Tab, Modifiers::SHIFT);
+            assert_eq!(focused_label(&d), "Discard all", "Shift+Tab goes back");
+            let (start, went) = tab_from_title(&mut d, staged, 1);
+            assert_eq!(start, "Staged Files (1)");
+            assert_eq!(went, ["Unstage all"], "Tab from the Staged title");
+            let (start, went) = tab_from_title(&mut d, ignored, 1);
+            assert_eq!(start, "Locally Ignored Files (1)");
+            assert_eq!(went, ["Restore all"], "Tab from the Locally Ignored title");
+            d.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            d.settle();
+
+            // What shows is what the row laid out from the right showed: the title, then each
+            // button one spacing after the one before, the last one flush right, as in the other
+            // headers of the list.
+            let gap = d.ctx.global_style().spacing.item_spacing.x;
+            let mut left = title_rect(&d, unstaged).right();
+            for label in buttons {
+                let button = widget_rect(&d, label);
+                assert!(
+                    (button.left() - (left + gap)).abs() < 0.5,
+                    "`{label}` starts at {}, one spacing after {left}",
+                    button.left()
+                );
+                left = button.right();
+            }
+            let right = widget_rect(&d, "Stage all").right();
+            for (section, label) in [(staged, "Unstage all"), (ignored, "Restore all")] {
+                let button = widget_rect(&d, label);
+                assert!(
+                    (button.right() - right).abs() < 0.5,
+                    "`{label}` ends at {}, `Stage all` at {right}",
+                    button.right()
+                );
+                assert!(
+                    (button.left() - (title_rect(&d, section).right() + gap)).abs() < 0.5,
+                    "`{label}` starts one spacing after its title"
+                );
+            }
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+
+            // And the buttons still act, the title still closes and opens its section.
+            d.click_label("Stage all");
+            d.run_until("everything staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.is_empty())
+            });
+            assert!(
+                git_stdout(&repo, &["diff", "--name-only"])
+                    .trim()
+                    .is_empty()
+            );
+        }
+    );
+}
+
+/// The headers of the conflicts panel (`panel_kit::section_header`) are read the same way: the
+/// title, then its button (review 2026-12-01b, B14).
+#[test]
+fn e2e_tab_goes_through_the_conflicts_panels_headers_as_they_read() {
+    run_isolated!(
+        "e2e_tab_goes_through_the_conflicts_panels_headers_as_they_read",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            fs::write(repo.join("resolved.txt"), "resolved\n").expect("write resolved.txt");
+            git(&repo, &["add", "resolved.txt"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge in conflict", in_merge_with_conflicts);
+            d.settle_until_still();
+            for (title, button) in [
+                ("Conflicted Files", "Mark all resolved"),
+                ("Resolved Files", "Restart conflicts"),
+            ] {
+                let section = egui::Id::unique(("panel-section", title));
+                let (start, went) = tab_from_title(&mut d, section, 1);
+                assert_eq!(start, format!("{title} (1)"));
+                assert_eq!(went, [button], "Tab from the title {title}");
+                let gap = d.ctx.global_style().spacing.item_spacing.x;
+                assert!(
+                    (widget_rect(&d, button).left() - (title_rect(&d, section).right() + gap))
+                        .abs()
+                        < 0.5,
+                    "`{button}` starts one spacing after its title"
+                );
+            }
+        }
+    );
+}

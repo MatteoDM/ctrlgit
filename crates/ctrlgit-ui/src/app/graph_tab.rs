@@ -43,7 +43,7 @@ impl CtrlGitApp {
     /// The inspector on the right (the commit's details or the working changes), and what is done
     /// with the actions it returns: stage, unstage, discard, commit, ...
     fn render_inspector_panel(&mut self, ui: &mut egui::Ui) {
-        let visible = self.is_inspector_visible();
+        let visible = self.is_inspector_visible() && !self.first_screen_alone();
         if !visible {
             self.inspector_hovered = false;
         }
@@ -1685,105 +1685,124 @@ impl CtrlGitApp {
                 });
             } else {
                 // Nothing open (a first start among them): what the window is for, and the
-                // three ways in, as GitHub Desktop, Fork and GitKraken offer them.
-                ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() * 0.3).max(16.0));
-                    crate::icons::ui_codicon(ui, Codicon::GitBranch, ui_px(34.0), text_dim());
-                    ui.add_space(10.0);
-                    ui.label(
-                        egui::RichText::new("No repository open")
-                            .font(font_heading())
-                            .color(text_primary()),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        egui::RichText::new("Open a folder that holds one, or clone or create one.")
-                            .font(font_small())
-                            .color(text_muted()),
-                    );
-                    ui.add_space(14.0);
-                    // One width for the three, the widest label's.
-                    let way_in = vec2(ui_px(220.0), 0.0);
-                    if ui
-                        .add_sized(way_in, crate::buttons::solid_button(
-                            "Open a Repository…",
-                            crate::buttons::Tone::Accent,
-                        ))
-                        .on_hover_text(crate::keys::Shortcut::OpenRepository.hint("Choose a repository's folder"))
-                        .clicked()
-                    {
-                        self.open_repository_dialog();
-                    }
-                    ui.add_space(6.0);
-                    if ui
-                        .add_sized(way_in, egui::Button::new("Clone a Repository…"))
-                        .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or from an account's repositories"))
-                        .clicked()
-                    {
-                        self.open_clone_dialog();
-                    }
-                    ui.add_space(6.0);
-                    if ui
-                        .add_sized(way_in, egui::Button::new("Create a New Repository…"))
-                        .on_hover_text("Start a new repository, with a .gitignore, a license, a README and a remote if you want them")
-                        .clicked()
-                    {
-                        self.open_init_dialog();
-                    }
-                    // The repositories opened last, one click away.
-                    let recent: Vec<String> = self
-                        .config
-                        .recent_repos
-                        .iter()
-                        .filter(|path| !path.trim().is_empty())
-                        .take(WELCOME_RECENT_REPOS)
-                        .cloned()
-                        .collect();
-                    if !recent.is_empty() {
-                        ui.add_space(22.0);
+                // three ways in, as GitHub Desktop, Fork and GitKraken offer them. The window
+                // is theirs (`first_screen_alone`); in a short one the room above them gives
+                // way, and what is left scrolls: at the smallest size, with eight recent
+                // repositories, the list goes past the window's bottom (review 2026-12-01b, M4).
+                let room = ui.available_height();
+                let drawn_id = egui::Id::unique("first_screen_height");
+                let drawn: f32 = ui.ctx().data(|d| d.get_temp(drawn_id)).unwrap_or(0.0);
+                let above = (room * 0.3).min(room - drawn - 16.0).max(16.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("first_screen")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(above);
+                        let top = ui.min_rect().bottom();
+                        crate::icons::ui_codicon(ui, Codicon::GitBranch, ui_px(34.0), text_dim());
+                        ui.add_space(10.0);
                         ui.label(
-                            egui::RichText::new("Recent")
+                            egui::RichText::new("No repository open")
+                                .font(font_heading())
+                                .color(text_primary()),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("Open a folder that holds one, or clone or create one.")
                                 .font(font_small())
-                                .strong()
                                 .color(text_muted()),
                         );
-                        ui.add_space(4.0);
-                        let width = ui.available_width().min(ui_px(420.0));
-                        for path in recent {
-                            let name = repo_display_name(&path);
-                            let row = ui.allocate_ui(vec2(width, 0.0), |ui| {
-                                ui.horizontal(|ui| {
-                                    let link = ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&name)
-                                                .font(font_body())
-                                                .color(accent()),
-                                        )
-                                        .truncate()
-                                        .sense(Sense::click()),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&path)
-                                                .font(font_small())
-                                                .color(text_dim()),
-                                        )
-                                        .truncate(),
-                                    );
-                                    link
-                                })
-                                .inner
-                            });
-                            let link = row
-                                .inner
-                                .on_hover_text(format!("Open {path}"))
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if link.clicked() {
-                                self.open_repository(path);
+                        ui.add_space(14.0);
+                        // One width for the three, the widest label's.
+                        let way_in = vec2(ui_px(220.0), 0.0);
+                        if ui
+                            .add_sized(way_in, crate::buttons::solid_button(
+                                "Open a Repository…",
+                                crate::buttons::Tone::Accent,
+                            ))
+                            .on_hover_text(crate::keys::Shortcut::OpenRepository.hint("Choose a repository's folder"))
+                            .clicked()
+                        {
+                            self.open_repository_dialog();
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .add_sized(way_in, egui::Button::new("Clone a Repository…"))
+                            .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or from an account's repositories"))
+                            .clicked()
+                        {
+                            self.open_clone_dialog();
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .add_sized(way_in, egui::Button::new("Create a New Repository…"))
+                            .on_hover_text("Start a new repository, with a .gitignore, a license, a README and a remote if you want them")
+                            .clicked()
+                        {
+                            self.open_init_dialog();
+                        }
+                        // The repositories opened last, one click away.
+                        let recent: Vec<String> = self
+                            .config
+                            .recent_repos
+                            .iter()
+                            .filter(|path| !path.trim().is_empty())
+                            .take(WELCOME_RECENT_REPOS)
+                            .cloned()
+                            .collect();
+                        if !recent.is_empty() {
+                            ui.add_space(22.0);
+                            ui.label(
+                                egui::RichText::new("Recent")
+                                    .font(font_small())
+                                    .strong()
+                                    .color(text_muted()),
+                            );
+                            ui.add_space(4.0);
+                            let width = ui.available_width().min(ui_px(420.0));
+                            for path in recent {
+                                let name = repo_display_name(&path);
+                                let row = ui.allocate_ui(vec2(width, 0.0), |ui| {
+                                    ui.horizontal(|ui| {
+                                        let link = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&name)
+                                                    .font(font_body())
+                                                    .color(accent()),
+                                            )
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&path)
+                                                    .font(font_small())
+                                                    .color(text_dim()),
+                                            )
+                                            .truncate(),
+                                        );
+                                        link
+                                    })
+                                    .inner
+                                });
+                                let link = row
+                                    .inner
+                                    .on_hover_text(format!("Open {path}"))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if link.clicked() {
+                                    self.open_repository(path);
+                                }
                             }
                         }
-                    }
-                });
+                        // How tall it is under the room above, for the next frame's room.
+                        let height = (ui.min_rect().bottom() - top).ceil();
+                        if height != drawn {
+                            ui.ctx().data_mut(|d| d.insert_temp(drawn_id, height));
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    });
             }
         });
     }

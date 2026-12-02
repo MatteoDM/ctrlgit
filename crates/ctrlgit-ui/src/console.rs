@@ -864,6 +864,9 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                 .id_salt("console_output_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    // The Copy buttons stay left of the scroll bar (review
+                                    // 2026-12-01b, B13).
+                                    crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
                                     // A command that worked writes its news on stderr too: not in red.
                                     let (stderr_title, stderr_tone) = if entry.has_warning() {
                                         ("STDERR (Warnings):", warning())

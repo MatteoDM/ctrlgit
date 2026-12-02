@@ -29,6 +29,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository among the submodule's untracked files, which it keeps: it names the repository.
 
 ### Fixed
+- **The first screen shows its three buttons at the window's smallest size.** At 800 × 500 the
+  empty sidebar and the empty inspector kept their widths: the middle of the window was about
+  160 pixels wide, the toolbar went over five rows and *Open a Repository…*, *Clone a
+  Repository…* and *Create a New Repository…* were below the window. With no repository open the
+  first screen now has the window to itself (the sidebar and the inspector come back with a
+  repository, as their buttons in the title bar say), and in a short window the list of recent
+  repositories scrolls under the buttons.
+- **The buttons of the merge conflicts panel's lists are never under the scroll bar.** With
+  lists long enough to scroll, the right end of *Mark all resolved*, *Restart conflicts* and
+  *Stage all* was the scroll bar's, which comes up over it when the pointer nears the edge and
+  took the click. A strip is kept for the bar there, as in the changes panel, and in the other
+  lists with buttons at their right edge: the sidebar's sections and rows (the `+` and eye of a
+  section, a row's eye and `⋮`), the Git Console's *Copy STDOUT* / *Copy STDERR*, the bisect
+  panel's rows, the interactive rebase editor's *+ exec*, and the *Locally Ignored Files* and
+  *Pull Requests* dialogs. In the sidebar's *Pull Requests* section, *Add Account…* (or
+  *Accounts…*) goes on the line under the note it answers, where it could land on the note's last
+  line, over its words.
+- **`Tab` goes through a list's header from left to right.** In *Unstaged Files*, *Staged
+  Files*, *Locally Ignored Files* and the merge conflicts panel's lists, `Tab` reached the
+  buttons first, from the rightmost (*Stage all*, *Discard all*), and the title last: it now
+  goes from the title to the buttons in the order they are read. Nothing moved on screen.
 - **The count on the *Changes* tab fits its pill.** From four digits the number came out of the
   pill and touched the label (*Changes1600*): the pill now takes the number's width, and the tab
   keeps room for it. Past 9 999 it reads *9999+*; the list's title says the count whole.

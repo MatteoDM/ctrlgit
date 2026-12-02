@@ -7,37 +7,136 @@ use egui::{Color32, Response, Ui, vec2};
 
 pub const ACTION_HEIGHT: f32 = 32.0;
 
+/// The button of a section's header (`section_header`): a [`section_button`] and what its
+/// hover says.
+pub struct SectionAction<'a> {
+    pub label: &'a str,
+    pub color: Color32,
+    pub enabled: bool,
+    pub hover: &'a str,
+}
+
+/// What a section's header did this frame.
+pub struct SectionHeader {
+    /// The section is open: its rows are drawn only then.
+    pub open: bool,
+    /// Its button was clicked.
+    pub clicked: bool,
+}
+
 /// A section's header: its title on the left, opened and closed by a click on it or on its
-/// arrow as the sidebar's sections are (`disclosure::section_title`), and the section's
-/// actions, laid out right to left, on the right; a click on them never closes it. Returns
-/// whether the section is open: its rows are drawn only then.
+/// arrow as the sidebar's sections are (`disclosure::section_title`), and the section's button,
+/// if any, on the right; a click on it never closes the section.
 pub fn section_header(
     ui: &mut Ui,
     title: &str,
     count: usize,
     color: Color32,
-    actions: impl FnOnce(&mut Ui),
-) -> bool {
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            actions(ui);
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                crate::disclosure::section_title(
-                    ui,
-                    egui::Id::unique(("panel-section", title)),
-                    egui::RichText::new(format!("{title} ({count})"))
-                        .font(font_body())
-                        .strong(),
-                    color,
-                    true,
-                    false,
-                )
-            })
-            .inner
+    action: Option<SectionAction>,
+) -> SectionHeader {
+    let tinted: Vec<&str> = action.iter().map(|action| action.label).collect();
+    let buttons = buttons_size(ui, &tinted, &[]);
+    let mut clicked = false;
+    let open = ui
+        .horizontal(|ui| {
+            // As tall as its button, as the row grew to it when laid out from the right.
+            header_row(
+                ui,
+                ui.spacing().interact_size.y.max(buttons.y),
+                buttons,
+                |ui| {
+                    crate::disclosure::section_title(
+                        ui,
+                        egui::Id::unique(("panel-section", title)),
+                        egui::RichText::new(format!("{title} ({count})"))
+                            .font(font_body())
+                            .strong(),
+                        color,
+                        true,
+                        false,
+                    )
+                },
+                |ui| {
+                    if let Some(action) = action {
+                        clicked = section_button(ui, action.label, action.color, action.enabled)
+                            .on_hover_text(action.hover)
+                            .clicked();
+                    }
+                },
+            )
         })
-        .inner
+        .inner;
+    SectionHeader { open, clicked }
+}
+
+/// A section header's row across the width left, `height` tall: `title` in what the buttons
+/// leave, then `buttons`, of `buttons_size` ([`buttons_size`]), flush right and laid out left to
+/// right, the title and the buttons centred on the row (a button taller than the row stands out
+/// of it above and below, as before).
+///
+/// The title comes first and the buttons go from left to right so that Tab reaches them in the
+/// order they are read: egui hands the keyboard on in the order widgets are laid out, and a row
+/// laid out from its right edge gave it to the buttons first, right to left, and to the title
+/// last (review 2026-12-01b, B14). Measuring the buttons first keeps them where the row laid out
+/// from the right drew them.
+pub fn header_row<R>(
+    ui: &mut Ui,
+    height: f32,
+    buttons_size: egui::Vec2,
+    title: impl FnOnce(&mut Ui) -> R,
+    buttons: impl FnOnce(&mut Ui),
+) -> R {
+    let ltr = egui::Layout::left_to_right(egui::Align::Center);
+    let buttons_width = buttons_size.x;
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), ltr, |ui| {
+        let row = ui.max_rect();
+        let gap = if buttons_width > 0.0 {
+            ui.spacing().item_spacing.x
+        } else {
+            0.0
+        };
+        let title_width = (row.width() - buttons_width - gap).max(0.0);
+        let shown = ui
+            .allocate_ui_with_layout(vec2(title_width, height), ltr, title)
+            .inner;
+        let left = (row.right() - buttons_width).max(row.left());
+        let room = egui::Rect::from_min_max(egui::pos2(left, row.top()), row.right_bottom());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(ltr), buttons);
+        shown
     })
     .inner
+}
+
+/// How wide a header's buttons are side by side, the spacing between them included, and how tall
+/// the tallest is: its tinted ones ([`section_button`], in `font_small`) and its small ones
+/// (`Ui::small_button`, in the body font). A button is its label and `button_padding` around it,
+/// none above and below a small one, and at least `interact_size.y` tall unless small: egui takes
+/// its outline out of the padding (`Frame::apply_stroke_and_expansion_without_layout_shift`).
+pub fn buttons_size(ui: &Ui, tinted: &[&str], small: &[&str]) -> egui::Vec2 {
+    let padding = ui.spacing().button_padding;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let label = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+    };
+    let tinted = tinted.iter().map(|text| {
+        let size = label(text, font_small());
+        vec2(
+            size.x + 2.0 * padding.x,
+            (size.y + 2.0 * padding.y).max(ui.spacing().interact_size.y),
+        )
+    });
+    let small = small.iter().map(|text| {
+        let size = label(text, body.clone());
+        vec2(size.x + 2.0 * padding.x, size.y)
+    });
+    let buttons: Vec<egui::Vec2> = tinted.chain(small).collect();
+    let gaps = buttons.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
+    vec2(
+        buttons.iter().map(|size| size.x).sum::<f32>() + gaps,
+        buttons.iter().map(|size| size.y).fold(0.0, f32::max),
+    )
 }
 
 /// A small tinted button acting on a section, like "Stage all" or "Mark all resolved".
@@ -275,7 +374,9 @@ pub fn scroll_bar_lane(ui: &Ui) -> f32 {
 }
 
 /// Narrows the content of a vertical `ScrollArea` by `scroll_bar_lane`. Called first thing in
-/// the area's content, before anything is laid out.
+/// the area's content, before anything is laid out. The area must not shrink sideways to its
+/// content (`auto_shrink([false, _])`): one that does narrows with it and draws its bar over the
+/// rows again, 14 points to the left.
 pub fn keep_clear_of_scroll_bar(ui: &mut Ui) {
     let width = (ui.available_width() - scroll_bar_lane(ui)).max(0.0);
     ui.set_max_width(width);
