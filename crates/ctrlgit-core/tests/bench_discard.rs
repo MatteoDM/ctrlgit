@@ -2,13 +2,15 @@
 //! `CTRLGIT_BENCH_MODIFIED` tracked files changed (default 20 000) and `CTRLGIT_BENCH_UNTRACKED`
 //! new files in new folders (default 5 000), then `discard_all`, timed, and the git processes it
 //! started. The bin is the tests' stand-in (a rename into a folder of the temp directory), so
-//! this measures what runs before and after the system's bin, not the bin itself (the Windows
-//! Recycle Bin, one `IFileOperation` for all the files, cannot be timed here).
+//! this measures what runs before and after the system's bin, not the bin itself; with
+//! `CTRLGIT_BENCH_SYSTEM_BIN=1` it is the system's bin (on Windows the Recycle Bin, one
+//! `IFileOperation` for all the files), which keeps what it is given: empty it afterwards. Then
+//! run `bench_discard_all` alone: the other benchmarks of this file refuse to run.
 //!
 //! The repository is changed and then cleaned: use a clone you can lose, never a repository
 //! with work in it.
 //!
-//! `CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-core --test bench_discard -- --ignored --nocapture`
+//! `CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-core --test bench_discard bench_discard_all -- --ignored --nocapture --exact`
 
 mod common;
 
@@ -63,15 +65,45 @@ fn bench_discard_all() {
     }
     eprintln!("changed {changed} tracked files, created {untracked} untracked ones");
 
+    // `CTRLGIT_BENCH_SYSTEM_BIN=1`: the system's bin, as the app's window uses it (on Windows
+    // the user's Recycle Bin, which keeps every file: empty it by hand afterwards).
+    let system_bin = system_bin_asked();
+    if system_bin {
+        ctrlgit_core::trash::use_system_trash();
+    }
     ctrlgit_core::trash::set_discard_to_trash(true);
     clear_git_command_log();
     let started = Instant::now();
-    discard_all(&root.to_string_lossy()).expect("discard all");
+    let done = discard_all(&root.to_string_lossy());
     let took = started.elapsed();
     let commands = get_git_command_log();
-    eprintln!("discard_all: {took:.2?}, {} git processes", commands.len());
     let status = git(root, &["status", "--porcelain"]);
+    if let Err(error) = done {
+        assert!(system_bin, "discard all: {error}");
+        // The system's bin refused: what is said, and what is still changed. The bin may hold
+        // part of the files: clean the clone and empty the bin by hand.
+        eprintln!(
+            "discard_all refused after {took:.2?}, {} git processes: {error}\nstill changed: {} entries (clean the clone and the bin by hand)",
+            commands.len(),
+            status.lines().count()
+        );
+        return;
+    }
+    eprintln!("discard_all: {took:.2?}, {} git processes", commands.len());
+    // Where the time goes: each git command, and what CtrlGit did between them.
+    let git_ms: u64 = commands.iter().map(|c| c.duration_ms).sum();
+    for command in &commands {
+        let text: String = command.command.chars().take(100).collect();
+        eprintln!("  {:>6} ms  {text}", command.duration_ms);
+    }
+    eprintln!(
+        "  git {git_ms} ms in all, the rest ({} ms) in CtrlGit's own reads and the bin",
+        took.as_millis().saturating_sub(u128::from(git_ms))
+    );
     assert!(status.is_empty(), "the tree is clean after it: {status}");
+    if system_bin {
+        return;
+    }
     let bin = ctrlgit_core::trash::stand_in_folder();
     let binned: usize = fs::read_dir(&bin)
         .map(|operations| {
@@ -83,6 +115,20 @@ fn bench_discard_all() {
         .unwrap_or(0);
     eprintln!("moved to the stand-in bin: {binned} entries");
     let _ = fs::remove_dir_all(&bin);
+}
+
+/// Whether `CTRLGIT_BENCH_SYSTEM_BIN=1` asks for the system's bin (any other value does not).
+fn system_bin_asked() -> bool {
+    std::env::var("CTRLGIT_BENCH_SYSTEM_BIN").as_deref() == Ok("1")
+}
+
+/// The benchmarks other than `bench_discard_all` never use the system's bin: the switch is
+/// process-wide, and they would fill the user's bin.
+fn refuse_the_system_bin() {
+    assert!(
+        !system_bin_asked(),
+        "CTRLGIT_BENCH_SYSTEM_BIN=1 is for bench_discard_all alone: run it with --exact"
+    );
 }
 
 /// Changes `modified` tracked files of `root` and makes `untracked` new files in 200 new
@@ -119,6 +165,7 @@ fn make_changes(root: &Path, modified: usize, untracked: usize) {
 #[ignore = "needs CTRLGIT_BENCH_REPO, a clone that may be changed"]
 fn bench_discard_confirmation() {
     use ctrlgit_core::ops::{WorkingTreeAction, working_tree_preview};
+    refuse_the_system_bin();
     let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
         panic!("set CTRLGIT_BENCH_REPO to a clone you can lose");
     };
@@ -258,6 +305,7 @@ fn bench_discard_confirmation() {
 #[ignore = "a benchmark"]
 fn bench_discard_many_paths() {
     use ctrlgit_core::ops::{WorkingTreeAction, WorkingTreePreview, working_tree_preview};
+    refuse_the_system_bin();
     let paths = count("CTRLGIT_BENCH_PATHS", 50_000);
     let lost: Vec<String> = (0..paths)
         .map(|i| format!("src/d{:03}/file_{i:06}.txt", i % 500))
