@@ -4,18 +4,25 @@ L'unico posto per le voci aperte di CtrlGit. Quello che è fatto sta nel `CHANGE
 revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
-Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-12-01 (la chiusura della review
-2026-12-01 e del piano della ristrutturazione; prima, al 2026-11-30: la chiusura dei due
-piani ancora aperti; prima, al 2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e la ristrutturazione; le verifiche della review
-2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
-2026-11-18, con la sua fase 13; i punti aperti della contro-revisione dei sottomoduli del 24/11;
-la chiusura della review 2026-11-25, fase 12 del suo piano: i punti aperti delle fasi 1–10, la sua
-sezione 11, le voci della sua sezione 4 ancora aperte e la passata Windows mai fatta).
+Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra nella
+sezione giusta, in ordine di utilità. Aggiornata al 2026-12-02 (la chiusura della review
+2026-12-01b; prima, al 2026-12-01: la chiusura della review 2026-12-01 e del piano della
+ristrutturazione; prima, al 2026-11-30: la chiusura dei due piani ancora aperti; prima, al
+2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e
+la ristrutturazione; le verifiche della review 2026-11-16 mai fatte, rimaste solo nella sua sezione
+13; i punti rimasti aperti della review 2026-11-18, con la sua fase 13; i punti aperti della
+contro-revisione dei sottomoduli del 24/11; la chiusura della review 2026-11-25, fase 12 del suo
+piano: i punti aperti delle fasi 1–10, la sua sezione 11, le voci della sua sezione 4 ancora aperte
+e la passata Windows mai fatta).
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
+
+Review chiusa il 02/12/2026: [`reviews/CODE_REVIEW_2026-12-01b.md`](reviews/CODE_REVIEW_2026-12-01b.md)
+(da `185446d`), fasi 1–7 del suo piano fatte, i suoi test esplorativi in
+[`reviews/CODE_REVIEW_2026-12-01b_tests/`](reviews/CODE_REVIEW_2026-12-01b_tests/README.md). Ciò che resta: *Punti
+aperti della review 2026-12-01b* in *Bassa priorità* e la voce Windows e macOS della sezione 2.
 
 Review e piano chiusi il 01/12/2026: [`reviews/CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md),
 fasi 1–5 e 4b del suo piano fatte (la 4b: due difetti nati dall'unione delle fasi parallele), i suoi test
@@ -111,9 +118,12 @@ Tra parentesi, i client che ce l'hanno.
      con quello aperto conta come comando). Le letture git dentro un sottomodulo o un annidato con un
      `.git` rotto sono dentro `refusing_bare_repositories` dal 01/12/2026 (fase 4 del piano; quelle
      in processo, gix, no: il ramo gix di *Tolto dal piano*). L'avvio su una cartella che non è la
-     radice di un repository, che saltava il controllo di fiducia, è chiuso il 01/12/2026 (`438761a`,
-     `d1d423c`: la cartella data o quella corrente risale al repository che la contiene, e il
-     controllo si fa lì; fuori da un repository si apre la schermata iniziale). **Resta, basso**:
+     radice di un repository, che saltava il controllo di fiducia: il 01/12/2026 (`438761a`,
+     `d1d423c`) la cartella data o quella corrente risale al repository che la contiene, ma la review
+     2026-12-01b (C1) ha trovato che `git rev-parse` dava una radice senza `.git` suo (`core.worktree`
+     di un repository sopra, una sottocartella di uno con `core.bare`), aperta senza domanda; chiuso
+     il 02/12/2026 (`af0e2b2`): la radice si trova su disco, senza git, e ha sempre un `.git` suo, con
+     la sua domanda; fuori da un repository si apre la schermata iniziale. **Resta, basso**:
      un remote locale scritto `~utente/x` che porta dentro il working tree non conta come "questo
      repository" (git espande `~`; serve conoscere il percorso, sezione *Fase 1, fatta* del piano).
      **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
@@ -440,12 +450,47 @@ Sicurezza e flusso:
   - unione (fase 4b): nessun test e2e controlla che *Discard Submodule Changes*, *Delete This
     Submodule…* e *Deinitialize* passino al loro job il Cestino che hanno detto (il core sì).
 
+- [ ] **Punti aperti della review 2026-12-01b** (sezione 12 di
+  [`CODE_REVIEW_2026-12-01b.md`](reviews/CODE_REVIEW_2026-12-01b.md), i bassi di prima e i rapporti
+  delle fasi):
+  - interfaccia, di prima (visti nella finestra vera): un repository cancellato mentre è aperto tiene
+    grafo e modifiche a schermo, solo *Failed to refresh repository* (B8); nel merge tool, a 1280 px,
+    il nome del file nell'intestazione diventa "…" (B9, `inspector/conflict_merge/render.rs:337`), e
+    le note delle risposte dell'AI aperte, o uno strumento stretto, spingono l'Output sotto la
+    finestra (B10, `render.rs:179`); con l'inspector largo circa 210 px l'etichetta *Push* va a capo a
+    ogni lettera (B11, `inspector/mod.rs:2682`);
+  - apertura e fiducia (fase 1): una seconda cartella il cui `.git` file (`gitdir:`) nomina un Git
+    folder già fidato per sempre ne eredita la fiducia, senza controllo: da decidere se controllarla
+    o chiedere; l'app non imposta `GIT_NO_LAZY_FETCH`, quindi in un partial clone una lettura può
+    avviare un fetch dal remote promisor; `Esc` sulla domanda all'avvio ora è *Don't Open*, che toglie
+    per sempre scheda e ultimo repository: un `Esc` di riflesso li perde (scelta della review, M3 e
+    B5, da vedere nell'uso);
+  - sottomoduli (fase 2): con `submodule.recurse=true` dell'utente un normale `git checkout` riscrive
+    i file nella cartella di un sottomodulo non estratto (fa così git; c'era già); il controllo dei
+    file dell'utente non vede un sottomodulo annidato quando il commit registrato non è ancora
+    scaricato (git lo scarica durante l'aggiornamento); le regole nuove (la cartella non vuota di un
+    sottomodulo non clonato rifiutata, la regola dei gitlink sull'indice, *Deinitialize* e *Delete*
+    che mettono il lavoro nel Cestino) vanno scritte nella skill `git-semantics` e in
+    `GIT_SEMANTICS_AUDIT.md`;
+  - discard in uno sparse checkout (fase 3): con le letture in processo spente ogni discard nel
+    Cestino lancia un `git config` in più anche fuori da uno sparse checkout; con lo sparse index un
+    file scritto in una cartella collassata fa sempre il ripiego su git (due `git config` e un
+    `ls-files`); con le letture in processo accese la domanda nomina come perso un file fuori dai
+    pattern che non è su disco (di prima); la regola (il segno *Skip Worktree* tolto prima del
+    Cestino) va scritta in `git-semantics` e in `GIT_SEMANTICS_AUDIT.md`;
+  - interfaccia (fase 5): la scheda *Compare* senza repository lancia git e dice *Failed to start git
+    process* (di prima; la guida dice che la prima schermata non lancia git); nelle intestazioni della
+    barra laterale `Tab` va dal titolo all'occhio e poi a `+`, da destra a sinistra; i campi di testo
+    larghi quanto l'area in `operation_panel_actions_scroll` e `create_pr_body` restano sotto la barra
+    di scorrimento per gli ultimi 10 pt.
+
 - [ ] **Visti nella finestra vera il 01/12/2026** (prove a schermo di `main` `da18d67` dopo la
   review 2026-12-01, su Xvfb; screenshot non conservati; tutti piccoli, quasi tutti di prima; il
   badge *Changes*, le intestazioni troncate e *Open This Submodule* con l'errore grezzo di git sono
   corretti lo stesso giorno, `ea4dc68` e `856a6ee`):
   - *Locally Ignored Files* con due righe o più si apre tagliata in fondo al pannello (la barra di
-    scorrimento si vede solo passandoci sopra);
+    scorrimento si vede solo passandoci sopra); ricontrollato il 01/12/2026 (review 2026-12-01b):
+    ormai solo a 800×500;
   - con il ctrl-clic una riga tolta dalla selezione resta evidenziata finché il suo diff è a
     schermo (il conteggio è giusto);
   - le domande che rifiutano (repository bare, nome non UTF-8) cominciano con *Nothing was
@@ -458,9 +503,6 @@ Sicurezza e flusso:
     where the commit recorded here has files are deleted: no commit has them, as going back writes
     over them"), e la barra dice "wrote over" per un file che git ha cancellato per rimettere una
     cartella;
-  - dopo *Don't Open* il messaggio rosso *Not opened: …* resta in barra anche dopo che il
-    repository è stato fidato e aperto, e la scheda del repository rifiutato resta; mentre la
-    domanda è su, la breadcrumb dice "CtrlGit › HEAD";
   - dopo il sì su un `.git` rotto la finestra mostra un repository vuoto, "Working tree clean",
     senza dire che git non lo usa, e rilancia circa 15 comandi che falliscono a ogni refresh; in
     un `.git` file che non nomina niente il pannello dice "Git doesn't know your name and email
@@ -469,13 +511,13 @@ Sicurezza e flusso:
     il messaggio del restore rifiutato stampa l'id del commit di 40 caratteri;
   - i messaggi della barra di stato spariscono dopo circa 5 s e a 1280 px sono troncati: il testo
     intero solo nel tooltip.
-  - restati dalle correzioni di quelle prove (stesso giorno): una cartella che non è un repository,
-    data all'avvio o come cartella corrente, si apre ancora come un repository vuoto con errori;
-    `git config` legge ancora un repository bare nella cartella stessa (modello di commit, proxy
-    degli avatar: niente di eseguito, la guida lo dice); `ctrlgit repo/.git/worktrees/wt` apre il
-    working tree principale e non il worktree `wt` (il file `gitdir` di quella cartella lo dice);
-    un `.git` link a un Git folder separato, dato all'avvio, è detto "bare"; *File > Open* e il
-    trascinamento su una cartella con un `.git` link verso il nulla dicono "not a Git repository";
+  - restati dalle correzioni di quelle prove (stesso giorno; una cartella che non è un repository
+    non si apre più come un repository vuoto, e *File > Open* e il trascinamento su un `.git` link
+    verso il nulla fanno la domanda di fiducia, review 2026-12-01b): `git config` legge ancora un
+    repository bare nella cartella stessa (modello di commit, proxy degli avatar: niente di
+    eseguito, la guida lo dice); `ctrlgit repo/.git/worktrees/wt` apre il working tree principale e
+    non il worktree `wt` (il file `gitdir` di quella cartella lo dice); un `.git` link a un Git
+    folder separato, dato all'avvio, è detto "bare";
   - un file *Assume Unchanged* con una modifica in stage e già cancellato dal disco, dopo *Discard
     all changes*, è marcato di nuovo e resta mancante, nascosto da `git status` (il segno nasconde
     le cancellazioni), dove `git reset --hard` lo rimetterebbe: come un file marcato e cancellato
@@ -591,9 +633,11 @@ Quello che i test automatici non vedono e che non si è potuto provare: servono 
 sistemi che mancavano. I passi dettagliati sono in
 [`reviews/VERIFICHE_MANUALI.md`](reviews/VERIFICHE_MANUALI.md).
 
-- [ ] **Windows e macOS: la ristrutturazione e la review 2026-12-01** (sezione 11 della
-  [review](reviews/CODE_REVIEW_2026-12-01.md) e *Da provare su Windows* del
-  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)); lì sono passati solo clippy e i test di Linux:
+- [ ] **Windows e macOS: la ristrutturazione e le review 2026-12-01 e 2026-12-01b** (sezione 11
+  delle review [2026-12-01](reviews/CODE_REVIEW_2026-12-01.md) e
+  [2026-12-01b](reviews/CODE_REVIEW_2026-12-01b.md) e *Da provare su Windows* del
+  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)); lì sono passati solo clippy e i test di
+  Linux:
   - `cargo test -p ctrlgit-core --test trust_keys_cover_git` con Git for Windows: le chiavi sue che
     `git help --config` stampa e la tabella non ha vanno aggiunte a `GIT_FOR_WINDOWS`;
     `tests/hidden_bare_repository.rs`, `tests/repo_trust_what_git_takes.rs` e il remote locale di
@@ -615,7 +659,14 @@ sistemi che mancavano. I passi dettagliati sono in
     (M6) con `core.ignoreCase` vero di Windows e macOS, provati su Linux;
   - nella finestra vera: le domande di *Discard Submodule Changes* e *Delete This Submodule…* che
     nominano i file, il conteggio *N file(s), M of them in repositories that stay*, il pulsante spento
-    del discard dei soli file di un repository tenuto (provati con i test e2e).
+    del discard dei soli file di un repository tenuto (provati con i test e2e);
+  - review 2026-12-01b: l'apertura e la fiducia con le forme dei percorsi di Windows (unità, UNC,
+    `\\?\`, maiuscole) per la radice trovata su disco e per `core.worktree`; una named pipe come
+    `include.path` (l'equivalente della FIFO di A1, mai provato); l'ordine di `Tab` nelle
+    intestazioni con le scorciatoie di macOS; con l'antivirus il costo della camminata su disco
+    dell'avvio (42 µs su Linux) e la lista in processo di uno sparse checkout (M6, misurato solo su
+    Linux); nella finestra vera *Combine* della barra del merge tool, 1920 px, il restore di più file e
+    a Cestino spento, l'annullamento durante un job dei sottomoduli.
 - [ ] **Windows: *Discard* con il Cestino su migliaia di file** (piano
   [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md), sezione 5): *Discard all*
   con *Move discarded files to the Recycle Bin* su un clone con 1 000, 5 000 e 20 000 file modificati; il
