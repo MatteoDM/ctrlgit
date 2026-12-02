@@ -12,6 +12,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **The planet's ring is whole at its two ends, in the app icons and at the end of the startup
+  animation.** The icons' ring had a notch and a seam where it turns at each end (the band that
+  sets its front apart from the planet ran on past the planet and bit its back). In the animation
+  the ring's glow lit its back half but not its front half, so the two halves were different
+  shades and met there with a thin dark line; the gap around the planet is now the background, as
+  in the logo.
+
 ## [0.27.0] - 2026-12-02
 
 ### Added

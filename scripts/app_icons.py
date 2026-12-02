@@ -86,7 +86,12 @@ def mark(bg, small=False):
         out.append(back)
         out.append(f'<circle cx="50" cy="50" r="{planet_out + GAP}" fill="{bg}"/>')
         out.append(planet)
-        out.append(f'<path d="{front}" fill="none" stroke="{bg}" stroke-width="{ring_w + 2 * GAP}" {rot}/>')
+        # The background around the front of the ring only over the planet: past it, where the
+        # ring turns at its tips, the band's ends would bite the back of the ring.
+        out.append(
+            f'<clipPath id="ctrlgit-planet"><circle cx="50" cy="50" r="{planet_out + GAP}"/></clipPath>'
+            f'<path d="{front}" fill="none" stroke="{bg}" stroke-width="{ring_w + 2 * GAP}" {rot} clip-path="url(#ctrlgit-planet)"/>'
+        )
         out.append(front_ring)
         out.append(nodes)
         out.append(holes.replace('fill="black"', f'fill="{bg}"'))
@@ -129,7 +134,7 @@ def tile(small=False, mac=False):
     shape = f'x="{inset}" y="{inset}" width="{100 - 2 * inset}" height="{100 - 2 * inset}" rx="21"'
     mark_g = f'<g transform="translate(50 50) scale({scale}) translate(-50 -50)">{mark(TILE, small)}</g>'
     if not mac:
-        # The ring's knock-out around the planet reaches past a tile this full: kept inside it.
+        # The mark kept inside the tile: one this full comes close to its rounded corners.
         mark_g = f'<clipPath id="ctrlgit-tile"><rect {shape}/></clipPath><g clip-path="url(#ctrlgit-tile)">{mark_g}</g>'
     body = (
         f'<rect {shape} fill="{TILE}"/>'

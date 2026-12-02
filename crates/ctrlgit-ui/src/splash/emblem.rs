@@ -79,35 +79,37 @@ pub(super) fn draw(c: &Canvas<'_>, center: Pos2, scale: f32, seal_r: f32, p: f32
     let ring_w = ring_points_w / c.k;
 
     // The ring, from its right tip (angle 0): its front half to the left tip, then its back
-    // half. The two halves share their tips. Its glow is one closed band over the whole of it
-    // (glows add up, they need no hiding).
+    // half.
     let steps = 160;
     let pts: Vec<Pos2> = (0..=steps)
         .map(|i| ring_point(center, u, ring, TAU * i as f32 / steps as f32))
         .collect();
-    let (front_half, back_half) = (&pts[..=steps / 2], &pts[steps / 2..]);
+    let front_half = &pts[..=steps / 2];
     let hole = (PLANET_R - PLANET_W / 2.0) * u * grown;
     let hidden = planet + GAP * u;
 
     // As the logo draws it (scripts/app_icons.py): the back half stops on a circle a gap away
     // from the planet, the front half passes over the planet with a gap of background either
     // side of it.
-    c.line(back_half, ring_color, ring_points_w, ring_alpha);
-    // Only once the ring comes near the planet: earlier it would cut a flat disc out of what
-    // is left of the seal.
-    let near = ease_in_out_cubic(sub(m, 0.5, 0.8));
-    if planet > 0.5 && near > 0.0 {
-        c.disc(center, hidden, c.pal.bg_center, alpha * near);
-    }
-    // The glow over the whole ring (glows add up, they need no hiding), over the gap too.
-    c.glow(
+    //
+    // The glow under the ring, then the ring as one closed line: both halves the same color,
+    // the ring whole round its tips. (The back half under the glow and the front half over it
+    // left the back half brighter, and the two lines met at the tips with a seam.)
+    c.glow_line(
         &pts[..steps],
         true,
         ring_color,
         ring_w,
         ring_alpha,
         lerp(0.9, 0.7, m),
+        false,
     );
+    // The back half hidden behind the planet, a gap away from it. Only once the ring comes near
+    // the planet: earlier it would cut a flat disc out of what is left of the seal.
+    let near = ease_in_out_cubic(sub(m, 0.5, 0.8));
+    if planet > 0.5 && near > 0.0 {
+        c.disc(center, hidden, c.pal.bg_center, alpha * near);
+    }
 
     if planet > 0.5 {
         // The glow of the ring behind does not show through the planet's hole.
