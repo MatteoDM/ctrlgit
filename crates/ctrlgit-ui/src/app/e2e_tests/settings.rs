@@ -139,10 +139,11 @@ fn e2e_settings_choose_how_the_date_column_writes_day_and_time() {
             let local = chrono::DateTime::from_timestamp(head_date, 0)
                 .expect("commit time")
                 .with_timezone(&chrono::Local);
+            // A new installation shows the day and the 24-hour time.
+            let expected = local.format("%Y-%m-%d %H:%M").to_string();
             assert!(
-                d.texts
-                    .iter()
-                    .any(|hit| hit.text == local.format("%Y-%m-%d").to_string())
+                d.texts.iter().any(|hit| hit.text == expected),
+                "the Date column shows `{expected}`"
             );
 
             d.key(Key::Comma, Modifiers::CTRL);

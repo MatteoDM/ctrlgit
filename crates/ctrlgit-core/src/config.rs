@@ -954,7 +954,10 @@ pub struct AppConfig {
     pub graph_date_format: String,
 
     /// The time after the day in the graph's Date column: "none", "24h" (14:05) or
-    /// "12h" (02:05 PM).
+    /// "12h" (02:05 PM). A new installation shows it ("24h"); a config file written before the
+    /// setting existed (v0.19.0) keeps the day alone ("none"), as it was shown, and so does an
+    /// unknown text. A file read only in part (a value of the wrong type somewhere) gets the
+    /// new installation's value for the keys it lacks.
     #[serde(
         rename = "ctrlgit.graph.timeFormat",
         default = "default_graph_time_format"
@@ -1515,8 +1518,14 @@ pub const GRAPH_TIME_FORMATS: [&str; 3] = ["none", "24h", "12h"];
 fn default_graph_date_format() -> String {
     "yyyy-mm-dd".to_string()
 }
+/// A config file without the key, or with a value it does not know: the day alone, as it was
+/// shown before the setting existed.
 fn default_graph_time_format() -> String {
     "none".to_string()
+}
+/// A new installation (no config file): the day and the 24-hour time.
+fn new_installation_graph_time_format() -> String {
+    "24h".to_string()
 }
 fn default_diff_style() -> String {
     "unified".to_string()
@@ -1652,7 +1661,7 @@ impl Default for AppConfig {
             graph_avatars: default_true(),
             avatars_download: default_true(),
             graph_date_format: default_graph_date_format(),
-            graph_time_format: default_graph_time_format(),
+            graph_time_format: new_installation_graph_time_format(),
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
             last_opened_repo: None,
@@ -2730,6 +2739,16 @@ mod tests {
             parse_config(r#"{"ctrlgit.graph.avatars": false, "ctrlgit.avatars.download": false}"#);
         assert!(!config.graph_avatars);
         assert!(!config.avatars_download);
+    }
+
+    #[test]
+    fn a_new_installation_shows_the_24_hour_time_and_keeps_it_once_saved() {
+        let fresh = AppConfig::default();
+        assert_eq!(fresh.graph_time_format, "24h");
+        let saved = serde_json::to_string(&fresh).unwrap();
+        let (config, repaired) = parse_config(&saved);
+        assert!(!repaired);
+        assert_eq!(config.graph_time_format, "24h");
     }
 
     #[test]

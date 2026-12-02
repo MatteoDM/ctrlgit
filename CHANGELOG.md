@@ -41,6 +41,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository open, a clone or a new repository goes in the folder CtrlGit was started in when
   that is in the home folder and is not CtrlGit's own, else in the home folder: started from a
   launcher it proposed `/`, and on Windows the folder CtrlGit is installed in.
+- **A new installation shows the time of each commit in the graph**, after its day, in 24 hours
+  (*Settings → Graph View → Time*, `ctrlgit.graph.timeFormat`): the column showed the day alone.
+  Settings saved before keep what they had.
 
 ### Fixed
 - **Restoring a file marked *Skip Worktree* or *Assume Unchanged* asks first.** Git shows no change

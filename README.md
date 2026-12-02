@@ -379,7 +379,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.graph.showAuthor": true,
   "ctrlgit.graph.showDate": true,
   "ctrlgit.graph.dateFormat": "yyyy-mm-dd",
-  "ctrlgit.graph.timeFormat": "none",
+  "ctrlgit.graph.timeFormat": "24h",
   "ctrlgit.graph.showSha": true,
   "ctrlgit.graph.avatars": true,
   "ctrlgit.avatars.download": true,
