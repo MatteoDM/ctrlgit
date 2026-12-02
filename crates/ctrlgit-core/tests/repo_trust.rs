@@ -502,7 +502,7 @@ fn sec_a_working_tree_set_elsewhere_is_written_and_cleaned_without_the_question(
         matches!(
             found.as_slice(),
             [(source, command)] if source == "core.worktree"
-                && command.starts_with("../../home ")
+                && command.ends_with("(set to ../../home)")
                 && command.contains(home_shown)
         ),
         "{found:?}"
@@ -531,7 +531,7 @@ fn sec_a_working_tree_set_elsewhere_is_written_and_cleaned_without_the_question(
     );
     assert!(
         matches!(listed(&repo).as_slice(), [(source, command)]
-            if source == "core.worktree" && command.starts_with("../../home ")),
+            if source == "core.worktree" && command.ends_with("(set to ../../home)")),
         "{:?}",
         listed(&repo)
     );

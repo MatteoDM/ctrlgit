@@ -809,12 +809,15 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
                 return None;
             }
             let shown = reached.map_or_else(|| set.clone(), |path| dunce_canonical(&path));
+            // CtrlGit's words and the folder first, the repository's value last: a line too long
+            // to show is cut at its end, which must never be where Git works (Windows
+            // verification of 2026-12-02: a long value hid it).
             Some(RepoCommand {
                 source: entry.key.clone(),
                 command: format!(
-                    "{} (Git checks this repository's files out and discards them in {}, not in the folder opened)",
-                    entry.value,
-                    shown.display()
+                    "Git checks this repository's files out and discards them in {}, not in the folder opened (set to {})",
+                    shown.display(),
+                    entry.value
                 ),
             })
         })

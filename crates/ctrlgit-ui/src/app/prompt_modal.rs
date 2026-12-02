@@ -1413,6 +1413,20 @@ fn undo_stash_apply_done(undone: &ctrlgit_core::ops::StashApplyUndone) -> String
     said
 }
 
+/// The longest line of the trust question's list, in characters. A value of the repository's can
+/// be any length, so a line is cut at its end, which is the repository's value: CtrlGit puts its
+/// own words and the folder Git works in first (`trust::working_tree_elsewhere`). It was 200, which
+/// cut that explanation mid-word with a long Windows path (Windows verification of 2026-12-02).
+const TRUST_COMMAND_SHOWN_CHARS: usize = 1000;
+
+/// A line of the trust question's list, shortened with "…" past [`TRUST_COMMAND_SHOWN_CHARS`].
+fn shown_trust_command(command: &str) -> String {
+    match command.char_indices().nth(TRUST_COMMAND_SHOWN_CHARS) {
+        Some((cut, _)) => format!("{}…", &command[..cut]),
+        None => command.to_string(),
+    }
+}
+
 /// The first sentence of the trust question for the repository `name`, from what its `commands`
 /// are: commands its settings or hooks run, a `core.worktree` that takes git's working tree to
 /// another folder (no command, but git checks files out and discards them there: code review
@@ -2252,7 +2266,7 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                             for command in commands.iter() {
-                                let text: String = command.command.chars().take(200).collect();
+                                let text = shown_trust_command(&command.command);
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(format!("{}   {text}", command.source))
@@ -5353,6 +5367,17 @@ mod trust_question_tests {
             none.contains("run these commands") && !none.contains("another folder"),
             "{none}"
         );
+    }
+
+    /// A line is shown whole up to the bound, and past it cut on a character with "…".
+    #[test]
+    fn a_line_of_the_list_is_whole_or_ends_with_an_ellipsis() {
+        use super::{TRUST_COMMAND_SHOWN_CHARS, shown_trust_command};
+        let whole = "é".repeat(TRUST_COMMAND_SHOWN_CHARS);
+        assert_eq!(shown_trust_command(&whole), whole);
+        let long = format!("{whole}é and more");
+        let shown = shown_trust_command(&long);
+        assert_eq!(shown, format!("{whole}…"));
     }
 }
 

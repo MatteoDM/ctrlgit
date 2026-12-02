@@ -90,6 +90,64 @@ fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
     );
 }
 
+/// The question shows the whole of what CtrlGit says about a `core.worktree` that leads elsewhere,
+/// however long the paths: each line was cut at 200 characters, mid-word and with no "…", and a
+/// Windows path left out "not in the folder opened" (Windows verification of 2026-12-02). A value
+/// padded to push CtrlGit's words past any cut (`./` a thousand times over) hides nothing either:
+/// what is cut is the repository's value, at the end of the line.
+#[test]
+fn e2e_the_trust_question_says_where_a_long_core_worktree_leads_in_full() {
+    run_isolated!(
+        "e2e_the_trust_question_says_where_a_long_core_worktree_leads_in_full",
+        |area| {
+            let repo = fixture_repo(area);
+            let folder = "w".repeat(120);
+            let elsewhere = area.join(&folder);
+            fs::create_dir_all(&elsewhere).expect("the folder elsewhere");
+            let value = format!(
+                "{}/{}{folder}",
+                area.display().to_string().replace('\\', "/"),
+                "./".repeat(600)
+            );
+            git(&repo, &["config", "core.worktree", &value]);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("other repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+            fs::write(other.join("new.txt"), "new\n").expect("untracked file");
+            let other = canonical_path(&other).expect("canonical");
+            let mut d = Driver::open(&other);
+
+            d.app.open_repository(repo.display().to_string());
+            d.settle();
+            assert!(
+                matches!(&d.app.prompt_modal, Some(PromptModal::TrustRepository { commands, .. })
+                if commands.iter().any(|c| c.source == "core.worktree")),
+                "asked about core.worktree"
+            );
+            let shown = canonical_path(&elsewhere).expect("canonical");
+            let said = format!("in {}, not in the folder opened", shown.display());
+            assert!(
+                d.texts.iter().any(|hit| hit.text.contains(&said)),
+                "where Git works is cut: {:?}",
+                d.texts
+                    .iter()
+                    .filter(|hit| hit.text.starts_with("core.worktree"))
+                    .map(|hit| &hit.text)
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.starts_with("core.worktree") && hit.text.ends_with('…')),
+                "the value past the bound is shortened with an ellipsis"
+            );
+        },
+    );
+}
+
 /// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
 /// read meanwhile.
 #[test]

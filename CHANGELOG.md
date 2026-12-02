@@ -46,6 +46,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Settings saved before keep what they had.
 
 ### Fixed
+- ***Trust This Repository?* says in full where a `core.worktree` takes Git.** Each line of its
+  list was cut at 200 characters, mid-word and with no "…": with the long paths of Windows the
+  sentence lost its end, *not in the folder opened*, and a long value could hide it on purpose.
+  The line now says first which folder Git works in and ends with the value the repository set
+  (*set to …*); a line longer than 1 000 characters is shortened at its end, with "…".
 - **Restoring a file marked *Skip Worktree* or *Assume Unchanged* asks first.** Git shows no change
   of such a file, so *Restore This Version*, *Restore Version Before This Commit*, *Take File from
   Branch…* and the palette's *File:* commands replaced its local version without a question (into
