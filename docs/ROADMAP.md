@@ -599,43 +599,41 @@ sistemi che mancavano. I passi dettagliati sono in
 - [ ] **Windows e macOS: la ristrutturazione e le review 2026-12-01 e 2026-12-01b** (sezione 11
   delle review [2026-12-01](reviews/CODE_REVIEW_2026-12-01.md) e
   [2026-12-01b](reviews/CODE_REVIEW_2026-12-01b.md) e *Da provare su Windows* del
-  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)); lì sono passati solo clippy e i test di
-  Linux:
-  - `cargo test -p ctrlgit-core --test trust_keys_cover_git` con Git for Windows: le chiavi sue che
-    `git help --config` stampa e la tabella non ha vanno aggiunte a `GIT_FOR_WINDOWS`;
-    `tests/hidden_bare_repository.rs`, `tests/repo_trust_what_git_takes.rs` e il remote locale di
-    `repo_trust.rs`;
-  - un remote locale scritto in un'altra forma assoluta dello stesso posto (unità mappata `Z:\repo`
-    con URL `\\server\share\repo\x`, nomi brevi 8.3 come `C:\PROGRA~1`): il confronto è sul testo e
-    non combaciano; se costa poco, `GetFinalPathNameByHandle` sul working tree;
-  - il controllo di fiducia: il kill del lanciatore `git.exe` dopo 10 s potrebbe lasciare vivo il git
-    vero; su un repository SHA-256 enorme il ripiego `git ls-files` per i gitlink potrebbe superare i
-    10 s e dare un *could not be read* falso;
-  - con l'antivirus: il costo della sonda del `.git` prima di ogni processo git (13 µs su Linux) e
-    la latenza della domanda dei discard (20–100 ms su Linux);
-  - il generatore: `cargo test -p ctrlgit-core --test discard_invariants_generated` con Git for
-    Windows e il suo tempo (15 casi in CI, da tarare sotto i 30 s), poi
-    `CTRLGIT_INVARIANT_CASES=300`; da guardare il link (un file che nomina la cartella),
-    `git submodule add` con `C:\…`, `core.autocrlf`, la cancellazione delle cartelle dei casi. Lo
-    stesso su macOS (50 casi in CI);
-  - la lista in processo con file *Assume Unchanged* (M5, B3) e i nomi degli hook senza maiuscole
-    (M6) con `core.ignoreCase` vero di Windows e macOS, provati su Linux;
-  - nella finestra vera: le domande di *Discard Submodule Changes* e *Delete This Submodule…* che
-    nominano i file, il conteggio *N file(s), M of them in repositories that stay*, il pulsante spento
-    del discard dei soli file di un repository tenuto (provati con i test e2e);
-  - review 2026-12-01b: l'apertura e la fiducia con le forme dei percorsi di Windows (unità, UNC,
-    `\\?\`, maiuscole) per la radice trovata su disco e per `core.worktree`; una named pipe come
-    `include.path` (l'equivalente della FIFO di A1, mai provato); l'ordine di `Tab` nelle
-    intestazioni con le scorciatoie di macOS; con l'antivirus il costo della camminata su disco
-    dell'avvio (42 µs su Linux) e la lista in processo di uno sparse checkout (M6, misurato solo su
-    Linux); nella finestra vera *Combine* della barra del merge tool, 1920 px, il restore di più file e
-    a Cestino spento, l'annullamento durante un job dei sottomoduli.
-- [ ] **Windows: *Discard* con il Cestino su migliaia di file** (piano
-  [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md), sezione 5): *Discard all*
-  con *Move discarded files to the Recycle Bin* su un clone con 1 000, 5 000 e 20 000 file modificati; il
-  tempo, se il Cestino rifiuta per capienza e con quale messaggio. Su Linux la parte di git e dell'elenco dei
-  file è lineare (20 000 file in 2,9 s); il Cestino di Windows (una `IFileOperation`, una voce per file) non
-  è mai stato misurato.
+  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)). Windows fatto il 02/12/2026
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md): suite, fiducia, generatore, apertura con le
+  forme dei percorsi, named pipe come `include.path`, discard e restore dei sottomoduli e dei file
+  marcati); restano:
+  - Windows, aperto: lo stesso repository da `C:\…` e da `\\localhost\C$\…` dà due schede, e un remote
+    locale scritto in un'altra forma assoluta dello stesso posto (unità mappata `Z:\repo` con URL
+    `\\server\share\repo\x`, nomi brevi 8.3) non combacia: il confronto è sul testo; se costa poco,
+    `GetFinalPathNameByHandle` (verifica, 4.1);
+  - Windows, non provato: il kill del lanciatore `git.exe` dopo 10 s del controllo di fiducia; un
+    repository SHA-256 enorme con il ripiego `git ls-files` oltre i 10 s;
+  - Windows, aperto: il generatore fa 15 casi in 59,5 s, l'obiettivo era sotto i 30 s (circa 7 casi;
+    verifica, 3.4);
+  - Windows, aperto: *Deinitialize* e *Delete This Submodule…* contano i file che si perdono e non li
+    nominano (scelta U5 da confermare; verifica, 4.3); non provati il conteggio *N file(s), M of them in
+    repositories that stay* e il pulsante spento del discard dei soli file di un repository tenuto;
+  - Windows, con un antivirus aziendale: il costo della sonda del `.git` prima di ogni processo git e
+    della camminata su disco all'avvio; la domanda dei discard misurata con Defender, 0,25–1,5 s
+    (Linux 20–70 ms; verifica, 6);
+  - Windows, nella finestra vera, non provati: *Combine* della barra del merge tool, 1920 px, il
+    restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
+  - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
+    con le scorciatoie di macOS).
+- [ ] **Windows: *Discard* con il Cestino, da decidere** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
+  sezioni 1 e 5): misurato il 02/12/2026, il Cestino di Windows costa 10–20 ms a file (*Discard all* di
+  1 000 file 23,7 s, 5 000 87 s, 20 000 213 s); con ciò che si scarta oltre la capienza del Cestino,
+  Windows lo svuota da sé e le versioni locali si perdono mentre la domanda le dà nel Cestino; *Cancel*
+  durante il Cestino lascia i file cancellati dal working tree. Non provato *Non spostare i file nel
+  Cestino* (`NukeOnDelete`).
+- [ ] **Graph, la colonna *Date* di una nuova installazione** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
+  4.6): alla finestra iniziale (1280×820) si legge `2026-12-02…`, senza l'ora; quale colonna cede è da
+  scegliere.
+- [ ] **Trust, `http.allowNTLMAuth`** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
+  1): un repository con `http.allowNTLMAuth=true` apre senza domanda; da classificare come
+  `http.sslVerify` o lasciare così. Anche: righe della domanda senza limite di numero e valori con a
+  capo non sostituiti.
 - [ ] **Test Connection con un token valido** su GitHub, GitLab e Azure DevOps (soprattutto
   Azure: `_apis/connectionData` senza versione), anche su un Azure DevOps Server.
 - [ ] **PR e MR di progetti privati** su GitLab e Azure DevOps: elenco, filtri, checkout.
@@ -691,9 +689,9 @@ sistemi che mancavano. I passi dettagliati sono in
   ferma. Anche le righe di comando lunghe e i costi per processo della review 2026-11-25 (M25,
   sezione 11), ragionati e non misurati lì.
 - [ ] **Windows, scala dello schermo al 125% e al 150%** (review 2026-11-18, W14, W15): icone di
-  file e cartelle nitide e allineate, anteprima nitida dopo un passo di zoom, *Create Pull
-  Request* alla finestra minima con un rifiuto lungo del server, tutto nello schermo (M28).
-  Provato solo con lo zoom dell'app al 120%.
+  file e cartelle nitide e allineate, l'avvio e la prima schermata provati il 02/12/2026
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2). Restano l'anteprima nitida dopo un passo
+  di zoom e *Create Pull Request* alla finestra minima con un rifiuto lungo del server (M28).
 - [ ] **Windows, `Shift` + rotella** su una tabella larga dell'anteprima, con un mouse vero
   (review 2026-11-18, W14, M16): con lo `Shift` iniettato da computer-use non si muoveva nulla;
   la rotella orizzontale fa scorrere la tabella.
@@ -719,16 +717,13 @@ sistemi che mancavano. I passi dettagliati sono in
   `reviews/CODE_REVIEW_2026-11-25.md`, sezione 13): fatta il 26/11/2026 su Windows 11 via SSH (W1,
   W2, W3 per il push e *Discard all*, W5 headless con `ctrlgit.exe` vero come `GIT_ASK_YESNO`, W6,
   W8; corretti `contained` con maiuscole, nomi 8.3, `subst` e percorsi con `:`, e i comandi oltre
-  la riga di comando del controllo prima del push). Restano: W4 la finestra a scala 125% e 150%,
-  nitida dopo l'avvio (`placement::fitted_size`; la voce della review 2026-11-18 resta), e W7 un
+  la riga di comando del controllo prima del push; W4 e W5 il 02/12/2026, nella
+  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md)). Restano: W7 un
   clic del tasto indietro di un mouse vero fa un passo solo, a mano su un desktop vero; *Stage all*
   con circa 600 sottomoduli nascosti (corretto all'unione, da riprovare su Windows); il pannello e
   il menu dei sottomoduli e dei repository annidati (fase 8 di quel piano) su Windows; *Undo Stash
   Apply* misurato con l'antivirus (le letture dei file; fase 4 di quel piano: la passata ha aggiunto
-  solo test di correttezza con giunzioni e link); W5 di nuovo dopo la correzione del 02/12/2026:
-  *Cancel* di un checkout fermo su *File in Use* chiude il dialogo (il job ferma anche
-  `ctrlgit.exe` come `GIT_ASK_YESNO`, e la domanda si ritira quando la sua connessione si chiude;
-  provato solo su Linux).
+  solo test di correttezza con giunzioni e link).
 - [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): le quattro varianti
   dell'animazione d'avvio una per una (due viste: non nella fase 7 del piano dopo la review); un
   SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora limitato da
@@ -741,7 +736,10 @@ sistemi che mancavano. I passi dettagliati sono in
   rotti (B2, e il modulo della fase 2). Misurato il 27/11/2026 su Windows 11 a `97d3a49`
   (`bench_discard`, 20 000 file, Cestino sostitutivo sullo stesso disco): 25,5 s e 10 processi git
   (Linux circa 4,2 s), di cui `checkout -- .` 8,4 s, le 20 001 rinomine 6,4 s, `git diff` 2,0 s e
-  circa 7–8 s di letture del disco di CtrlGit tra un comando e l'altro, da misurare e ridurre; le esclusioni passate su standard input, e una cartella del
+  circa 7–8 s di letture del disco di CtrlGit tra un comando e l'altro, da misurare e ridurre (di
+  nuovo il 02/12/2026 a `63410c4`: 26,9–28,1 s, `checkout -- .` 10,1 s, `git diff` 2,4 s, 13,3 s fuori
+  da git; `bench_discard` ora stampa ogni comando:
+  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 6); le esclusioni passate su standard input, e una cartella del
   percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows il link è ancora
   seguito); su macOS il confronto dei nomi dei link senza maiuscole e in NFC (B16, provato solo con
   i test e clippy). Sospetti della contro-revisione della fase 6, non verificati: kernel overlayfs
