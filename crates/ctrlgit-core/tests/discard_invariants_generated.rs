@@ -146,28 +146,10 @@ struct Known {
 }
 
 /// The classes the generator found that are not fixed yet, in the roadmap (the plan's *Fase 3:
-/// com'è andata*; phase 4 fixed classes 2, 7, 10 and 11 and took their filters out). A run leaves
-/// them out, so it fails only on what is new; `CTRLGIT_INVARIANT_KNOWN=fail` counts them as
-/// failures.
+/// com'è andata*; phase 4 fixed classes 2, 7, 10 and 11 and took their filters out, the fix of
+/// 02/12/2026 classes 1 and 12). A run leaves them out, so it fails only on what is new;
+/// `CTRLGIT_INVARIANT_KNOWN=fail` counts them as failures.
 const KNOWN: &[Known] = &[
-    // A discard of rows or of everything puts a submodule at another commit back to the one
-    // recorded (`put_back_discarded_submodules_in`, only without uncommitted changes), and git's
-    // checkout writes over an ignored file where that commit has a file: not named as lost, not
-    // in the bin. The open point of phase 2 (`KeptWhy::Submodule`).
-    Known {
-        name: "submodule-put-back-writes-over-an-ignored-file",
-        matches: |case, violation| {
-            matches!(violation.invariant, "lost-not-named" | "not-in-the-bin")
-                && matches!(
-                    case.action,
-                    ActionSpec::DiscardFiles
-                        | ActionSpec::DiscardUnstagedFiles
-                        | ActionSpec::DiscardUnstagedChanges
-                        | ActionSpec::DiscardAll
-                )
-                && in_a_submodule_with_an_ignored_file(case, violation)
-        },
-    },
     // The checkout of `target` (after the autostash or straight away) writes over an ignored file
     // where `target` has a file, as `git checkout` does: `git stash --include-untracked` does not
     // keep ignored files. Git's behaviour; a question for Matteo (plan, phase 3).
@@ -289,29 +271,6 @@ const KNOWN: &[Known] = &[
                 && violation.in_gits_way
         },
     },
-    // A submodule moved with `git mv` (staged) whose `.git` is broken: *Discard All* takes the
-    // rename back and its files at the new path go, not named as lost. The case of the plan's
-    // "Da fare dopo l'unione dell'ondata 1" (a `.git` git cannot open in a submodule).
-    Known {
-        name: "a-moved-submodule-with-a-broken-git-loses-its-files",
-        matches: |case, violation| {
-            matches!(violation.invariant, "lost-not-named" | "not-in-the-bin")
-                && matches!(case.action, ActionSpec::DiscardAll)
-                && case.elements.iter().any(|element| {
-                    matches!(
-                        element.kind,
-                        Kind::Submodule {
-                            inside: random_repos::Inside::BrokenGit,
-                            renamed: true,
-                            ..
-                        }
-                    ) && violation
-                        .path
-                        .as_deref()
-                        .is_some_and(|path| path.starts_with(&format!("{}/", element.path())))
-                })
-        },
-    },
 ];
 
 /// What git's error in `detail` names between `before` and `after` (a pathspec, a path).
@@ -329,20 +288,6 @@ fn is_skip_worktree(element: &Element) -> bool {
             ..
         }
     )
-}
-
-/// Whether the violation is about the ignored `cfg` of a submodule at the commit before the one
-/// recorded, which has a `cfg` ([`random_repos::Inside::IgnoredWhereRecordedHasFile`]).
-fn in_a_submodule_with_an_ignored_file(case: &Case, violation: &Violation) -> bool {
-    case.elements.iter().any(|element| {
-        matches!(
-            element.kind,
-            Kind::Submodule {
-                inside: random_repos::Inside::IgnoredWhereRecordedHasFile,
-                ..
-            }
-        ) && violation.path.as_deref() == Some(&format!("{}/cfg", element.path()))
-    })
 }
 
 /// Every file under `root` (its own `.git` aside, but the `.git` of every repository in it)

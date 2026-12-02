@@ -273,6 +273,32 @@ impl<'r> Guard<'r> {
         Ok(())
     }
 
+    /// Keeps the folders of `gitlinks` (paths from the top: gitlinks of the index at a path
+    /// where `HEAD` has none, a submodule added or moved with `git mv`) whose `.git` git does not
+    /// open. A discard back to `HEAD` takes such a gitlink out of the index, and its folder,
+    /// untracked from then on, holds what `git clean -fd` deletes (git takes it for no
+    /// repository): its files were in no row nor in the bin (the invariant generator's class 12).
+    /// Kept and named as every broken repository among the untracked files. A `stat` and a read
+    /// of a small file per gitlink.
+    pub(crate) fn keep_gitlinks_git_would_delete(&mut self, gitlinks: &[String]) {
+        for gitlink in gitlinks {
+            let dir = Path::new(self.root).join(gitlink);
+            if std::fs::symlink_metadata(dir.join(".git")).is_err()
+                || git_keeps_as_a_repository(&dir)
+            {
+                continue;
+            }
+            let kept = KeptRepository {
+                path: format!("{gitlink}/"),
+                bare: false,
+            };
+            if !self.kept.contains(&kept) {
+                self.kept.push(kept);
+            }
+        }
+        self.kept.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+
     /// Whether `path` (from the top) is in a kept repository.
     fn in_kept(&self, path: &str) -> bool {
         self.kept
@@ -2471,7 +2497,7 @@ fn files_unless_a_repository(root: &str, folder: &str) -> Option<Vec<String>> {
 }
 
 /// [`holds_a_repository`] of the folder `dir`.
-fn holds_a_repository_at(dir: &Path) -> bool {
+pub(crate) fn holds_a_repository_at(dir: &Path) -> bool {
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -3297,6 +3323,29 @@ pub(crate) fn plan_changes_in<'r>(
     // The repositories the clean would delete in the untracked folders, read before anything
     // runs.
     guard.keep_repositories_under(untracked)?;
+    // The gitlinks the index adds (a submodule added or moved with `git mv`; every one before the
+    // first commit): the `reset` (or `read-tree --empty`) takes them out of the index, and their
+    // folders, untracked from then on, go with the clean. One whose `.git` git does not open is
+    // kept; one with no `.git` that holds files is what stands where the index had a file, as a
+    // folder where an added file was (the invariant generator's class 12 and its
+    // counter-review). Read in process when it can.
+    let gitlinks = if restore_tracked && has_head {
+        staged_gitlinks(root)
+    } else {
+        None
+    };
+    let mut added_files_or_folders = added_files.clone();
+    if restore_tracked {
+        let added_gitlinks = match (&gitlinks, has_head) {
+            (Some(gitlinks), _) => gitlinks.added.clone(),
+            (None, true) => gitlinks_head_lacks(root)?,
+            (None, false) => index_gitlinks(root)?,
+        };
+        guard.keep_gitlinks_git_would_delete(&added_gitlinks);
+        added_files_or_folders.extend(added_gitlinks.into_iter().filter(|gitlink| {
+            std::fs::symlink_metadata(Path::new(root).join(gitlink).join(".git")).is_err()
+        }));
+    }
     let everything = [".".to_string()];
     let no_gitlinks = BTreeSet::new();
     let tracked = (restore_tracked && has_head).then_some(Tracked {
@@ -3309,18 +3358,15 @@ pub(crate) fn plan_changes_in<'r>(
     });
     guard.plan_discarding(
         tracked,
-        added_files.clone(),
+        added_files_or_folders,
         untracked,
         "Nothing was discarded",
     )?;
-    let gitlinks = if restore_tracked && has_head {
+    if restore_tracked && has_head {
         // Before the `reset`, which rewrites the entries of the files marked Assume Unchanged
         // with a staged change and drops the mark.
         guard.read_assumed()?;
-        staged_gitlinks(root)
-    } else {
-        None
-    };
+    }
     if let Some(gitlinks) = &gitlinks {
         guard
             .also_kept
@@ -3436,6 +3482,9 @@ struct StagedGitlinks {
     /// Whether one of them records another commit than `HEAD` does at its path (or `HEAD` has
     /// none there): the reset takes that staged change back.
     staged: bool,
+    /// Those at a path where `HEAD` has no gitlink (a submodule added or moved with `git mv`):
+    /// the reset leaves their folders untracked ([`Guard::keep_gitlinks_git_would_delete`]).
+    added: Vec<String>,
 }
 
 /// [`StagedGitlinks`], read in process (the index, and `HEAD`'s tree at those paths): no git
@@ -3450,15 +3499,74 @@ fn staged_gitlinks(root: &str) -> Option<StagedGitlinks> {
         return Some(StagedGitlinks {
             paths: Default::default(),
             staged: false,
+            added: Vec::new(),
         });
     }
     let paths: Vec<&str> = index.iter().map(|(path, _)| path.as_str()).collect();
     let in_head = crate::git::inproc_state::gitlinks(root, &paths).ok()?;
     let staged = index.iter().any(|(path, id)| in_head.get(path) != Some(id));
+    let added = index
+        .iter()
+        .filter(|(path, _)| !in_head.contains_key(path))
+        .map(|(path, _)| path.clone())
+        .collect();
     Some(StagedGitlinks {
         paths: index.into_iter().map(|(path, _)| path).collect(),
         staged,
+        added,
     })
+}
+
+/// [`StagedGitlinks::added`] read with git, when the in-process read is off or failed: one `git
+/// diff --cached --raw` of what the index adds, of which only the gitlinks are kept (whatever
+/// `submodule.<name>.ignore` says: `--ignore-submodules=none`, which never looks into a
+/// submodule's files with `--cached`).
+fn gitlinks_head_lacks(root: &str) -> AppResult<Vec<String>> {
+    let listed = git_exec(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-abbrev",
+            "--diff-filter=A",
+            "--ignore-submodules=none",
+            "HEAD",
+        ],
+    )?;
+    // `:<mode> <mode> <hash> <hash> A\0<path>\0`.
+    let mut added = Vec::new();
+    let mut fields = listed.split('\0');
+    while let Some(meta) = fields.next() {
+        let Some(meta) = meta.strip_prefix(':') else {
+            continue;
+        };
+        let path = fields.next().unwrap_or_default();
+        if meta.split(' ').nth(1) == Some("160000") && !path.is_empty() {
+            added.push(path.to_string());
+        }
+    }
+    Ok(added)
+}
+
+/// The gitlinks of the index (paths from the top), before the first commit, where all of them
+/// are added: in process when it can, else one `git ls-files --stage`.
+fn index_gitlinks(root: &str) -> AppResult<Vec<String>> {
+    if crate::git::inproc::enabled()
+        && let Ok(index) = crate::git::inproc_state::index_gitlinks_with_ids(root)
+    {
+        return Ok(index.into_iter().map(|(path, _)| path).collect());
+    }
+    let listed = git_exec(root, &["ls-files", "--stage", "-z"])?;
+    Ok(nul_separated(&listed)
+        .into_iter()
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            meta.starts_with("160000 ").then(|| path.to_string())
+        })
+        .collect())
 }
 
 /// The pathspecs that make `git clean -fd` delete the untracked `files` (relative to `root`, as
@@ -3864,7 +3972,19 @@ pub(crate) fn bin_submodule_clone(folder: &Path) -> Result<(), String> {
 /// of the submodule's work (`why_a_submodule_stays`, `untracked_in_the_way`). The files git could
 /// not update are said ([`super::partial::submodule_update_step`]).
 pub(crate) fn put_submodules_back(root: &str, pathspecs: &[String]) -> AppResult<String> {
-    let mut args = vec!["submodule", "update", "--checkout", "--"];
+    // `submodule.recurse=false`: with it on (a user's global setting) the checkout inside would
+    // move the submodules nested in it too and write over their ignored files, which no question
+    // named (code review 2026-12-01, phase 2; the counter-review of 02/12/2026). A nested one at
+    // another commit is left and named (`nested_moved`). The `-c` reaches the checkout git runs
+    // in the submodule.
+    let mut args = vec![
+        "-c",
+        "submodule.recurse=false",
+        "submodule",
+        "update",
+        "--checkout",
+        "--",
+    ];
     args.extend(pathspecs.iter().map(String::as_str));
     super::partial::submodule_update_step(root, &args, None)
 }

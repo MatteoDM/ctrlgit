@@ -562,9 +562,20 @@ pub struct SubmoduleDiscardPreview {
     /// commit writes over or deletes, as git's checkout takes an ignored file for expendable: one
     /// where that commit has a file, or inside a folder where it has a file. No commit holds them:
     /// with the bin on they go there first, with it off they are lost; the confirmation names them
-    /// either way (code review 2026-12-01, C3). Read only when the HEAD moves, with every
-    /// untracked file.
+    /// either way (code review 2026-12-01, C3). Read only when the HEAD moves.
     pub ignored_written_over: Vec<String>,
+    /// Folders (paths from its root, ending in `/`) holding a Git repository that going back to
+    /// the recorded commit would delete or write into: a folder where that commit has a file,
+    /// with a repository at any depth (git deletes it with its history when it is ignored, and
+    /// refuses otherwise), or a repository of its own holding a file where that commit has one
+    /// (written over when ignored). Read only when the HEAD moves; with any, the discard is
+    /// refused before it touches anything ([`Self::going_back_refusal`]).
+    pub repositories_in_the_way: Vec<String>,
+    /// Whether the recorded commit (`target`) is not in the submodule's clone yet (a pull
+    /// recorded a commit not fetched there): `git submodule update` would fetch it and write its
+    /// files over what could not be read before, so the discard waits for a fetch (Matteo,
+    /// 2026-12-02). Read only when the HEAD moves.
+    pub target_missing: bool,
 }
 
 impl SubmoduleDiscardPreview {
@@ -607,6 +618,45 @@ impl SubmoduleDiscardPreview {
             "Untracked {file} {listed} of submodule '{path}' {is} where commit {to} has files, and \
              git's checkout does not overwrite untracked files: delete {them} with the discard, or \
              move {them} away first."
+        ))
+    }
+
+    /// Why going back to the recorded commit can't be done without losing what no commit holds
+    /// and the confirmation can't name or bin: the commit not fetched yet, or a repository in
+    /// the way ([`Self::repositories_in_the_way`]). `None` when the HEAD stays, or when it can.
+    /// Every discard that puts a submodule back follows it: *Discard Submodule Changes* refuses,
+    /// a discard of files leaves the submodule where it is ([`why_a_submodule_stays`]).
+    pub fn going_back_refusal(&self, path: &str) -> Option<String> {
+        if !self.moves_head() {
+            return None;
+        }
+        let to = self.target.as_deref().map(short_hash).unwrap_or("?");
+        if self.target_missing {
+            return Some(format!(
+                "Commit {to}, the one this repository records for submodule '{path}', is not in \
+                 it yet: going back to it would fetch it and write its files over what CtrlGit \
+                 cannot read before. Open This Submodule and Fetch there, then discard again."
+            ));
+        }
+        if self.repositories_in_the_way.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = self
+            .repositories_in_the_way
+            .iter()
+            .map(|folder| format!("'{path}/{folder}'"))
+            .collect();
+        let (hold, it) = if names.len() == 1 {
+            ("holds a Git repository", "it")
+        } else {
+            ("hold Git repositories", "them")
+        };
+        Some(format!(
+            "{} {hold} where commit {to}, the one this repository records, has files: going \
+             back to it would delete or write over {it} (git does so with an ignored folder), \
+             and CtrlGit does not delete repositories. Move {it} out of the way, then discard \
+             again.",
+            and_list(&names)
         ))
     }
 
@@ -737,15 +787,115 @@ fn read_discard_preview(
     if every_untracked {
         keep_repositories_git_would_delete(&sub, &mut preview)?;
     }
-    if every_untracked && preview.moves_head() {
-        preview.in_the_way = untracked_in_the_way(&sub_root, &preview);
-        // Read here, on the confirmation's thread, whether the bin is on or off: the question
-        // names them either way.
-        if let Some(files) = written_by_going_back(&sub, &preview) {
-            preview.ignored_written_over = ignored_written_over(&sub, &files)?;
+    if preview.moves_head() {
+        read_going_back(&sub, &mut preview, every_untracked)?;
+        if preview.refusal.is_none() {
+            preview.refusal = preview.going_back_refusal(path);
         }
     }
     Ok(preview)
+}
+
+/// What going back from the submodule's HEAD to the recorded commit costs that no commit holds,
+/// into `preview` (whose HEAD moves): whether that commit is there at all
+/// ([`SubmoduleDiscardPreview::target_missing`]), the ignored files it writes over and the
+/// repositories in its way, read for every discard that puts a submodule back (the roadmap's
+/// four losses with no warning, 02/12/2026: one rule for *Discard Submodule Changes* and the
+/// discards of files); with `every_untracked`, the untracked files in its way too. Read here, on
+/// the confirmation's thread, whether the bin is on or off: the question names them either way.
+/// One `git cat-file`, one `git diff` and, with files going back, one `git config` and one `git
+/// ls-files` per command line; a `stat` per file the commit has there.
+fn read_going_back(
+    sub: &Path,
+    preview: &mut SubmoduleDiscardPreview,
+    every_untracked: bool,
+) -> AppResult<()> {
+    let Some(target) = preview.target.clone() else {
+        return Ok(());
+    };
+    let sub_root = sub.to_string_lossy().to_string();
+    preview.target_missing = git_exec(
+        &sub_root,
+        &["cat-file", "-e", &format!("{target}^{{commit}}")],
+    )
+    .is_err();
+    if preview.target_missing {
+        return Ok(());
+    }
+    if every_untracked {
+        preview.in_the_way = untracked_in_the_way(&sub_root, preview);
+    }
+    if let Some(going_back) = written_by_going_back(sub, preview) {
+        preview.ignored_written_over = ignored_written_over(sub, &going_back.written)?;
+        preview.repositories_in_the_way = repositories_in_the_way(sub, &going_back.in_target);
+    }
+    Ok(())
+}
+
+/// The folders holding a Git repository that writing `files` (paths from the top of the
+/// submodule at `sub`, files of the recorded commit) would delete or write into
+/// ([`SubmoduleDiscardPreview::repositories_in_the_way`]), sorted: a folder at such a path with
+/// a repository at any depth, the rule of the restore (`working_tree_guard::in_the_way` with
+/// `holds_a_repository`); and a repository of the user's above what is on disk at such a path
+/// or at a folder of it (a file or a link git writes over or deletes for its folder). A path
+/// with nothing on disk costs nothing to write. One `lstat` per file and per folder above it
+/// (each folder once), and a walk of a folder at a file's path.
+fn repositories_in_the_way(sub: &Path, files: &[String]) -> Vec<String> {
+    /// What is on disk at a path: nothing, a folder (and whether it is a repository), or
+    /// anything else.
+    #[derive(Clone, Copy)]
+    enum OnDisk {
+        Nothing,
+        Folder { repository: bool },
+        Other,
+    }
+    let look = |path: &str| match std::fs::symlink_metadata(sub.join(path)) {
+        Err(_) => OnDisk::Nothing,
+        Ok(meta) if meta.is_dir() => OnDisk::Folder {
+            repository: super::working_tree_guard::is_a_repository(&sub.join(path)),
+        },
+        Ok(_) => OnDisk::Other,
+    };
+    let mut found = std::collections::BTreeSet::new();
+    let mut seen: std::collections::HashMap<&str, OnDisk> = Default::default();
+    'files: for file in files {
+        // The outermost repository above the file, among the folders on disk.
+        let mut repository: Option<&str> = None;
+        for (at, _) in file.match_indices('/') {
+            let folder = &file[..at];
+            match *seen.entry(folder).or_insert_with(|| look(folder)) {
+                // Nothing there: git makes the folders and writes a new file.
+                OnDisk::Nothing => continue 'files,
+                OnDisk::Folder { repository: true } if repository.is_none() => {
+                    repository = Some(folder);
+                }
+                OnDisk::Folder { .. } => {}
+                // A file or a link where git makes a folder: deleted for it.
+                OnDisk::Other => {
+                    if let Some(repository) = repository {
+                        found.insert(format!("{repository}/"));
+                    }
+                    continue 'files;
+                }
+            }
+        }
+        match look(file) {
+            OnDisk::Nothing => {}
+            OnDisk::Folder { .. } => {
+                if super::working_tree_guard::holds_a_repository_at(&sub.join(file)) {
+                    found.insert(format!("{file}/"));
+                } else if let Some(repository) = repository {
+                    found.insert(format!("{repository}/"));
+                }
+            }
+            OnDisk::Other => {
+                if let Some(repository) = repository {
+                    found.insert(format!("{repository}/"));
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// Takes out of `preview.untracked` the files of a broken or bare repository among them, which
@@ -851,9 +1001,9 @@ pub fn kept_git_would_delete_note(path: &str, preview: &SubmoduleDiscardPreview)
 /// the changed files are discarded; a submodule the target adds is checked out by its own update,
 /// which git lets an untracked folder be. Every file of the target when the submodule has no
 /// commit yet. None when the target is not in the submodule yet (a pull recorded a commit not
-/// fetched there: `submodule update` fetches it, and what is in the way is known only then; the
-/// discard then says what it did if the checkout stops), nor when git can't tell: a discard is
-/// never refused for a read that failed (code review 2026-11-26, M9 and its counter-review).
+/// fetched there: the discard waits for a fetch, [`SubmoduleDiscardPreview::target_missing`]),
+/// nor when git can't tell: a discard is never refused for a read that failed (code review
+/// 2026-11-26, M9 and its counter-review).
 fn untracked_in_the_way(sub: &str, preview: &SubmoduleDiscardPreview) -> Vec<String> {
     let own: Vec<&String> = preview
         .untracked
@@ -1389,7 +1539,7 @@ pub fn discard_submodule_changes(
 ) -> AppResult<Discarded> {
     let preview = submodule_discard_preview(root, path)?;
     if let Some(refusal) = preview.refusal {
-        return Err(AppError::General(refusal));
+        return Err(AppError::Refused(refusal));
     }
     if !preview.discards_as(shown, remove_untracked) {
         return Err(AppError::Refused(format!(
@@ -1604,34 +1754,73 @@ fn in_the_bin_sentence(binned: bool, changes: bool, aside: &[String]) -> String 
     }
 }
 
-/// The files (paths from the submodule's top) that going back from its HEAD to the commit the
-/// parent records rewrites: those the two commits differ in, every file of the recorded commit
-/// when it has no HEAD. `None` when they can't be compared (a commit not fetched yet, which the
-/// update fetches). One `git diff` or `git ls-tree` in the submodule.
-fn written_by_going_back(sub: &Path, preview: &SubmoduleDiscardPreview) -> Option<Vec<String>> {
+/// What going back from a submodule's HEAD to the commit the parent records writes
+/// ([`written_by_going_back`]), paths from the submodule's top.
+struct GoingBack {
+    /// Every path the two commits differ in (a file, a link, a nested submodule), every path of
+    /// the recorded commit when there is no HEAD: what it rewrites or deletes.
+    written: Vec<String>,
+    /// Of `written`, the files and links the recorded commit has (not its gitlinks): where the
+    /// checkout writes one.
+    in_target: Vec<String>,
+}
+
+/// What going back from the submodule's HEAD to the commit the parent records rewrites: the
+/// paths the two commits differ in, every one of the recorded commit when it has no HEAD.
+/// `None` when they can't be compared (a commit not fetched yet). One `git diff --raw` or `git
+/// ls-tree` in the submodule.
+fn written_by_going_back(sub: &Path, preview: &SubmoduleDiscardPreview) -> Option<GoingBack> {
     let target = preview.target.as_deref()?;
     let compared = match preview.head.as_deref() {
         Some(head) => git_exec(
             sub,
             &[
                 "diff",
-                "--name-only",
+                "--raw",
                 "-z",
                 "--no-renames",
+                "--no-abbrev",
+                "--ignore-submodules=none",
                 head,
                 target,
                 "--",
             ],
         ),
-        None => git_exec(sub, &["ls-tree", "-r", "-z", "--name-only", target]),
+        None => git_exec(sub, &["ls-tree", "-r", "-z", target]),
+    }
+    .ok()?;
+    let mut going_back = GoingBack {
+        written: Vec::new(),
+        in_target: Vec::new(),
     };
-    compared.ok().map(|files| {
-        files
-            .split('\0')
-            .filter(|file| !file.is_empty())
-            .map(str::to_string)
-            .collect()
-    })
+    // `:<mode> <mode> <hash> <hash> <status>\0<path>\0` from the diff, `<mode> <type>
+    // <hash>\t<path>\0` from ls-tree.
+    let mut fields = compared.split('\0');
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
+            continue;
+        }
+        let (new_mode, status, path) = match field.strip_prefix(':') {
+            Some(meta) => {
+                let mut meta = meta.split(' ');
+                let new_mode = meta.nth(1).unwrap_or_default();
+                let status = meta.nth(2).unwrap_or_default();
+                (new_mode, status, fields.next().unwrap_or_default())
+            }
+            None => match field.split_once('\t') {
+                Some((meta, path)) => (meta.split(' ').next().unwrap_or_default(), "A", path),
+                None => continue,
+            },
+        };
+        if path.is_empty() {
+            continue;
+        }
+        if !status.starts_with('D') && new_mode != "160000" {
+            going_back.in_target.push(path.to_string());
+        }
+        going_back.written.push(path.to_string());
+    }
+    Some(going_back)
 }
 
 /// Of the files the submodule at `sub` gets back from its recorded commit (`written`, paths
@@ -1770,13 +1959,17 @@ fn read_discard_submodule_preview(
     }
     // Its HEAD going back to the recorded commit rewrites the files the two commits differ in,
     // and git's checkout writes over an ignored file where the recorded commit has one (the
-    // counter-review of phase 2): named as lost. A commit not fetched yet (the update fetches
-    // it) can't be compared: the submodule's folder is named whole.
+    // counter-review of phase 2): named as lost. A commit not fetched yet refused the discard
+    // above (`going_back_refusal`); one git could not compare names the submodule's folder whole.
     if preview.moves_head() {
         match written_by_going_back(&sub, &preview) {
-            Some(files) => {
-                all.lost
-                    .extend(files.iter().map(|file| format!("{path}/{file}")));
+            Some(going_back) => {
+                all.lost.extend(
+                    going_back
+                        .written
+                        .iter()
+                        .map(|file| format!("{path}/{file}")),
+                );
                 // The ignored files it writes over or deletes, which the confirmation names:
                 // lost with the bin off (one inside a folder where the recorded commit has a file
                 // too, which `path/a` alone does not name), in the bin first with it on (code
@@ -2013,14 +2206,21 @@ pub(crate) fn put_back_discarded_submodules_in(
     if changed.is_empty() {
         return (Ok(()), discarded_else);
     }
-    let mut kept: Vec<(String, String)> = Vec::new();
+    // Each submodule left, why, and whether Discard Submodule Changes would put it back (it
+    // refuses too while the commit is not fetched or a repository is in the way, which the why
+    // says what to do about).
+    let mut kept: Vec<(String, String, bool)> = Vec::new();
     let mut to_update: Vec<String> = Vec::new();
     for path in changed {
         // Its changed files and commits decide; its untracked files are git's to guard.
         let preview = match discard_preview(root, &path, false) {
             Ok(preview) => preview,
             Err(error) => {
-                kept.push((path, format!("could not be read: {}", git_message(&error))));
+                kept.push((
+                    path,
+                    format!("could not be read: {}", git_message(&error)),
+                    true,
+                ));
                 continue;
             }
         };
@@ -2029,7 +2229,10 @@ pub(crate) fn put_back_discarded_submodules_in(
             continue;
         }
         match why_a_submodule_stays(root, &path, &preview) {
-            Some(why) => kept.push((path, why)),
+            Some(why) => {
+                let put_back_there = preview.going_back_refusal(&path).is_none();
+                kept.push((path, why, put_back_there));
+            }
             None => to_update.push(path),
         }
     }
@@ -2056,12 +2259,12 @@ pub(crate) fn put_back_discarded_submodules_in(
     let mut sentences: Vec<String> = Vec::new();
     if !kept.is_empty() {
         let one = kept.len() == 1;
-        let names: Vec<String> = kept.iter().map(|(path, _)| format!("'{path}'")).collect();
+        let names: Vec<String> = kept.iter().map(|(path, ..)| format!("'{path}'")).collect();
         let reasons = if one {
             format!("it {}", kept[0].1)
         } else {
             kept.iter()
-                .map(|(path, why)| format!("'{path}' {why}"))
+                .map(|(path, why, _)| format!("'{path}' {why}"))
                 .collect::<Vec<_>>()
                 .join("; ")
         };
@@ -2076,10 +2279,15 @@ pub(crate) fn put_back_discarded_submodules_in(
                 "them",
             )
         };
+        // Discard Submodule Changes is named only where it would put one back.
+        let then = if kept.iter().any(|(.., put_back_there)| *put_back_there) {
+            format!(" Discard Submodule Changes in {its} shows what {holds} and puts {it} back.")
+        } else {
+            String::new()
+        };
         sentences.push(format!(
             "could not put {submodule} {} back at the {commit} this repository records: \
-             {reasons}. Discard Submodule Changes in {its} shows what {holds} and puts {it} \
-             back.",
+             {reasons}.{then}",
             and_list(&names)
         ));
     }
@@ -2168,12 +2376,65 @@ fn why_a_submodule_stays(
         1 => "1 commit on no branch, which only its reflog would keep".to_string(),
         n => format!("{n} commits on no branch, which only its reflog would keep"),
     };
-    match (changes > 0, commits > 0) {
+    let work = match (changes > 0, commits > 0) {
         (false, false) => None,
         (true, false) => Some(format!("has {changes_text}")),
         (false, true) => Some(format!("has {commits_text}")),
         (true, true) => Some(format!("has {changes_text} and {commits_text}")),
+    };
+    if work.is_some() {
+        return work;
     }
+    // What going back would write over that no commit holds, and that a discard of files names
+    // nowhere (the invariant generator's class 1, the roadmap's losses of 02/12/2026): it stays,
+    // and Discard Submodule Changes names it (and bins the ignored files) or says what to do.
+    let to = preview.target.as_deref().map(short_hash).unwrap_or("?");
+    if preview.target_missing {
+        return Some(format!(
+            "is to go back to commit {to}, which is not in it yet (open it and Fetch there first)"
+        ));
+    }
+    if !preview.repositories_in_the_way.is_empty() {
+        let names: Vec<String> = preview
+            .repositories_in_the_way
+            .iter()
+            .map(|folder| format!("'{folder}'"))
+            .collect();
+        let holds = if names.len() == 1 {
+            "holds a Git repository"
+        } else {
+            "hold Git repositories"
+        };
+        return Some(format!(
+            "has {} that {holds} where commit {to} has files, which going back would delete or \
+             write over",
+            and_list(&names)
+        ));
+    }
+    if !preview.ignored_written_over.is_empty() {
+        let names: Vec<String> = preview
+            .ignored_written_over
+            .iter()
+            .take(3)
+            .map(|file| format!("'{file}'"))
+            .collect();
+        let more = preview.ignored_written_over.len() - names.len();
+        let listed = if more > 0 {
+            format!("{} and {more} more", names.join(", "))
+        } else {
+            and_list(&names)
+        };
+        let (file, it) = if preview.ignored_written_over.len() == 1 {
+            ("an ignored file", "it")
+        } else {
+            ("ignored files", "them")
+        };
+        return Some(format!(
+            "has {file} {listed}, which going back to commit {to} would write over with no \
+             commit holding {it}"
+        ));
+    }
+    None
 }
 
 /// The checked-out submodules under `under` that `git diff` (working tree against the index)

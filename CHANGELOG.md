@@ -43,6 +43,34 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   launcher it proposed `/`, and on Windows the folder CtrlGit is installed in.
 
 ### Fixed
+- **Putting a submodule back at its recorded commit never deletes or writes over a repository of
+  yours.** Where that commit has a file and the submodule has an ignored folder holding a Git
+  repository, `git submodule update --checkout` deleted the folder with the repository's history
+  (git takes an ignored folder for expendable), and a file inside an ignored repository of yours
+  was written over; neither was named. *Discard Submodule Changes…* now names the folder and
+  refuses before it touches anything, saying to move it out of the way; so it does, instead of
+  putting the ignored files in the bin and then stopping on git's refusal, for a repository that
+  is not ignored. With `submodule.recurse` set in git, putting a submodule back no longer moves the
+  submodules nested in it as well, writing over their ignored files: a nested one at another
+  commit stays, and is named, as without the setting.
+- ***Discard Submodule Changes…* waits for the recorded commit to be fetched.** When the commit
+  this repository records was not in the submodule yet, its checkout fetched it and wrote over the
+  ignored files of yours where that commit has files, with nothing in the bin and only the
+  submodule's folder named. The dialog now says the commit is not there yet and to open the
+  submodule and fetch first, and discards nothing until it is.
+- **A discard of files no longer writes over a submodule's ignored files.** *Discard*, *Discard
+  all* of the unstaged list and *Discard all changes* put a submodule at another commit back at
+  the one recorded, and an ignored file of yours where that commit has one (a local `cfg`) was
+  written over, not named and not in the bin. Such a submodule now stays at its commit, as one
+  with uncommitted changes does, and the status bar says why and to use *Discard Submodule
+  Changes…*, which names the file and puts it in the bin; so does one whose recorded commit is not
+  fetched yet, or with a repository of yours in the way.
+- ***Discard all changes* keeps a moved submodule whose `.git` is broken.** A submodule moved with
+  `git mv` whose `.git` names a Git folder that is gone (or a submodule added before the first
+  commit): taking the move back left its new folder untracked, and `git clean` deleted it with
+  every file in it, none named. It is now kept and named, as every discard keeps a folder whose
+  `.git` git cannot open; a moved folder with no `.git` but files of yours goes to the bin first,
+  named, or stays and is named with the bin off.
 - **In a sparse checkout, a discard with the bin on no longer leaves a tracked file missing.** A
   file marked *Skip Worktree* but on disk and changed (marked by hand, or one of a folder the
   sparse checkout leaves out that you wrote) is an ordinary file to git, which lists and discards

@@ -3310,8 +3310,9 @@ fn a_discard_with_an_untracked_file_in_the_way_does_all_or_nothing() {
         "theirs\n"
     );
 
-    // The recorded commit gone from the submodule's clone and from its URL: the update fails
-    // after the changed file was discarded, and says so.
+    // The recorded commit gone from the submodule's clone and from its URL: what going back
+    // would write over can't be read, so the discard is refused before it touches anything, and
+    // says to fetch first (Matteo, 2026-12-02; it used to discard the changed file, then fail).
     commit_file(&f.source, "later.txt", "later\n", "later");
     git(&sub, &["fetch", "-q", "origin"]);
     git(&sub, &["checkout", "-q", "origin/main"]);
@@ -3332,21 +3333,28 @@ fn a_discard_with_an_untracked_file_in_the_way_does_all_or_nothing() {
     git(&sub, &["gc", "-q", "--prune=now"]);
     std::fs::write(sub.join("lib.txt"), "edit again\n").unwrap();
     // An untracked file beside it: what is in the way of a commit not fetched yet is not known
-    // before the update fetches it, and the preview is read all the same (counter-review).
+    // before it is fetched, and the preview is read all the same (counter-review).
     std::fs::write(sub.join("loose.txt"), "mine\n").unwrap();
     let shown = submodule_discard_preview(root(&f.parent), "deps/lib")
         .expect("a preview with the recorded commit not fetched");
     assert!(shown.in_the_way.is_empty(), "{shown:?}");
-    let error = discard_submodule_changes(root(&f.parent), "deps/lib", &shown, false)
-        .expect_err("the update fails");
+    assert!(shown.target_missing, "{shown:?}");
     assert!(
-        matches!(&error, ctrlgit_core::AppError::PartlyDone(message)
-            if message.starts_with("Discarded the changes of submodule 'deps/lib', but its HEAD could not go back")),
+        shown
+            .refusal
+            .as_deref()
+            .is_some_and(|refusal| refusal.contains("Fetch")),
+        "{shown:?}"
+    );
+    let error = discard_submodule_changes(root(&f.parent), "deps/lib", &shown, false)
+        .expect_err("refused until fetched");
+    assert!(
+        matches!(&error, ctrlgit_core::AppError::Refused(message) if message.contains("not in it yet")),
         "{error:?}"
     );
     assert_eq!(
         std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
-        "v1\n"
+        "edit again\n"
     );
     assert!(sub.join("loose.txt").is_file(), "kept, as asked");
 }
