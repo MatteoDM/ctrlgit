@@ -35,6 +35,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository among the submodule's untracked files, which it keeps: it names the repository.
 
 ### Fixed
+- **In a sparse checkout, a discard with the bin on no longer leaves a tracked file missing.** A
+  file marked *Skip Worktree* but on disk and changed (marked by hand, or one of a folder the
+  sparse checkout leaves out that you wrote) is an ordinary file to git, which lists and discards
+  it. With *Move discarded files to the bin* on, the bin took it and git then left it out: *Discard
+  all changes* said it was done with the file gone from the folder and from every list, and
+  discarding its row failed (*did not match any file(s) known to git*). CtrlGit now clears its
+  mark before the bin takes it, so every discard writes the committed version back, as with the
+  bin off.
+- **A submodule marked *Assume Unchanged* keeps its mark through *Discard all changes*.** With a
+  new commit of it staged, the discard took the staged commit back and the mark with it; it now
+  marks it again, as it already did for files.
 - **The count on the *Changes* tab fits its pill.** From four digits the number came out of the
   pill and touched the label (*Changes1600*): the pill now takes the number's width, and the tab
   keeps room for it. Past 9 999 it reads *9999+*; the list's title says the count whole.

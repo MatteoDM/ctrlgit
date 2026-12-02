@@ -810,6 +810,58 @@ pub fn index_gitlinks(root: &str, paths: &[&str]) -> InprocResult<HashSet<String
         .collect())
 }
 
+/// In a sparse checkout whose git clears the Skip Worktree bit of every file it finds on disk as
+/// it reads the index (`core.sparseCheckout` on, `sparse.expectFilesOutsideOfPatterns` not), the
+/// files among `paths` (from the top) whose entry in the index file still has the bit: what git
+/// lists and discards as any file while it is there, and leaves out once it is gone. `None`
+/// outside such a sparse checkout, with no read of the index. A path under a folder a sparse
+/// index keeps as one entry is an error (the caller asks git, which expands it): whether the
+/// folder has that file is in the tree, not in the index.
+pub fn skip_worktree_in_index_file(
+    root: &str,
+    paths: &[String],
+) -> InprocResult<Option<Vec<String>>> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let config = repo.config_snapshot();
+    if config.try_boolean("core.sparseCheckout").map_err(err)? != Some(true)
+        || config
+            .try_boolean("sparse.expectFilesOutsideOfPatterns")
+            .map_err(err)?
+            == Some(true)
+    {
+        return Ok(None);
+    }
+    let index = repo.index_or_empty().map_err(err)?;
+    let mut marked = Vec::new();
+    for path in paths {
+        match index.entry_by_path(path.as_bytes().as_bstr()) {
+            Some(entry) => {
+                if entry
+                    .flags
+                    .contains(gix::index::entry::Flags::SKIP_WORKTREE)
+                {
+                    marked.push(path.clone());
+                }
+            }
+            None => {
+                let in_a_sparse_folder = path.match_indices('/').any(|(at, _)| {
+                    let folder = &path[..=at];
+                    [folder, folder.trim_end_matches('/')].iter().any(|name| {
+                        index
+                            .entry_by_path(name.as_bytes().as_bstr())
+                            .is_some_and(|entry| entry.mode == gix::index::entry::Mode::DIR)
+                    })
+                });
+                if in_a_sparse_folder {
+                    return Err("a path in a folder of the sparse index".into());
+                }
+            }
+        }
+    }
+    Ok(Some(marked))
+}
+
 /// Every gitlink of the index of the repository at `root` at stage 0, with the commit it
 /// records: `git ls-files -s` lines of mode `160000`, in one pass over the index.
 pub fn index_gitlinks_with_ids(root: &str) -> InprocResult<Vec<(String, String)>> {

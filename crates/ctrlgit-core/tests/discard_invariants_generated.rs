@@ -36,7 +36,10 @@
 //! [`DEFAULT_CASES`] cases from [`DEFAULT_SEED`]; `CTRLGIT_INVARIANT_CASES` and
 //! `CTRLGIT_INVARIANT_SEED` (decimal or `0x…`) run more, or one: the seed a failure prints, with
 //! `CTRLGIT_INVARIANT_CASES=1`, and `CTRLGIT_INVARIANT_ONLY` (element ids) for its smallest case.
-//! `CTRLGIT_INVARIANT_VERBOSE=1` prints each case's rows, preview and result. The two tests of the
+//! `CTRLGIT_INVARIANT_VERBOSE=1` prints each case's rows, preview and result. A case in four is
+//! built in a sparse checkout (`random_repos::Sparse`, code review 2026-12-01b, A2), drawn apart
+//! from the rest: `CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed before 2026-12-01b the case
+//! it stood for. The two tests of the
 //! generator itself build no repository and stay in the normal run.
 
 mod common;
@@ -390,7 +393,9 @@ fn index(root: &Path) -> String {
 }
 
 /// The list as the app shows it: `git status --porcelain=v1 -z --untracked-files=all` (every
-/// untracked file; a folder only for a repository of its own) read by the app's own parser, a
+/// untracked file; a folder only for a repository of its own), without the optional locks as the
+/// app reads it (a status that writes the index would clear there the Skip Worktree bit of a
+/// sparse checkout's file on disk, A2 of the review of 2026-12-01b), read by the app's own parser, a
 /// rename one row with its old path. When `git status` refuses (a submodule or an embedded
 /// repository whose `.git` is broken: *gitfile does not point to a valid repository*), the same
 /// without looking into submodules (`--ignore-submodules=all`), which git still lists, and a row
@@ -399,7 +404,13 @@ fn index(root: &Path) -> String {
 fn list(root: &Path) -> (Option<WorkingState>, bool) {
     let status = |extra: &[&str]| {
         let out = common::git()
-            .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            .args([
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ])
             .args(extra)
             .current_dir(root)
             .output()
@@ -1327,6 +1338,41 @@ fn run_case(case: &Case) -> Outcome {
             );
         }
     }
+    // No tracked file goes missing and hidden (code review 2026-12-01b, A2): a file of the index
+    // that was on disk and that git took for an ordinary one (no Skip Worktree in its view) is
+    // not gone after the action with git's view marking it Skip Worktree, which no list shows.
+    // The checkout of `target` applies the sparse checkout's patterns, as git's does.
+    if !is_autostash {
+        let marks = |index: &str| -> BTreeMap<String, char> {
+            index
+                .lines()
+                .filter_map(|line| {
+                    let (meta, path) = line.split_once('\t')?;
+                    Some((path.to_string(), meta.chars().next()?))
+                })
+                .collect()
+        };
+        let (marks_before, marks_after) = (marks(&index_before), marks(&index_after));
+        for (path, mark) in &marks_after {
+            if mark.eq_ignore_ascii_case(&'s')
+                && marks_before
+                    .get(path)
+                    .is_some_and(|before| before.eq_ignore_ascii_case(&'h'))
+                && before.contains_key(path)
+                && !after.contains_key(path)
+            {
+                fail(
+                    "tracked-file-hidden",
+                    Some(path),
+                    format!(
+                        "'{path}' was on disk and listed as any file; it is gone and marked Skip \
+                         Worktree, which no list shows: {said:?}"
+                    ),
+                );
+            }
+        }
+    }
+
     // Nothing appears in a repository either (a lock left, a file written into it).
     for path in after.keys().filter(|path| !before.contains_key(*path)) {
         if let Some(repository) = built
@@ -1820,8 +1866,14 @@ fn the_same_seed_gives_the_same_case() {
         .into_iter()
         .map(|seed| fnv(format!("{:?}", Case::generate(seed))))
         .collect();
+    // `CTRLGIT_INVARIANT_SPARSE=off` gives the cases of before the sparse checkout.
+    let pinned = if std::env::var("CTRLGIT_INVARIANT_SPARSE").is_ok_and(|v| v == "off") {
+        PINNED_WITHOUT_SPARSE
+    } else {
+        PINNED
+    };
     assert_eq!(
-        printed, PINNED,
+        printed, pinned,
         "the generator changed: the plan's seeds stand for other cases"
     );
     // The seeds of a run make the action turn.
@@ -1837,6 +1889,12 @@ fn the_same_seed_gives_the_same_case() {
 
 /// What `the_same_seed_gives_the_same_case` pins.
 const PINNED: [u64; 3] = [
+    4955048892226852117,
+    13284493682196504560,
+    15187488910029229622,
+];
+/// The same with `CTRLGIT_INVARIANT_SPARSE=off`: the cases of before the sparse checkout.
+const PINNED_WITHOUT_SPARSE: [u64; 3] = [
     1192538719528004416,
     13284493682196504560,
     15187488910029229622,
