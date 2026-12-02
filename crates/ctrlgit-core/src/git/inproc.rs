@@ -1818,10 +1818,9 @@ fn assumed_ignore_files_on_disk(
 /// marked it `skip-worktree`. Rows are few; the folded paths are gathered only for a row not in
 /// the index as it is, with `ignore_case`.
 ///
-/// Cold, never inlined: called only with such an entry, and its call alone in `status_porcelain`
-/// made every status 10% slower in a sparse checkout of 100 000 files with none (`bench_status`,
-/// 24.8 → 27.4 ms, the code around gitoxide's walk compiled otherwise, as for [`index_to_walk`];
-/// code review 2026-12-01, closing).
+/// Cold, never inlined: called only with such an entry. (The 10% it was once thought to cost every
+/// status was where the linker put the code, not this call: code review 2026-12-01b, M6, and the
+/// `performance` skill on code layout.)
 #[cold]
 #[inline(never)]
 fn without_assumed_paths(
@@ -1871,9 +1870,10 @@ fn without_assumed_paths(
 /// ([`entries_to_walk_skip_worktree_folders`] with `assumed_too`), and a `.gitignore` read from
 /// the index ([`assumed_ignore_files_on_disk`]).
 ///
-/// Its own function, never inlined: the copy written in `status_porcelain` itself made every
-/// status 10% slower in a sparse checkout of 100 000 files, where it never ran (`bench_status`,
-/// 24.7 → 27.4 ms, the code around gitoxide's walk compiled otherwise).
+/// Its own function, never inlined: most reads don't need it (it runs only when the walk lists
+/// untracked files and the index has an `assume-unchanged` entry, or a folder of `skip-worktree`
+/// entries that is on disk, without `core.ignoreCase`), and the copy of the index stays out of
+/// `status_porcelain`.
 #[inline(never)]
 fn index_to_walk(
     index: gix::worktree::IndexPersistedOrInMemory,
