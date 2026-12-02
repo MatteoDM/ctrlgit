@@ -1178,7 +1178,8 @@ fn bin_not_checked_out(root: &str, path: &str, nothing_done: &str) -> AppResult<
 /// each as the bin is handed it (a folder whole, without its `/`, and nothing under it): its changed
 /// tracked files and its untracked files (also those `status.showUntrackedFiles=no` hides, and a
 /// repository of its own inside it, whole), its ignored files and folders, its files marked
-/// *Assume Unchanged* with changes, in it and in the submodules nested in it checked out, and
+/// *Assume Unchanged* or *Skip Worktree* with changes, in it and in the submodules nested in it
+/// checked out, and
 /// what the folder of a nested one not checked out holds. Without `force`, `None` when git
 /// refuses it then ([`deinit_needs_force`]: uncommitted changes, untracked files, another commit
 /// checked out or staged). A few git commands
@@ -1309,7 +1310,8 @@ fn after_binning(binned: &[String], error: AppError) -> AppError {
 /// files as the list of changes reads them, whatever `submodule.<name>.ignore` says (the refresh
 /// does not look inside a submodule set to `dirty` or `all`, and the deletion still deletes what
 /// is there); and what no list shows, which `deinit -f` deletes too: its ignored files and its
-/// files marked *Assume Unchanged* with changes (code review 2026-11-26, merge of wave 1, U5),
+/// files marked *Assume Unchanged* or *Skip Worktree* with changes (code review 2026-11-26, merge
+/// of wave 1, U5),
 /// in the submodule and in the submodules nested in it. For a submodule that is not checked out,
 /// what its folder holds ([`SubmoduleWorkLost::not_checked_out`]). Read when the confirmation
 /// opens, on a thread.

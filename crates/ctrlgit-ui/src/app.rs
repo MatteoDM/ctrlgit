@@ -1239,9 +1239,9 @@ impl CtrlGitApp {
         let limit = config.initial_load_commits as usize;
 
         // A folder inside a repository (Explorer's "Open in CtrlGit" on a subfolder) opens the
-        // repository: a probe when it is the repository's own folder, else one git. A bare
-        // repository, or a folder in no repository, is said and not opened: it has no working
-        // tree, and every git there fails.
+        // repository, found on disk with no git (`repository_to_open`; git only for a folder in
+        // a submodule's or a linked worktree's Git folder). A bare repository, or a folder in no
+        // repository, is said and not opened: it has no working tree, and every git there fails.
         let mut not_opened_given = None;
         let given = initial_repo
             .as_ref()

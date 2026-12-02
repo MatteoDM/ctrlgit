@@ -33,6 +33,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   would now delete something the question did not name (*the working tree changed since the
   question*). *Discard Submodule Changes…* no longer lists the files of a broken or bare
   repository among the submodule's untracked files, which it keeps: it names the repository.
+- **The first screen has a button for each way in, and a clone or a new repository is proposed a
+  folder of yours.** **Open a Repository…**, **Clone a Repository…** and **Create a New
+  Repository…** (which had been one button, *Clone or Create One…*), above the recent
+  repositories. *File > Create New Repository…* opens the repository window on its *Init* tab, as
+  the palette's *File: Create New Repository…* does. With no default folder in *Settings* and no
+  repository open, a clone or a new repository goes in the folder CtrlGit was started in when
+  that is in the home folder and is not CtrlGit's own, else in the home folder: started from a
+  launcher it proposed `/`, and on Windows the folder CtrlGit is installed in.
 
 ### Fixed
 - **In a sparse checkout, a discard with the bin on no longer leaves a tracked file missing.** A
@@ -121,17 +129,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *HEAD* over *Working tree clean*, and fifteen git commands failing with *not a git repository*
   at every refresh, 25 errors in the Git Console after fifteen seconds. It now opens the
   repository the current folder is in, if any, and otherwise shows the first screen, where it
-  runs no git command: **Open a Repository…**, **Clone a Repository…** and **Create a New
-  Repository…** (which had been one button, *Clone or Create One…*), and the recent repositories.
-  The top bar no longer shows a *HEAD* branch with no repository open. A folder given to open
-  (`ctrlgit <folder>`, *Open in CtrlGit*) that is in no repository is not opened either: the
-  status bar says *Not opened: <folder> is not a Git repository*, as *File > Open Repository*
-  says of a folder picked there, which no longer runs a git that could only fail to find out.
-  *File > Create New Repository…* opens the repository window on its *Init* tab, as the palette's
-  *File: Create New Repository…* does. With no default folder in *Settings* and no repository
-  open, a clone or a new repository goes in the folder CtrlGit was started in when that is in
-  the home folder and is not CtrlGit's own, else in the home folder: started from a launcher it
-  proposed `/`, and on Windows the folder CtrlGit is installed in.
+  runs no git command. The top bar no longer shows a *HEAD* branch with no repository open. A
+  folder given to open (`ctrlgit <folder>`, *Open in CtrlGit*) that is in no repository is not
+  opened either: the status bar says *Not opened: <name> is not a Git repository (<folder>)*, as
+  *File > Open Repository* says of a folder picked there, which no longer runs a git that could
+  only fail to find out.
 - **The + and − at the end of a row of the changes lists are no longer under the scroll bar.** In
   a list long enough to scroll, the bar came up over the end of the rows when the pointer neared
   it and took the click meant for + (*Stage*) or − (*Unstage*): the list jumped instead. A strip
