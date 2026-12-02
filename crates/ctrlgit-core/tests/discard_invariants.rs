@@ -930,7 +930,16 @@ fn the_apps_list_shows_untracked_files_beside_skip_worktree_files() {
     if ctrlgit_core::repo::untracked_files_hidden(root) {
         return;
     }
-    assert!(ctrlgit_core::git::inproc::status_porcelain(root).is_err());
+    // Without `core.ignoreCase` gitoxide's walk does not see the file and the read goes to git;
+    // with it (Windows, macOS) the walk of the skipped folders is left out and the file is seen.
+    // Either way nothing other than git's own list is shown.
+    if let Ok(in_process) = ctrlgit_core::git::inproc::status_porcelain(root) {
+        assert_eq!(
+            in_process,
+            git(&file, ctrlgit_core::git::parse::STATUS_ARGS),
+            "the in-process read differs from git status"
+        );
+    }
     let app = ctrlgit_core::repo::working_status(root).expect("the app's list");
     assert_eq!(app, git(&file, ctrlgit_core::git::parse::STATUS_ARGS));
     assert!(app.contains("?? f\0"), "{app:?}");
@@ -979,6 +988,9 @@ fn discard_submodule_changes_bins_the_ignored_file_its_checkout_writes_over() {
     );
     git(&parent, &["commit", "-qm", "sub"]);
     let sub = parent.join("sub");
+    // The clone does not take the source's setting: on Windows a global `core.autocrlf=true`
+    // would write the files back with CRLF.
+    git(&sub, &["config", "core.autocrlf", "false"]);
     git(&sub, &["checkout", "-q", "HEAD~1"]);
     assert!(!sub.join("cfg").exists());
     write(&sub, "cfg", "the user's own cfg, ignored\n");
@@ -1146,6 +1158,8 @@ fn discard_submodule_changes_bins_the_ignored_files_of_a_folder_its_checkout_rep
     );
     git(&parent, &["commit", "-qm", "sub"]);
     let sub = parent.join("sub");
+    // As above: the clone does not take the source's `core.autocrlf=false`.
+    git(&sub, &["config", "core.autocrlf", "false"]);
     git(&sub, &["checkout", "-q", "HEAD~1"]);
     write(&sub, "a/junk.log", "the user's log, ignored\n");
     write(&sub, "a/logs/deep.log", "the user's deeper log, ignored\n");

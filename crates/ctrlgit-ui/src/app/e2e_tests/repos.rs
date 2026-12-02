@@ -1376,7 +1376,8 @@ fn e2e_a_git_folder_given_at_startup_opens_its_working_tree_through_the_trust_qu
         |area| {
             let repo = fixture_repo(area);
             git(&repo, &["config", "core.fsmonitor", "echo"]);
-            let repo = fs::canonicalize(&repo).unwrap();
+            // As the app names it: on Windows without the `\\?\` that `canonicalize` adds.
+            let repo = ctrlgit_core::git::discover::canonical_path(&repo).unwrap();
             for given in [repo.join(".git"), repo.join(".git/refs")] {
                 let app = CtrlGitApp::started(
                     &egui::Context::default(),

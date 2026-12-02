@@ -16,10 +16,24 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// also asks git which files hold work, one process more than a test that counts them expects.
 static BIN_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn bin_flag() -> std::sync::MutexGuard<'static, ()> {
-    BIN_FLAG
+/// The flag, held: off when taken and off again when let go, so a test that turns it on (or
+/// fails with it on) never leaves it on for the next one.
+struct BinFlag {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for BinFlag {
+    fn drop(&mut self) {
+        ctrlgit_core::trash::set_discard_to_trash(false);
+    }
+}
+
+fn bin_flag() -> BinFlag {
+    let held = BIN_FLAG
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    BinFlag { _held: held }
 }
 
 /// While a test of this binary has a repository, the bin's stand-in folder (one per process,

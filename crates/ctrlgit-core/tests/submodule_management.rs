@@ -3685,6 +3685,8 @@ fn the_ignored_file_written_over_is_named_without_case_where_git_ignores_it() {
     git(&parent, &["commit", "-qm", "sub"]);
     let sub = parent.join("sub");
     configure(&sub);
+    // A clone on Windows and macOS sets `core.ignorecase=true` by itself: off first, as on Linux.
+    git(&sub, &["config", "core.ignorecase", "false"]);
     git(&sub, &["checkout", "-q", "HEAD~1"]);
     std::fs::write(sub.join("config.json"), "the user's\n").unwrap();
     let shown = submodule_discard_preview(root(&parent), "sub").unwrap();
