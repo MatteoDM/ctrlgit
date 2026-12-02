@@ -231,9 +231,17 @@ fn collect_commands(opened: &Opened<'_>, dir: &Path, depth: usize, found: &mut V
             dirs
         }
         _ => {
+            // A permission is said as such: an archive or a copy can leave the `.git` closed to
+            // the user, and "not a Git folder" sent them looking for a broken repository
+            // (review 2026-12-01b, B7).
+            let why = if access_denied(&dir.join(".git")) {
+                "(could not be read: permission denied on its .git)"
+            } else {
+                "(could not be read: its .git is not a Git folder Git uses)"
+            };
             found.push(RepoCommand {
                 source: named("settings"),
-                command: "(could not be read: its .git is not a Git folder Git uses)".to_string(),
+                command: why.to_string(),
             });
             return;
         }
@@ -269,6 +277,26 @@ fn collect_commands(opened: &Opened<'_>, dir: &Path, depth: usize, found: &mut V
             .map(Repository::GitFolder),
     );
     collect_nested(opened, &repositories, depth, &named, found);
+}
+
+/// Whether the user may not read `dot_git` (a `.git` folder or file) or the `HEAD` of a `.git`
+/// folder: the system says "permission denied". Links are followed, as git follows them. Only a
+/// regular file is opened: a FIFO there would be waited on for good. A few probes, only for a
+/// `.git` git does not use.
+fn access_denied(dot_git: &Path) -> bool {
+    let denied = |error: &std::io::Error| error.kind() == std::io::ErrorKind::PermissionDenied;
+    let file_denied = |file: &Path| match std::fs::metadata(file) {
+        Ok(meta) => meta.is_file() && std::fs::File::open(file).is_err_and(|e| denied(&e)),
+        Err(error) => denied(&error),
+    };
+    match std::fs::metadata(dot_git) {
+        Ok(meta) if meta.is_dir() => {
+            std::fs::read_dir(dot_git).is_err_and(|e| denied(&e))
+                || file_denied(&dot_git.join("HEAD"))
+        }
+        Ok(_) => file_denied(dot_git),
+        Err(error) => denied(&error),
+    }
 }
 
 /// [`collect_in_groups`] for the submodules of a repository read at `depth`; deeper than

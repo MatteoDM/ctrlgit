@@ -38,17 +38,10 @@ impl CtrlGitApp {
     /// A folder picked in the system dialog to open: the repository it is in (a subfolder of
     /// a repository opens that repository), or a message when it is in none.
     pub(super) fn open_picked_folder(&mut self, path: &std::path::Path) {
-        if ctrlgit_core::git::discover::is_bare_repository(path) {
-            self.set_status(bare_repository_not_opened(path));
-            return;
-        }
-        // A folder with no `.git` in or above it is said without a git that could only fail.
-        let root = ctrlgit_core::git::discover::may_be_in_a_repository(path)
-            .then(|| ctrlgit_core::git::discover::find_repo_root(path))
-            .flatten();
-        match root {
-            Some(root) => self.open_repository(root.to_string_lossy().to_string()),
-            None => self.set_status(not_a_repository_not_opened(path)),
+        match repository_of_folder(path) {
+            Ok(root) => self.open_repository(root),
+            Err(FolderRefused::Bare) => self.set_status(bare_repository_not_opened(path)),
+            Err(FolderRefused::NoRepository) => self.set_status(not_a_repository_not_opened(path)),
         }
     }
 
@@ -403,13 +396,17 @@ impl CtrlGitApp {
     }
 
     /// Whether the repository at `path` may open without looking at what it runs: trusted, or
-    /// found this session to run nothing of its own. `None` when it is no repository.
+    /// found this session to run nothing of its own. `None` when it is no repository (no `.git`
+    /// of its own): never opened then, since git there reads the settings of another repository
+    /// with nothing asked (review 2026-12-01b, C1).
     pub(super) fn trust_known(&self, path: &str) -> Option<(String, bool)> {
         let key = ctrlgit_core::trust::trust_key(path)?;
         // Found to run nothing: that working tree, by its own Git folder (a linked worktree
-        // has settings of its own, code review 2026-11-25, C1).
+        // has settings of its own, code review 2026-11-25, C1) and its folder: another folder
+        // whose `.git` file names the same Git folder has submodules of its own, which the check
+        // of the first one never looked at (counter-review of review 2026-12-01b, phase 1).
         let checked = ctrlgit_core::trust::check_key(path)
-            .is_some_and(|checked| self.trust_checked.contains(&checked));
+            .is_some_and(|checked| self.trust_checked.contains(&checked_name(path, &checked)));
         let known =
             checked || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key);
         Some((key, known))
@@ -435,7 +432,15 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-trust-check".into())
             .spawn(move || {
-                let _ = tx.send(ctrlgit_core::trust::commands_run_by(&root));
+                // The working tree's own Git folder, read here around the check: one taken on
+                // the UI thread after it, with a `.git` file pointed elsewhere meanwhile, marked
+                // a Git folder never read as running nothing (review 2026-12-01b, B2). Changed
+                // during the check, it is not remembered.
+                let before = ctrlgit_core::trust::check_key(&root);
+                let commands = ctrlgit_core::trust::commands_run_by(&root);
+                let checked = before
+                    .filter(|key| ctrlgit_core::trust::check_key(&root).as_ref() == Some(key));
+                let _ = tx.send((commands, checked));
                 repaint.request_repaint();
             });
         // Not started, the channel is closed: the answer is "not read", and the user is asked.
@@ -456,11 +461,14 @@ impl CtrlGitApp {
         let Some((_, _, rx)) = &self.trust_check else {
             return;
         };
-        let Some(commands) = crate::worker::answer_or(rx, || {
-            vec![ctrlgit_core::trust::RepoCommand {
-                source: "settings".to_string(),
-                command: "(could not be read)".to_string(),
-            }]
+        let Some((commands, checked)) = crate::worker::answer_or(rx, || {
+            (
+                vec![ctrlgit_core::trust::RepoCommand {
+                    source: "settings".to_string(),
+                    command: "(could not be read)".to_string(),
+                }],
+                None,
+            )
         }) else {
             return;
         };
@@ -470,8 +478,8 @@ impl CtrlGitApp {
         self.reads_pending = self.reads_pending.saturating_sub(1);
         let at_startup = std::mem::take(&mut self.trust_at_startup);
         if commands.is_empty() {
-            if let Some(checked) = ctrlgit_core::trust::check_key(&path) {
-                self.trust_checked.insert(checked);
+            if let Some(checked) = checked {
+                self.trust_checked.insert(checked_name(&path, &checked));
             }
             if at_startup && self.repo_root.is_empty() {
                 self.open_at_startup(path);
@@ -483,8 +491,25 @@ impl CtrlGitApp {
                 path,
                 key,
                 commands,
+                at_startup,
             });
         }
+    }
+
+    /// *Don't Open* (or Esc) on the trust question of `path`: said with the repository's name
+    /// first, which a long path would push out of the status bar (review 2026-12-01b, B6). The
+    /// repository CtrlGit started with also leaves the tabs and is not the last repository any
+    /// more, even as the only tab: it was asked about again at every start (M3).
+    pub(super) fn dont_open(&mut self, path: &str, at_startup: bool) {
+        if at_startup && self.repo_root != path {
+            self.open_repo_tabs.retain(|tab| tab != path);
+            self.remember_open_tabs();
+            if self.config.last_opened_repo.as_deref() == Some(path) {
+                self.config.last_opened_repo = None;
+            }
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        self.set_status(format!("Not opened: {} ({path})", repo_display_name(path)));
     }
 
     /// Folders dropped on the window open as repositories, as in Fork and GitKraken: the
@@ -511,29 +536,33 @@ impl CtrlGitApp {
         }
         let mut repositories: Vec<String> = Vec::new();
         let mut refused = Vec::new();
+        let mut bare = Vec::new();
         for path in dropped {
-            let root = path
-                .is_dir()
-                .then(|| ctrlgit_core::git::discover::find_repo_root(&path))
-                .flatten()
-                .map(|root| {
-                    canonical_path(&root)
-                        .unwrap_or(root)
-                        .to_string_lossy()
-                        .into_owned()
-                });
+            // The rules of File > Open Repository: a bare repository said as one, a folder in
+            // no repository with no git, a `.git` that leads nowhere asked about (review
+            // 2026-12-01b, M5). A file is no folder to open.
+            let root = if path.is_dir() {
+                repository_of_folder(&path)
+            } else {
+                Err(FolderRefused::NoRepository)
+            };
             match root {
-                Some(root) if !repositories.contains(&root) => repositories.push(root),
-                Some(_) => {}
-                None => refused.push(path.display().to_string()),
+                Ok(root) if !repositories.contains(&root) => repositories.push(root),
+                Ok(_) => {}
+                Err(FolderRefused::Bare) => bare.push(bare_repository_not_opened(&path)),
+                Err(FolderRefused::NoRepository) => refused.push(path.display().to_string()),
             }
         }
-        let refused = (!refused.is_empty()).then(|| {
-            format!(
-                "Not opened: {} (drop the folder of a Git repository)",
-                refused.join(", ")
-            )
-        });
+        let refused = (!refused.is_empty())
+            .then(|| {
+                format!(
+                    "Not opened: {} (drop the folder of a Git repository)",
+                    refused.join(", ")
+                )
+            })
+            .into_iter()
+            .chain(bare)
+            .reduce(|said, more| format!("{said} {more}"));
         let Some((first, others)) = repositories.split_first() else {
             if let Some(message) = refused {
                 self.set_status(message);
@@ -581,7 +610,7 @@ impl CtrlGitApp {
     /// Keeps the open tabs in the settings, in order, for the next start: only the repositories
     /// (a folder opened at startup that is not one shows the first screen, and is not reopened).
     /// A probe per tab, on opening or closing one, never per frame.
-    fn remember_open_tabs(&mut self) {
+    pub(super) fn remember_open_tabs(&mut self) {
         self.config.open_repo_tabs = self
             .open_repo_tabs
             .iter()
@@ -752,11 +781,19 @@ impl CtrlGitApp {
 
         // Nothing of a repository that runs commands of its own is read before the user trusts
         // it: the current repository stays open meanwhile.
-        if path != self.repo_root
-            && let Some((key, false)) = self.trust_known(&path)
-        {
-            self.start_trust_check(path, key);
-            return;
+        if path != self.repo_root {
+            match self.trust_known(&path) {
+                Some((_, true)) => {}
+                Some((key, false)) => {
+                    self.start_trust_check(path, key);
+                    return;
+                }
+                // No `.git` of its own since the probe above: never opened unasked (C1).
+                None => {
+                    self.set_status(not_a_repository_not_opened(std::path::Path::new(&path)));
+                    return;
+                }
+            }
         }
 
         let replaced = self
@@ -1013,6 +1050,38 @@ pub(super) fn has_dot_git(path: &str) -> bool {
     // empty last repository when nothing opened in a repository's folder (counter-review of the
     // first start, 2026-12-01).
     !path.is_empty() && std::fs::symlink_metadata(std::path::Path::new(path).join(".git")).is_ok()
+}
+
+/// The name a working tree found to run nothing is remembered under for the session: its folder
+/// and its own Git folder (`trust::check_key`).
+fn checked_name(root: &str, check_key: &str) -> String {
+    format!("{root}\n{check_key}")
+}
+
+/// Why a folder picked or dropped to open is not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FolderRefused {
+    /// A bare repository: no working tree to show.
+    Bare,
+    /// No `.git` in it or above it.
+    NoRepository,
+}
+
+/// The repository a folder picked (File > Open Repository) or dropped on the window opens: the
+/// working tree it is in, canonical, found on disk with no git
+/// ([`ctrlgit_core::git::discover::find_repo_root`]). One rule for both (review 2026-12-01b, M5:
+/// a drop ran a git that failed, said a bare repository with the generic message and refused a
+/// `.git` that leads nowhere the start asks about). A few probes, on the pick or the drop only.
+pub(super) fn repository_of_folder(path: &std::path::Path) -> Result<String, FolderRefused> {
+    if ctrlgit_core::git::discover::is_bare_repository(path) {
+        return Err(FolderRefused::Bare);
+    }
+    let root =
+        ctrlgit_core::git::discover::find_repo_root(path).ok_or(FolderRefused::NoRepository)?;
+    Ok(canonical_path(&root)
+        .unwrap_or(root)
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// What is said of a folder given at startup that is in no repository: it is not opened, and the

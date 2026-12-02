@@ -675,6 +675,14 @@ impl CtrlGitApp {
                 // search, Settings) stays.
             } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {
                 self.clone_repo_modal.close();
+            } else if let Some(PromptModal::TrustRepository {
+                path, at_startup, ..
+            }) = &self.prompt_modal
+            {
+                // Esc is *Don't Open*, said and done as the button does (review 2026-12-01b, B5).
+                let (path, at_startup) = (path.clone(), *at_startup);
+                self.prompt_modal = None;
+                self.dont_open(&path, at_startup);
             } else if self.prompt_modal.is_some() {
                 // A dialog opened over Settings closes first; Settings stays behind it.
                 self.prompt_modal = None;
