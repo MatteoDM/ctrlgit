@@ -1014,3 +1014,71 @@ fn e2e_the_changes_count_keeps_clear_of_its_label_with_many_digits() {
         }
     );
 }
+
+/// The widgets drawn under a scroll bar shown by the pointer at `near`, among those `inside`.
+fn under_a_scroll_bar(d: &mut Driver, near: Pos2, inside: Rect) -> Vec<String> {
+    hover(d, near);
+    d.settle();
+    assert!(!d.scroll_bars.is_empty(), "no scroll bar shows");
+    d.widgets
+        .iter()
+        .filter(|w| inside.contains_rect(w.rect))
+        .filter(|w| {
+            // Not what holds the list (a dialog's window).
+            d.scroll_bars.iter().any(|bar| {
+                let overlap = w.rect.intersect(*bar);
+                overlap.width() > 0.0 && overlap.height() > 0.0 && !w.rect.contains_rect(*bar)
+            })
+        })
+        .map(|w| format!("`{}` {:?} under {:?}", w.label, w.rect, d.scroll_bars))
+        .collect()
+}
+
+/// Review 2026-12-01b, B13 and its counter-review: the scroll bar's lane was kept in the changes
+/// list only, and where it was added, a scroll area that shrinks sideways to its content took
+/// the lane with it and drew its bar over the rows again. The eyes and menus at the end of the
+/// sidebar's rows and the *Track File* buttons of *Locally Ignored Files* stay clear of the bar.
+#[test]
+fn e2e_the_sidebar_and_the_ignored_files_dialog_keep_their_buttons_clear_of_the_scroll_bar() {
+    run_isolated!(
+        "e2e_the_sidebar_and_the_ignored_files_dialog_keep_their_buttons_clear_of_the_scroll_bar",
+        |area| {
+            let repo = fixture_repo(area);
+            for index in 0..60 {
+                git(&repo, &["branch", &format!("feature-{index:02}")]);
+            }
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(1280.0, 720.0);
+            d.settle_until_still();
+
+            // The sidebar: a row under the pointer shows its eye, the bar widens by the edge.
+            let sidebar = d.app.config.sidebar_width;
+            let row = text_rect(&d, "feature-03");
+            hover(&mut d, row.center());
+            d.settle();
+            let inside = Rect::from_min_max(Pos2::ZERO, pos2(sidebar, d.viewport.y));
+            let under = under_a_scroll_bar(&mut d, pos2(sidebar - 6.0, row.center().y), inside);
+            assert_eq!(under, Vec::<String>::new(), "in the sidebar");
+
+            // The dialog of the files marked Assume Unchanged, long enough to scroll.
+            let files = (0..40)
+                .map(|index| ctrlgit_core::types::LocalIgnoredFile {
+                    path: format!("some/folder/file-{index:02}.txt"),
+                    kind: ctrlgit_core::types::LocalIgnoreKind::AssumeUnchanged,
+                })
+                .collect();
+            d.app.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
+                filter: String::new(),
+                files,
+            });
+            d.settle_until_still();
+            let first = d.widget_matches("Track File")[0].rect;
+            hover(&mut d, pos2(first.left() - 100.0, first.center().y));
+            d.settle();
+            let screen = Rect::from_min_size(Pos2::ZERO, d.viewport);
+            let under =
+                under_a_scroll_bar(&mut d, pos2(first.right() + 3.0, first.center().y), screen);
+            assert_eq!(under, Vec::<String>::new(), "in Locally Ignored Files");
+        }
+    );
+}

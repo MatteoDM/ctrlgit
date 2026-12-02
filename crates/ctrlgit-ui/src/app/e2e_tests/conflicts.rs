@@ -2221,3 +2221,123 @@ fn e2e_the_conflict_arrows_keep_their_place_with_and_without_combine() {
         }
     );
 }
+
+/// A merge stopped at `count` conflicts (`cNN.txt`), one of them resolved (staged), and a change
+/// to `other.txt` left unstaged: the conflicts panel's three sections, each with its button.
+fn many_conflicts_repo(area: &Path, count: usize) -> PathBuf {
+    let repo = area.join("many-conflicts");
+    fs::create_dir_all(&repo).expect("create the repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let write_all = |text: &str| {
+        for index in 0..count {
+            fs::write(repo.join(format!("c{index:02}.txt")), text).expect("write a file");
+        }
+    };
+    write_all("base\n");
+    fs::write(repo.join("other.txt"), "other\n").expect("write other.txt");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    write_all("incoming\n");
+    git(&repo, &["commit", "-qam", "incoming change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    write_all("current\n");
+    git(&repo, &["commit", "-qam", "current change"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at the conflicts");
+    git(&repo, &["add", "c00.txt"]);
+    fs::write(repo.join("other.txt"), "changed\n").expect("edit other.txt");
+    canonical_path(&repo).expect("canonicalize the repository")
+}
+
+/// Review 2026-12-01b, B13: the scroll bar's lane (`panel_kit::keep_clear_of_scroll_bar`) was
+/// kept in the working changes only. In the conflicts panel, with lists long enough to scroll,
+/// the last 10 points of *Mark all resolved*, *Restart conflicts* and *Stage all* were the
+/// floating scroll bar's, which comes up over them when the pointer nears it and takes their
+/// clicks. They stay clear of it, and each still acts.
+#[test]
+fn e2e_the_conflicts_panels_buttons_stay_clear_of_the_scroll_bar() {
+    run_isolated!(
+        "e2e_the_conflicts_panels_buttons_stay_clear_of_the_scroll_bar",
+        |area| {
+            let repo = many_conflicts_repo(area, 60);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(1280.0, 720.0);
+            d.run_until("the merge with its three lists", |app| {
+                in_merge_with_conflicts(app)
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.working.conflicts.len() == 59
+                            && r.working.staged.len() == 1
+                            && r.working.unstaged.len() == 1
+                    })
+            });
+            d.settle_until_still();
+            // On a row of the list (the merge tool's title names the file too).
+            let on_list = d.widget_matches("C c01.txt")[0].center;
+            let wheel = |d: &mut Driver, dy: f32| {
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, dy),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                for _ in 0..20 {
+                    d.step(Vec::new());
+                }
+            };
+            for label in ["Mark all resolved", "Restart conflicts", "Stage all"] {
+                // In view: its label drawn whole inside the list, not under the actions below.
+                let in_view = |d: &Driver| {
+                    d.texts
+                        .iter()
+                        .any(|hit| hit.text == label && hit.clip.contains_rect(hit.rect))
+                };
+                hover(&mut d, on_list);
+                for _ in 0..100 {
+                    if in_view(&d) {
+                        break;
+                    }
+                    wheel(&mut d, -150.0);
+                }
+                d.settle_until_still();
+                assert!(in_view(&d), "`{label}` brought into view");
+                let button = match d.widget_matches(label).as_slice() {
+                    [only] => only.rect,
+                    other => panic!(
+                        "{} widgets `{label}`: {:?}",
+                        other.len(),
+                        d.visible_labels()
+                    ),
+                };
+                // The pointer by the list's right edge, where the bar widens.
+                hover(&mut d, pos2(button.right() + 12.0, button.center().y));
+                d.settle();
+                assert!(!d.scroll_bars.is_empty(), "60 conflicts scroll");
+                for bar in &d.scroll_bars {
+                    let overlap = button.intersect(*bar);
+                    assert!(
+                        overlap.width() <= 0.0 || overlap.height() <= 0.0,
+                        "`{label}` {button:?} is under a scroll bar {bar:?}"
+                    );
+                }
+            }
+
+            // Their clicks are theirs: Stage all, in view, stages other.txt.
+            d.click_label("Stage all");
+            d.run_until("other.txt staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.is_empty())
+            });
+            assert!(is_staged(&repo, "other.txt"));
+        }
+    );
+}

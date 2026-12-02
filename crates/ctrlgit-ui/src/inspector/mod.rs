@@ -1585,80 +1585,80 @@ pub fn render_inspector(
                             HeaderButtons::new(Vec::new(), Vec::new())
                         };
 
-                        // The buttons from the right, the title in what they leave, shortened to fit.
-                        ui.allocate_ui_with_layout(
-                            vec2(avail_w, crate::theme::list_row_h()),
-                            egui::Layout::right_to_left(egui::Align::Center),
+                        // The title in what the buttons leave, shortened to fit, then the
+                        // buttons on the right (`panel_kit::header_row`).
+                        unstaged_open = panel_kit::header_row(
+                            ui,
+                            crate::theme::list_row_h(),
+                            buttons.size(ui),
                             |ui| {
-                                if let [stage_all_label, discard_all_label] = buttons.tinted.as_slice() {
-                                    if panel_kit::section_button(ui, stage_all_label, success(), true)
-                                        .on_hover_text("Stage all unstaged files into index")
+                                let title = section_title(
+                                    ui,
+                                    "Unstaged",
+                                    unstaged_count,
+                                    ui.available_width(),
+                                );
+                                crate::disclosure::section_title(
+                                    ui,
+                                    egui::Id::unique(UNSTAGED_SECTION),
+                                    egui::RichText::new(title).font(font_body()).strong(),
+                                    warning(),
+                                    true,
+                                    reveal,
+                                )
+                            },
+                            |ui| {
+                                let [stage_all_label, discard_all_label] = buttons.tinted.as_slice() else {
+                                    return;
+                                };
+                                if let [sel_label, disc_label] = buttons.small.as_slice() {
+                                    if ui
+                                        .small_button(sel_label)
+                                        .on_hover_text("Stage selected files")
                                         .clicked()
                                     {
-                                        // Every path, made on the click, not every frame.
-                                        let all_unstaged = repo
-                                            .working
-                                            .unstaged
-                                            .iter()
-                                            .map(|f| f.path.clone())
-                                            .collect();
-                                        requested_action =
-                                            Some(InspectorAction::StageFiles(all_unstaged));
-                                    }
-
-                                    // The one button here that throws work away is the one
-                                    // in the danger colour; it asks before doing it.
-                                    if panel_kit::section_button(ui, discard_all_label, danger(), true)
-                                        .on_hover_text("Discard every unstaged change and delete untracked files; what is staged is kept…")
-                                        .clicked()
-                                    {
-                                        // The list as it is, copied on the click, not every frame.
-                                        requested_action = Some(InspectorAction::DiscardAllUnstaged(
-                                            repo.working.unstaged.clone(),
+                                        requested_action = Some(InspectorAction::StageFiles(
+                                            unstaged_selected.clone(),
                                         ));
                                     }
 
-                                    if let [sel_label, disc_label] = buttons.small.as_slice() {
-                                        if ui
-                                            .small_button(disc_label)
-                                            .on_hover_text("Discard selected files")
-                                            .clicked()
-                                        {
-                                            requested_action = Some(InspectorAction::DiscardFiles(
-                                                unstaged_selected.clone(),
-                                            ));
-                                        }
-
-                                        if ui
-                                            .small_button(sel_label)
-                                            .on_hover_text("Stage selected files")
-                                            .clicked()
-                                        {
-                                            requested_action = Some(InspectorAction::StageFiles(
-                                                unstaged_selected,
-                                            ));
-                                        }
+                                    if ui
+                                        .small_button(disc_label)
+                                        .on_hover_text("Discard selected files")
+                                        .clicked()
+                                    {
+                                        requested_action = Some(InspectorAction::DiscardFiles(
+                                            unstaged_selected,
+                                        ));
                                     }
                                 }
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        let title = section_title(
-                                            ui,
-                                            "Unstaged",
-                                            unstaged_count,
-                                            ui.available_width(),
-                                        );
-                                        unstaged_open = crate::disclosure::section_title(
-                                            ui,
-                                            egui::Id::unique(UNSTAGED_SECTION),
-                                            egui::RichText::new(title).font(font_body()).strong(),
-                                            warning(),
-                                            true,
-                                            reveal,
-                                        );
-                                    },
-                                );
+
+                                // The one button here that throws work away is the one in the
+                                // danger colour; it asks before doing it.
+                                if panel_kit::section_button(ui, discard_all_label, danger(), true)
+                                    .on_hover_text("Discard every unstaged change and delete untracked files; what is staged is kept…")
+                                    .clicked()
+                                {
+                                    // The list as it is, copied on the click, not every frame.
+                                    requested_action = Some(InspectorAction::DiscardAllUnstaged(
+                                        repo.working.unstaged.clone(),
+                                    ));
+                                }
+
+                                if panel_kit::section_button(ui, stage_all_label, success(), true)
+                                    .on_hover_text("Stage all unstaged files into index")
+                                    .clicked()
+                                {
+                                    // Every path, made on the click, not every frame.
+                                    let all_unstaged = repo
+                                        .working
+                                        .unstaged
+                                        .iter()
+                                        .map(|f| f.path.clone())
+                                        .collect();
+                                    requested_action =
+                                        Some(InspectorAction::StageFiles(all_unstaged));
+                                }
                             },
                         );
                     });
@@ -2088,58 +2088,58 @@ pub fn render_inspector(
                             HeaderButtons::new(Vec::new(), Vec::new())
                         };
 
-                        // The buttons from the right, the title in what they leave, shortened to fit.
-                        ui.allocate_ui_with_layout(
-                            vec2(avail_w, crate::theme::list_row_h()),
-                            egui::Layout::right_to_left(egui::Align::Center),
+                        // The title in what the buttons leave, shortened to fit, then the
+                        // buttons on the right (`panel_kit::header_row`).
+                        staged_open = panel_kit::header_row(
+                            ui,
+                            crate::theme::list_row_h(),
+                            buttons.size(ui),
                             |ui| {
-                                if let [unstage_all_label] = buttons.tinted.as_slice() {
-                                    // Unstaging loses nothing: the changes go back to the list
-                                    // above. Never the danger colour, which is Discard's.
-                                    if panel_kit::section_button(ui, unstage_all_label, warning(), true)
-                                        .on_hover_text("Unstage every staged file: the changes stay in the working tree")
-                                        .clicked()
-                                    {
-                                        // Every path, made on the click, not every frame.
-                                        let all_staged = repo
-                                            .working
-                                            .staged
-                                            .iter()
-                                            .map(|f| f.path.clone())
-                                            .collect();
-                                        requested_action =
-                                            Some(InspectorAction::UnstageFiles(all_staged));
-                                    }
-
-                                    if let [sel_label] = buttons.small.as_slice()
-                                        && ui
-                                            .small_button(sel_label)
-                                            .on_hover_text("Unstage selected files")
-                                            .clicked()
-                                    {
-                                        requested_action =
-                                            Some(InspectorAction::UnstageFiles(staged_selected));
-                                    }
-                                }
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        let title = section_title(
-                                            ui,
-                                            "Staged",
-                                            staged_count,
-                                            ui.available_width(),
-                                        );
-                                        staged_open = crate::disclosure::section_title(
-                                            ui,
-                                            egui::Id::unique(STAGED_SECTION),
-                                            egui::RichText::new(title).font(font_body()).strong(),
-                                            success(),
-                                            true,
-                                            reveal,
-                                        );
-                                    },
+                                let title = section_title(
+                                    ui,
+                                    "Staged",
+                                    staged_count,
+                                    ui.available_width(),
                                 );
+                                crate::disclosure::section_title(
+                                    ui,
+                                    egui::Id::unique(STAGED_SECTION),
+                                    egui::RichText::new(title).font(font_body()).strong(),
+                                    success(),
+                                    true,
+                                    reveal,
+                                )
+                            },
+                            |ui| {
+                                let [unstage_all_label] = buttons.tinted.as_slice() else {
+                                    return;
+                                };
+                                if let [sel_label] = buttons.small.as_slice()
+                                    && ui
+                                        .small_button(sel_label)
+                                        .on_hover_text("Unstage selected files")
+                                        .clicked()
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::UnstageFiles(staged_selected));
+                                }
+
+                                // Unstaging loses nothing: the changes go back to the list
+                                // above. Never the danger colour, which is Discard's.
+                                if panel_kit::section_button(ui, unstage_all_label, warning(), true)
+                                    .on_hover_text("Unstage every staged file: the changes stay in the working tree")
+                                    .clicked()
+                                {
+                                    // Every path, made on the click, not every frame.
+                                    let all_staged = repo
+                                        .working
+                                        .staged
+                                        .iter()
+                                        .map(|f| f.path.clone())
+                                        .collect();
+                                    requested_action =
+                                        Some(InspectorAction::UnstageFiles(all_staged));
+                                }
                             },
                         );
                     });
@@ -2452,35 +2452,35 @@ pub fn render_inspector(
                         ui.separator();
                         ui.add_space(4.0);
 
-                        // The button on the right, the title in what is left of the row: a row
-                        // wider than the panel makes egui move the panel's left edge, and the
+                        // The title in what the button leaves, then the button on the right: a
+                        // row wider than the panel makes egui move the panel's left edge, and the
                         // graph is then drawn over the inspector.
-                        let ignored_open = ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), crate::theme::list_row_h()),
-                            egui::Layout::right_to_left(egui::Align::Center),
+                        let restore_all = "Restore all";
+                        let ignored_open = panel_kit::header_row(
+                            ui,
+                            crate::theme::list_row_h(),
+                            panel_kit::buttons_size(ui, &[], &[restore_all]),
+                            |ui| {
+                                let title = format!("Locally Ignored Files ({})", ignored_count);
+                                crate::disclosure::section_title(
+                                    ui,
+                                    egui::Id::unique(IGNORED_SECTION),
+                                    egui::RichText::new(title).font(font_body()).strong(),
+                                    purple(),
+                                    true,
+                                    false,
+                                )
+                            },
                             |ui| {
                                 if ui
-                                    .small_button("Restore all")
+                                    .small_button(restore_all)
                                     .on_hover_text("Restore normal tracking for all locally ignored files")
                                     .clicked()
                                 {
                                     requested_action = Some(InspectorAction::ClearAllLocallyIgnored);
                                 }
-                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    let title = format!("Locally Ignored Files ({})", ignored_count);
-                                    crate::disclosure::section_title(
-                                        ui,
-                                        egui::Id::unique(IGNORED_SECTION),
-                                        egui::RichText::new(title).font(font_body()).strong(),
-                                        purple(),
-                                        true,
-                                        false,
-                                    )
-                                })
-                                .inner
                             },
-                        )
-                        .inner;
+                        );
 
                         ui.add_space(2.0);
 
@@ -3672,23 +3672,17 @@ impl HeaderButtons {
         }
     }
 
-    /// How wide the buttons are laid out side by side, the spacing between them included. A
-    /// button is its label and `button_padding` on each side: egui takes its outline out of the
-    /// padding (`Frame::apply_stroke_and_expansion_without_layout_shift`).
+    /// How wide the buttons are laid out side by side, the spacing between them included, and
+    /// how tall the tallest is (`panel_kit::buttons_size`).
+    fn size(&self, ui: &Ui) -> egui::Vec2 {
+        let tinted: Vec<&str> = self.tinted.iter().map(String::as_str).collect();
+        let small: Vec<&str> = self.small.iter().map(String::as_str).collect();
+        panel_kit::buttons_size(ui, &tinted, &small)
+    }
+
+    /// How wide the buttons are laid out side by side, the spacing between them included.
     fn width(&self, ui: &Ui) -> f32 {
-        let padding = 2.0 * ui.spacing().button_padding.x;
-        let body = egui::TextStyle::Body.resolve(ui.style());
-        let tinted = self
-            .tinted
-            .iter()
-            .map(|label| crate::fit::text_width(ui, label, font_small()));
-        let small = self
-            .small
-            .iter()
-            .map(|label| crate::fit::text_width(ui, label, body.clone()));
-        let buttons: Vec<f32> = tinted.chain(small).map(|text| text + padding).collect();
-        let gaps = buttons.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
-        buttons.iter().sum::<f32>() + gaps
+        self.size(ui).x
     }
 
     /// The buttons of a header `width` wide beside the title of section `name`, from `sets`

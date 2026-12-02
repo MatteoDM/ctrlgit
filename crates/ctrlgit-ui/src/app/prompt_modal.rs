@@ -4453,7 +4453,13 @@ Commits on your local branches will not be affected."
                         } else {
                             egui::ScrollArea::vertical()
                                 .max_height(240.0)
+                                // As wide as the dialog: shrunk to its rows, it would take
+                                // the scroll bar's lane with it.
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
+                                    // Track File stays left of the scroll bar (review
+                                    // 2026-12-01b, B13).
+                                    crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
                                     for item in matching_files {
                                         ui.horizontal(|ui| {
                                             let (badge_text, badge_color) = match item.kind {
@@ -4980,6 +4986,9 @@ Commits on your local branches will not be affected."
                                 .max_height(340.0)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    // The rows' buttons stay left of the scroll bar (review
+                                    // 2026-12-01b, B13).
+                                    crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
                                     for pr in &filtered_prs {
                                         ui.horizontal(|ui| {
                                             let (badge_txt, badge_color) = match pr.state {

@@ -2922,3 +2922,106 @@ fn e2e_a_folder_sharing_a_checked_git_folder_is_looked_at_itself() {
         }
     );
 }
+
+/// Review 2026-12-01b, M4: at the window's smallest size, 800 × 500 pixels (`MIN_SIZE`) at the
+/// default zoom, the first screen showed none of its three ways in. The empty sidebar and the
+/// empty inspector kept their widths, the middle was 160 points wide, the toolbar went over
+/// five rows and the buttons were below the window. The first screen has the window to itself
+/// at every size, its three buttons whole inside it, and its eight recent repositories are
+/// reached by scrolling where they do not fit.
+#[test]
+fn e2e_the_first_screen_shows_its_ways_in_at_the_windows_smallest_size() {
+    run_isolated!(
+        "e2e_the_first_screen_shows_its_ways_in_at_the_windows_smallest_size",
+        |area| {
+            let folder = area.join("home-folder");
+            fs::create_dir_all(&folder).unwrap();
+            std::env::set_current_dir(&folder).unwrap();
+            let recent: Vec<String> = (0..8)
+                .map(|index| {
+                    let path = area.join(format!("recent-{index}"));
+                    fs::create_dir_all(&path).unwrap();
+                    path.display().to_string()
+                })
+                .collect();
+            let config = CtrlGitConfig {
+                recent_repos: recent,
+                ..test_config()
+            };
+            let mut d = Driver::started_without_a_folder(config);
+            let ways_in = [
+                "Open a Repository…",
+                "Clone a Repository…",
+                "Create a New Repository…",
+            ];
+            // Whether `text` is drawn whole: inside the window and not cut by its clip.
+            let whole = |d: &Driver, text: &str| {
+                let screen = Rect::from_min_size(Pos2::ZERO, d.viewport);
+                d.texts.iter().any(|hit| {
+                    hit.text == text
+                        && hit.clip.contains_rect(hit.rect)
+                        && screen.contains_rect(hit.rect)
+                })
+            };
+            for (width, height) in [(800.0, 500.0), (1024.0, 640.0), (1280.0, 800.0)] {
+                d.viewport = vec2(width, height) / ctrlgit_core::config::UI_ZOOM_BASE;
+                d.settle_until_still();
+                let size = format!("{width} × {height}");
+                for way_in in ways_in {
+                    assert!(
+                        whole(&d, way_in),
+                        "{way_in} at {size}: {:?}",
+                        d.visible_labels()
+                    );
+                }
+                assert!(whole(&d, "No repository open"), "at {size}");
+                // No empty panels beside it: it is in the middle of the window.
+                let middle = text_rect(&d, "No repository open").center().x;
+                assert!(
+                    (middle - d.viewport.x / 2.0).abs() < 2.0,
+                    "the first screen's middle at x {middle} in a window {} wide, at {size}",
+                    d.viewport.x
+                );
+                assert_eq!(d.layout_problems(), Vec::<String>::new(), "at {size}");
+            }
+
+            // At the smallest size the last recent repository is below the window, and the
+            // wheel brings it in.
+            d.viewport = vec2(800.0, 500.0) / ctrlgit_core::config::UI_ZOOM_BASE;
+            d.settle_until_still();
+            let heading = text_rect(&d, "No repository open").center();
+            hover(&mut d, heading);
+            for _ in 0..10 {
+                if whole(&d, "recent-7") {
+                    break;
+                }
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -150.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                for _ in 0..20 {
+                    d.step(Vec::new());
+                }
+            }
+            assert!(whole(&d, "recent-7"), "{:?}", d.visible_labels());
+
+            // Back at the top, a way in is a click away.
+            hover(&mut d, heading);
+            for _ in 0..10 {
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, 600.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+            }
+            d.settle_until_still();
+            d.click_label("Clone a Repository…");
+            assert!(d.app.clone_repo_modal.is_open);
+        }
+    );
+}

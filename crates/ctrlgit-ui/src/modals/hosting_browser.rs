@@ -1153,6 +1153,8 @@ fn connect_pane(
         .max_height(form_h)
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            // The fields and Show / Hide stay left of the scroll bar (review 2026-12-01b, B13).
+            crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
             changed |= crate::settings::connect_account_form(ui, settings, account, kind);
         });
     ui.add_space(6.0);

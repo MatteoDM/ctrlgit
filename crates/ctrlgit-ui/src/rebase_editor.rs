@@ -496,6 +496,8 @@ pub fn render_rebase_editor(
         .max_height(list_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // "+ exec" stays left of the scroll bar (review 2026-12-01b, B13).
+            crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
             for index in 0..state.rows.len() {
                 let rect = render_row(ui, state, index);
                 if state.reveal && index == state.selected {

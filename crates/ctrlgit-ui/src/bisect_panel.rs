@@ -374,6 +374,8 @@ fn commit_list(
             ROW_HEIGHT,
             view.rows.len() + usize::from(view.more > 0),
             |ui, range| {
+                // Mark Good / Mark Bad stay left of the scroll bar (review 2026-12-01b, B13).
+                crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
                 for index in range {
                     let Some((commit, mark)) = view.rows.get(index) else {
                         ui.label(
