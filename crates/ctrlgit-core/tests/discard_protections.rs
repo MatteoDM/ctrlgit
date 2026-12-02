@@ -1200,3 +1200,93 @@ fn a_tracked_folder_with_a_dot_git_keeps_its_assume_unchanged_file() {
         assert!(parent.join("lib/.git").is_dir(), "bin {bin}");
     }
 }
+
+/// The roadmap's *Un repository rotto sotto una cartella dal nome non UTF-8* (the counter-review
+/// of the merge of 2026-11-26): `u/<0xe9>/broken/` gets no `-e` of its own, since its name can't
+/// be handed to git, and `git clean -fd -- u/` would delete it with its objects. Every discard
+/// that would clean it, its question too, refuses before anything is touched, with the bin on and
+/// off, the repository one level or more below the name; a discard of a tracked `u/` cleans
+/// nothing and keeps it. Already so since the rule of the review of 2026-11-26 (phase 2).
+#[cfg(target_os = "linux")]
+#[test]
+fn every_discard_reaching_a_broken_repository_under_a_name_not_utf8_refuses() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    let mut failed = Vec::new();
+    for bin in [false, true] {
+        for tracked_above in [false, true] {
+            for depth in ["broken", "deeper/broken"] {
+                for action in [
+                    "question",
+                    "discard_files",
+                    "discard_unstaged_files",
+                    "discard_all",
+                ] {
+                    let case = format!("bin {bin}, u/ tracked {tracked_above}, {depth}, {action}");
+                    let area = Area::new("not_utf8_every", bin);
+                    let parent = area.parent();
+                    if tracked_above {
+                        write(&parent, "u/tracked.txt", "committed\n");
+                        git(&parent, &["add", "u/tracked.txt"]);
+                        git(&parent, &["commit", "-qm", "u"]);
+                        write(&parent, "u/tracked.txt", "changed\n");
+                    }
+                    let deep = parent.join("u").join(odd);
+                    broken_repository(&deep, depth);
+                    write(&parent, "u/plain.txt", "plain");
+                    write(&parent, "root.txt", "changed\n");
+                    let given = vec!["u/".to_string()];
+                    let root = s(&parent);
+                    let refused = |message: &str| message.contains("UTF-8");
+                    // A tracked `u/` given alone is restored, its untracked files kept: no clean.
+                    let cleans = !tracked_above || action == "discard_all";
+                    let untouched = |parent: &Path| {
+                        parent.join("u/plain.txt").exists()
+                            && fs::read_to_string(parent.join("root.txt")).unwrap() == "changed\n"
+                            && (!tracked_above
+                                || fs::read_to_string(parent.join("u/tracked.txt")).unwrap()
+                                    == "changed\n")
+                    };
+                    let outcome = if action == "question" {
+                        let preview = ctrlgit_core::ops::working_tree_preview(
+                            root,
+                            &ctrlgit_core::ops::WorkingTreeAction::DiscardFiles(given.clone()),
+                        );
+                        match &preview {
+                            Ok(p) if p.refusal.as_deref().is_some_and(refused) == cleans => None,
+                            _ => Some(format!("{preview:?}")),
+                        }
+                    } else {
+                        let result = match action {
+                            "discard_files" => ctrlgit_core::ops::discard_files(root, &given),
+                            "discard_unstaged_files" => {
+                                discard_unstaged_files(root, &given).map(|_| ())
+                            }
+                            _ => discard_all(root).map(|_| ()),
+                        };
+                        match &result {
+                            Err(AppError::Refused(m))
+                                if cleans && refused(m) && untouched(&parent) =>
+                            {
+                                None
+                            }
+                            Ok(()) if !cleans && parent.join("u/plain.txt").exists() => None,
+                            _ => Some(format!("{result:?}")),
+                        }
+                    };
+                    let intact = broken_intact(&deep, depth);
+                    if let Some(outcome) = outcome {
+                        failed.push(format!("{case}: repository intact {intact}; {outcome}"));
+                    } else if !intact {
+                        failed.push(format!("{case}: the repository is gone"));
+                    }
+                    if anywhere_in_the_bin("plain.txt") {
+                        failed.push(format!("{case}: plain.txt in the bin"));
+                    }
+                    drop(area);
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

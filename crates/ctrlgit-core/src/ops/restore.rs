@@ -102,6 +102,41 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
     Ok(found)
 }
 
+/// The files of `paths` (given exactly, from the top) marked *Skip Worktree* or *Assume
+/// Unchanged* that are a file or a link on disk: no `git status` lists them, so whether they
+/// hold local changes is not known ([`uncommitted_paths`] misses them), and a restore writes
+/// over them (`git restore --staged --worktree` does; it takes the mark off when the version
+/// differs from the index's). Their
+/// restore asks first, naming them (the roadmap's *Trovati dalla fase 4*, 02/12/2026). A file
+/// with both marks is *Skip Worktree*. In process, or one `git ls-files -v`; a `stat` per marked
+/// file given.
+pub fn marked_paths(root: &str, paths: &[String]) -> AppResult<Vec<LocalIgnoredFile>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+    Ok(paths
+        .iter()
+        .filter_map(|path| {
+            let kind = if skipped.contains(path) {
+                LocalIgnoreKind::SkipWorktree
+            } else if assumed.contains(path) {
+                LocalIgnoreKind::AssumeUnchanged
+            } else {
+                return None;
+            };
+            std::path::Path::new(root)
+                .join(path)
+                .symlink_metadata()
+                .is_ok_and(|meta| !meta.is_dir())
+                .then(|| LocalIgnoredFile {
+                    path: path.clone(),
+                    kind,
+                })
+        })
+        .collect())
+}
+
 /// Brings `path` back as `rev` has it, in the index and in the working tree, as
 /// `git checkout <rev> -- <path>` does (`git restore --source=<rev> --staged --worktree`): the
 /// filters, the line endings and the mode of a checkout, and the file staged as restored, as

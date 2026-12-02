@@ -60,12 +60,15 @@ pub enum DestructiveAction {
     /// (`ops::restore_file_from`); removed when `rev` lacks it and `remove_if_absent`. `also`:
     /// the other paths with work no commit holds that the restore replaces
     /// (`ops::uncommitted_paths`: the files of a folder where the file goes, a file where its
-    /// folder goes), named in the question and in what is said after.
+    /// folder goes), named in the question and in what is said after. `marked`: the file is
+    /// marked *Skip Worktree* or *Assume Unchanged* (`ops::marked_paths`), so no status shows
+    /// its local changes; the question says so.
     RestoreFile {
         rev: String,
         path: String,
         remove_if_absent: bool,
         also: Vec<String>,
+        marked: Option<ctrlgit_core::types::LocalIgnoreKind>,
     },
     /// Several files brought back as `rev` has them, staged, over their uncommitted changes;
     /// the ones `rev` lacks removed (`ops::restore_files_from`).
@@ -1281,19 +1284,22 @@ fn destructive_question_counting(
             path,
             remove_if_absent,
             also,
+            marked,
         } => (
             if *remove_if_absent {
                 format!(
-                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it.{} {}",
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it.{}{} {}",
                     super::restore_file::short_rev(rev),
                     super::restore_file::short_rev(rev),
+                    marked_replaced(*marked),
                     also_replaced(also),
                     undo_note()
                 )
             } else {
                 format!(
-                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced.{} {}",
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced.{}{} {}",
                     super::restore_file::short_rev(rev),
+                    marked_replaced(*marked),
                     also_replaced(also),
                     undo_note()
                 )
@@ -1469,6 +1475,21 @@ fn stash_index(stash_ref: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// What a restore's question says of a file marked *Skip Worktree* or *Assume Unchanged*: its
+/// changes show nowhere, and its version on disk goes all the same. Whether the mark stays is
+/// git's (`git restore --staged --worktree` takes it off with a version other than the index's,
+/// and keeps an Assume Unchanged mark with the same one): not said.
+fn marked_replaced(marked: Option<ctrlgit_core::types::LocalIgnoreKind>) -> String {
+    let mark = match marked {
+        None => return String::new(),
+        Some(ctrlgit_core::types::LocalIgnoreKind::SkipWorktree) => "Skip Worktree",
+        Some(ctrlgit_core::types::LocalIgnoreKind::AssumeUnchanged) => "Assume Unchanged",
+    };
+    format!(
+        " The file is marked {mark}, so Git shows no change of it: its version on disk is replaced all the same."
+    )
+}
+
 /// The other paths a restore replaces, named in its question: ` It also replaces 'dir', which
 /// no commit holds.` (empty when there are none).
 fn also_replaced(also: &[String]) -> String {
@@ -1638,6 +1659,7 @@ pub(super) fn run_destructive(
             path,
             remove_if_absent,
             also,
+            ..
         } => {
             let short = super::restore_file::short_rev(rev);
             // An error, not a message: a refusal or a restore stopped after the bin took files

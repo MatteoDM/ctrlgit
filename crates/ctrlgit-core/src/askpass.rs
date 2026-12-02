@@ -271,6 +271,8 @@ pub struct AskpassRequest {
     /// The git command that asks ([`COMMAND_ENV`]), when it said.
     pub command: Option<String>,
     reply: Sender<Option<Reply>>,
+    /// Set when the program that asked is gone ([`Self::withdrawn`]).
+    withdrawn: Arc<AtomicBool>,
 }
 
 /// The user's answer, and for a key's passphrase what they chose to do with it in the dialog
@@ -278,9 +280,28 @@ pub struct AskpassRequest {
 type Reply = (String, Option<crate::ssh::passphrase::PassphraseStorage>);
 
 impl AskpassRequest {
-    /// Hands `answer` to the program that asked; it is overwritten once sent.
+    /// Hands `answer` to the program that asked; it is overwritten once sent, or at once when
+    /// that program is gone ([`Self::withdrawn`]).
     pub fn answer(self, answer: String) {
-        let _ = self.reply.send(Some((answer, None)));
+        self.reply_with(Some((answer, None)));
+    }
+
+    /// Whether the program that asked is gone: it hung up, because the git command it asks for
+    /// ended (stopped by *Cancel*, or for any other reason) and took it along. Nobody reads an
+    /// answer any more: the question is to be closed (the Windows pass of 26/11/2026, W5: *File
+    /// in Use* stayed open over *Checkout Cancelled*). An atomic read, for every frame.
+    pub fn withdrawn(&self) -> bool {
+        self.withdrawn.load(Ordering::Relaxed)
+    }
+
+    /// Sends `reply` to the thread that serves the question; one that went away (the program that
+    /// asked hung up) gets nothing, and what was typed is overwritten here.
+    fn reply_with(self, reply: Option<Reply>) {
+        if let Err(unsent) = self.reply.send(reply)
+            && let Some((answer, _)) = unsent.into_inner()
+        {
+            wipe(answer);
+        }
     }
 
     /// [`Self::answer`] for a key's passphrase, remembered as `storage` says (the choice the
@@ -290,12 +311,12 @@ impl AskpassRequest {
         answer: String,
         storage: crate::ssh::passphrase::PassphraseStorage,
     ) {
-        let _ = self.reply.send(Some((answer, Some(storage))));
+        self.reply_with(Some((answer, Some(storage))));
     }
 
     /// The user declined: git stops with "could not read Username", ssh skips the key.
     pub fn cancel(self) {
-        let _ = self.reply.send(None);
+        self.reply_with(None);
     }
 
     /// Answers a yes/no question. ssh asks a host key question again until it reads `yes` or
@@ -320,6 +341,7 @@ impl AskpassRequest {
                 kind: classify(prompt, None),
                 command: None,
                 reply,
+                withdrawn: Arc::default(),
             },
             answers,
         )
@@ -617,15 +639,32 @@ fn serve(
             None
         } else {
             let (reply, answers) = crossbeam_channel::bounded(1);
+            let withdrawn = Arc::new(AtomicBool::new(false));
             let request = AskpassRequest {
                 kind,
                 prompt: question.prompt,
                 command: question.command.take(),
                 reply,
+                withdrawn: withdrawn.clone(),
             };
+            let hung_up = hang_up_of(&stream);
             if requests.send(request).is_ok() {
                 wake();
-                answers.recv().ok().flatten().map(|(answer, chosen)| {
+                let reply = crossbeam_channel::select! {
+                    recv(answers) -> reply => reply.ok().flatten(),
+                    recv(hung_up) -> _ => {
+                        // The program that asked is gone with its git: nobody reads an answer,
+                        // and the question is closed in the window. An answer given in the same
+                        // moment is overwritten, not left in the channel (counter-review).
+                        withdrawn.store(true, Ordering::Relaxed);
+                        if let Ok(Some((answer, _))) = answers.try_recv() {
+                            wipe(answer);
+                        }
+                        wake();
+                        return Ok(());
+                    }
+                };
+                reply.map(|(answer, chosen)| {
                     typed_for_key = asked_key
                         .map(|key| (key, chosen.unwrap_or_else(crate::ssh::passphrase::storage)));
                     answer
@@ -655,6 +694,38 @@ fn serve(
         wipe(answer);
     }
     written
+}
+
+/// A channel that gets a message once the askpass client on `stream` hangs up: the client sends
+/// nothing after its question and waits for the answer, so a read returns only when it is gone,
+/// whatever ended it: CtrlGit stops a git with everything it started (*Cancel*, a time limit:
+/// its process group on Unix, its job on Windows), the client included. Read on a thread of its
+/// own, from a copy of the connection, which ends when the client goes after its answer. Never,
+/// when the copy can't be made.
+fn hang_up_of(stream: &Stream) -> Receiver<()> {
+    let Ok(mut watched) = stream.try_clone() else {
+        return crossbeam_channel::never();
+    };
+    // The question is read: from now on only the user's answer takes time, as long as it takes.
+    if watched.set_read_timeout(None).is_err() {
+        return crossbeam_channel::never();
+    }
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let spawned = std::thread::Builder::new()
+        .name("ctrlgit-askpass-hang-up".into())
+        .spawn(move || {
+            let mut byte = [0u8; 1];
+            while let Err(error) = watched.read(&mut byte) {
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+            let _ = tx.send(());
+        });
+    match spawned {
+        Ok(_) => rx,
+        Err(_) => crossbeam_channel::never(),
+    }
 }
 
 /// Compares two secrets in a time that doesn't depend on where they differ.
@@ -1208,6 +1279,7 @@ mod tests {
             kind: PromptKind::Confirm,
             command: None,
             reply,
+            withdrawn: Arc::default(),
         };
         request.confirm(false);
         assert_eq!(answers.recv().unwrap(), None);

@@ -635,7 +635,11 @@ failed. Should I try again?", "Deletion of directory '…' failed. …" and "Ren
 *File in Use* dialog: Retry (exit code 0), Skip, Skip All for the rest of that command (git asks
 once per file). The client prints nothing for these: what it prints goes to git's stdout, which
 CtrlGit may be parsing. `forbid_prompts` removes the variable, so a background git still answers
-no by itself and the rule above is the safety net. Tests: `a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code`,
+no by itself and the rule above is the safety net. A question whose command ends (*Cancel* stops
+git with the client) is withdrawn as its client hangs up (`AskpassRequest::withdrawn`): the dialog
+closes and says so, one waiting behind it is never shown (GIT_SEMANTICS_AUDIT.md, 52; W5). Tests:
+`a_question_is_withdrawn_when_its_git_is_cancelled`,
+`e2e_a_question_of_git_closes_when_its_command_ends`, `a_retry_on_a_file_in_use_is_asked_in_ctrlgit_and_answered_by_the_exit_code`,
 `a_checkout_with_a_file_in_use_is_finished_once_the_file_is_closed_and_retried` (Windows, the real
 executable; `apps/ctrlgit/tests/askpass.rs`), `e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command`.
 
@@ -674,9 +678,15 @@ File from Branch…* do what `git checkout <rev> -- <path>` does: `git restore -
 endings and the mode are git's and the file is staged. Checked first with one `git ls-tree`: a
 path `rev` lacks is refused (never a silent deletion), unless removing it is what was asked (the
 version before the commit that added it); a folder, a submodule and a file in conflict are
-refused. Asked only when the file has uncommitted changes. *Save This Version As…* goes through
+refused. Asked only when the file has uncommitted changes, or is marked *Skip Worktree* or *Assume
+Unchanged* (`ops::marked_paths`): no status shows a change of it, git writes over it all the same
+(and takes the mark off when the version differs from the index's), so the question names the
+file and its mark (GIT_SEMANTICS_AUDIT.md, 52). A folder discarded to `HEAD` writes over a *Skip
+Worktree* file with a staged change: named and binned as any changed file, never "kept".
+*Save This Version As…* goes through
 `git cat-file --filters`, never the raw blob. Tests: `tests/restore_file.rs`,
-`e2e_restoring_a_file_with_uncommitted_changes_asks_first` and its neighbours in
+`e2e_restoring_a_file_with_uncommitted_changes_asks_first`,
+`e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first` and their neighbours in
 `app/e2e_tests/restore.rs`.
 
 **Undo Stash Apply.** A stash applied in conflict has nothing for git to abort; CtrlGit's undo

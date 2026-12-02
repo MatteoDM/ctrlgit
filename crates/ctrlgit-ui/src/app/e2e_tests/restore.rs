@@ -498,6 +498,7 @@ fn restore_of(rev: String, path: &str) -> DestructiveAction {
         path: path.into(),
         remove_if_absent: false,
         also: Vec::new(),
+        marked: None,
     }
 }
 
@@ -725,15 +726,9 @@ fn e2e_a_restore_says_the_version_it_replaced_is_in_the_bin() {
                     d.app.status_message = None;
                     d.app
                         .restore_file_version(base.clone(), path.to_string(), false);
-                    // No status lists the file marked Skip Worktree: it is restored unasked.
-                    d.run_until("the question or the restore", |app| {
-                        app.prompt_modal.is_some() || status_text(app).contains("Restor")
-                    });
-                    if d.app.prompt_modal.is_some() {
-                        confirm_restore(&mut d);
-                    } else {
-                        d.run_until("the restore", jobs_and_their_refresh_done);
-                    }
+                    // Both are asked about: `dir/b.txt` is changed, `a.txt` marked Skip
+                    // Worktree.
+                    confirm_restore(&mut d);
                     let said = status_text(&d.app);
                     assert!(said.starts_with(&format!("Restored '{path}'")), "{said}");
                     assert_eq!(
@@ -763,6 +758,97 @@ fn e2e_a_restore_says_the_version_it_replaced_is_in_the_bin() {
                 let said = status_text(&d.app);
                 assert!(said.starts_with("Restored 2 files"), "{said}");
                 assert_eq!(said.contains(bin_name), bin, "bin {bin}: \"{said}\"");
+            }
+        }
+    );
+}
+
+/// Waits for what a restore of `path` does, and checks it asks first: the question names the
+/// file and its mark (`mark`). Cancelled, or answered with `answer`; returns the question.
+fn the_restore_asks(d: &mut Driver, path: &str, mark: &str, answer: &str) -> String {
+    d.run_until("the question or the restore", |app| {
+        app.prompt_modal.is_some() || status_text(app).contains("Restored")
+    });
+    d.settle();
+    let Some(PromptModal::DestructiveConfirm {
+        action: action @ DestructiveAction::RestoreFile { .. },
+        ..
+    }) = d.app.prompt_modal.clone()
+    else {
+        panic!("restored without a question: \"{}\"", status_text(&d.app));
+    };
+    let (question, _) = crate::app::prompt_modal::destructive_question(&action);
+    assert!(
+        question.contains(&format!("'{path}'")) && question.contains(mark),
+        "{question}"
+    );
+    d.click_label(answer);
+    d.run_until("the answer", jobs_and_their_refresh_done);
+    question
+}
+
+/// The roadmap's *Trovati dalla fase 4*, first point: a file marked *Skip Worktree* or *Assume
+/// Unchanged* and changed on disk shows in no `git status`, so its restore asked nothing and
+/// replaced the local version (into the bin with it on, lost with it off). Every way in asks
+/// first, naming the file and its mark: the menu of a commit's file, the palette's version
+/// shown and its *Take File Shown from Branch…*. From a branch with another version git takes
+/// the mark off.
+#[test]
+fn e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first() {
+    run_isolated!(
+        "e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first",
+        |area| {
+            for (mark, flag, tag) in [
+                ("Skip Worktree", "--skip-worktree", "S "),
+                ("Assume Unchanged", "--assume-unchanged", "h "),
+            ] {
+                let folder = area.join(&flag[2..]);
+                fs::create_dir_all(&folder).unwrap();
+                let repo = fixture_repo(&folder);
+                commit_on_branch(&repo, "topic", "a.txt");
+                git(&repo, &["update-index", flag, "a.txt"]);
+                let local = "my local settings\n";
+                fs::write(repo.join("a.txt"), local).unwrap();
+                assert_eq!(git_stdout(&repo, &["status", "--porcelain", "a.txt"]), "");
+                let mut d = Driver::open(&repo);
+                d.settle_until_still();
+
+                // The menu of the file in a commit.
+                open_commit(&mut d, "base");
+                d.context_click_label("a.txt");
+                d.click_label(file_tree::RESTORE_VERSION);
+                the_restore_asks(&mut d, "a.txt", mark, "Cancel");
+                assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), local);
+
+                // The palette, for the version on screen.
+                d.click_label("a.txt");
+                d.run_until("the file of the commit", |app| {
+                    app.inspector_state
+                        .selected_file
+                        .as_ref()
+                        .is_some_and(|file| file.path == "a.txt")
+                });
+                palette_with(&mut d, "restore version shown");
+                d.key(Key::Enter, Modifiers::NONE);
+                the_restore_asks(&mut d, "a.txt", mark, "Cancel");
+                assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), local);
+
+                // Take File from Branch, answered.
+                palette_with(&mut d, "take file shown");
+                d.key(Key::Enter, Modifiers::NONE);
+                assert_eq!(
+                    d.app.command_palette.pick_kind,
+                    Some(PickKind::TakeFileFrom)
+                );
+                d.type_text("topic");
+                d.settle();
+                d.key(Key::Enter, Modifiers::NONE);
+                let question = the_restore_asks(&mut d, "a.txt", mark, "Restore file");
+                assert!(question.contains("replaced all the same"), "{question}");
+                assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "topic\n");
+                let marks = git_stdout(&repo, &["ls-files", "-v", "a.txt"]);
+                assert!(!marks.starts_with(tag), "{mark}: {marks}");
+                assert!(staged_names(&repo).lines().any(|name| name == "a.txt"));
             }
         }
     );

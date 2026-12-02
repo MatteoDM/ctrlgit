@@ -2160,3 +2160,47 @@ Test: `discard_submodule_changes_refuses_to_go_back_over_an_ignored_repository`,
 `discard_all_names_a_moved_submodule_folder_with_no_git`,
 `discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken`
 (`tests/discard_invariants.rs`); i filtri delle classi 1 e 12 tolti da `KNOWN`.
+
+### 52. Restore di un file marcato senza domanda; una domanda di git aperta per un comando finito
+
+Il restore di un file (*Restore This Version*, *Restore Version Before This Commit*, *Take File
+from Branch…*, i comandi `File:` della palette) chiedeva prima solo quando `git status` elencava
+il file. Un file marcato *Skip Worktree* o *Assume Unchanged* non è mai elencato, cambiato o no, ma
+`git restore --source=<rev> --staged --worktree` lo riscrive (provato con git 2.56, il 02/12/2026,
+anche da `HEAD` per *Assume Unchanged*; il segno se ne va solo con una versione diversa da quella
+dell'indice): la versione locale andava nel
+Cestino, o persa a Cestino spento, senza domanda. Nessuna GUI guarda i segni (VS Code, GitKraken,
+Fork lanciano il checkout del file e basta). Ora la lettura della domanda (sul thread, con lo
+stato: `ops::marked_paths`, l'indice in processo, +0,2 ms su 20 ms nel clone di Linux) dice se il
+file è marcato, e allora chiede sempre, nominando il file e il segno. Lo stesso giorno, tre casi in cui il Cestino non prendeva ciò che il restore o il discard
+riscrive: un link marcato *Assume Unchanged* (la lettura prendeva solo i file, come faceva per
+*Skip Worktree* prima della fase 4), e, con `sparse.expectFilesOutsideOfPatterns=true`, ogni file
+*Skip Worktree* fuori dai pattern, che la lettura in processo lasciava fuori mentre git tiene il
+bit (`inproc::locally_marked_files` ora dà ciò che dà `git ls-files -v`); e, trovato dalla
+contro-revisione (preesistente), un file *Skip Worktree* con una modifica in stage sotto una
+cartella scartata: git lo salta solo se la versione di `HEAD` è quella dell'indice, altrimenti lo
+riscrive, mentre la domanda lo diceva tenuto. Ora va come ogni file cambiato, nominato e nel
+Cestino, anche fuori dai pattern di uno sparse checkout con `expectFilesOutsideOfPatterns=true`;
+*Discard all changes* (`reset`, poi `checkout -- .`) lo lascia com'è, e resta tenuto, come un file
+così che l'indice aggiunge (git lo tiene nell'indice e sul disco).
+
+Il dialogo di una domanda di git (askpass) restava aperto dopo la fine del comando che l'aveva
+posta: *Cancel* di un checkout fermo su *File in Use* (passata Windows del 26/11/2026, W5) lasciava
+il dialogo sopra *Checkout Cancelled*, ad aspettare un git che non c'era più. Il client askpass,
+fermato con il suo git (gruppo di processi su Unix, job su Windows), chiude la connessione; il
+server ora la guarda mentre la domanda aspetta (`hang_up_of`) e la ritira
+(`AskpassRequest::withdrawn`): il dialogo si chiude e la barra lo dice, una domanda in coda dietro
+a un'altra non compare, una risposta data dopo non arriva a nessuno ed è cancellata dalla memoria.
+Un cambio di repository lascia aperta la domanda di un comando che gira ancora, come prima.
+
+Test: `e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`,
+`e2e_a_restore_says_the_version_it_replaced_is_in_the_bin` (`app/e2e_tests/restore.rs`),
+`a_restore_and_a_discard_bin_a_link_marked_assume_unchanged`,
+`with_files_expected_outside_the_patterns_a_restore_bins_a_skip_worktree_file`,
+`a_folder_discard_bins_a_skip_worktree_file_with_a_staged_change`
+(`tests/discard_invariants.rs`), `a_question_is_withdrawn_when_its_git_is_cancelled`
+(`apps/ctrlgit/tests/askpass.rs`), `e2e_a_question_of_git_closes_when_its_command_ends`
+(`app/e2e_tests/remotes.rs`). Il repository rotto sotto una cartella dal nome non UTF-8 (voce della
+roadmap) era già rifiutato dalla regola della fase 2 della review 2026-11-26
+(`refuse_a_repository_not_utf8`): `every_discard_reaching_a_broken_repository_under_a_name_not_utf8_refuses`
+(`tests/discard_protections.rs`) lo prova per ogni discard, la sua domanda, Cestino acceso e spento.
