@@ -353,3 +353,38 @@ Restano aperti, dalla contro-revisione:
 - un volume montato in una cartella si controlla con l'unità che lo contiene; il criterio di gruppo
   *RecycleBinSize* non è letto;
 - il restore e *Undo Stash Apply* non danno la stima del tempo.
+
+## 10. Correzioni prima del rilascio, seconda serie
+
+Su tua scelta ("procedi con 1–5"), stessa procedura (test che fallisce o prova dal vivo, correzione,
+verify completa, contro-revisione, CHANGELOG e guida). Verify: fmt e clippy `-D warnings` puliti
+(Windows, Linux, macOS), suite **2626 passati, 0 falliti, 35 ignorati**. Una suite intermedia ha
+fallito su un test e2e (`e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet`) che
+aspettava un file e ne controllava un altro mentre il Cestino di prova li spostava uno alla volta:
+corsa nel test sotto carico (5 su 5 da solo), corretta aspettando tutti e tre.
+
+1. **Il rifiuto del Cestino detto nella domanda.** `working_tree_preview` rifiuta, con il motivo e il
+   pulsante spento, quando il Cestino non terrebbe ciò che la lettura gli manda
+   (`trash::why_the_bin_would_not_keep_them`, lo stesso controllo di `move_to_trash`); la domanda non
+   promette più *where you can restore them* (solo per un rifiuto del Cestino:
+   `WorkingTreePreview::refused_by_the_bin`). Vale per *Discard*, *Discard all* e *Discard all
+   changes*; il restore, *Undo Stash Apply* e i dialoghi dei sottomoduli si fermano al clic come
+   prima, senza toccare nulla. Dal vivo su `I:` a 1 MB per un minuto (rimesso a 97433):
+   `cestino-rifiuto-nella-domanda.jpg`. Test unitario della domanda.
+2. **La colonna *Date* stretta.** I commit di quest'anno perdono l'anno (`12-02 14:08`), o mostrano il
+   solo giorno dove nemmeno quello ci sta; quelli più vecchi mostrano il giorno con l'anno, senza
+   l'ora. Dal vivo alla finestra iniziale: `12-02 16:56`. Test e2e che scorre le larghezze, a 24 e 12
+   ore (falliva senza la correzione), e test unitario dei formati.
+3. ***Deinitialize* e *Delete This Submodule* nominano i file** cambiati e non tracciati (i primi sei e
+   quanti altri; un repository con la sua `/`; righe singole accorciate con "…", perché il dialogo
+   stia nella finestra minima). I test e2e esistenti chiedono ora anche i nomi (fallivano senza).
+   Resta: le cartelle con un `.git` rotto che portano via non sono né contate né nominate.
+4. **`http.allowNTLMAuth=true` chiede la fiducia**, come `http.sslVerify=false` (test che falliva).
+5. **Il generatore su Windows a 10 casi** (uno per azione, il minimo che le prova tutte; circa 40 s)
+   e **la prova a vuoto `git rm -n` non più segnata come errore** nella Git Console (test).
+
+La contro-revisione ha trovato e fatto correggere: una riga della guida rovinata da un mio script
+(`\12` letto come escape), 7 casi che non provavano tre azioni, la data compatta ancora tagliabile
+alla larghezza minima e a 12 ore, i repository elencati senza `/` e i dialoghi senza scorrimento, la
+frase del Cestino tolta per qualsiasi rifiuto, e CHANGELOG e guida che promettevano l'avviso per
+azioni che non lo danno.

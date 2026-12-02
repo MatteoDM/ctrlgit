@@ -609,11 +609,9 @@ sistemi che mancavano. I passi dettagliati sono in
     `GetFinalPathNameByHandle` (verifica, 4.1);
   - Windows, non provato: il kill del lanciatore `git.exe` dopo 10 s del controllo di fiducia; un
     repository SHA-256 enorme con il ripiego `git ls-files` oltre i 10 s;
-  - Windows, aperto: il generatore fa 15 casi in 59,5 s, l'obiettivo era sotto i 30 s (circa 7 casi;
-    verifica, 3.4);
-  - Windows, aperto: *Deinitialize* e *Delete This Submodule…* contano i file che si perdono e non li
-    nominano (scelta U5 da confermare; verifica, 4.3); non provati il conteggio *N file(s), M of them in
-    repositories that stay* e il pulsante spento del discard dei soli file di un repository tenuto;
+  - Windows, non provati: il conteggio *N file(s), M of them in repositories that stay* e il pulsante
+    spento del discard dei soli file di un repository tenuto; *Delete* e *Deinitialize* non contano né
+    nominano le cartelle con un `.git` rotto che portano via (verifica, 10);
   - Windows, con un antivirus aziendale: il costo della sonda del `.git` prima di ogni processo git e
     della camminata su disco all'avvio; la domanda dei discard misurata con Defender, 0,25–1,5 s
     (Linux 20–70 ms; verifica, 6);
@@ -623,18 +621,16 @@ sistemi che mancavano. I passi dettagliati sono in
     con le scorciatoie di macOS).
 - [ ] **Windows: *Discard* con il Cestino, ciò che resta** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
   sezioni 5 e 9): corretti il 02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
-  del tempo nella domanda e *Cancel* dopo il Cestino. Restano: la domanda lo dice solo alla conferma
-  (farlo nella lettura in background); un'azione che chiama il Cestino più volte è controllata pezzo
-  per pezzo; un volume montato in una cartella e il criterio *RecycleBinSize*; la stima per restore e
-  *Undo Stash Apply*. Il Cestino resta lento (10–25 ms a file): dopo il rilascio, valutare di salvare
-  in git il contenuto scartato (un `hash-object` per tutti) con una lista *Recently Discarded*.
-- [ ] **Graph, la colonna *Date* di una nuova installazione** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
-  4.6): alla finestra iniziale (1280×820) si legge `2026-12-02…`, senza l'ora; quale colonna cede è da
-  scegliere.
-- [ ] **Trust, `http.allowNTLMAuth`** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
-  1): un repository con `http.allowNTLMAuth=true` apre senza domanda; da classificare come
-  `http.sslVerify` o lasciare così. Anche: righe della domanda senza limite di numero e valori con a
-  capo non sostituiti.
+  del tempo nella domanda e *Cancel* dopo il Cestino; poi la domanda di *Discard*, *Discard all* e
+  *Discard all changes* che lo dice prima del clic. Restano: il restore, *Undo Stash Apply* e i
+  dialoghi dei sottomoduli lo dicono solo alla conferma; un'azione che chiama il Cestino più volte è
+  controllata pezzo per pezzo; un volume montato in una cartella e il criterio *RecycleBinSize*; la
+  stima per restore e *Undo Stash Apply*. Il Cestino resta lento (10–25 ms a file): dopo il rilascio,
+  valutare di salvare in git il contenuto scartato (un `hash-object` per tutti) con una lista
+  *Recently Discarded*.
+- [ ] **Trust, la domanda** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), 1):
+  righe senza limite di numero (con `help.autocorrect` ogni alias è una riga) e valori con a capo non
+  sostituiti.
 - [ ] **Test Connection con un token valido** su GitHub, GitLab e Azure DevOps (soprattutto
   Azure: `_apis/connectionData` senza versione), anche su un Azure DevOps Server.
 - [ ] **PR e MR di progetti privati** su GitLab e Azure DevOps: elenco, filtri, checkout.
