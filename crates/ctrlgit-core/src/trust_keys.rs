@@ -926,7 +926,14 @@ const GIT_FOR_WINDOWS: &[(&str, Class)] = &[
     ("core.longpaths", Nothing),
     ("core.useBuiltinFSMonitor", Nothing),
     ("core.WSLCompat", Nothing),
+    // Git for Windows 2.56: a yes or no, a number of paths for `git repo structure`, and the
+    // `survey.*` settings `git survey` reads no more.
+    ("http.allowNTLMAuth", Nothing),
     ("http.sslAutoClientCert", Nothing),
+    ("repo.structure.*", Nothing),
+    ("sendpack.sideband", Nothing),
+    ("survey.*", Nothing),
+    ("windows.appendAtomically", Nothing),
 ];
 
 /// Git LFS's keys (git-lfs-config(5), as of 2026-11-30). It reads the repository's own settings,
