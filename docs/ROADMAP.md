@@ -5,7 +5,8 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra nella
-sezione giusta, in ordine di utilità. Aggiornata al 2026-12-02 (la chiusura della review
+sezione giusta, in ordine di utilità. Aggiornata al 2026-12-04 (i limiti rimasti del rebase che
+mette da parte i file non tracciati, `f08603bd`; prima, al 2026-12-02: la chiusura della review
 2026-12-01b; prima, al 2026-12-01: la chiusura della review 2026-12-01 e del piano della
 ristrutturazione; prima, al 2026-11-30: la chiusura dei due piani ancora aperti; prima, al
 2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e
@@ -619,6 +620,20 @@ sistemi che mancavano. I passi dettagliati sono in
     restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
   - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
     con le scorciatoie di macOS).
+- [ ] **Rebase con i file non tracciati messi da parte: Windows e macOS dopo l'ultima tornata**
+  (`f08603bd`, 04/12/2026). Su Windows, prima delle correzioni finali (`60f6dc5`), sono passati i
+  test core (13/13) e UI (3/3), i rename che cambiano solo le maiuscole, un file in sola lettura e
+  20 000 file (git 17,0 s, che li cancella; CtrlGit 39,3 s, che li tiene; Defender spento). Restano:
+  - Windows: la rimozione e il prune di un worktree che tiene file messi da parte (il rifiuto, la
+    nota nel dialogo *Remove Worktree*), `worktree.useRelativePaths`, e un file aperto da un altro
+    programma: non è più copiato quando il rename fallisce, resta dov'è e git fa ciò che fa da solo
+    (si ferma; se il file è ignorato, lo cancella);
+  - Windows, con Defender acceso: gli stessi 20 000 file;
+  - macOS: nomi scritti in NFC nei commit e in NFD su disco (o il contrario) con
+    `core.precomposeUnicode`: il confronto dei nomi è esatto, quindi un file potrebbe non essere
+    riconosciuto e non essere messo da parte; git allora si ferma, o cancella il file se è ignorato
+    (il caso principale: `build/`, `node_modules/`); il `TMPDIR` dietro un symlink nel confronto dei
+    percorsi dei worktree.
 - [ ] **Windows: *Discard* con il Cestino, ciò che resta** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
   sezioni 5 e 9): corretti il 02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
   del tempo nella domanda e *Cancel* dopo il Cestino; poi la domanda di *Discard*, *Discard all* e
@@ -785,6 +800,32 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   lo dice (la libreria standard di Rust non crea i junction).
 - **macOS, hook**: il PATH prende le cartelle di sistema e di Homebrew, non quelle di nvm, mise,
   asdf o `~/.local/bin`.
+- **Rebase con i file non tracciati messi da parte** (`f08603bd`, 04/12/2026, tre contro-revisioni).
+  Dove un file ignorato non viene messo da parte, git fa ciò che faceva da solo: lo sovrascrive e
+  lo cancella senza dirlo (un nome non riconosciuto, un rename rifiutato, i merge qui sotto).
+  - Non vale per un pull con rebase (la guida lo dice).
+  - I merge riapplicati con `rebase.rebaseMerges` (solo da config: CtrlGit non passa
+    `--rebase-merges`, e l'editor interattivo non ha righe di merge) non sono letti
+    (`rev-list --no-merges`): un percorso che solo un merge cancella non è messo da parte; uno
+    cancellato da un commit e riaggiunto da un merge sì, e il restore tiene la copia dell'utente
+    (*the branch tracks their path now*) invece di lasciare a git il rifiuto.
+  - La protezione dei worktree vale solo dentro CtrlGit: un `git worktree remove` o
+    `git worktree prune` da terminale o da un altro client, e il prune automatico di `git gc`
+    (`gc.worktreePruneExpire`, tre mesi di default), cancellano `.git/worktrees/<id>/ctrlgit-set-aside`
+    con le copie tenute; la guida dice solo di `git gc`. Il controllo del prune considera sparita
+    la cartella con `symlink_metadata`: un `.git` che è un link rotto git lo pota, il controllo no.
+  - Il lock è un mutex del processo, preso dalla rimozione ma non dal prune: due istanze di
+    CtrlGit sullo stesso repository non si escludono, e resta una finestra stretta in cui un rebase
+    avviato in un worktree spostato a mano mentre il prune gira mette da parte file in una cartella
+    che il prune cancella.
+  - La rimozione di un worktree, anche con `--force`, è rifiutata finché nella sua cartella Git ci
+    sono file messi da parte: un rebase fermo lì (git la farebbe) o copie tenute da un restore. Si
+    finisce o si annulla il rebase lì, o si spostano i file fuori da quella cartella. Il rifiuto
+    dice dove sono, non che cosa il restore ha tenuto e perché.
+  - Con due cartelle `.git/worktrees/<id>` che nominano lo stesso worktree, sparito dal disco, la
+    rimozione guarda la prima nell'ordine del file system: git può cancellare l'altra senza che i
+    suoi file messi da parte siano stati controllati (il prune le guarda tutte).
+  - Una copia tenuta (`kept`) non viene ritentata da sola: resta nominata finché l'utente la sposta.
 
 ## 4. Test e infrastruttura
 
