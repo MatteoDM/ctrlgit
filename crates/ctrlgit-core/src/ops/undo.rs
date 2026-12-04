@@ -219,9 +219,10 @@ fn branches_moved_along(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
+    // Not read, the branches checked out elsewhere would be moved under those worktrees: the
+    // Undo is refused instead, before anything moved.
     let elsewhere: std::collections::HashSet<String> =
-        git_exec(root, &["worktree", "list", "--porcelain"])
-            .unwrap_or_default()
+        crate::repo::worktree_listing(|| git_exec(root, &["worktree", "list", "--porcelain"]))?
             .lines()
             .filter_map(|line| line.strip_prefix("branch "))
             .map(|name| name.trim().to_string())

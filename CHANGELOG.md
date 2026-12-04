@@ -32,6 +32,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   such as the UHD 630 (driver 31.0.101.2141), the app closed before its window appeared, without
   a message: Intel's Vulkan driver crashed. CtrlGit no longer loads the Vulkan driver unless
   `WGPU_BACKEND` asks for it; other older Intel graphics may have been affected too.
+- **Worktrees stay listed when one is locked or unlocked during a refresh.** When an unlock
+  removed a worktree's lock while the refresh was reading the list, git stopped with "failed to
+  read '.git/worktrees/…/locked'". The sidebar then showed "(No worktrees)", and the worktrees
+  could not be removed or locked from it until the next full refresh. CtrlGit now reads the list
+  again after such a failure. Undo of a drop, which leaves a branch checked out in another
+  worktree where it is, is refused when the worktrees still cannot be listed: it no longer moves
+  that branch under the other worktree.
 
 ## [0.28.0] - 2026-12-03
 

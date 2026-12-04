@@ -653,11 +653,13 @@ fn assemble_repo_state_with_status(
             parse_stashes(&stash_out)
         });
         let t_worktrees = checks.spawn(s, || {
-            let worktree_out = read_or_git(
-                root,
-                inproc_state::worktree_output,
-                &["worktree", "list", "--porcelain"],
-            )
+            let worktree_out = worktree_listing(|| {
+                read_or_git(
+                    root,
+                    inproc_state::worktree_output,
+                    &["worktree", "list", "--porcelain"],
+                )
+            })
             .unwrap_or_default();
             let mut worktrees = parse_worktrees(&worktree_out, root);
             mark_current_worktree_by_real_path(&mut worktrees, root);
@@ -1759,6 +1761,20 @@ pub(crate) fn read_or_git<T: Into<ReadOutput>>(
     git_exec(root, args)
 }
 
+/// `git worktree list --porcelain` as `read` gives it, read a second time when the first read
+/// fails. git dies with "failed to read '.git/worktrees/<name>/locked'" when an unlock deletes
+/// that file between git's look for it and its read, and a refresh does not wait for the lock
+/// or unlock the user runs meanwhile: the failure became an empty list, the sidebar said "(No
+/// worktrees)", and the worktree could not be removed or locked from it until the next full
+/// refresh (seen in the Windows suite under load). The second read sees the lock as it is now.
+/// Every `git worktree list` goes through here; what a second failure means is the caller's.
+pub(crate) fn worktree_listing(mut read: impl FnMut() -> AppResult<String>) -> AppResult<String> {
+    read().or_else(|error| {
+        log::debug!("`git worktree list` failed, read again: {error}");
+        read()
+    })
+}
+
 /// What a command printed; `None` where the command fails (`rev-parse --verify` of an unborn
 /// HEAD, `symbolic-ref` of a detached one).
 pub(crate) struct ReadOutput(Option<String>);
@@ -2661,6 +2677,85 @@ fn read_diff_sides_raw_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unlock that deletes a worktree's `locked` file while `git worktree list` reads it makes
+    /// git die: the refresh read the list again, and the worktree stays listed. The race is made
+    /// certain here with a `locked` git finds and cannot read (a folder), gone before the second
+    /// read as the unlock leaves it.
+    #[test]
+    fn a_worktree_list_cut_short_by_an_unlock_is_read_again() {
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_worktree_unlock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let top = dir.to_str().unwrap();
+        crate::git::exec::git_exec(top, &["init", "-q", "-b", "main", "repo"]).unwrap();
+        let repo = dir.join("repo");
+        let root = repo.to_str().unwrap();
+        crate::git::exec::git_exec(
+            root,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        let side = dir.join("side");
+        crate::git::exec::git_exec(
+            root,
+            &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+        )
+        .unwrap();
+        let locked = repo.join(".git/worktrees/side/locked");
+        let list = || crate::git::exec::git_exec(root, &["worktree", "list", "--porcelain"]);
+
+        let mut reads = 0;
+        let out = worktree_listing(|| {
+            reads += 1;
+            if reads == 1 {
+                std::fs::create_dir(&locked).unwrap();
+                let cut = list();
+                std::fs::remove_dir(&locked).unwrap();
+                let error = cut.expect_err("git dies on a `locked` it cannot read");
+                assert!(error.to_string().contains("failed to read"), "{error}");
+                return Err(error);
+            }
+            list()
+        })
+        .expect("read again");
+        assert_eq!(reads, 2);
+        let worktrees = parse_worktrees(&out, root);
+        assert_eq!(worktrees.len(), 2, "{out}");
+        assert!(worktrees[1].path.ends_with("/side"), "{out}");
+
+        // Read once when git answers; the second failure is the caller's.
+        let mut reads = 0;
+        assert!(
+            worktree_listing(|| {
+                reads += 1;
+                list()
+            })
+            .is_ok_and(|out| !out.is_empty())
+        );
+        assert_eq!(reads, 1);
+        let mut reads = 0;
+        assert!(
+            worktree_listing(|| {
+                reads += 1;
+                Err(AppError::GitError("fatal".into()))
+            })
+            .is_err()
+        );
+        assert_eq!(reads, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A gitlink row at another commit: its history is hashed once a tick, by `submodule_digest`
     /// for a declared submodule and by `working_digest` for an embedded repository, never by
