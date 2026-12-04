@@ -623,12 +623,19 @@ sistemi che mancavano. I passi dettagliati sono in
 - [ ] **Rebase con i file non tracciati messi da parte: Windows e macOS dopo l'ultima tornata**
   (`f08603bd`, 04/12/2026). Su Windows, prima delle correzioni finali (`60f6dc5`), sono passati i
   test core (13/13) e UI (3/3), i rename che cambiano solo le maiuscole, un file in sola lettura e
-  20 000 file (git 17,0 s, che li cancella; CtrlGit 39,3 s, che li tiene; Defender spento). Restano:
-  - Windows: la rimozione e il prune di un worktree che tiene file messi da parte (il rifiuto, la
-    nota nel dialogo *Remove Worktree*), `worktree.useRelativePaths`, e un file aperto da un altro
-    programma: non è più copiato quando il rename fallisce, resta dov'è e git fa ciò che fa da solo
-    (si ferma; se il file è ignorato, lo cancella);
-  - Windows, con Defender acceso: gli stessi 20 000 file;
+  20 000 file (git 17,0 s, che li cancella; CtrlGit 39,3 s, che li tiene; Defender spento). Dopo
+  l'ultima tornata (`e0b92a8`, 04/12/2026): core 28/28 (due test saltati, file system senza
+  maiuscole), UI 4/4; rimozione (con e senza `--force`) e prune di un worktree che tiene file messi
+  da parte rifiutati in 8 combinazioni (percorsi assoluti e `worktree.useRelativePaths`, con `\` o
+  con `/` e lettera di unità minuscola), e a rebase finito i file tornano e la rimozione riesce;
+  20 000 file di nuovo con Defender spento (git 16,6–16,9 s, CtrlGit 39,2–39,5 s). Un file aperto
+  senza condivisione della cancellazione veniva perso: lasciato dov'era, git si fermava su A e un
+  *Continue* (o *Retry* di *File in Use*), chiuso il programma, lo sovrascriveva e lo cancellava;
+  ora il rebase non parte e dice quale file chiudere (branch `fix/rebase-held-file`). Restano:
+  - Windows, con Defender acceso: gli stessi 20 000 file (sulla macchina di prova una policy,
+    `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection`, lo tiene spento);
+  - Windows, nella finestra vera: la nota nel dialogo *Remove Worktree*, il messaggio del rebase
+    rifiutato per un file aperto;
   - macOS: nomi scritti in NFC nei commit e in NFD su disco (o il contrario) con
     `core.precomposeUnicode`: il confronto dei nomi è esatto, quindi un file potrebbe non essere
     riconosciuto e non essere messo da parte; git allora si ferma, o cancella il file se è ignorato
@@ -802,7 +809,8 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   asdf o `~/.local/bin`.
 - **Rebase con i file non tracciati messi da parte** (`f08603bd`, 04/12/2026, tre contro-revisioni).
   Dove un file ignorato non viene messo da parte, git fa ciò che faceva da solo: lo sovrascrive e
-  lo cancella senza dirlo (un nome non riconosciuto, un rename rifiutato, i merge qui sotto).
+  lo cancella senza dirlo (un nome non riconosciuto, i merge qui sotto). Un file che non si
+  riesce a spostare (aperto da un altro programma su Windows) ferma il rebase prima che parta.
   - Non vale per un pull con rebase (la guida lo dice).
   - I merge riapplicati con `rebase.rebaseMerges` (solo da config: CtrlGit non passa
     `--rebase-merges`, e l'editor interattivo non ha righe di merge) non sono letti

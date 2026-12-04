@@ -60,8 +60,11 @@ pub struct Restored {
 }
 
 /// Moves into the Git directory the untracked files (ignored or not) that `replay` tracks only
-/// on its way, and returns how many it moved. Best effort: what cannot be read or moved stays,
-/// and git says what it says about it. A folder is never moved, nor a file inside a nested
+/// on its way, and returns how many it moved. Best effort: what cannot be read stays, and git
+/// says what it says about it. A file found there that cannot be moved (another program has it
+/// open on Windows) puts back what was moved and refuses ([`AppError::Refused`]): git would
+/// stop at the commit that tracks it, and a Continue once that program lets go of it would
+/// write over it, then delete it. A folder is never moved, nor a file inside a nested
 /// repository or below a symbolic link, nor one whose name differs in case from the path, nor
 /// one the index tracks in another case (a case-insensitive file system).
 pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
@@ -105,14 +108,35 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
     std::fs::write(run.join(LIST), list)?;
     let files = run.join(FILES);
     let mut moved = 0;
+    let mut held = Vec::new();
     for path in in_the_way {
         let aside = files.join(path);
-        if let Some(parent) = aside.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-            && move_file(&top.join(path), &aside).is_ok()
+        if !aside
+            .parent()
+            .is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
         {
-            moved += 1;
+            continue;
         }
+        match move_file(&top.join(path), &aside) {
+            Ok(()) => moved += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => held.push(format!("'{path}' ({error})")),
+        }
+    }
+    if !held.is_empty() {
+        // git would stop at the commit that tracks it ("unable to unlink", "would be
+        // overwritten"); once the program lets go of it, a Retry in *File in Use* or a Continue
+        // writes over an ignored one and deletes it with the commit that stops tracking it. The
+        // rebase does not start.
+        let mut message = format!(
+            "Nothing was rebased: the rebase needs these untracked files out of its way, and they could not be set aside: {}. Another program may have them open: close it, then rebase again.",
+            held.join(", ")
+        );
+        if let Some(back) = said(root, restore_unlocked(root)) {
+            message.push('\n');
+            message.push_str(&upper_first(&back));
+        }
+        return Err(AppError::Refused(message));
     }
     if moved == 0 {
         let _ = std::fs::remove_dir_all(&run);
@@ -162,7 +186,11 @@ pub(crate) fn with_files_set_aside<T>(
     // What an earlier rebase left aside goes back first: this one, and git's checks, see the
     // working tree as it is.
     let earlier = said(root, restore_unlocked(root));
-    let _ = set_aside_for_replay(root, replay);
+    // A file that is in the way and cannot be moved (held open on Windows) stops it before it
+    // starts; any other failure to read leaves the files to git, as before.
+    if let Err(error @ AppError::Refused(_)) = set_aside_for_replay(root, replay) {
+        return (Err(error), earlier);
+    }
     let result = rebase();
     let now = said(root, restore_unlocked(root));
     let kept = match (earlier, now) {
