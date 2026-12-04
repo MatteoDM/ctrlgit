@@ -2445,6 +2445,99 @@ fn e2e_files_set_aside_come_back_when_the_rebase_is_aborted_in_a_terminal() {
     );
 }
 
+/// A file in the rebase's way that cannot be set aside (another program holds it open on
+/// Windows, a read-only folder elsewhere): the rebase from the branch menu does not start, the
+/// status says so as a failure naming the file, and the build's output stays where it is.
+#[test]
+fn e2e_a_file_in_the_way_that_cannot_be_set_aside_stops_the_rebase_and_is_named() {
+    run_isolated!(
+        "e2e_a_file_in_the_way_that_cannot_be_set_aside_stops_the_rebase_and_is_named",
+        |area| {
+            let repo = folder_tracked_then_ignored_repo(area);
+            let tip = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| {
+                !app.is_refreshing && app.repo_state.is_some()
+            });
+            d.settle();
+
+            #[cfg(windows)]
+            let in_use = {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1) // FILE_SHARE_READ: no deleting or moving it
+                    .open(repo.join("gen/f2"))
+                    .expect("open gen/f2 without sharing its deletion")
+            };
+            #[cfg(not(windows))]
+            struct ReadOnly(std::path::PathBuf);
+            #[cfg(not(windows))]
+            impl Drop for ReadOnly {
+                fn drop(&mut self) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                }
+            }
+            #[cfg(not(windows))]
+            let in_use = {
+                use std::os::unix::fs::PermissionsExt;
+                let folder = repo.join("gen");
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o555))
+                    .expect("make gen read-only");
+                let in_use = ReadOnly(folder.clone());
+                if fs::write(folder.join(".probe"), "").is_ok() {
+                    eprintln!("skipped: a read-only folder does not stop this user (root)");
+                    let _ = fs::remove_file(folder.join(".probe"));
+                    return;
+                }
+                in_use
+            };
+
+            d.app.handle_branch_action(
+                &d.ctx.clone(),
+                BranchAction::RebaseCurrentOnto("main".into()),
+            );
+            d.run_until("the rebase to be refused", |app| {
+                jobs_and_their_refresh_done(app) && status_text(app).contains("Nothing was rebased")
+            });
+            drop(in_use);
+            let status = status_text(&d.app);
+            // The file first: the status bar shows the start of the line (gen/f1 too where the
+            // whole folder is read-only).
+            assert!(
+                status.starts_with("Rebase failed: Nothing was rebased: 'gen/f"),
+                "{status}"
+            );
+            assert!(status.contains("'gen/f2'"), "{status}");
+            assert!(
+                status.contains("in the rebase's way and could not be set aside"),
+                "{status}"
+            );
+            assert!(status.contains("then rebase again ('gen/f"), "{status}");
+            assert!(
+                !crate::app::is_warning_status(&status),
+                "a failure, not a warning: {status}"
+            );
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.operation.clone()),
+                None,
+                "no rebase in progress"
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), tip);
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f1")).unwrap(),
+                "MY BUILD OUTPUT\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f2")).unwrap(),
+                "MY BUILD OUTPUT 2\n"
+            );
+            assert!(!repo.join(".git/ctrlgit-set-aside").exists());
+        },
+    );
+}
+
 #[test]
 fn e2e_a_file_set_aside_whose_place_is_taken_is_said_as_a_warning() {
     run_isolated!(

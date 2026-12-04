@@ -809,8 +809,11 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   asdf o `~/.local/bin`.
 - **Rebase con i file non tracciati messi da parte** (`f08603bd`, 04/12/2026, tre contro-revisioni).
   Dove un file ignorato non viene messo da parte, git fa ciò che faceva da solo: lo sovrascrive e
-  lo cancella senza dirlo (un nome non riconosciuto, i merge qui sotto). Un file che non si
-  riesce a spostare (aperto da un altro programma su Windows) ferma il rebase prima che parta.
+  lo cancella senza dirlo (un nome non riconosciuto, i merge qui sotto; su Windows un link
+  simbolico in un worktree su un altro volume, che non si ricrea senza il diritto di farlo). Un
+  file che non si riesce a spostare (aperto da un altro programma su Windows, una cartella in sola
+  lettura) ferma il rebase prima che parta; su Unix un link simbolico tra file system diversi è
+  ricreato con la stessa destinazione (verificato con un test unitario, non con due volumi veri).
   - Non vale per un pull con rebase (la guida lo dice).
   - I merge riapplicati con `rebase.rebaseMerges` (solo da config: CtrlGit non passa
     `--rebase-merges`, e l'editor interattivo non ha righe di merge) non sono letti

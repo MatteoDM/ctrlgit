@@ -320,6 +320,30 @@ fn a_file_in_the_way_another_program_holds_stops_the_rebase_before_it_starts() {
     }
 }
 
+#[test]
+fn a_held_file_stops_the_interactive_rebase_before_it_starts_too() {
+    // *Drop Commit…* replays A, which tracks gen/f2.
+    let repo = Repo::formerly_tracked_folder(false);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let b = repo.git(&["rev-parse", "HEAD~2"]).trim().to_string();
+    let Some(held) = hold(&repo.0.join("gen/f2")) else {
+        return;
+    };
+    let error = ctrlgit_core::interactive_rebase::drop_commits(repo.root(), &[b])
+        .expect_err("refused before it starts")
+        .to_string();
+    drop(held);
+    assert!(error.contains("Nothing was rebased"), "{error}");
+    assert!(error.contains("'gen/f2'"), "{error}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip, "nothing dropped");
+    assert!(!repo.0.join(".git/rebase-merge").exists());
+    assert!(
+        !repo.0.join(".git/ctrlgit-rebase").exists(),
+        "work dir removed"
+    );
+    assert_build_output_kept(&repo);
+}
+
 /// A rebase of `feature` (which ignores nothing) onto `main`, which tracks `config.json`; the
 /// working tree has its own untracked `config.json`, ignored when `ignored`.
 fn base_tracks_a_file_of_the_working_tree(ignored: bool) -> Repo {
