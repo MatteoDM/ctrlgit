@@ -7,7 +7,7 @@
 //! It is a floor, not the whole list: git does not print the keys documented in other pages
 //! (`filter.<driver>.process`, `tar.<format>.command`) nor those of Git LFS and Git Credential
 //! Manager, which the table keeps by hand. To check another git than the one on `PATH` (the
-//! table was made from Git 2.35 and Git 2.56), put its folder first on `PATH`:
+//! table was made from Git 2.35 and Git 2.56.1), put its folder first on `PATH`:
 //! `PATH=<git>/bin:$PATH cargo test -p ctrlgit-core --test trust_keys_cover_git`.
 
 mod common;

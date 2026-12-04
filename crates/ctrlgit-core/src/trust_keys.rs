@@ -82,7 +82,7 @@ const SCOPED_SECTIONS: &[&str] = &["credential", "http", "sendemail", "sideband"
 /// remote named `--upload-pack=<command>` reaches git's command line wherever its name does.
 const SUBSECTION_READS_AS_AN_OPTION: &[&str] = &["remote"];
 
-/// Every key `git help --config` prints in Git 2.35 and in Git 2.56 (the minimum recommended and
+/// Every key `git help --config` prints in Git 2.35 and in Git 2.56.1 (the minimum recommended and
 /// the latest), and the wildcards that stand for whole sections of messages and colours.
 /// Generated from those lists, then classified by hand; a key a newer git prints goes here.
 #[rustfmt::skip]
@@ -283,6 +283,7 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("core.repositoryFormatVersion", Nothing),
     ("core.restrictinheritedhandles", Nothing),
     ("core.safecrlf", Nothing),
+    ("core.sha1dcBackend", Nothing),
     ("core.sharedRepository", Nothing),
     ("core.sparseCheckout", Nothing),
     ("core.sparseCheckoutCone", Nothing),
@@ -548,6 +549,7 @@ const GIT_KEYS: &[(&str, Class)] = &[
     // out. A file inside the Git folder, included without a condition, is read with the listing.
     ("include.path", RunsIf(rules::outside_the_git_folder)),
     ("includeIf.*.path", Runs),
+    ("index.maxPathLen", Nothing),
     ("index.recordEndOfIndexEntries", Nothing),
     ("index.recordOffsetTable", Nothing),
     ("index.skipHash", Nothing),
