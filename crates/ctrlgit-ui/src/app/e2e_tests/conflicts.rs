@@ -2341,3 +2341,146 @@ fn e2e_the_conflicts_panels_buttons_stay_clear_of_the_scroll_bar() {
         }
     );
 }
+
+/// `feature`: commit A tracks `gen/f1` and `gen/f2`, B changes `b.txt`, C ignores `gen/` and
+/// stops tracking it; `main` changes `b.txt` too, so the rebase stops at B. Checked out:
+/// `feature`, with the build's output still in `gen/`.
+fn folder_tracked_then_ignored_repo(area: &Path) -> PathBuf {
+    let repo = area.join("ignored-output");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(
+        &repo,
+        &["config", "user.email", "ctrlgit-test@example.invalid"],
+    );
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("b.txt"), "base\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    fs::create_dir_all(repo.join("gen")).unwrap();
+    fs::write(repo.join("gen/f1"), "generated 1\n").unwrap();
+    fs::write(repo.join("gen/f2"), "generated 2\n").unwrap();
+    git(&repo, &["add", "gen"]);
+    git(&repo, &["commit", "-qm", "A: add gen"]);
+    fs::write(repo.join("b.txt"), "feature\n").unwrap();
+    git(&repo, &["commit", "-qam", "B"]);
+    fs::write(repo.join(".gitignore"), "gen/\n").unwrap();
+    git(&repo, &["rm", "-r", "-q", "--cached", "gen"]);
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-qm", "C: ignore gen"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("b.txt"), "main\n").unwrap();
+    git(&repo, &["commit", "-qam", "main's b"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+    fs::write(repo.join("gen/f1"), "MY BUILD OUTPUT\n").unwrap();
+    fs::write(repo.join("gen/f2"), "MY BUILD OUTPUT 2\n").unwrap();
+    fs::write(
+        repo.join("README.md"),
+        "a change for the driver to wait for\n",
+    )
+    .unwrap();
+    canonical_path(&repo).expect("canonicalize")
+}
+
+fn rebase_onto_main(d: &mut Driver) {
+    d.app.queue_local_job("Rebasing onto 'main'", None, |root| {
+        rebase(root, "main", None)
+            .map(|_| "Rebased".to_string())
+            .map_err(crate::app::branch_tools::rebase_failed)
+    });
+    d.run_until("the rebase to stop at B", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+            && jobs_and_their_refresh_done(app)
+    });
+}
+
+#[test]
+fn e2e_files_set_aside_come_back_when_the_rebase_is_aborted_in_a_terminal() {
+    run_isolated!(
+        "e2e_files_set_aside_come_back_when_the_rebase_is_aborted_in_a_terminal",
+        |area| {
+            let repo = folder_tracked_then_ignored_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| {
+                !app.is_refreshing && app.repo_state.is_some()
+            });
+            d.settle();
+            rebase_onto_main(&mut d);
+            // Stopped at B, after A: the folder holds A's files, the build's output is aside.
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f1")).unwrap(),
+                "generated 1\n"
+            );
+            assert!(ctrlgit_core::has_set_aside(repo.to_str().unwrap()));
+
+            // Aborted in a terminal: the next read sees the rebase gone.
+            git(&repo, &["rebase", "--abort"]);
+            d.app.refresh_incremental();
+            d.run_until("the files to be put back", |app| {
+                jobs_and_their_refresh_done(app)
+                    && status_text(app).starts_with("Put back 2 untracked file(s)")
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f1")).unwrap(),
+                "MY BUILD OUTPUT\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f2")).unwrap(),
+                "MY BUILD OUTPUT 2\n"
+            );
+            assert!(!ctrlgit_core::has_set_aside(repo.to_str().unwrap()));
+
+            // Read again: nothing more is queued, and the status stays.
+            let status = status_text(&d.app);
+            d.app.refresh_incremental();
+            d.run_until("the read after it", |app| !app.is_refreshing);
+            d.settle();
+            assert_eq!(d.app.local_jobs_pending, 0);
+            assert_eq!(status_text(&d.app), status);
+        },
+    );
+}
+
+#[test]
+fn e2e_a_file_set_aside_whose_place_is_taken_is_said_as_a_warning() {
+    run_isolated!(
+        "e2e_a_file_set_aside_whose_place_is_taken_is_said_as_a_warning",
+        |area| {
+            let repo = folder_tracked_then_ignored_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| {
+                !app.is_refreshing && app.repo_state.is_some()
+            });
+            d.settle();
+            rebase_onto_main(&mut d);
+            git(&repo, &["rebase", "--abort"]);
+            // A build writes the folder again before CtrlGit looks.
+            fs::create_dir_all(repo.join("gen")).unwrap();
+            fs::write(repo.join("gen/f1"), "NEW BUILD\n").unwrap();
+            d.app.refresh_incremental();
+            d.run_until("the restore to say what it kept", |app| {
+                jobs_and_their_refresh_done(app) && status_text(app).contains("'gen/f1'")
+            });
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("1 untracked file(s) set aside for the rebase were not put back (another file is in their place now)"),
+                "{status}"
+            );
+            assert!(crate::app::is_warning_status(&status), "{status}");
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f1")).unwrap(),
+                "NEW BUILD\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("gen/f2")).unwrap(),
+                "MY BUILD OUTPUT 2\n"
+            );
+            let kept = repo.join(".git/ctrlgit-set-aside/1/files/gen/f1");
+            assert_eq!(fs::read_to_string(kept).unwrap(), "MY BUILD OUTPUT\n");
+        },
+    );
+}

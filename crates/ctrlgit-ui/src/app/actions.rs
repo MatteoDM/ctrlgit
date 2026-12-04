@@ -372,7 +372,7 @@ impl CtrlGitApp {
                                 super::branch_tools::stacked_note(&moved)
                             )
                         })
-                        .map_err(|e| format!("Rebase failed: {e}"))
+                        .map_err(super::branch_tools::rebase_failed)
                 });
             }
             SidebarAction::FastForward(target) => {
@@ -617,7 +617,7 @@ impl CtrlGitApp {
                                 super::branch_tools::stacked_note(&moved)
                             )
                         })
-                        .map_err(|e| format!("Rebase failed: {e}"))
+                        .map_err(super::branch_tools::rebase_failed)
                 });
             }
             BranchAction::CreateBranchPrompt(at) => {
@@ -753,7 +753,7 @@ impl CtrlGitApp {
                                 super::branch_tools::stacked_note(&moved)
                             )
                         })
-                        .map_err(|e| format!("Rebase failed: {e}"))
+                        .map_err(super::branch_tools::rebase_failed)
                 });
             }
             DropAction::Push {

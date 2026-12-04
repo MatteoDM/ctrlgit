@@ -18,6 +18,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`vulkan`, `gl`).
 
 ### Fixed
+- **A rebase gets through untracked files its commits track only on the way, and leaves them on
+  disk.** When the branch's first commits tracked a folder that a later commit ignored (build
+  output still on disk), the rebase stopped at the first of them ("untracked working tree files
+  would be overwritten") and only deleting the folder let it go on; when the base ignored the
+  folder too, git overwrote its files and deleted them without a word. CtrlGit now sets those
+  files aside in the Git directory while the rebase runs and puts them back when it ends,
+  finished or aborted (in CtrlGit or a terminal), as GitKraken leaves them. Only files whose
+  path the rebased branch no longer tracks are set aside: anything else is left to git, as git
+  does it. Removing a linked worktree puts them back first, and removing or pruning one is
+  refused while some still wait in its Git directory.
 - **CtrlGit opens on PCs whose Intel Vulkan driver crashed it.** On Windows, with Intel graphics
   such as the UHD 630 (driver 31.0.101.2141), the app closed before its window appeared, without
   a message: Intel's Vulkan driver crashed. CtrlGit no longer loads the Vulkan driver unless

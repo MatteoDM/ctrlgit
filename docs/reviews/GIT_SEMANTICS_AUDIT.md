@@ -2204,3 +2204,38 @@ Test: `e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`
 roadmap) era già rifiutato dalla regola della fase 2 della review 2026-11-26
 (`refuse_a_repository_not_utf8`): `every_discard_reaching_a_broken_repository_under_a_name_not_utf8_refuses`
 (`tests/discard_protections.rs`) lo prova per ogni discard, la sua domanda, Cestino acceso e spento.
+
+### 53. Rebase fermato (o file persi) da file non tracciati sulla sua strada
+
+Caso reale di Matteo (2026-12-04): un ramo i cui primi commit tracciano una cartella (output di build)
+che un commit successivo mette in `.gitignore` con `git rm --cached`; la cartella è ancora sul disco.
+Rebase su un ramo che non la conosce: `git rebase` si ferma al primo commit che la traccia
+("untracked working tree files would be overwritten by merge"), e si va avanti solo cancellandola;
+GitKraken arriva in fondo e la lascia dov'era. Il risultato (commit, alberi) è identico nei due client.
+Peggio, verificato con git 2.56: se anche la base ignora la cartella, git sovrascrive i file ignorati
+al primo commit e li cancella a quello che smette di tracciarli, senza dire nulla; e un `.env`
+ignorato che la base traccia viene sovrascritto dal template, perso.
+
+Alternative valutate: `--autostash` salva solo i file tracciati; `git stash -u/--all` attraversa tutto
+l'albero (un `node_modules` intero) e il pop fallisce su un percorso che il ramo ora traccia;
+`git replay` (in memoria, sperimentale) non esegue hook né firma e non si ferma sui conflitti: un
+rebase diverso da quello di git. Scelta: il comando resta `git rebase`, identico; prima di avviarlo
+`ops::set_aside_for_replay` sposta in `.git/ctrlgit-set-aside/<n>/` i soli file non tracciati
+(ignorati o no) nei percorsi la cui *ultima* modifica nei commit rigiocati è una cancellazione
+(`git log --name-status` nell'ordine del rebase, `onto...branch` con `--cherry-pick
+--right-only` come git, che salta i commit già applicati; per il piano interattivo, senza i drop): il
+risultato non li traccia, git ci inciampa solo di passaggio. Un percorso che il risultato traccia
+(la base lo aggiunge, un commit lo aggiunge per sempre) resta a git: rifiuto, o sovrascrittura di
+un file ignorato, come in un checkout. La prima versione spostava anche quelli e li teneva da
+parte: la contro-revisione l'ha bocciata come cambio di semantica, e su un file system
+case-insensitive spostava file tracciati (`Readme.md` per `README.md`): ora il nome va confrontato
+con l'elenco della cartella. Mai cartelle, file in repository annidati o sotto link simbolici,
+né nulla con un'altra operazione in corso. `restore_set_aside` li rimette quando nessun rebase è
+in corso (il job che l'ha finito, continue/skip/abort, o `settle_put_back` quando nulla di CtrlGit
+gira nel repository, dopo un refresh che vede il rebase finire o la prima lettura), mai sopra un
+file (hard link, che fallisce su un nome esistente) né attraverso un link o un sottomodulo; uno
+che non può tornare resta là, nominato con la cartella (`PartlyDone`). Un lock per directory Git.
+Una pull con rebase resta di git. Restano come in git gli scambi cartella/file (un file ignorato
+dove un commit mette una cartella, o viceversa).
+
+Test: `tests/rebase_untracked_in_the_way.rs`.

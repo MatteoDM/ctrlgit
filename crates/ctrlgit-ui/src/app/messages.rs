@@ -770,7 +770,11 @@ impl CtrlGitApp {
                 }
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
                     if let Some(mut repo) = self.repo_state.take() {
+                        let was_rebasing = repo.operation.as_deref() == Some("rebase");
                         repo.apply_working(snapshot);
+                        if was_rebasing {
+                            self.note_rebase_end(None, &repo);
+                        }
                         // An operation aborted in a terminal moves no ref: only this read says
                         // it is over, and what stopped it goes with it.
                         self.settle_hook_notes(&repo);
@@ -783,6 +787,7 @@ impl CtrlGitApp {
                         self.maybe_auto_open_conflict_view();
                         self.settle_expectations();
                         self.settle_half_done();
+                        self.settle_put_back();
                         if let Some(status) = self.status_after_refresh.take() {
                             self.set_status(status);
                         } else if let Some(error) = selected_diff_error {
@@ -806,6 +811,7 @@ impl CtrlGitApp {
                     // against the state shown.
                     self.settle_expectations();
                     self.settle_half_done();
+                    self.settle_put_back();
                     if let Some(status) = self.status_after_refresh.take() {
                         self.set_status(status);
                     }
@@ -823,6 +829,9 @@ impl CtrlGitApp {
                 // from the state drawn before this read (an operation a hook stopped as it
                 // started is not in that one yet).
                 self.settle_hook_notes(&new_state);
+                let before = self.repo_state.take();
+                self.note_rebase_end(before.as_ref(), &new_state);
+                self.repo_state = before;
                 if let Some(solo) = self.solo_ref.clone() {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
@@ -878,6 +887,7 @@ impl CtrlGitApp {
                 self.maybe_auto_open_conflict_view();
                 self.settle_expectations();
                 self.settle_half_done();
+                self.settle_put_back();
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(match url_note {
                         Some(note) => format!("{}. {note}", status.trim_end_matches('.')),

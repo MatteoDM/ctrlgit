@@ -153,6 +153,66 @@ impl CtrlGitApp {
         });
     }
 
+    /// A read that shows no rebase after one did (`before` `None`: the state just replaced was
+    /// a rebase's), or the first read of a repository: files set aside for a rebase that ended
+    /// outside CtrlGit (in a terminal), or before CtrlGit was last closed, may wait in its Git
+    /// directory. Noted only; [`Self::settle_put_back`] looks. No git, no file read here.
+    pub(super) fn note_rebase_end(
+        &mut self,
+        before: Option<&ctrlgit_core::types::RepoState>,
+        now: &ctrlgit_core::types::RepoState,
+    ) {
+        if now.operation.as_deref() == Some("rebase") {
+            return;
+        }
+        let ended_or_first = before.is_none_or(|before| {
+            before.root != now.root || before.operation.as_deref() == Some("rebase")
+        });
+        if ended_or_first {
+            self.put_back_due.insert(now.root.clone());
+        }
+    }
+
+    /// Puts back the files set aside for a rebase in the repository [`Self::note_rebase_end`]
+    /// noted, once nothing of CtrlGit's runs there: the action or job that ended a rebase puts
+    /// them back itself and says what it kept, which a job queued behind it would cover with
+    /// its own words. One look in the Git directory (`ctrlgit_core::has_set_aside`), then a job
+    /// only when files wait.
+    pub(super) fn settle_put_back(&mut self) {
+        let root = self.repo_root.clone();
+        if !self.put_back_due.contains(&root)
+            || self.repo_busy(&root)
+            || self
+                .repo_state
+                .as_ref()
+                .is_some_and(|repo| repo.operation.as_deref() == Some("rebase"))
+        {
+            return;
+        }
+        self.put_back_due.remove(&root);
+        if !ctrlgit_core::has_set_aside(&root) {
+            return;
+        }
+        self.queue_local_job(
+            "Putting back the untracked files set aside for the rebase",
+            None,
+            |root| {
+                ctrlgit_core::restore_set_aside(root)
+                    .map(|restored| {
+                        restored.kept.unwrap_or_else(|| {
+                            format!(
+                                "Put back {} untracked file(s) set aside for the rebase",
+                                restored.put_back
+                            )
+                        })
+                    })
+                    .map_err(|e| {
+                        format!("Could not put back the files set aside for the rebase: {e}")
+                    })
+            },
+        );
+    }
+
     /// While a merge, rebase, cherry-pick or revert is in progress (or files are left in
     /// conflict), a full-width bar under the toolbar says so and offers the way out: resolve the
     /// conflicts or continue, restart conflict resolution of the current commit, and abort.

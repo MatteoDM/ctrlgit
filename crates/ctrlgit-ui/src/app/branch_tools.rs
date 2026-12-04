@@ -367,6 +367,16 @@ impl CtrlGitApp {
     }
 }
 
+/// What the status line says of a rebase that did not end as planned: "Rebase failed: …", or,
+/// for one that finished but could not put back every untracked file it set aside, what it says
+/// of them as it is.
+pub(crate) fn rebase_failed(error: ctrlgit_core::AppError) -> String {
+    match error {
+        ctrlgit_core::AppError::PartlyDone(message) => message,
+        error => format!("Rebase failed: {error}"),
+    }
+}
+
 /// What the status line of a rebase adds about the branches stacked on its commits that moved
 /// with them (`--update-refs`): nothing when none did.
 pub(crate) fn stacked_note(moved: &[String]) -> String {

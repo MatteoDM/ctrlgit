@@ -382,6 +382,8 @@ pub struct WorktreeRemoveForm {
     pub delete_branch: bool,
     pub delete_remote: bool,
     pub force: bool,
+    /// Where files set aside for a rebase there wait, read when the dialog opened.
+    pub set_aside: Option<String>,
 }
 
 impl CtrlGitApp {
@@ -641,6 +643,8 @@ impl CtrlGitApp {
             upstream,
             locked: wt.locked.is_some(),
             force: false,
+            set_aside: ctrlgit_core::ops::set_aside_waiting(&wt.path)
+                .map(|folder| folder.display().to_string()),
         };
         self.prompt_modal = Some(PromptModal::RemoveWorktree(Box::new(form)));
     }
@@ -1910,6 +1914,17 @@ pub(super) fn render_remove_worktree(
             format!(
                 "{} It is locked: git refuses to remove it until it is unlocked (its menu, Unlock This Worktree).",
                 Codicon::Lock.glyph()
+            ),
+            warning(),
+        );
+    }
+    if let Some(folder) = &form.set_aside {
+        ui.add_space(4.0);
+        sentence(
+            ui,
+            format!(
+                "{} Untracked files set aside for a rebase there wait in {folder}: they are put back first, and the removal is refused while some are still there (a rebase stopped there, or a copy kept), since it would delete them.",
+                Codicon::Warning.glyph()
             ),
             warning(),
         );

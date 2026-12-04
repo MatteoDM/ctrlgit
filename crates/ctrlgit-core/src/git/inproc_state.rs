@@ -9,8 +9,9 @@
 use super::inproc::{InprocResult, err, lossy, open, require_enabled};
 use crate::types::Commit;
 use gix::bstr::{BStr, ByteSlice};
+use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Where `git log` starts, in the order of its arguments.
 #[derive(Debug, Clone, Copy)]
@@ -808,6 +809,96 @@ pub fn index_gitlinks(root: &str, paths: &[&str]) -> InprocResult<HashSet<String
         .filter(|path| wanted.contains(path.as_bytes()))
         .map(|path| path.to_str_lossy().into_owned())
         .collect())
+}
+
+/// The paths among `paths` (from the top, slash-separated) that the index of the repository at
+/// `root` tracks: an entry at any stage, or a folder of a sparse index above it. One read of the
+/// index, then a lookup per path. With `core.ignoreCase` a path the index has in another case
+/// is tracked too (a case-insensitive file system finds the tracked `docs/guide.md` at
+/// `Docs/guide.md`). Each path found maps to the index's own spelling of it.
+pub fn index_tracks(root: &str, paths: &[String]) -> InprocResult<HashMap<String, String>> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    let sparse_folder_above = |path: &str| {
+        path.match_indices('/').any(|(at, _)| {
+            let folder = &path[..=at];
+            [folder, folder.trim_end_matches('/')].iter().any(|name| {
+                index
+                    .entry_by_path(name.as_bytes().as_bstr())
+                    .is_some_and(|entry| entry.mode == gix::index::entry::Mode::DIR)
+            })
+        })
+    };
+    let mut tracked: HashMap<String, String> = paths
+        .iter()
+        .filter(|path| {
+            index.entry_range(path.as_bytes().as_bstr()).is_some()
+                || (index.is_sparse() && sparse_folder_above(path))
+        })
+        .map(|path| (path.clone(), path.clone()))
+        .collect();
+    if tracked.len() < paths.len() && repo.filesystem_options().map_err(err)?.ignore_case {
+        tracked.extend(tracked_in_another_case(
+            paths.iter().filter(|path| !tracked.contains_key(*path)),
+            index.entries().iter().map(|entry| {
+                let path = entry.path(&index).to_str_lossy();
+                if entry.mode == gix::index::entry::Mode::DIR && !path.ends_with('/') {
+                    Cow::Owned(format!("{path}/"))
+                } else {
+                    path
+                }
+            }),
+        ));
+    }
+    Ok(tracked)
+}
+
+/// The paths among `paths` that one of `tracked` names in another case, or that lie under a
+/// folder of `tracked` (a folder entry of a sparse index, ending with `/`) named in another
+/// case, each with that spelling. Folded to Unicode lowercase, a superset of the ASCII folding
+/// git does: the caller checks on disk that the path is the tracked file.
+pub(crate) fn tracked_in_another_case<'a, T: AsRef<str>>(
+    paths: impl Iterator<Item = &'a String>,
+    tracked: impl Iterator<Item = T>,
+) -> Vec<(String, String)> {
+    let mut wanted: HashMap<String, Vec<&'a String>> = HashMap::new();
+    for path in paths {
+        wanted.entry(path.to_lowercase()).or_default().push(path);
+    }
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut folders: HashMap<String, String> = HashMap::new();
+    for entry in tracked {
+        let entry = entry.as_ref();
+        let folded = entry.to_lowercase();
+        if folded.ends_with('/') {
+            folders.insert(folded, entry.to_string());
+        } else if let Some(originals) = wanted.remove(&folded) {
+            found.extend(
+                originals
+                    .into_iter()
+                    .map(|path| (path.clone(), entry.to_string())),
+            );
+        }
+    }
+    if !folders.is_empty() {
+        for (path, originals) in wanted {
+            let folder = path
+                .match_indices('/')
+                .find_map(|(at, _)| folders.get(&path[..=at]));
+            if let Some(folder) = folder {
+                found.extend(
+                    originals
+                        .into_iter()
+                        .map(|path| (path.clone(), folder.clone())),
+                );
+            }
+        }
+    }
+    found
 }
 
 /// In a sparse checkout whose git clears the Skip Worktree bit of every file it finds on disk as

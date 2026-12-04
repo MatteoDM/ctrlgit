@@ -1095,6 +1095,10 @@ pub struct CtrlGitApp {
     /// while the branch refused is still checked out.
     push_without_hooks_next: Option<hooks::HooklessPush>,
     half_done_due: bool,
+    /// The repositories whose rebase a read saw end (or read for the first time), where files
+    /// set aside for a rebase may wait to be put back (`conflicts::settle_put_back`): each
+    /// checked once it is shown and nothing of CtrlGit's runs there.
+    put_back_due: std::collections::HashSet<String>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
@@ -1665,6 +1669,7 @@ impl CtrlGitApp {
             last_push: None,
             push_without_hooks_next: None,
             half_done_due: false,
+            put_back_due: std::collections::HashSet::new(),
 
             folder_pick_tx,
             folder_pick_rx,
@@ -6092,6 +6097,10 @@ const SUBMODULES_UPDATE_FAILED: &str = "Updating the submodules failed: ";
 pub(crate) fn is_warning_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
     ctrlgit_core::ops::only_post_checkout_hook_failed(first)
+        // A rebase done, with untracked files it set aside kept in the Git directory (a failed
+        // restore said with it stays a failure).
+        || (first.contains(ctrlgit_core::ops::SET_ASIDE_KEPT)
+            && !first.contains(ctrlgit_core::ops::SET_ASIDE_NOT_ALL_BACK))
 }
 
 fn is_failure_status(message: &str) -> bool {
@@ -6112,6 +6121,8 @@ fn is_failure_status(message: &str) -> bool {
     .iter()
     .any(|start| first.starts_with(start))
         || first.contains(" failed:")
+        // A rebase done, but none of the files it set aside could be put back.
+        || first.contains(ctrlgit_core::ops::SET_ASIDE_NOT_ALL_BACK)
         || first.contains(" failed in ")
         || first.ends_with(" failed")
         || first.ends_with(" failed)")
@@ -6232,6 +6243,11 @@ mod action_tests {
                 ctrlgit_core::ops::AUTOSTASH_APPLIED,
             ),
             add(silent, ctrlgit_core::ops::AUTOSTASH_APPLIED),
+            // A rebase done, with files it set aside kept in the Git directory.
+            format!(
+                "The rebase finished, but 1 untracked file(s){}another file is in their place now): 'a'. Your copies are kept in x.",
+                ctrlgit_core::ops::SET_ASIDE_KEPT
+            ),
         ] {
             assert!(super::is_warning_status(&warning), "{warning}");
             assert!(!super::is_failure_status(&warning), "{warning}");
@@ -6264,6 +6280,16 @@ mod action_tests {
             add(
                 silent,
                 "Your uncommitted changes could not be applied again and are kept in the stash 'x': conflict",
+            ),
+            // None of the files a rebase set aside could be put back, alone or with a kept note.
+            format!(
+                "The rebase finished, but the untracked files{}denied): they are in x.",
+                ctrlgit_core::ops::SET_ASIDE_NOT_ALL_BACK
+            ),
+            format!(
+                "The rebase finished, but the untracked files{}denied): they are in x. 1 untracked file(s){}another file is in their place now): 'a'. Your copies are kept in x.",
+                ctrlgit_core::ops::SET_ASIDE_NOT_ALL_BACK,
+                ctrlgit_core::ops::SET_ASIDE_KEPT
             ),
         ] {
             assert!(!super::is_warning_status(&failure), "{failure}");

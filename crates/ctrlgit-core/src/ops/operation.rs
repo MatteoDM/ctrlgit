@@ -466,7 +466,23 @@ fn merge_side_labels(root: &str) -> (String, String) {
 /// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
 pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
     let actual_kind = operation_kind(root, kind);
-    continue_operation_with(root, actual_kind, message, false)
+    let result = continue_operation_with(root, actual_kind, message, false);
+    putting_back(root, actual_kind, result, "The rebase finished")
+}
+
+/// After a command that may end a rebase: the untracked files set aside for it go back
+/// ([`super::restore_set_aside`], a no-op while it is still in progress), and those that could
+/// not are named after `done` ("The rebase finished") or after the command's error.
+fn putting_back(root: &str, kind: &str, result: AppResult<()>, done: &str) -> AppResult<()> {
+    if kind != "rebase" {
+        return result;
+    }
+    let kept = super::said(root, super::restore_set_aside(root));
+    match (result, kept) {
+        (result, None) => result,
+        (Ok(()), Some(kept)) => Err(AppError::PartlyDone(format!("{done}, but {kept}"))),
+        (Err(error), kept) => Err(super::error_with_kept(error, kept)),
+    }
 }
 
 /// Continues a rebase, cherry-pick, revert, patch or merge that a repository hook stopped
@@ -489,7 +505,8 @@ pub fn continue_operation_without_hooks(
             "A {actual_kind} is not continued without hooks."
         )));
     }
-    continue_operation_with(root, actual_kind, message, true)
+    let result = continue_operation_with(root, actual_kind, message, true);
+    putting_back(root, actual_kind, result, "The rebase finished")
 }
 
 fn continue_operation_with(
@@ -736,8 +753,7 @@ pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
-            res?;
-            Ok(())
+            putting_back(root, actual_kind, res.map(|_| ()), "The rebase was aborted")
         }
         other => Err(AppError::GitError(format!(
             "No {other} in progress to abort."
@@ -808,8 +824,7 @@ pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
-            res?;
-            Ok(())
+            putting_back(root, actual_kind, res.map(|_| ()), "The rebase finished")
         }
         other => Err(AppError::GitError(format!(
             "A {other} has no commit to skip."

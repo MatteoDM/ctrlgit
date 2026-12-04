@@ -889,7 +889,24 @@ fn run_interactive_rebase_as(
     if let Some(action) = reflog_action {
         env.push(("GIT_REFLOG_ACTION", action));
     }
-    let result = git_exec_env(root, &args, &env);
+    // Untracked files the replayed commits track only on their way (a folder an early commit
+    // tracked and a later one ignored) wait in the Git directory meanwhile.
+    let replay = crate::ops::Replay {
+        base: match target {
+            RebaseTarget::Branch { base: Some(base) } => Some(base.clone()),
+            _ => None,
+        },
+        revisions: steps
+            .iter()
+            .filter(|step| step.action != RebaseAction::Drop)
+            .map(|step| step.hash.clone())
+            .collect(),
+        no_walk: true,
+        skip_applied: false,
+        fast_forward: fast_forwardable(steps, &stacked),
+    };
+    let (result, kept) =
+        crate::ops::with_files_set_aside(root, &replay, || git_exec_env(root, &args, &env));
     let in_progress =
         || crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase");
     if let (Some(marker), Some(git_dir)) = (&drop_marker, work_dir.parent())
@@ -903,6 +920,12 @@ fn run_interactive_rebase_as(
             let head = git_exec(root, &["rev-parse", "--short", "HEAD"])
                 .map(|hash| hash.trim().to_string())
                 .unwrap_or_default();
+            // Files an earlier rebase left aside that could not go back: said now, once.
+            if let Some(kept) = kept {
+                return Err(AppError::PartlyDone(format!(
+                    "Stopped at {head} to edit it: amend the commit (or commit more), then Continue. Note: {kept}"
+                )));
+            }
             Ok(RebaseOutcome::StoppedToEdit(head))
         }
         Ok(_) => {
@@ -917,16 +940,19 @@ fn run_interactive_rebase_as(
                 .filter(|path| !path.is_empty())
                 .collect();
             if !conflicted.is_empty() {
-                return Err(AppError::PartlyDone(format!(
-                    "The commits were rewritten,{} {}: resolve them. Your changes are also kept in the stash (its 'autostash' entry): drop it once they are back.",
-                    crate::ops::AUTOSTASH_CONFLICTED,
-                    conflicted
-                        .iter()
-                        .take(5)
-                        .map(|path| format!("'{path}'"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
+                return Err(crate::ops::error_with_kept(
+                    AppError::PartlyDone(format!(
+                        "The commits were rewritten,{} {}: resolve them. Your changes are also kept in the stash (its 'autostash' entry): drop it once they are back.",
+                        crate::ops::AUTOSTASH_CONFLICTED,
+                        conflicted
+                            .iter()
+                            .take(5)
+                            .map(|path| format!("'{path}'"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    kept,
+                ));
             }
             let moved = match before {
                 Some(before) => {
@@ -939,25 +965,59 @@ fn run_interactive_rebase_as(
                 }
                 None => Vec::new(),
             };
+            if let Some(kept) = kept {
+                return Err(AppError::PartlyDone(format!(
+                    "The commits were rewritten, but {kept}"
+                )));
+            }
             Ok(RebaseOutcome::Finished { moved })
         }
         // The message files stay: the remaining `exec` lines read them on continue.
         Err(error) if in_progress() => {
             let conflicts = git_exec(root, &["diff", "--name-only", "--diff-filter=U"])
                 .is_ok_and(|paths| !paths.trim().is_empty());
-            Err(AppError::GitError(if conflicts {
+            let stopped = AppError::GitError(if conflicts {
                 format!(
                     "The rebase stopped on a conflict; resolve it and continue, or abort. {error}"
                 )
             } else {
                 format!("The rebase stopped; fix what made it stop and continue, or abort. {error}")
-            }))
+            });
+            Err(crate::ops::error_with_kept(stopped, kept))
         }
         Err(error) => {
             let _ = std::fs::remove_dir_all(&work_dir);
-            Err(error)
+            Err(crate::ops::error_with_kept(error, kept))
         }
     }
+}
+
+/// How many of the first commits of `steps` git may fast-forward over (`skip_unnecessary_picks`):
+/// the leading `pick`s (a reword is a `pick`, then its `exec`), drops passed over as git passes
+/// over them; a line after a commit (`exec`, `update-ref`) ends it after that commit, any other
+/// command, or the `update-ref` a dropped commit with a branch on it leaves, before it.
+fn fast_forwardable(steps: &[PlanStep], stacked: &HashMap<String, Vec<String>>) -> usize {
+    let mut count = 0;
+    // A dropped commit with a branch on it leaves an `update-ref` before the next step.
+    let mut update_ref_pending = false;
+    for step in steps {
+        if step.action == RebaseAction::Drop {
+            update_ref_pending |= stacked.contains_key(&step.hash);
+            continue;
+        }
+        if update_ref_pending {
+            break;
+        }
+        if !matches!(step.action, RebaseAction::Pick | RebaseAction::Reword) {
+            break;
+        }
+        count += 1;
+        let has_exec = step.exec.as_deref().is_some_and(|c| !c.trim().is_empty());
+        if step.action == RebaseAction::Reword || has_exec || stacked.contains_key(&step.hash) {
+            break;
+        }
+    }
+    count
 }
 
 /// The local branches pointing at commits of `steps`, commit → `refs/heads/…`: those an

@@ -2288,7 +2288,7 @@ pub(super) fn render_prompt_modal(
                                         *run = DialogRun::job(queue(format!("Aborting {op_name}"), None, move |root| {
                                             abort_operation(root, &operation)
                                                 .map(|()| format!("{op_name} aborted"))
-                                                .map_err(|error| format!("Could not abort {op_name}: {error}"))
+                                                .map_err(|error| super::failed(&format!("Could not abort {op_name}"), error))
                                         }));
                                         close = true;
                                     }
@@ -3013,7 +3013,7 @@ pub(super) fn render_prompt_modal(
                                     *run = DialogRun::job(queue(label, None, move |root| {
                                         skip_operation(root, &operation)
                                             .map(|()| format!("Skipped {what}"))
-                                            .map_err(|error| format!("Could not skip {what}: {error}"))
+                                            .map_err(|error| super::failed(&format!("Could not skip {what}"), error))
                                     }));
                                     close = true;
                                 }

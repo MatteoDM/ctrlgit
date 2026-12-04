@@ -178,9 +178,26 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
     if let Some(b) = branch {
         args.push(b);
     }
-    git_exec(root, &args)?;
+    // Untracked files the replayed commits track only on their way (a folder the branch's first
+    // commits tracked and a later one ignored) wait in the Git directory meanwhile.
+    let replay = super::Replay {
+        base: Some(onto.to_string()),
+        revisions: vec![format!("{onto}...{}", branch.unwrap_or("HEAD"))],
+        no_walk: false,
+        skip_applied: true,
+        fast_forward: usize::MAX,
+    };
+    let (result, kept) = super::with_files_set_aside(root, &replay, || git_exec(root, &args));
+    if let Err(error) = result {
+        return Err(super::error_with_kept(error, kept));
+    }
     let Some(before) = before else {
-        return Ok(Vec::new());
+        return match kept {
+            Some(kept) => Err(AppError::PartlyDone(format!(
+                "The rebase finished, but {kept}"
+            ))),
+            None => Ok(Vec::new()),
+        };
     };
     let rebased = match branch {
         Some(branch) => branch.to_string(),
@@ -188,7 +205,18 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
             .trim()
             .to_string(),
     };
-    Ok(moved_branches(&before, &local_branch_tips(root)?, &rebased))
+    let moved = moved_branches(&before, &local_branch_tips(root)?, &rebased);
+    match kept {
+        // Said with the branches that moved along, which the status line would have named.
+        Some(kept) if moved.is_empty() => Err(AppError::PartlyDone(format!(
+            "The rebase finished, but {kept}"
+        ))),
+        Some(kept) => Err(AppError::PartlyDone(format!(
+            "The rebase finished and moved the branches stacked on it ({}), but {kept}",
+            moved.join(", ")
+        ))),
+        None => Ok(moved),
+    }
 }
 
 pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {

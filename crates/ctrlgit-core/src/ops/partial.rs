@@ -238,7 +238,22 @@ pub fn is_partly_done(message: &str) -> bool {
         || message.contains(STASH_SAVED)
         || message.contains(AUTOSTASH_CONFLICTED)
         || message.contains(POST_CHECKOUT_FAILED)
+        || set_aside_note(message)
 }
+
+/// Whether the first line of `message` says a rebase ended but left files it set aside in the
+/// Git directory: an error of git's with such a note after it is still an error.
+pub fn set_aside_note(message: &str) -> bool {
+    let first = message.lines().next().unwrap_or_default();
+    first.contains(SET_ASIDE_KEPT) || first.contains(SET_ASIDE_NOT_ALL_BACK)
+}
+
+/// A rebase, or its continue, skip or abort, that ended but left untracked files it had set
+/// aside in the Git directory (`ops::set_aside`): the message names them and the folder.
+pub const SET_ASIDE_KEPT: &str = " set aside for the rebase were not put back (";
+
+/// The same when putting them back failed as a whole.
+pub const SET_ASIDE_NOT_ALL_BACK: &str = " set aside for the rebase could not all be put back (";
 
 /// A rebase that finished but whose `--autostash` conflicted putting the changes back
 /// (`interactive_rebase::run_interactive_rebase`): it says the files in conflict after it.

@@ -473,6 +473,24 @@ open while the branch can move: a plan whose commits are no longer exactly `base
 `a_rebase_plan_made_before_the_branch_changed_is_refused`,
 `e2e_a_plan_made_before_the_branch_changed_is_not_applied`.
 
+**Untracked files a rebase tracks only on its way.** The rebase stays `git rebase` (its commits,
+hooks, stops and signing are git's). Before it starts, `ops::with_files_set_aside` moves into
+`.git/ctrlgit-set-aside/<n>/` the untracked files, ignored or not, at the paths whose *last*
+change among the replayed commits is a deletion, after a commit added or changed it or with the
+base tracking it, the commits git fast-forwards over (`skip_unnecessary_picks`) left out and
+the base moved past them (`tracked_on_the_way`, `--root`, `--no-show-signature`: one `git log
+--name-status`: `onto...branch` with `--cherry-pick --right-only`, the commits git replays, or
+the plan's commits without its drops): the result does not track them, git
+only stops on them or overwrites and deletes them on the way. Never a path the result tracks
+(git's refusal, or its overwrite of an ignored file, stands as at a checkout), a folder, a file
+in a nested repository or below a symbolic link, a name whose case differs on disk, nor anything
+while another operation is in progress. `restore_set_aside` puts them back once no rebase is in
+progress (the job that ended it, continue/skip/abort, or `settle_put_back` once nothing of
+CtrlGit's runs there), never over a file (a hard link, which fails on an existing name); one
+it cannot put back stays and is named (`PartlyDone`), a failed restore too. One lock per Git
+directory. GitKraken gets through such a rebase and leaves them; not for a pull with rebase.
+Tests: `tests/rebase_untracked_in_the_way.rs`; GIT_SEMANTICS_AUDIT.md, 53.
+
 **Dropping commits** (`interactive_rebase::drop_commits`, the graph's *Drop Commit…*, `Delete`,
 the palette). One `git rebase -i --autostash` with `drop` on the chosen lines, `pick` on the rest
 from the oldest chosen to HEAD; nothing to replay (the tip, or every commit up to it) is `git

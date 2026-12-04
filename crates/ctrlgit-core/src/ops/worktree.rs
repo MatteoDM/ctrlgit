@@ -240,8 +240,10 @@ pub fn worktree_remove(root: &str, path: &str, force: bool) -> AppResult<()> {
         args.push("--force");
     }
     args.push(path);
-    git_exec(root, &args)?;
-    Ok(())
+    super::removing_worktree(root, &Path::new(root).join(path), || {
+        git_exec(root, &args)?;
+        Ok(())
+    })
 }
 
 pub fn worktree_lock(root: &str, path: &str, reason: Option<&str>) -> AppResult<()> {
@@ -264,6 +266,7 @@ pub fn worktree_unlock(root: &str, path: &str) -> AppResult<()> {
 }
 
 pub fn worktree_prune(root: &str) -> AppResult<()> {
+    super::keep_set_aside_of_pruned_worktrees(root)?;
     git_exec(root, &["worktree", "prune"])?;
     Ok(())
 }

@@ -2326,6 +2326,76 @@ fn e2e_branch_menu_fast_forwards_and_rebases_the_current_branch() {
 }
 
 #[test]
+fn e2e_removing_a_worktree_says_first_that_files_set_aside_there_wait() {
+    run_isolated!(
+        "e2e_removing_a_worktree_says_first_that_files_set_aside_there_wait",
+        |area| {
+            let repo = fixture_repo(area);
+            let side = repo.parent().unwrap().join("side-tree");
+            git(
+                &repo,
+                &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+            );
+            // A copy a restore kept in the worktree's Git directory.
+            let git_dir =
+                PathBuf::from(git_stdout(&side, &["rev-parse", "--absolute-git-dir"]).trim());
+            let run = git_dir.join(ctrlgit_core::ops::SET_ASIDE_DIR).join("1");
+            fs::create_dir_all(run.join("files/gen")).expect("make the run");
+            fs::write(run.join("list"), b"gen/f1\0").expect("write its list");
+            fs::write(run.join("kept"), b"gen/f1").expect("mark it kept");
+            fs::write(run.join("files/gen/f1"), "MY BUILD OUTPUT\n").expect("write the copy");
+            let mut d = Driver::open(&repo);
+            d.run_until("the worktree to be listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.len() == 2)
+            });
+            let side_path = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.worktrees.iter().find(|w| !w.main))
+                .map(|w| w.path.clone())
+                .expect("the side worktree is listed");
+            let ctx = d.ctx.clone();
+            let ask = |d: &mut Driver| {
+                d.app.handle_sidebar_action(
+                    &ctx,
+                    SidebarAction::RemoveWorktreePrompt {
+                        path: side_path.clone(),
+                        delete_branch: false,
+                        delete_remote: false,
+                    },
+                );
+                d.settle();
+            };
+            ask(&mut d);
+            let note = format!(
+                "{} Untracked files set aside for a rebase there wait in",
+                Codicon::Warning.glyph()
+            );
+            assert!(d.has_text_starting_with(&note), "{:?}", d.visible_labels());
+            assert!(d.layout_problems().is_empty(), "{:?}", d.layout_problems());
+            d.click_label("Remove Worktree");
+            d.run_until("the refusal", |app| app.local_jobs_pending == 0);
+            let status = status_text(&d.app);
+            assert!(is_failure_status(&status), "{status}");
+            assert!(status.contains("Nothing was removed"), "{status}");
+            assert!(side.exists(), "the worktree stays");
+            assert!(run.join("files/gen/f1").exists(), "the copy stays");
+
+            // Moved out by hand: no note, and the worktree goes.
+            fs::remove_file(run.join("files/gen/f1")).expect("take the copy");
+            ask(&mut d);
+            assert!(!d.has_text_starting_with(&note), "{:?}", d.visible_labels());
+            d.click_label("Remove Worktree");
+            d.run_until("the removal", |app| app.local_jobs_pending == 0);
+            assert!(!side.exists(), "{}", status_text(&d.app));
+        }
+    );
+}
+
+#[test]
 fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
     run_isolated!(
         "e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it",

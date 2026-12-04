@@ -1615,7 +1615,7 @@ impl CtrlGitApp {
                                             super::branch_tools::stacked_note(&moved)
                                         )
                                     })
-                                    .map_err(|e| format!("Rebase failed: {e}"))
+                                    .map_err(super::branch_tools::rebase_failed)
                             });
                         }
                         GraphAction::Reset { hash, mode } if mode == "hard" => {
