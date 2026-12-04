@@ -64,7 +64,10 @@ Tra parentesi, i client che ce l'hanno.
   critici della review del 26/11 tre sono in codice di prima, due sono la regola dei repository
   rotti data ai discard e non all'autostash e a *Put Back* (C5, C6), e la passata avversaria ha
   trovato un dialogo che agisce sul repository aperto dopo (A3), perché solo quattro tipi di
-  dialogo si chiudono al cambio di repository. Quattro passi, ognuno un piano a fasi:
+  dialogo si chiudono al cambio di repository. Quattro passi, ognuno un piano a fasi, tutti fatti;
+  i loro *Resta* della working tree e dei dialoghi sono nel piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md) (proposto il
+  04/12/2026):
   1. **Un solo modulo per ciò che cancella o riscrive la working tree** (`clean`, `restore -- .`,
      `checkout -- .`, `stash push -u`, *Put Back*, *Undo Stash Apply*, `deinit`, il Cestino): riceve
      cosa si vuole scartare, calcola cosa andrebbe perso e tiene, in un posto, repository annidati,
