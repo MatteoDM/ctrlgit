@@ -225,6 +225,125 @@ fn a_rebase_ended_in_a_terminal_leaves_them_for_the_next_restore() {
     assert_build_output_kept(&repo);
 }
 
+/// `path` cannot be moved while this lives: on Windows opened with read sharing only, as Excel,
+/// Visual Studio or an antivirus open a file; elsewhere its folder is read-only.
+struct InUse {
+    #[cfg(windows)]
+    _file: fs::File,
+    #[cfg(not(windows))]
+    folder: PathBuf,
+}
+
+/// `None` where this system cannot stop the move (root ignores a read-only folder).
+fn hold(path: &Path) -> Option<InUse> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .expect("open the file without sharing its deletion");
+        Some(InUse { _file: file })
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = path.parent().unwrap().to_path_buf();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = folder.join(".probe");
+        if fs::write(&probe, "").is_ok() {
+            let _ = fs::remove_file(&probe);
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+            eprintln!("skipped: a read-only folder does not stop this user (root)");
+            return None;
+        }
+        Some(InUse { folder })
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for InUse {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.folder, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn a_file_in_the_way_another_program_holds_stops_the_rebase_before_it_starts() {
+    // git would stop at A on the held file ("unable to unlink", or "would be overwritten"); a
+    // Continue (or *File in Use*'s Retry) once it is closed wrote over an ignored one at A and
+    // deleted it at B.
+    for main_ignores in [true, false] {
+        let repo = Repo::new();
+        repo.git(&["switch", "-q", "-c", "feature"]);
+        repo.write("gen/f1", "generated 1\n");
+        repo.write("gen/held/f2", "generated 2\n");
+        repo.commit_all("A: add gen");
+        repo.write(".gitignore", "gen/\n");
+        repo.git(&["rm", "-r", "-q", "--cached", "gen"]);
+        repo.commit_all("B: ignore gen");
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("m.txt", "m\n");
+        repo.git(&["add", "m.txt"]);
+        if main_ignores {
+            repo.write(".gitignore", "gen/\n");
+            repo.git(&["add", ".gitignore"]);
+        }
+        repo.git(&["commit", "-q", "-m", "main moves on"]);
+        repo.git(&["switch", "-q", "feature"]);
+        repo.write("gen/f1", "MY BUILD 1\n");
+        repo.write("gen/held/f2", "MY BUILD 2\n");
+        let tip = repo.git(&["rev-parse", "HEAD"]);
+        let Some(held) = hold(&repo.0.join("gen/held/f2")) else {
+            return;
+        };
+        let error = rebase(repo.root(), "main", None)
+            .expect_err("refused before it starts")
+            .to_string();
+        drop(held);
+        assert!(error.contains("Nothing was rebased"), "{error}");
+        assert!(error.contains("'gen/held/f2'"), "{error}");
+        assert!(!error.contains("'gen/f1'"), "moved, then put back: {error}");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip, "nothing rebased");
+        assert!(!repo.0.join(".git/rebase-merge").exists());
+        assert_eq!(repo.read("gen/f1").as_deref(), Some("MY BUILD 1\n"));
+        assert_eq!(repo.read("gen/held/f2").as_deref(), Some("MY BUILD 2\n"));
+        assert!(!repo.set_aside_dir().exists(), "nothing left aside");
+        // Closed, the rebase gets through and keeps both.
+        rebase(repo.root(), "main", None).expect("the rebase gets through");
+        assert_eq!(repo.read("gen/f1").as_deref(), Some("MY BUILD 1\n"));
+        assert_eq!(repo.read("gen/held/f2").as_deref(), Some("MY BUILD 2\n"));
+        assert!(!repo.set_aside_dir().exists());
+    }
+}
+
+#[test]
+fn a_held_file_stops_the_interactive_rebase_before_it_starts_too() {
+    // *Drop Commit…* replays A, which tracks gen/f2.
+    let repo = Repo::formerly_tracked_folder(false);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let b = repo.git(&["rev-parse", "HEAD~2"]).trim().to_string();
+    let Some(held) = hold(&repo.0.join("gen/f2")) else {
+        return;
+    };
+    let error = ctrlgit_core::interactive_rebase::drop_commits(repo.root(), &[b])
+        .expect_err("refused before it starts")
+        .to_string();
+    drop(held);
+    assert!(error.contains("Nothing was rebased"), "{error}");
+    assert!(error.contains("'gen/f2'"), "{error}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip, "nothing dropped");
+    assert!(!repo.0.join(".git/rebase-merge").exists());
+    assert!(
+        !repo.0.join(".git/ctrlgit-rebase").exists(),
+        "work dir removed"
+    );
+    assert_build_output_kept(&repo);
+}
+
 /// A rebase of `feature` (which ignores nothing) onto `main`, which tracks `config.json`; the
 /// working tree has its own untracked `config.json`, ignored when `ignored`.
 fn base_tracks_a_file_of_the_working_tree(ignored: bool) -> Repo {

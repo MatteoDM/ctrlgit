@@ -60,8 +60,11 @@ pub struct Restored {
 }
 
 /// Moves into the Git directory the untracked files (ignored or not) that `replay` tracks only
-/// on its way, and returns how many it moved. Best effort: what cannot be read or moved stays,
-/// and git says what it says about it. A folder is never moved, nor a file inside a nested
+/// on its way, and returns how many it moved. Best effort: what cannot be read stays, and git
+/// says what it says about it. A file found there that cannot be moved (another program has it
+/// open on Windows) puts back what was moved and refuses ([`AppError::Refused`]): git would
+/// stop at the commit that tracks it, and a Continue once that program lets go of it would
+/// write over it, then delete it. A folder is never moved, nor a file inside a nested
 /// repository or below a symbolic link, nor one whose name differs in case from the path, nor
 /// one the index tracks in another case (a case-insensitive file system).
 pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
@@ -105,19 +108,68 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
     std::fs::write(run.join(LIST), list)?;
     let files = run.join(FILES);
     let mut moved = 0;
+    let mut held = Vec::new();
     for path in in_the_way {
         let aside = files.join(path);
-        if let Some(parent) = aside.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-            && move_file(&top.join(path), &aside).is_ok()
-        {
-            moved += 1;
+        let folder = match aside.parent() {
+            Some(parent) => std::fs::create_dir_all(parent),
+            None => Ok(()),
+        };
+        match folder.and_then(|()| move_file(&top.join(path), &aside)) {
+            Ok(()) => moved += 1,
+            // Gone meanwhile, or a symbolic link that cannot be made again across file systems
+            // (Windows without the right): left to git, as before.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported
+                ) => {}
+            Err(error) => held.push((path.clone(), error)),
         }
+    }
+    if !held.is_empty() {
+        // git would stop at the commit that tracks it ("unable to unlink", "would be
+        // overwritten"); once the program lets go of it, a Retry in *File in Use* or a Continue
+        // writes over an ignored one and deletes it with the commit that stops tracking it. The
+        // rebase does not start.
+        let mut message = held_message(&held);
+        if let Some(back) = said(root, restore_unlocked(root)) {
+            message.push('\n');
+            message.push_str(&upper_first(&back));
+        }
+        return Err(AppError::Refused(message));
     }
     if moved == 0 {
         let _ = std::fs::remove_dir_all(&run);
     }
     Ok(moved)
+}
+
+/// The refusal of a rebase whose files in the way could not be set aside: the first three, as a
+/// restore names the files it kept, then what to do, and why each failed last. The names come
+/// first: the status bar shows the start of the line.
+fn held_message(held: &[(String, std::io::Error)]) -> String {
+    let shown = &held[..held.len().min(3)];
+    let names: Vec<String> = shown.iter().map(|(path, _)| format!("'{path}'")).collect();
+    let more = if held.len() > shown.len() {
+        format!(" and {} more", held.len() - shown.len())
+    } else {
+        String::new()
+    };
+    let (verb, them) = if held.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    let why: Vec<String> = shown
+        .iter()
+        .map(|(path, error)| format!("'{path}': {error}"))
+        .collect();
+    format!(
+        "Nothing was rebased: {}{more} {verb} in the rebase's way and could not be set aside. Close the program that has {them} open (on Windows), or fix what the error says, then rebase again ({}).",
+        names.join(", "),
+        why.join("; ")
+    )
 }
 
 /// One lock per Git directory, held while files are set aside and the rebase that needs them
@@ -162,7 +214,11 @@ pub(crate) fn with_files_set_aside<T>(
     // What an earlier rebase left aside goes back first: this one, and git's checks, see the
     // working tree as it is.
     let earlier = said(root, restore_unlocked(root));
-    let _ = set_aside_for_replay(root, replay);
+    // A file that is in the way and cannot be moved (held open on Windows) stops it before it
+    // starts; any other failure to read leaves the files to git, as before.
+    if let Err(error @ AppError::Refused(_)) = set_aside_for_replay(root, replay) {
+        return (Err(error), earlier);
+    }
     let result = rebase();
     let now = said(root, restore_unlocked(root));
     let kept = match (earlier, now) {
@@ -879,9 +935,10 @@ fn plain_folders_to(top: &Path, path: &str, plain: &mut HashSet<PathBuf>) -> boo
 }
 
 /// A rename, or a copy and a removal across file systems (a linked worktree whose Git directory
-/// is elsewhere). Any other refusal of the rename (a file another program holds open on
-/// Windows) leaves the file where it is, as does a symbolic link that cannot be renamed: never
-/// a second copy of it in the Git directory.
+/// is elsewhere): a symbolic link made again with the same target there, on Unix. Any other
+/// refusal of the rename (a file another program holds open on Windows) leaves the file where
+/// it is: never a second copy of it in the Git directory. What cannot be copied across (a link
+/// on Windows, a FIFO) is [`std::io::ErrorKind::Unsupported`], left to git.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => return Ok(()),
@@ -889,8 +946,14 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
         Err(_) => {}
     }
     let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_symlink() {
+        return move_link(from, to);
+    }
     if !meta.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "not a regular file",
+        ));
     }
     if let Err(error) = std::fs::copy(from, to) {
         // Never a half copy left to stand for the file, which is still where it was.
@@ -910,6 +973,29 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+/// The symbolic link `from` moved to `to` on another file system: a new link with the same
+/// target, then `from` removed (the new one goes if it cannot be). A `venv/bin/python` or a
+/// `node_modules/.bin` entry tracked by the branch's first commits.
+#[cfg(unix)]
+fn move_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+    if let Err(error) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// On Windows a link may need a right the user lacks, and a file link differs from a folder
+/// one: left to git, as before the rebase set files aside.
+#[cfg(not(unix))]
+fn move_link(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a symbolic link across file systems",
+    ))
 }
 
 /// Puts `aside` back at `target`, never over a file that appeared there meanwhile: a hard link,
@@ -1038,6 +1124,56 @@ mod tests {
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_refusal_names_three_files_held_and_counts_the_rest() {
+        let held: Vec<(String, std::io::Error)> = (1..=5)
+            .map(|i| (format!(".vs/f{i}"), std::io::Error::other("in use")))
+            .collect();
+        let message = super::held_message(&held);
+        assert!(
+            message.starts_with(
+                "Nothing was rebased: '.vs/f1', '.vs/f2', '.vs/f3' and 2 more are in the rebase's way"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(
+                "then rebase again ('.vs/f1': in use; '.vs/f2': in use; '.vs/f3': in use)."
+            ),
+            "{message}"
+        );
+        assert!(!message.contains(".vs/f4"), "{message}");
+        let one = super::held_message(&held[..1]);
+        assert!(
+            one.starts_with("Nothing was rebased: '.vs/f1' is in the rebase's way"),
+            "{one}"
+        );
+        assert!(one.contains("Close the program that has it open"), "{one}");
+    }
+
+    /// A link tracked by the branch's first commits (`venv/bin/python`), in a worktree on another
+    /// file system than its Git directory: made again there, not refused as held.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_is_moved_across_file_systems_as_a_link() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_move_link_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("aside")).unwrap();
+        let from = dir.join("python");
+        std::os::unix::fs::symlink("/usr/bin/python3.13", &from).unwrap();
+        let to = dir.join("aside/python");
+        super::move_link(&from, &to).expect("moved");
+        assert!(
+            std::fs::symlink_metadata(&from).is_err(),
+            "gone from its place"
+        );
+        assert_eq!(
+            std::fs::read_link(&to).unwrap(),
+            std::path::PathBuf::from("/usr/bin/python3.13")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

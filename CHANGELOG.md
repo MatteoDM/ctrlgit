@@ -27,7 +27,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   finished or aborted (in CtrlGit or a terminal), as GitKraken leaves them. Only files whose
   path the rebased branch no longer tracks are set aside: anything else is left to git, as git
   does it. Removing a linked worktree puts them back first, and removing or pruning one is
-  refused while some still wait in its Git directory.
+  refused while some still wait in its Git directory. On Windows, when one of those files is
+  open in another program and cannot be set aside, the rebase does not start and says which
+  file to close: git would stop on it and, for an ignored file, delete it once continued.
 - **CtrlGit opens on PCs whose Intel Vulkan driver crashed it.** On Windows, with Intel graphics
   such as the UHD 630 (driver 31.0.101.2141), the app closed before its window appeared, without
   a message: Intel's Vulkan driver crashed. CtrlGit no longer loads the Vulkan driver unless
