@@ -467,6 +467,8 @@ The external terminal is detected automatically (on Linux `xdg-terminal-exec`, t
 
 A panic writes its message and backtrace to stderr and to `ctrlgit_crash.log` in the system temp directory (`/tmp` on Linux, `%TEMP%` on Windows).
 
+CtrlGit draws with the GPU through wgpu. On Windows it uses DirectX 12, or OpenGL where the GPU has no DirectX 12 driver; the `WGPU_BACKEND` environment variable picks another graphics API (`dx12`, `vulkan` or `gl`). If the window never appears and there is no `ctrlgit_crash.log`, a graphics driver crashed: try another one with `WGPU_BACKEND`.
+
 ---
 
 ## 🤖 Developing with Claude Code

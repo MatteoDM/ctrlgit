@@ -12,6 +12,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **On Windows, CtrlGit draws with DirectX 12 instead of Vulkan**, on every GPU (OpenGL if the GPU
+  has no DirectX 12 driver). The `WGPU_BACKEND` environment variable still picks another one
+  (`vulkan`, `gl`).
+
+### Fixed
+- **CtrlGit opens on PCs whose Intel Vulkan driver crashed it.** On Windows, with Intel graphics
+  such as the UHD 630 (driver 31.0.101.2141), the app closed before its window appeared, without
+  a message: Intel's Vulkan driver crashed. CtrlGit no longer loads the Vulkan driver unless
+  `WGPU_BACKEND` asks for it; other older Intel graphics may have been affected too.
+
 ## [0.28.0] - 2026-12-03
 
 ### Added

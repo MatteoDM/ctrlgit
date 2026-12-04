@@ -247,3 +247,8 @@ release workflow (next section).
   section. A dependency under a license that is not listed in `packaging/about.toml` stops the
   packaging: check that it allows MIT distribution, then add it there and in `deny.toml`.
 - **The app crashed**: read the terminal output, or `ctrlgit_crash.log` in the temporary folder.
+- **The window never appears, and there is no `ctrlgit_crash.log`**: a GPU driver crashed the
+  process, which Rust cannot catch; Windows' Event Viewer (*Windows Logs → Application*) names
+  the DLL. Pick another graphics API with `WGPU_BACKEND` (`dx12`, `vulkan` or `gl`). On Windows
+  the default is DirectX 12 with OpenGL as the fallback, because Intel's Vulkan driver crashed
+  the app on a UHD 630 (driver 31.0.101.2141).

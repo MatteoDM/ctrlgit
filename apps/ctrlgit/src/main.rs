@@ -150,6 +150,11 @@ fn main() -> eframe::Result {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
         &mut native_options.wgpu_options.wgpu_setup
     {
+        #[cfg(windows)]
+        {
+            setup.instance_descriptor.backends =
+                windows_backends(eframe::wgpu::Backends::from_env());
+        }
         setup.device_descriptor = std::sync::Arc::new(|adapter| {
             let base = if adapter.get_info().backend == eframe::wgpu::Backend::Gl {
                 eframe::wgpu::Limits::downlevel_webgl2_defaults()
@@ -215,9 +220,44 @@ fn surface_limits(
     }
 }
 
+/// The graphics APIs wgpu may draw with on Windows: the ones `WGPU_BACKEND` names, else DirectX 12
+/// with OpenGL as the fallback, never Vulkan. Left to choose, wgpu took Vulkan, and Intel's Vulkan
+/// driver (seen with UHD 630, driver 31.0.101.2141) crashed the app before its window appeared.
+/// Leaving Vulkan out keeps that driver from even being loaded. DirectX 12 runs on nearly every
+/// GPU; OpenGL draws where it has no DirectX 12 driver, or where wgpu refuses it (Intel Haswell),
+/// since a GPU's OpenGL adapter ranks above DirectX 12's software one. A `WGPU_BACKEND` that names
+/// nothing wgpu knows (`dx11`) is ignored rather than leaving the app without a GPU.
+#[cfg(windows)]
+fn windows_backends(from_env: Option<eframe::wgpu::Backends>) -> eframe::wgpu::Backends {
+    from_env
+        .filter(|backends| !backends.is_empty())
+        .unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_draws_with_directx_12_unless_told_otherwise() {
+        use eframe::wgpu::Backends;
+        assert_eq!(
+            windows_backends(None),
+            Backends::DX12 | Backends::GL,
+            "DirectX 12, OpenGL where it has no driver, never Intel's crashing Vulkan"
+        );
+        assert_eq!(
+            windows_backends(Some(Backends::VULKAN)),
+            Backends::VULKAN,
+            "WGPU_BACKEND still decides"
+        );
+        assert_eq!(
+            windows_backends(Some(Backends::from_comma_list("dx11"))),
+            Backends::DX12 | Backends::GL,
+            "a name wgpu does not know is ignored"
+        );
+    }
 
     /// A window eframe restores is told apart from a new one, maximized or not.
     #[test]
