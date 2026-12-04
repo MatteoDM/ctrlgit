@@ -653,6 +653,40 @@ fn undo_of_a_drop_leaves_a_branch_it_did_not_move_or_moved_since() {
     assert_eq!(repo.subjects(), "three two one root");
 }
 
+/// Undo leaves a stacked branch checked out in another worktree where it is, which it learns
+/// from `git worktree list`. When git cannot list the worktrees (it dies on a `locked` file it
+/// cannot read, as when an unlock deletes it meanwhile, read twice), the Undo is refused before
+/// anything moves: it no longer took the failure for "no other worktree" and moved the branches.
+#[test]
+fn undo_of_a_drop_is_refused_while_the_worktrees_cannot_be_listed() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    repo.git(&["branch", "stacked", &repo.hash("two")]);
+    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+    let head = repo.head();
+    let stacked = repo.git(&["rev-parse", "stacked"]);
+    // Next to the repository, under a name as unique as its own.
+    let side = PathBuf::from(format!("{}_side", repo.root()));
+    repo.git(&["worktree", "add", "-q", "--detach", side.to_str().unwrap()]);
+    let name = side.file_name().unwrap().to_str().unwrap().to_string();
+    let locked = repo
+        .path()
+        .join(".git/worktrees")
+        .join(&name)
+        .join("locked");
+    std::fs::create_dir(&locked).unwrap();
+
+    let error = undo(repo.root()).expect_err("refused");
+    assert!(error.to_string().contains("failed to read"), "{error}");
+    assert_eq!(repo.head(), head, "HEAD did not move");
+    assert_eq!(repo.git(&["rev-parse", "stacked"]), stacked);
+
+    // Listed again: the Undo goes through, 'stacked' with it.
+    std::fs::remove_dir(&locked).unwrap();
+    let message = undo(repo.root()).expect("undo");
+    assert!(message.ends_with("and 'stacked' with it"), "{message}");
+    repo.git(&["worktree", "remove", "--force", side.to_str().unwrap()]);
+}
+
 /// Undo and Redo of a drop move back only the branches that drop (or the Undo before) took along
 /// (counter-review of phase 5): never a branch that was checked out during an earlier drop or
 /// Undo (its entry says `… : updating HEAD`), nor one an earlier drop moved as a stacked branch

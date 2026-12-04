@@ -3156,7 +3156,9 @@ fn checked_out_in_another_worktree(root: &str, name: &str) -> bool {
     if dirs.git_dir == dirs.common_dir && !linked {
         return false;
     }
-    let Ok(listing) = git_exec(root, &["worktree", "list", "--porcelain", "-z"]) else {
+    let Ok(listing) = crate::repo::worktree_listing(|| {
+        git_exec(root, &["worktree", "list", "--porcelain", "-z"])
+    }) else {
         return true;
     };
     let here = std::fs::canonicalize(root).ok();
