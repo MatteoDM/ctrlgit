@@ -61,7 +61,22 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - If you changed dependencies, `cargo deny check` (licenses, advisories; `deny.toml`) is what the
   *Dependencies* workflow runs.
 
-## 4. Cross-platform review
+## 4. Windows natively
+
+The cross clippy above lints the Windows code but runs no test. Before declaring done a change that can behave
+differently on Windows (paths, processes, line endings, file locking, the antivirus' slowness, anything under
+`cfg(windows)`), and always before a release, run the suite and clippy on the Windows node (`windows-node` skill),
+in the background:
+
+```bash
+scripts/win.sh test      # full suite on Windows, summed numbers at the end
+scripts/win.sh clippy
+```
+
+They sync the working tree as it is (no commit or push needed). Report both results with the numbers, Linux and
+Windows apart.
+
+## 5. Cross-platform review
 
 Tests run on Windows and macOS too, so check your diff for:
 - hard-coded `/` path joins or `/tmp` (use `Path::join`, `std::env::temp_dir()`),
@@ -69,7 +84,7 @@ Tests run on Windows and macOS too, so check your diff for:
 - non-canonical paths compared to git output (canonicalize both),
 - Linux-only behaviour (XDG config, terminal emulators) gated with `#[cfg(target_os = ...)]`.
 
-## 5. Docs
+## 6. Docs
 
 If behaviour, shortcuts, settings keys or layout changed, update `README.md`,
 `docs/USER_GUIDE.md` and/or `docs/ARCHITECTURE.md` in the same change. A user-facing change
