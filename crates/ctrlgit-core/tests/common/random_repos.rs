@@ -75,6 +75,12 @@ pub fn case_seed(seed: u64, index: u64) -> u64 {
     (mixed - mixed % 10).wrapping_add((seed % 10 + index) % 10)
 }
 
+/// What the draw of a Hard Reset mixes with a case's seed ([`Case::generate`]): chosen so that
+/// none of the seeds the plans and the roadmap name, nor the pinned ones, becomes a Hard Reset,
+/// and that of the cases of the default seed the first ten keep the ten actions they had and the
+/// eleventh is a Hard Reset (the eleven cases of the Windows run try every action).
+pub const RESET_DRAW: u64 = 0x4A2D_0000_0000_2A0D;
+
 /// The folders elements go in: the top, a tracked-or-not folder and one inside it, another, and
 /// an ignored one (`.gitignore` has `logs/` and `*.log`).
 pub const FOLDERS: [&str; 5] = ["", "a/", "a/b/", "c/", "logs/"];
@@ -234,10 +240,21 @@ pub enum ActionSpec {
     DiscardAll,
     PutBack,
     UndoStashApply,
-    Restore { rev: Rev, remove_if_absent: bool },
+    Restore {
+        rev: Rev,
+        remove_if_absent: bool,
+    },
     CheckoutWithAutostash,
-    DiscardSubmodule { remove_untracked: bool },
-    Deinit { force: bool },
+    DiscardSubmodule {
+        remove_untracked: bool,
+    },
+    Deinit {
+        force: bool,
+    },
+    /// `ops::hard_reset_asked` to `rev` (phase 2a of the restructuring's residues).
+    HardReset {
+        rev: Rev,
+    },
 }
 
 impl ActionSpec {
@@ -254,10 +271,11 @@ impl ActionSpec {
             ActionSpec::CheckoutWithAutostash => "CheckoutWithAutostash",
             ActionSpec::DiscardSubmodule { .. } => "DiscardSubmodule",
             ActionSpec::Deinit { .. } => "Deinit",
+            ActionSpec::HardReset { .. } => "HardReset",
         }
     }
 
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 11] = [
         "DiscardFiles",
         "DiscardUnstagedFiles",
         "DiscardUnstagedChanges",
@@ -268,6 +286,7 @@ impl ActionSpec {
         "CheckoutWithAutostash",
         "DiscardSubmodule",
         "Deinit",
+        "HardReset",
     ];
 }
 
@@ -344,6 +363,19 @@ impl Case {
             _ => ActionSpec::Deinit {
                 force: rng.chance(70),
             },
+        };
+        // A Hard Reset in one case in ten, drawn from numbers of its own (as the sparse checkout
+        // below): the elements of a seed's case are what they were before it came (2026-12-05),
+        // and `CTRLGIT_INVARIANT_RESET=off` gives a seed printed before then the action it
+        // stood for. A seed of the plan and the roadmap keeps its action ([`RESET_DRAW`]).
+        let mut draw = Rng::new(seed ^ RESET_DRAW);
+        let reset_on = std::env::var("CTRLGIT_INVARIANT_RESET").map_or(true, |v| v != "off");
+        let action = if draw.chance(10) && reset_on {
+            ActionSpec::HardReset {
+                rev: draw.pick(&[Rev::Head, Rev::Previous, Rev::Target]),
+            }
+        } else {
+            action
         };
         let rest = rng.chance(30);
         let count = 1 + rng.below(8);

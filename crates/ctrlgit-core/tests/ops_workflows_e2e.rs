@@ -17,12 +17,12 @@ use ctrlgit_core::ops::{
     extract_repo_name_from_url, fast_forward, fetch, get_blame, get_commit_diff, get_compare_diff,
     get_compare_file_diff, get_compare_files, get_conflict_versions, get_file_blame,
     get_file_content, get_file_diff, get_merge_side_labels, get_repo_files,
-    get_unresolved_conflict_paths, mark_conflicts_resolved, merge, push_tag, rebase, rebase_abort,
-    rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
-    stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
-    stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all,
-    unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
-    worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
+    get_unresolved_conflict_paths, hard_reset, mark_conflicts_resolved, merge, push_tag, rebase,
+    rebase_abort, rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit,
+    search_commits, stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply,
+    stash_branch, stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo,
+    unstage_all, unstage_files, unstage_hunk, unstage_selected_patch, update_submodules,
+    worktree_add, worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use ctrlgit_core::{DiffSource, git_exec};
@@ -788,7 +788,7 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
         status(&repo).is_empty(),
         "mixed reset should leave the worktree clean"
     );
-    reset(root(&repo), &base2, "hard").expect("hard reset");
+    hard_reset(root(&repo), &base2).expect("hard reset");
     assert!(status(&repo).is_empty());
 
     create_branch(root(&repo), "merge-source", "HEAD", true).expect("create merge source");
@@ -1577,7 +1577,7 @@ fn undo_of_a_hard_reset_restores_the_files() {
     let repo = area.repo("repo");
     let base = commit_file(&repo, "a.txt", "a\n", "base");
     let second = commit_file(&repo, "b.txt", "b\n", "second");
-    reset(root(&repo), &base, "hard").expect("hard reset");
+    hard_reset(root(&repo), &base).expect("hard reset");
     assert!(!repo.join("b.txt").exists());
 
     undo(root(&repo)).expect("undo the reset");

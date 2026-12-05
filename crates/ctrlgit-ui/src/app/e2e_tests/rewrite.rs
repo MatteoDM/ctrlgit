@@ -129,6 +129,74 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
     });
 }
 
+/// A Hard Reset goes through the working tree's guard: the unstaged change goes to the bin and
+/// the status bar says so; a repository where the commit has a file refuses the reset, with
+/// nothing touched, and the refusal reaches the status bar as a discard's does (phase 2a of the
+/// restructuring's residues).
+#[test]
+fn e2e_a_hard_reset_bins_what_it_throws_away_and_a_repository_in_its_way_refuses_it() {
+    run_isolated!(
+        "e2e_a_hard_reset_bins_what_it_throws_away_and_a_repository_in_its_way_refuses_it",
+        |area| {
+            let repo = fixture_repo(area);
+            let second = head_hash(&repo);
+            // A commit with a file `nested`, then `nested/` a repository of its own where it was.
+            fs::write(repo.join("nested"), "a file of the commit\n").expect("write nested");
+            git(&repo, &["add", "nested"]);
+            git(&repo, &["commit", "-qm", "with nested"]);
+            let with_nested = head_hash(&repo);
+            git(&repo, &["rm", "-q", "nested"]);
+            git(&repo, &["commit", "-qm", "nested gone"]);
+            let nested = repo.join("nested");
+            fs::create_dir_all(&nested).expect("a folder");
+            git(&nested, &["init", "-q", "-b", "main"]);
+            fs::write(nested.join("own.txt"), "its own\n").expect("a file");
+            let mut d = Driver::open(&repo);
+
+            d.app
+                .request_destructive(DestructiveAction::HardReset { hash: with_nested });
+            d.settle();
+            d.click_label("Hard reset");
+            d.run_until("the reset and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status
+                    .starts_with("Reset failed: Nothing was reset: 'nested/' is a Git repository"),
+                "{status}"
+            );
+            assert!(super::super::is_failure_status(&status), "{status}");
+            assert_eq!(
+                fs::read_to_string(nested.join("own.txt")).ok().as_deref(),
+                Some("its own\n")
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).ok().as_deref(),
+                Some("bee changed\n"),
+                "nothing touched"
+            );
+
+            fs::remove_dir_all(&nested).expect("move the repository away");
+            d.app.request_destructive(DestructiveAction::HardReset {
+                hash: second.clone(),
+            });
+            d.settle();
+            d.click_label("Hard reset");
+            d.run_until("the reset and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(&format!("Reset (hard) to {}", &second[..7]))
+                    && status.contains(ctrlgit_core::trash::bin_name()),
+                "{status}"
+            );
+            assert_eq!(head_hash(&repo), second);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).ok().as_deref(),
+                Some("bee\n")
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
     run_isolated!(

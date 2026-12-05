@@ -75,6 +75,30 @@ path the question did not name (*changed since the question*). Never move anythi
 while reading. Tests: `tests/working_tree_preview.rs`, `tests/discard_invariants.rs`,
 `e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show`.
 
+**Hard Reset.** `git reset --hard <commit>` (the graph's and the reflog's *Hard (discard all
+changes)*) goes through the guard, `ops::hard_reset` / `hard_reset_asked` (`plan_hard_reset`,
+`Guard::plan_a_hard_reset`); `ops::reset` refuses `hard`, and the source test sees `reset --hard`,
+a mode made with `format!("--…")` and any `"--hard"` written outside the guard. git takes no paths there, so the guard keeps nothing out:
+it bins what goes, or refuses. What goes, as Git 2.56 does it: the work no commit holds (staged
+and unstaged changes, files staged as new or with `add -N`, files in conflict, the local changes
+of a file marked *Assume Unchanged* when the commit has the index's version: git writes over
+them) and what stands where the commit writes its files (an untracked or ignored file where it
+has a file, a folder where it has a file with all it holds, a file where it has a folder or a
+submodule); a file whose content is `HEAD`'s is not binned (`ORIG_HEAD` keeps it; before the first commit,
+one with the commit's content). Refused before
+anything: a repository (a `.git`, sound or broken, a submodule's, or bare) in a folder git deletes,
+writes the commit's files into or deletes files of the index from (not one where it only puts
+back a file as the index has it), and a file marked *Skip Worktree* or *Assume Unchanged* with local changes
+that the commit changes or lacks (git: "not uptodate"); one only touched is git's own refusal too
+(it reads the stat data), so `read-tree -n --reset -u` runs before the bin when such a file is
+there. A *Skip Worktree* file the commit leaves stays, named kept; in a sparse checkout git applies
+the patterns again, as a checkout does (an untracked file outside them where the commit has a
+file, which git leaves, is binned all the same: the patterns are not read). Names are read
+literally (`--literal-pathspecs`): a top-level `:x` is pathspec magic otherwise. Always `-c submodule.recurse=false`. `hard_reset_asked`
+with an empty preview (the question turned off) refuses whatever would go; until the
+confirmation reads the guard (the plan's phase 2b) the app calls `hard_reset`. Tests:
+`tests/hard_reset.rs`, the generator's `HardReset`.
+
 **Discard of a submodule.** `git restore` and `git checkout -- <path>` leave a submodule at
 another commit and exit 0; every discard of files (one, *Discard all* of the list, the graph's
 *Discard all changes*) then puts it back at the commit the index records, `git submodule update

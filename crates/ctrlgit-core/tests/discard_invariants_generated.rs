@@ -63,9 +63,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 /// antivirus looks at every process), so fewer there: the same kinds of repository, fewer of
 /// them, every action still tried (the seeds make the actions turn, one in ten cases each, so
 /// never fewer than 10). Windows 11 with Defender, 2026-12-02: 15 cases took 59.5 s, about 4 s
-/// a case, so 10.
+/// a case, so 10, and one more for the Hard Reset (phase 2a of the restructuring's residues),
+/// which the default seed draws as its eleventh case ([`random_repos::RESET_DRAW`]).
 const DEFAULT_CASES: u64 = if cfg!(windows) {
-    10
+    11
 } else if cfg!(target_os = "macos") {
     50
 } else {
@@ -587,6 +588,16 @@ fn resolve(case: &Case, built: &Built, list: &WorkingState) -> Resolved {
             scope: Some(vec![submodule()]),
             listed: None,
         },
+        // The whole working tree: what goes that no row shows (an ignored file where the commit
+        // has a file, a local change of a file marked Assume Unchanged) is named by the preview,
+        // which the invariants hold it to.
+        ActionSpec::HardReset { rev } => Resolved {
+            action: WorkingTreeAction::HardReset {
+                commit: rev.name().to_string(),
+            },
+            scope: None,
+            listed: None,
+        },
     }
 }
 
@@ -710,6 +721,11 @@ fn run_action(root: &Path, action: &WorkingTreeAction, shown: &WorkingTreePrevie
         WorkingTreeAction::Deinit { path, force } => Said::of(
             ctrlgit_core::ops::deinit_submodule(root_str, path, *force),
             |()| plain(None),
+        ),
+        // As the question of phase 2b will run it: the preview it showed, read again.
+        WorkingTreeAction::HardReset { commit } => Said::of(
+            ctrlgit_core::ops::hard_reset_asked(root_str, commit, shown),
+            |done| plain(Some(done.binned)),
         ),
     }
 }
@@ -1024,6 +1040,13 @@ fn run_case(case: &Case) -> Outcome {
     let resolved = resolve(case, &built, &list);
     let links = gitlinks(&root, &built);
     let head = rev_parse(&root, "HEAD").expect("a HEAD");
+    // The commit a Hard Reset goes to, read before it.
+    let reset_to = match &resolved.action {
+        WorkingTreeAction::HardReset { commit } => {
+            Some(rev_parse(&root, &format!("{commit}^{{commit}}")).expect("a commit"))
+        }
+        _ => None,
+    };
     let before = snapshot(&root);
     let index_before = index(&root);
     let staged_before = staged(&root);
@@ -1229,7 +1252,12 @@ fn run_case(case: &Case) -> Outcome {
         let named = preview.loses(path);
         let put_back =
             !named && put_back_to_recorded(&root, &links, path, before_content, after_content);
-        if !named && !put_back && !is_autostash {
+        // A Hard Reset writes over or deletes what `HEAD` holds, which its commit keeps (the
+        // reflog, `ORIG_HEAD`): nothing of the user's is lost there.
+        let in_head = reset_to.is_some()
+            && !named
+            && committed(&root, &head, path).as_ref() == Some(before_content);
+        if !named && !put_back && !is_autostash && !in_head {
             fail(
                 "lost-not-named",
                 Some(path),
@@ -1288,8 +1316,10 @@ fn run_case(case: &Case) -> Outcome {
     // No tracked file goes missing and hidden (code review 2026-12-01b, A2): a file of the index
     // that was on disk and that git took for an ordinary one (no Skip Worktree in its view) is
     // not gone after the action with git's view marking it Skip Worktree, which no list shows.
-    // The checkout of `target` applies the sparse checkout's patterns, as git's does.
-    if !is_autostash {
+    // The checkout of `target` applies the sparse checkout's patterns, as git's does, and so does
+    // a Hard Reset (Git 2.56: a file outside the patterns found on disk is deleted and marked
+    // again, its changes with it, which its preview names as lost and the bin takes).
+    if !is_autostash && reset_to.is_none() {
         let marks = |index: &str| -> BTreeMap<String, char> {
             index
                 .lines()
@@ -1373,10 +1403,24 @@ fn run_case(case: &Case) -> Outcome {
 
     // The refs: no action moves a branch or drops a stash; the checkout moves `HEAD` and may
     // add the stash its changes stayed in.
+    // A Hard Reset that ran moves the branch `HEAD` names (or `HEAD`) to its commit, and nothing
+    // else.
     let refs_kept = if is_autostash && !matches!(said, Said::Refused(_)) {
         refs_after.refs == refs_before.refs
             && refs_after.stashes.ends_with(&refs_before.stashes)
             && (refs_after.head == refs_before.head || refs_after.head == "refs/heads/target")
+    } else if let Some(commit) = reset_to
+        .as_ref()
+        .filter(|_| matches!(said, Said::Done { .. } | Said::Partly(_)))
+    {
+        let mut expected = refs_before.refs.clone();
+        if let Some(branch) = expected.get_mut(&refs_before.head) {
+            *branch = commit.clone();
+        }
+        refs_after.refs == expected
+            && refs_after.stashes == refs_before.stashes
+            && (refs_after.head == refs_before.head
+                || (!refs_before.head.starts_with("refs/") && refs_after.head == *commit))
     } else {
         refs_after == refs_before
     };
@@ -1773,7 +1817,7 @@ fn generated_repositories_lose_only_what_the_preview_names() {
         for action in ActionSpec::NAMES {
             let ran = tally.by_action.get(action).cloned().unwrap_or_default();
             assert!(
-                cases < 10 || !ran.is_empty(),
+                cases < 11 || !ran.is_empty(),
                 "the default cases never tried {action}"
             );
             assert!(
@@ -1832,6 +1876,13 @@ fn the_same_seed_gives_the_same_case() {
         })
         .collect();
     assert_eq!(actions.len(), 10, "{actions:?}");
+    // The eleventh is a Hard Reset, drawn apart ([`random_repos::RESET_DRAW`]).
+    assert_eq!(
+        Case::generate(random_repos::case_seed(DEFAULT_SEED, 10))
+            .action
+            .name(),
+        "HardReset"
+    );
 }
 
 /// What `the_same_seed_gives_the_same_case` pins.

@@ -478,6 +478,8 @@ pub enum WorkingTreeAction {
     },
     /// [`super::deinit_submodule`] of the submodule at `path`.
     Deinit { path: String, force: bool },
+    /// [`super::hard_reset`] to `commit`: the branch, the index and the working tree moved there.
+    HardReset { commit: String },
 }
 
 /// What `action` would do in the repository at `root`, read now without changing anything: the
@@ -515,6 +517,9 @@ pub fn working_tree_preview(
         } => super::submodule::discard_submodule_preview(root, path, *remove_untracked),
         WorkingTreeAction::Deinit { path, force } => {
             super::submodule::deinit_preview(root, path, *force)
+        }
+        WorkingTreeAction::HardReset { commit } => {
+            super::working_tree_guard::hard_reset_preview(root, commit)
         }
     };
     as_preview(previewed).map(|preview| refused_by_the_bin(root, preview))

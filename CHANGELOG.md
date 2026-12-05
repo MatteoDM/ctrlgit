@@ -27,6 +27,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   operation started while the editor was open.
 
 ### Changed
+- **A Hard Reset moves what it throws away to the bin first, and refuses what it would destroy
+  for good.** *Hard (discard all changes)* of *Reset current branch to this...* in the graph and
+  of the reflog goes through the same guard as the discards: with *Move discarded files to the
+  Recycle Bin* on (the default) the work no commit holds goes to the bin before `git reset
+  --hard` runs — staged and unstaged changes, files staged as new or added with `git add -N`,
+  files in conflict, the local changes of a file marked Assume Unchanged that git writes over —
+  and so do the untracked and ignored files and folders that stand where the commit has its
+  files (and, in a sparse checkout, one outside its folders that git would leave); the status bar ends with *(in the Trash)*. What a commit holds is not binned. The reset
+  is refused, with nothing touched and the reason in the status bar, when a Git repository
+  (sound, with a broken `.git`, bare, or a submodule's) is in a folder it would delete or write
+  the commit's files into, which git did with the repository's history, and when a file marked Skip Worktree or
+  Assume Unchanged with local changes is one the commit changes (git refused that one too, with
+  *not uptodate*). It runs with `submodule.recurse` off: that setting no longer makes it throw
+  away the work inside submodules. The confirmation is the same as before.
 - **On Windows, CtrlGit draws with DirectX 12 instead of Vulkan**, on every GPU (OpenGL if the GPU
   has no DirectX 12 driver). The `WGPU_BACKEND` environment variable still picks another one
   (`vulkan`, `gl`).

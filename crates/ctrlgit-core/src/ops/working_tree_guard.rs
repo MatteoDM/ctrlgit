@@ -1469,20 +1469,32 @@ fn plain(pathspec: &str) -> &str {
 /// The `paths` (from the top) that are gitlinks of the revision `rev`: one `git ls-tree`, its
 /// names matched exactly; nothing without a path.
 fn gitlinks_of(root: &str, rev: &str, paths: &[String]) -> AppResult<HashSet<String>> {
-    let mut gitlinks = HashSet::new();
+    Ok(modes_in(root, rev, paths)?
+        .into_iter()
+        .filter(|(_, mode)| mode == "160000")
+        .map(|(path, _)| path)
+        .collect())
+}
+
+/// The mode of each of `paths` (from the top) that the revision `rev` has (`100644`, `120000`,
+/// `160000`, `040000`…): one `git ls-tree` per command line, its names matched exactly and read
+/// literally (`--literal-pathspecs`: a name at the top starting with `:` is pathspec magic to git
+/// otherwise, and was found nowhere; counter-review of phase 2a); nothing without a path.
+fn modes_in(root: &str, rev: &str, paths: &[String]) -> AppResult<HashMap<String, String>> {
+    let mut modes = HashMap::new();
     for batch in command_line_batches(paths) {
-        let mut args = vec!["ls-tree", "-z", rev, "--"];
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", rev, "--"];
         args.extend(batch.iter().map(String::as_str));
         for entry in git_exec(root, &args)?.split('\0') {
             if let Some((meta, name)) = entry.split_once('\t')
-                && meta.starts_with("160000 ")
+                && let Some(mode) = meta.split(' ').next()
                 && batch.iter().any(|path| path == name)
             {
-                gitlinks.insert(name.to_string());
+                modes.insert(name.to_string(), mode.to_string());
             }
         }
     }
-    Ok(gitlinks)
+    Ok(modes)
 }
 
 /// The files a restore writes that may find something in their way, from `diff` (`true` with a
@@ -3938,6 +3950,546 @@ pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
         root,
         &["stash", "push", "--include-untracked", "-m", message],
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hard Reset: `git reset --hard <commit>`.
+// ---------------------------------------------------------------------------------------------
+
+/// What a refusal of a Hard Reset starts with.
+const NOTHING_RESET: &str = "Nothing was reset";
+
+/// What a Hard Reset ([`plan_hard_reset`]) reads before its first command: its preview
+/// ([`HardResetPlan::preview`]), and what it runs with ([`HardResetPlan::run`]).
+pub(crate) struct HardResetPlan<'r> {
+    guard: Guard<'r>,
+    root: &'r str,
+    /// The commit, as its full id: the reset goes where the read looked.
+    commit: String,
+    /// Files marked *Skip Worktree* or *Assume Unchanged* that the commit changes, on disk with
+    /// the content the index records: git looks at their stat data, not their content, and
+    /// refuses the reset over one it can't tell is unchanged ([`Guard::plan_a_hard_reset`]).
+    marked_written: Vec<String>,
+}
+
+/// Reads what `git reset --hard <commit>` would throw away in the repository at `root`, changing
+/// nothing ([`Guard::plan_a_hard_reset`]); a refusal is an [`AppError::Refused`] starting with
+/// "Nothing was reset". `commit` is anything git takes for a commit; the reset goes to the one
+/// it named when read. One `git rev-parse` more than the guard's read.
+pub(crate) fn plan_hard_reset<'r>(root: &'r str, commit: &str) -> AppResult<HardResetPlan<'r>> {
+    not_an_option(commit, "revision")?;
+    let id = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{commit}^{{commit}}"),
+        ],
+    )
+    .ok()
+    .map(|id| id.trim().to_string())
+    .filter(|id| !id.is_empty())
+    .ok_or_else(|| {
+        AppError::Refused(format!(
+            "{NOTHING_RESET}: '{commit}' is not a commit of this repository."
+        ))
+    })?;
+    let mut guard = Guard::new(root);
+    let marked_written = guard.plan_a_hard_reset(&id)?;
+    Ok(HardResetPlan {
+        guard,
+        root,
+        commit: id,
+        marked_written,
+    })
+}
+
+impl HardResetPlan<'_> {
+    /// What the reset would do, as read ([`Guard::preview`]).
+    pub(crate) fn preview(&self) -> WorkingTreePreview {
+        self.guard.preview()
+    }
+
+    /// What stood where the commit has a file or a folder and goes to the bin first, as named.
+    pub(crate) fn aside(&self) -> Vec<String> {
+        self.guard.aside().to_vec()
+    }
+
+    /// The reset as read: refused when it would now lose what `shown` (the preview its question
+    /// showed, if any; an empty one when nothing was asked) did not name, before the bin or git
+    /// touch anything ([`Guard::check_asked`]); then the bin takes what the read found
+    /// ([`Guard::bin_planned`]), and `git -c submodule.recurse=false reset --hard <commit>` runs.
+    /// Returns whether the bin took anything; an error of git once it did says the files are
+    /// there ([`Guard::finish`]).
+    pub(crate) fn run(mut self, shown: Option<&WorkingTreePreview>) -> AppResult<bool> {
+        let result = self.run_guarded(shown);
+        self.guard.finish(result)
+    }
+
+    fn run_guarded(&mut self, shown: Option<&WorkingTreePreview>) -> AppResult<bool> {
+        let root = self.root;
+        self.guard.check_asked(shown, NOTHING_RESET)?;
+        // A file marked Skip Worktree or Assume Unchanged that the commit changes: git refuses
+        // the reset when the file's stat data is not the index's, whatever it holds (a file only
+        // touched). Its own check, run without changing anything (`read-tree -n`), before the
+        // bin takes anything; one process, only when there is such a file.
+        if !self.marked_written.is_empty()
+            && let Err(error) = git_exec(root, &["read-tree", "-n", "--reset", "-u", &self.commit])
+        {
+            let said = git_message(&error).trim().trim_end_matches('.').to_string();
+            if !said.contains("not uptodate") {
+                // Another refusal of git's (another git at work, its `index.lock`): said as it is.
+                return Err(AppError::Refused(format!(
+                    "{NOTHING_RESET}: git's own check before the reset failed ({said})."
+                )));
+            }
+            let names: Vec<&String> = self.marked_written.iter().collect();
+            let (is, it) = if names.len() == 1 {
+                ("is", "it")
+            } else {
+                ("are", "them")
+            };
+            return Err(AppError::Refused(format!(
+                "{NOTHING_RESET}: {} {is} marked Skip Worktree or Assume Unchanged, and the \
+                 commit has another version of {it}; git looks at such a file's time stamps, not \
+                 at what it holds, and refuses to reset over {it} ({}). Turn the mark off for \
+                 {it} (Locally Ignored Files), then reset again.",
+                quoted_names(&names),
+                said
+            )));
+        }
+        self.guard.bin_planned(NOTHING_RESET)?;
+        // `submodule.recurse` off: with it on, git would force every submodule to the commit
+        // recorded and throw away the work inside it, with nothing in the bin.
+        git_exec(
+            root,
+            &[
+                "-c",
+                "submodule.recurse=false",
+                "reset",
+                "--hard",
+                "-q",
+                &self.commit,
+            ],
+        )?;
+        Ok(self.guard.binned())
+    }
+}
+
+/// What `git reset --hard <commit>` would do in the repository at `root`, changing nothing
+/// ([`WorkingTreeAction::HardReset`](super::WorkingTreeAction::HardReset)).
+pub(crate) fn hard_reset_preview(root: &str, commit: &str) -> AppResult<WorkingTreePreview> {
+    Ok(plan_hard_reset(root, commit)?.preview())
+}
+
+impl Guard<'_> {
+    /// What `git reset --hard <commit>` (`commit` a full id) checks and reads before git or the
+    /// bin touch anything, as Git 2.56 does it (the restructuring's residues, phase 2a). Git takes
+    /// no paths here: the guard can keep nothing out, only move to the bin what goes, or refuse.
+    /// What goes ([`Guard::preview`]; with the bin on, what it takes first):
+    ///
+    /// - the work of the tracked files that no commit holds: their staged and unstaged changes,
+    ///   the files staged as new and those added with `git add -N` (deleted when the commit lacks
+    ///   them), the files in conflict; a file whose content is `HEAD`'s loses nothing
+    ///   (`ORIG_HEAD` keeps that commit), and before the first commit one with the commit's
+    ///   content neither;
+    /// - a file marked *Assume Unchanged* with local changes, which git writes over when the
+    ///   commit has the index's version;
+    /// - an untracked or ignored file where the commit has a file (git writes over it), and what
+    ///   stands where the commit writes one of its files ([`in_the_way`]): a folder where it has
+    ///   a file goes with all it holds, untracked and ignored files too; an untracked file where
+    ///   it has a folder, or a submodule, goes.
+    ///
+    /// Refused, naming them and why, before anything:
+    ///
+    /// - a repository (with a `.git`, sound or broken, or bare) in a folder git deletes, or one
+    ///   git would write the commit's files into or delete files of the index from: the bin does
+    ///   not take repositories, and CtrlGit does not delete them;
+    /// - a file marked *Skip Worktree* or *Assume Unchanged* with local changes (or a folder in
+    ///   its place) that the commit changes or lacks: git refuses the reset ("not uptodate").
+    ///
+    /// In a sparse checkout an untracked file outside the patterns where the commit has a file is
+    /// named and binned, though git leaves it on disk (a tracked file with changes from then on):
+    /// more than git, nothing lost; the patterns are not read.
+    ///
+    /// Left as git leaves them: the untracked and ignored files nothing writes over, the work
+    /// inside submodules (`submodule.recurse` off), a file marked *Skip Worktree* the commit does
+    /// not change (named as kept). Returns the files marked either way that the commit changes
+    /// and that hold the index's content, for git's own check before the bin
+    /// ([`HardResetPlan::run`]).
+    ///
+    /// Reads: one `git diff --raw HEAD` and one `git diff --cached --diff-filter=A HEAD` (against
+    /// the commit before the first one), one `git diff-index --cached <commit>`, the files
+    /// marked in process (or one `git ls-files -v`), and only when such files are on disk one `git
+    /// hash-object` of them; a `stat` per folder above the paths the commit writes, each once;
+    /// one `git ls-tree` only when something stands in its way.
+    pub(crate) fn plan_a_hard_reset(&mut self, commit: &str) -> AppResult<Vec<String>> {
+        let root = self.root;
+        let bin = crate::trash::discards_go_to_trash();
+        let everything = [".".to_string()];
+        let meta = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).ok();
+        let a_file_on_disk = |path: &str| meta(path).is_some_and(|meta| !meta.is_dir());
+        let has_head = git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+
+        // Where the index and the commit differ: `:<commit's mode> <index's mode> <ids> <status>`.
+        let mut commit_has: HashMap<String, String> = HashMap::new();
+        let mut commit_lacks: HashSet<String> = HashSet::new();
+        let mut index_lacks: Vec<String> = Vec::new();
+        let out = git_exec(
+            root,
+            &[
+                "diff-index",
+                "--cached",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--no-renames",
+                "--ignore-submodules=none",
+                commit,
+                "--",
+            ],
+        )?;
+        let mut fields = out.split('\0');
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            let mut parts = meta.trim_start_matches(':').split(' ');
+            let (Some(theirs), Some(ours), Some(status)) =
+                (parts.next(), parts.next(), parts.nth(2))
+            else {
+                continue;
+            };
+            if theirs == "000000" {
+                commit_lacks.insert(path.to_string());
+                continue;
+            }
+            // A file in conflict has no mode of the index's: it is in the index all the same.
+            if ours == "000000" && !status.starts_with('U') {
+                index_lacks.push(path.to_string());
+            }
+            commit_has.insert(path.to_string(), theirs.to_string());
+        }
+
+        // The work no commit holds: what differs from `HEAD` in the index or on disk (a file in
+        // conflict, a file staged as new or with `git add -N` among them), or every file of the
+        // index before the first commit.
+        // Before the first commit (an unborn branch) the commit itself is what holds a file: one
+        // of the index with its content is no work to lose (counter-review of phase 2a).
+        let base = if has_head { "HEAD" } else { commit };
+        let head = worktree_diff(root, Some(base), &everything, false)?;
+        let added: Vec<String> = nul_separated(&git_exec(
+            root,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+                "--diff-filter=A",
+                "--ita-visible-in-index",
+                base,
+            ],
+        )?);
+        let mut lost: BTreeSet<String> = BTreeSet::new();
+        lost.extend(head.changed.iter().chain(&head.unmerged).cloned());
+        lost.extend(added.iter().cloned());
+        lost.retain(|path| a_file_on_disk(path));
+
+        // The files marked Assume Unchanged or Skip Worktree, which no diff shows as changed on
+        // disk (git takes them for the index's).
+        let assumed = self.assumed()?.clone();
+        let skipped = self.skipped.clone().unwrap_or_default();
+        let commit_changes =
+            |path: &String| commit_has.contains_key(path) || commit_lacks.contains(path);
+        let mut refused_marked: Vec<String> = Vec::new();
+        let mut marked_written: Vec<String> = Vec::new();
+        let mut to_hash: Vec<String> = Vec::new();
+        let mut candidates: Vec<(String, bool)> = Vec::new();
+        for file in assumed.iter().chain(skipped.difference(&assumed)) {
+            let Some(found) = meta(file) else {
+                // Not on disk: git writes the commit's version, or has nothing to delete.
+                continue;
+            };
+            let only_assumed = !skipped.contains(file);
+            if found.is_dir() {
+                if commit_changes(file) {
+                    refused_marked.push(file.clone());
+                } else if only_assumed {
+                    // git takes the folder for a change, and writes the file over it.
+                    candidates.push((file.clone(), false));
+                }
+            } else if found.file_type().is_symlink() {
+                // A link: its content is where it points, which no hash of the file reads. git's own
+                // check decides (its stat data) when the commit changes it; one marked Assume
+                // Unchanged the commit keeps may be written over, so it is named (and binned).
+                if commit_changes(file) {
+                    marked_written.push(file.clone());
+                } else if only_assumed {
+                    lost.insert(file.clone());
+                } else if skipped.len() <= 1000 {
+                    lost.remove(file);
+                    self.also_kept.push(KeptPath {
+                        path: file.clone(),
+                        why: KeptWhy::SkipWorktree,
+                    });
+                }
+            } else if commit_changes(file) || only_assumed {
+                to_hash.push(file.clone());
+            } else if skipped.len() <= 1000 {
+                // Skip Worktree, a version the commit does not change: git leaves it as it is.
+                lost.remove(file);
+                self.also_kept.push(KeptPath {
+                    path: file.clone(),
+                    why: KeptWhy::SkipWorktree,
+                });
+            } else {
+                lost.remove(file);
+            }
+        }
+        let differs: HashSet<String> = differing_from_index(root, to_hash.clone())?
+            .into_iter()
+            .collect();
+        for file in to_hash {
+            match (commit_changes(&file), differs.contains(&file)) {
+                (true, true) => refused_marked.push(file),
+                // The index's content, written over or deleted: lost only when that content is
+                // no commit's (a staged change), as read above.
+                (true, false) => marked_written.push(file),
+                // Assume Unchanged, the commit has the index's version: git writes it over the
+                // local changes.
+                (false, true) => {
+                    lost.insert(file);
+                }
+                // The same content stays.
+                (false, false) => {
+                    lost.remove(&file);
+                }
+            }
+        }
+
+        // An untracked or ignored file where the commit has a file: git writes over it. Still in
+        // the folder though its deletion is staged, it is written over by the committed version.
+        let deleted: HashSet<&String> = head.deleted.iter().collect();
+        let mut written_over = Vec::new();
+        for path in &index_lacks {
+            let gitlink_or_folder = commit_has
+                .get(path)
+                .is_some_and(|mode| mode == "160000" || mode == "040000");
+            if !gitlink_or_folder && a_file_on_disk(path) {
+                lost.insert(path.clone());
+                if deleted.contains(path) {
+                    written_over.push(path.clone());
+                }
+            }
+        }
+
+        // What stands where the commit writes a file: a folder where it has a file, a file where
+        // it has a folder. The paths it writes: those where it differs from the index, and those
+        // where the index is the commit's but the disk is not (a file deleted, a folder in its
+        // place; a file the index adds that is a folder now).
+        candidates.extend(
+            commit_has
+                .iter()
+                .map(|(path, mode)| (path.clone(), mode == "160000")),
+        );
+        candidates.extend(head.deleted.iter().map(|path| (path.clone(), false)));
+        candidates.extend(
+            head.gitlinks_in_the_way
+                .iter()
+                .map(|path| (path.clone(), true)),
+        );
+        candidates.extend(
+            added
+                .iter()
+                .filter(|path| !commit_has.contains_key(*path))
+                .map(|path| (path.clone(), false)),
+        );
+        candidates.sort();
+        candidates.dedup();
+        let written: Vec<(&str, bool)> = candidates
+            .iter()
+            .map(|(path, gitlink)| (path.as_str(), *gitlink))
+            .collect();
+        let ways = in_the_way(root, &written);
+        // Only where the commit has the file: one read of what it has there.
+        let unknown: Vec<String> = ways
+            .iter()
+            .map(|way| match way {
+                InTheWay::Folder { file } | InTheWay::File { file, .. } => file.clone(),
+            })
+            .filter(|file| !commit_has.contains_key(file))
+            .collect();
+        let modes = modes_in(root, commit, &unknown)?;
+        let mode_of = |file: &String| commit_has.get(file).or_else(|| modes.get(file));
+        let mut refused_repositories: Vec<String> = Vec::new();
+        let mut aside: Vec<String> = Vec::new();
+        for way in ways {
+            match &way {
+                InTheWay::Folder { file } => {
+                    // A gitlink goes where the folder is: git leaves it.
+                    if !mode_of(file).is_some_and(|mode| mode != "160000") {
+                        continue;
+                    }
+                    let dir = Path::new(root).join(file);
+                    if !holds_anything_but_folders(&dir) {
+                        continue;
+                    }
+                    if holds_a_repository_at(&dir) {
+                        refused_repositories.push(format!("{file}/"));
+                    } else {
+                        aside.push(format!("{file}/"));
+                    }
+                }
+                InTheWay::File { at, file } => {
+                    // A file of the index git deletes itself: its work is read above.
+                    if mode_of(file).is_none() || commit_lacks.contains(at) {
+                        continue;
+                    }
+                    aside.push(at.clone());
+                }
+            }
+        }
+
+        // A repository in a folder the commit writes files into or deletes files from: git would
+        // write into its working tree, or delete its files (one of a broken repository's staged
+        // with `git add -A`). Not a file the reset only puts back as the index has it: a `.git`
+        // made in a tracked folder keeps it all the same (counter-review of phase 2a).
+        let reached: Vec<String> = commit_has
+            .keys()
+            .chain(&commit_lacks)
+            .chain(&added)
+            .cloned()
+            .collect();
+        for repository in repositories_reached(root, &reached)? {
+            if !refused_repositories.contains(&repository) {
+                refused_repositories.push(repository);
+            }
+        }
+
+        refused_repositories.sort();
+        refused_marked.sort();
+        refused_marked.dedup();
+        let mut sentences = Vec::new();
+        if !refused_repositories.is_empty() {
+            let names: Vec<&String> = refused_repositories.iter().collect();
+            let (is, it) = if names.len() == 1 {
+                ("is a Git repository", "it")
+            } else {
+                ("are Git repositories", "them")
+            };
+            sentences.push(format!(
+                "{} {is} in the reset's way: git would delete {it} with {} history, or write \
+                 the commit's files into {it} or delete them from {it}; CtrlGit does not delete \
+                 repositories, and the {} does not take them. Move {it} out of this \
+                 repository's folder, then reset again",
+                quoted_names(&names),
+                if names.len() == 1 { "its" } else { "their" },
+                crate::trash::bin_name()
+            ));
+        }
+        if !refused_marked.is_empty() {
+            let names: Vec<&String> = refused_marked.iter().collect();
+            let (is, it, has) = if names.len() == 1 {
+                ("is", "it", "has")
+            } else {
+                ("are", "them", "have")
+            };
+            sentences.push(format!(
+                "{} {is} marked Skip Worktree or Assume Unchanged and {has} local changes, and \
+                 the commit has another version of {it}: git refuses to reset over such a file. \
+                 Turn the mark off for {it} (Locally Ignored Files) to have {it} discarded with \
+                 the rest, or move {it} away, then reset again",
+                quoted_names(&names)
+            ));
+        }
+        if !sentences.is_empty() {
+            return Err(AppError::Refused(format!(
+                "{NOTHING_RESET}: {}.",
+                sentences.join("; and ")
+            )));
+        }
+
+        // The submodules stay at the commit they are at, with their work.
+        self.also_kept
+            .extend(head.gitlinks_moved.iter().map(|path| KeptPath {
+                path: format!("{path}/"),
+                why: KeptWhy::Submodule,
+            }));
+        aside.sort();
+        aside.dedup();
+        lost.extend(aside.iter().cloned());
+        written_over.sort();
+        if bin {
+            let mut files: Vec<String> = lost
+                .iter()
+                .map(|path| path.trim_end_matches('/').to_string())
+                .collect();
+            files.sort_unstable();
+            files.dedup();
+            refuse_binned_names_not_utf8(root, &files, &HashSet::new(), NOTHING_RESET)?;
+            drop_nested(&mut files);
+            self.to_bin = files;
+        }
+        self.lost = lost;
+        // With the bin off what stands in the way goes all the same (git takes no paths), named
+        // as lost and not as put aside.
+        if bin {
+            self.aside = aside;
+        }
+        self.written_over = written_over;
+        self.looked = true;
+        Ok(marked_written)
+    }
+}
+
+/// The repositories in the folders above `paths` (from the top of `root`, strictly below it)
+/// that git would reach writing or deleting those files, as folders ending in `/`: one with a
+/// `.git` (sound, broken, a submodule's or a worktree's), or a bare one that is no files of
+/// `HEAD` ([`committed_bare_repositories`]). A `stat` or two per folder, each folder once; a
+/// folder that is not a real folder (a link, a file) ends the look for that path, as git
+/// removes it first.
+fn repositories_reached(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
+    let mut seen: HashMap<String, bool> = HashMap::new();
+    let mut found = Vec::new();
+    let mut bare = Vec::new();
+    for path in paths {
+        for (at, _) in path.match_indices('/') {
+            let folder = &path[..=at];
+            if let Some(passes) = seen.get(folder) {
+                if *passes {
+                    continue;
+                }
+                break;
+            }
+            let dir = Path::new(root).join(folder);
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+                seen.insert(folder.to_string(), false);
+                break;
+            }
+            let repository = if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+                Some(false)
+            } else if std::fs::symlink_metadata(dir.join("objects")).is_ok() {
+                is_bare_to_keep(&dir).then_some(true)
+            } else {
+                None
+            };
+            seen.insert(folder.to_string(), repository.is_none());
+            match repository {
+                Some(true) => bare.push(folder.to_string()),
+                Some(false) => found.push(folder.to_string()),
+                None => continue,
+            }
+            break;
+        }
+    }
+    let asked: Vec<&str> = bare.iter().map(String::as_str).collect();
+    let committed = committed_bare_repositories(root, &asked)?;
+    found.extend(
+        bare.into_iter()
+            .filter(|folder| !committed.contains(folder)),
+    );
+    found.sort();
+    Ok(found)
 }
 
 // ---------------------------------------------------------------------------------------------
