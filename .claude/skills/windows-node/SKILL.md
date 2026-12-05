@@ -11,6 +11,13 @@ Intel UHD 630 with a dummy DisplayPort plug, autologon of `headless`, Docker Des
 `C:\ProgramData\ssh\administrators_authorized_keys` there). Its OpenSSH default shell is Windows PowerShell 5.1:
 `ssh win "<PowerShell>"`.
 
+After a reboot everything the node is used for comes back with no one at the machine: sshd at boot, then the
+autologon of `headless`, which starts the desk agent's task and Docker Desktop (`"AutoStart": true` in
+`%APPDATA%\Docker\settings-store.json`, and its `HKCU\…\Run` entry enabled under `Explorer\StartupApproved\Run`,
+first byte `02`). Docker Desktop started over SSH
+(`docker desktop start`) runs in session 0 and dies when that SSH connection closes: it is not a way to start it
+for later jobs.
+
 Everything goes through `scripts/win.sh`; `scripts/win.sh help` prints the usage.
 
 | Command | Does |
