@@ -85,7 +85,7 @@ trash = { version = "5.3", default-features = false, features = ["coinit_apartme
 # setsid for git commands that must not reach the terminal (askpass.rs)
 libc = "0.2"
 # In-process reads of commits, trees and blobs: no git process per click (see git/inproc.rs)
-gix = { version = "0.90", default-features = false, features = ["sha1", "blob-diff", "revision", "status", "max-control"] }
+gix = { version = "0.91", default-features = false, features = ["sha1", "blob-diff", "revision", "status", "max-control"] }
 
 # `cargo run` builds the app's own crates without optimizations, for fast rebuilds and stepping
 # through them, but every dependency with them: unoptimized, gix walks and inflates the history
