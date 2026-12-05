@@ -634,11 +634,17 @@ sistemi che mancavano. I passi dettagliati sono in
   20 000 file di nuovo con Defender spento (git 16,6–16,9 s, CtrlGit 39,2–39,5 s). Un file aperto
   senza condivisione della cancellazione veniva perso: lasciato dov'era, git si fermava su A e un
   *Continue* (o *Retry* di *File in Use*), chiuso il programma, lo sovrascriveva e lo cancellava;
-  ora il rebase non parte e dice quale file chiudere (branch `fix/rebase-held-file`). Restano:
+  ora il rebase non parte e dice quale file chiudere (`0af20d6`, contro-revisione corretta in
+  `2a82a3d`, unite in `9c892ab` il 04/12/2026). La contro-revisione di `2a82a3d` (05/12/2026) ha
+  portato un marcatore privato per ciò che si lascia a git (un `Unsupported` del sistema, su FUSE
+  o CIFS, faceva passare un file in silenzio) e la copia tra file system con `create_new` (due nomi
+  diversi solo per le maiuscole, con la Git directory che non le distingue, si sovrascrivevano: il
+  secondo ora rifiuta il rebase). Nella finestra vera su Windows (UHD 630, DirectX
+  12, con `scripts/windows-real-window.ps1`) la barra di stato mostra *Rebase failed: Nothing was
+  rebased: 'gen/f2' is in the rebase's way…*, il ramo e il file intatti. Restano:
   - Windows, con Defender acceso: gli stessi 20 000 file (sulla macchina di prova una policy,
     `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection`, lo tiene spento);
-  - Windows, nella finestra vera: la nota nel dialogo *Remove Worktree*, il messaggio del rebase
-    rifiutato per un file aperto;
+  - Windows, nella finestra vera: la nota nel dialogo *Remove Worktree*;
   - macOS: nomi scritti in NFC nei commit e in NFD su disco (o il contrario) con
     `core.precomposeUnicode`: il confronto dei nomi è esatto, quindi un file potrebbe non essere
     riconosciuto e non essere messo da parte; git allora si ferma, o cancella il file se è ignorato
@@ -840,6 +846,14 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
     rimozione guarda la prima nell'ordine del file system: git può cancellare l'altra senza che i
     suoi file messi da parte siano stati controllati (il prune le guarda tutte).
   - Una copia tenuta (`kept`) non viene ritentata da sola: resta nominata finché l'utente la sposta.
+  - Il rifiuto per un file che non si sposta dà l'errore del sistema così com'è: quando l'errore è
+    nella cartella della Git directory (disco pieno, cartella non creabile) non dice da quale lato
+    rimediare. Il messaggio di ciò che un restore tiene (`Kept::message`) elenca i nomi senza "and"
+    prima dell'ultimo.
+- **Lista dei worktree che non si legge** (`7874384`, 04/12/2026, contro-revisione 05/12/2026): la
+  corsa con un unlock è letta una seconda volta, e Undo/Redo di un drop non usano più la lista
+  (`%(worktreepath)`). Quando la lettura fallisce per sempre (un `locked` illeggibile, una cartella
+  di amministrazione rotta) la barra laterale dice "(No worktrees)" senza il perché, come prima.
 
 ## 4. Test e infrastruttura
 

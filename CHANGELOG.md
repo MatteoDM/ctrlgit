@@ -38,9 +38,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   removed a worktree's lock while the refresh was reading the list, git stopped with "failed to
   read '.git/worktrees/…/locked'". The sidebar then showed "(No worktrees)", and the worktrees
   could not be removed or locked from it until the next full refresh. CtrlGit now reads the list
-  again after such a failure. Undo of a drop, which leaves a branch checked out in another
-  worktree where it is, is refused when the worktrees still cannot be listed: it no longer moves
-  that branch under the other worktree.
+  again after such a failure. Undo and Redo of a drop, which leave a branch checked out in
+  another worktree where it is, no longer read that list at all: the same race can neither stop
+  them nor make them move that branch under the other worktree.
 
 ## [0.28.0] - 2026-12-03
 

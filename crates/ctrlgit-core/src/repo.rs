@@ -1766,11 +1766,14 @@ pub(crate) fn read_or_git<T: Into<ReadOutput>>(
 /// that file between git's look for it and its read, and a refresh does not wait for the lock
 /// or unlock the user runs meanwhile: the failure became an empty list, the sidebar said "(No
 /// worktrees)", and the worktree could not be removed or locked from it until the next full
-/// refresh (seen in the Windows suite under load). The second read sees the lock as it is now.
-/// Every `git worktree list` goes through here; what a second failure means is the caller's.
+/// refresh (seen in the Windows suite under load). The second read, a moment later, sees the lock
+/// as it is now: the pause lets a file an antivirus still holds while it is deleted (a share
+/// without POSIX delete) go first, and costs nothing when the first read succeeds. Every `git
+/// worktree list` goes through here; what a second failure means is the caller's.
 pub(crate) fn worktree_listing(mut read: impl FnMut() -> AppResult<String>) -> AppResult<String> {
     read().or_else(|error| {
         log::debug!("`git worktree list` failed, read again: {error}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
         read()
     })
 }

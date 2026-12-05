@@ -653,38 +653,62 @@ fn undo_of_a_drop_leaves_a_branch_it_did_not_move_or_moved_since() {
     assert_eq!(repo.subjects(), "three two one root");
 }
 
-/// Undo leaves a stacked branch checked out in another worktree where it is, which it learns
-/// from `git worktree list`. When git cannot list the worktrees (it dies on a `locked` file it
-/// cannot read, as when an unlock deletes it meanwhile, read twice), the Undo is refused before
-/// anything moves: it no longer took the failure for "no other worktree" and moved the branches.
+/// A linked worktree next to a test repository, removed with the test even when it panics.
+struct SideWorktree(PathBuf);
+
+impl Drop for SideWorktree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Undo leaves a stacked branch checked out in another worktree where it is. It reads where
+/// each branch is checked out from `for-each-ref`'s `%(worktreepath)`, never from `git worktree
+/// list`, which dies on a `locked` file it cannot read (as when an unlock deletes it meanwhile):
+/// that race neither stops the Undo nor makes it move a branch checked out elsewhere.
 #[test]
-fn undo_of_a_drop_is_refused_while_the_worktrees_cannot_be_listed() {
-    let repo = TestRepo::new(&["one", "two", "three"]);
-    repo.git(&["branch", "stacked", &repo.hash("two")]);
-    drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
-    let head = repo.head();
-    let stacked = repo.git(&["rev-parse", "stacked"]);
-    // Next to the repository, under a name as unique as its own.
-    let side = PathBuf::from(format!("{}_side", repo.root()));
-    repo.git(&["worktree", "add", "-q", "--detach", side.to_str().unwrap()]);
-    let name = side.file_name().unwrap().to_str().unwrap().to_string();
-    let locked = repo
-        .path()
-        .join(".git/worktrees")
-        .join(&name)
-        .join("locked");
-    std::fs::create_dir(&locked).unwrap();
+fn undo_of_a_drop_does_not_need_the_worktree_list() {
+    for checked_out_there in [false, true] {
+        let repo = TestRepo::new(&["one", "two", "three"]);
+        repo.git(&["branch", "stacked", &repo.hash("two")]);
+        drop_commits(repo.root(), &[repo.hash("one")]).expect("drop");
+        let stacked = repo.git(&["rev-parse", "stacked"]);
+        // Next to the repository, under a name as unique as its own.
+        let side = SideWorktree(PathBuf::from(format!("{}_side", repo.root())));
+        let path = side.0.to_str().unwrap();
+        if checked_out_there {
+            repo.git(&["worktree", "add", "-q", path, "stacked"]);
+        } else {
+            repo.git(&["worktree", "add", "-q", "--detach", path]);
+        }
+        let name = side.0.file_name().unwrap().to_str().unwrap().to_string();
+        let locked = repo
+            .path()
+            .join(".git/worktrees")
+            .join(&name)
+            .join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let listed = common::git()
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(!listed.status.success(), "git cannot list the worktrees");
 
-    let error = undo(repo.root()).expect_err("refused");
-    assert!(error.to_string().contains("failed to read"), "{error}");
-    assert_eq!(repo.head(), head, "HEAD did not move");
-    assert_eq!(repo.git(&["rev-parse", "stacked"]), stacked);
-
-    // Listed again: the Undo goes through, 'stacked' with it.
-    std::fs::remove_dir(&locked).unwrap();
-    let message = undo(repo.root()).expect("undo");
-    assert!(message.ends_with("and 'stacked' with it"), "{message}");
-    repo.git(&["worktree", "remove", "--force", side.to_str().unwrap()]);
+        let message = undo(repo.root()).expect("the Undo goes through");
+        if checked_out_there {
+            assert!(!message.contains("'stacked'"), "{message}");
+            assert_eq!(
+                repo.git(&["rev-parse", "stacked"]),
+                stacked,
+                "left under the worktree that has it checked out"
+            );
+        } else {
+            assert!(message.ends_with("and 'stacked' with it"), "{message}");
+        }
+        std::fs::remove_dir(&locked).unwrap();
+        repo.git(&["worktree", "remove", "--force", path]);
+    }
 }
 
 /// Undo and Redo of a drop move back only the branches that drop (or the Undo before) took along

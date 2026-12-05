@@ -117,13 +117,10 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
         };
         match folder.and_then(|()| move_file(&top.join(path), &aside)) {
             Ok(()) => moved += 1,
-            // Gone meanwhile, or a symbolic link that cannot be made again across file systems
-            // (Windows without the right): left to git, as before.
+            // Gone meanwhile, or what is never copied across file systems (a symbolic link on
+            // Windows, a FIFO): left to git, as before.
             Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported
-                ) => {}
+                if error.kind() == std::io::ErrorKind::NotFound || is_left_to_git(&error) => {}
             Err(error) => held.push((path.clone(), error)),
         }
     }
@@ -150,26 +147,58 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
 /// first: the status bar shows the start of the line.
 fn held_message(held: &[(String, std::io::Error)]) -> String {
     let shown = &held[..held.len().min(3)];
-    let names: Vec<String> = shown.iter().map(|(path, _)| format!("'{path}'")).collect();
-    let more = if held.len() > shown.len() {
-        format!(" and {} more", held.len() - shown.len())
+    let mut names: Vec<String> = shown.iter().map(|(path, _)| format!("'{path}'")).collect();
+    let names = if held.len() > shown.len() {
+        format!("{} and {} more", names.join(", "), held.len() - shown.len())
     } else {
-        String::new()
+        let last = names.pop().unwrap_or_default();
+        match names.is_empty() {
+            true => last,
+            false => format!("{} and {last}", names.join(", ")),
+        }
     };
     let (verb, them) = if held.len() == 1 {
         ("is", "it")
     } else {
         ("are", "them")
     };
+    // On Windows the usual cause is another program holding the file; elsewhere a read-only
+    // folder or a full disk, which the error names.
+    let what_to_do = if cfg!(windows) {
+        format!("Close the program that has {them} open, or fix what the error says")
+    } else {
+        "Fix what the error says".to_string()
+    };
     let why: Vec<String> = shown
         .iter()
         .map(|(path, error)| format!("'{path}': {error}"))
         .collect();
     format!(
-        "Nothing was rebased: {}{more} {verb} in the rebase's way and could not be set aside. Close the program that has {them} open (on Windows), or fix what the error says, then rebase again ({}).",
-        names.join(", "),
+        "Nothing was rebased: {names} {verb} in the rebase's way and could not be set aside. {what_to_do}, then rebase again ({}).",
         why.join("; ")
     )
+}
+
+/// Why a file in the rebase's way is left where it is, for git: what is never copied across file
+/// systems. A type of its own, so that no error the system gives (an `Unsupported` from a file
+/// system that cannot set permissions, say) is taken for it and lets a file through unsaid.
+#[derive(Debug)]
+struct LeftToGit(&'static str);
+
+impl std::fmt::Display for LeftToGit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for LeftToGit {}
+
+fn left_to_git(why: &'static str) -> std::io::Error {
+    std::io::Error::other(LeftToGit(why))
+}
+
+fn is_left_to_git(error: &std::io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<LeftToGit>())
 }
 
 /// One lock per Git directory, held while files are set aside and the rebase that needs them
@@ -934,39 +963,33 @@ fn plain_folders_to(top: &Path, path: &str, plain: &mut HashSet<PathBuf>) -> boo
     true
 }
 
-/// A rename, or a copy and a removal across file systems (a linked worktree whose Git directory
-/// is elsewhere): a symbolic link made again with the same target there, on Unix. Any other
-/// refusal of the rename (a file another program holds open on Windows) leaves the file where
-/// it is: never a second copy of it in the Git directory. What cannot be copied across (a link
-/// on Windows, a FIFO) is [`std::io::ErrorKind::Unsupported`], left to git.
+/// A rename, or [`move_across`] file systems (a linked worktree whose Git directory is
+/// elsewhere). Any other refusal of the rename (a file another program holds open on Windows)
+/// leaves the file where it is: never a second copy of it in the Git directory.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
-        Ok(()) => return Ok(()),
-        Err(error) if error.kind() != std::io::ErrorKind::CrossesDevices => return Err(error),
-        Err(_) => {}
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => move_across(from, to),
+        Err(error) => Err(error),
     }
+}
+
+/// `from` moved to `to` on another file system: a copy, never over a file already there (two
+/// names that differ in case only are one on a Git directory that ignores case: the second
+/// refuses, rather than taking the first one's place), then `from` removed. A symbolic link is
+/// made again with the same target, on Unix; what cannot be copied (a link on Windows, a FIFO)
+/// is [`LeftToGit`].
+fn move_across(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.is_symlink() {
         return move_link(from, to);
     }
     if !meta.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "not a regular file",
-        ));
+        return Err(left_to_git("not a regular file"));
     }
-    if let Err(error) = std::fs::copy(from, to) {
-        // Never a half copy left to stand for the file, which is still where it was.
-        let _ = std::fs::remove_file(to);
-        return Err(error);
-    }
-    // Its time of change too, as a rename keeps it: best effort (a read-only copy refuses to be
-    // opened for writing, and its permissions are the file's).
-    if let Ok(modified) = meta.modified()
-        && let Ok(copy) = std::fs::File::options().write(true).open(to)
-    {
-        let _ = copy.set_times(std::fs::FileTimes::new().set_modified(modified));
-    }
+    // With its permissions and its time of change, as a rename keeps them; a half copy is
+    // removed by it, and nothing it did not make.
+    copy_to_new(from, to, &meta)?;
     if let Err(error) = std::fs::remove_file(from) {
         // Still where it was: the copy goes, so nothing stands for it twice.
         let _ = std::fs::remove_file(to);
@@ -992,10 +1015,7 @@ fn move_link(from: &Path, to: &Path) -> std::io::Result<()> {
 /// one: left to git, as before the rebase set files aside.
 #[cfg(not(unix))]
 fn move_link(_from: &Path, _to: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "a symbolic link across file systems",
-    ))
+    Err(left_to_git("a symbolic link across file systems"))
 }
 
 /// Puts `aside` back at `target`, never over a file that appeared there meanwhile: a hard link,
@@ -1150,7 +1170,65 @@ mod tests {
             one.starts_with("Nothing was rebased: '.vs/f1' is in the rebase's way"),
             "{one}"
         );
-        assert!(one.contains("Close the program that has it open"), "{one}");
+        // The program holding a file is the Windows case; elsewhere the error says it all.
+        assert_eq!(
+            one.contains("Close the program that has it open"),
+            cfg!(windows),
+            "{one}"
+        );
+        let two = super::held_message(&held[..2]);
+        assert!(
+            two.starts_with("Nothing was rebased: '.vs/f1' and '.vs/f2' are in"),
+            "{two}"
+        );
+        let three = super::held_message(&held[..3]);
+        assert!(
+            three.starts_with("Nothing was rebased: '.vs/f1', '.vs/f2' and '.vs/f3' are in"),
+            "{three}"
+        );
+    }
+
+    /// Only what CtrlGit itself leaves to git is passed over: an `Unsupported` the system gives
+    /// (a file system that cannot set permissions or make a link) refuses the rebase.
+    #[test]
+    fn an_error_of_the_system_is_never_taken_for_a_file_left_to_git() {
+        assert!(super::is_left_to_git(&super::left_to_git("a FIFO")));
+        for kind in [
+            std::io::ErrorKind::Unsupported,
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(
+                !super::is_left_to_git(&std::io::Error::from(kind)),
+                "{kind:?}"
+            );
+        }
+        assert!(!super::is_left_to_git(&std::io::Error::other("in use")));
+    }
+
+    /// Across file systems the copy never takes the place of a file already there: two names that
+    /// differ in case only are one on a Git directory that ignores case, and the second one
+    /// refuses (the rebase with it) instead of writing over the first one's copy.
+    #[test]
+    fn a_copy_across_file_systems_never_writes_over_one_already_there() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_move_across_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("aside")).unwrap();
+        let from = dir.join("Readme");
+        std::fs::write(&from, "second\n").unwrap();
+        let to = dir.join("aside/README");
+        std::fs::write(&to, "first\n").unwrap();
+        let error = super::move_across(&from, &to).expect_err("refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!super::is_left_to_git(&error));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "first\n");
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "second\n");
+        // A free place: copied with its content, and gone from where it was.
+        let free = dir.join("aside/Readme.free");
+        super::move_across(&from, &free).expect("moved");
+        assert_eq!(std::fs::read_to_string(&free).unwrap(), "second\n");
+        assert!(std::fs::symlink_metadata(&from).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A link tracked by the branch's first commits (`venv/bin/python`), in a worktree on another
@@ -1164,7 +1242,7 @@ mod tests {
         let from = dir.join("python");
         std::os::unix::fs::symlink("/usr/bin/python3.13", &from).unwrap();
         let to = dir.join("aside/python");
-        super::move_link(&from, &to).expect("moved");
+        super::move_across(&from, &to).expect("moved");
         assert!(
             std::fs::symlink_metadata(&from).is_err(),
             "gone from its place"

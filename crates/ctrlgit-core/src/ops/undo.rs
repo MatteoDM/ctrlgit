@@ -199,7 +199,12 @@ fn branches_moved_along(
     let current = git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
         .map(|name| name.trim().to_string())
         .unwrap_or_default();
-    let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
+    // `%(worktreepath)`: the worktree a branch is checked out in, from the same list `git worktree
+    // list` reads but without its `locked` files, which an unlock deleting meanwhile made it die.
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(worktreepath)",
+    ];
     match &base {
         Some(base) => args.extend(["--contains", base.as_str(), "--merged", after]),
         None => args.extend(["--no-merged", before]),
@@ -211,27 +216,23 @@ fn branches_moved_along(
         // `before` or `after` not a commit: nothing to take along.
         Err(_) => return Ok(Vec::new()),
     };
+    // A branch checked out in another worktree stays where it is: moving it would change the
+    // commit under that worktree's files.
     let candidates: Vec<(&str, &str)> = listed
         .lines()
-        .filter_map(|line| line.split_once('\0'))
-        .filter(|(name, _)| *name != current)
+        .filter_map(|line| {
+            let mut fields = line.split('\0');
+            let name = fields.next()?;
+            let tip = fields.next()?;
+            let worktree = fields.next().unwrap_or("");
+            (name != current && worktree.is_empty()).then_some((name, tip))
+        })
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    // Not read, the branches checked out elsewhere would be moved under those worktrees: the
-    // Undo is refused instead, before anything moved.
-    let elsewhere: std::collections::HashSet<String> =
-        crate::repo::worktree_listing(|| git_exec(root, &["worktree", "list", "--porcelain"]))?
-            .lines()
-            .filter_map(|line| line.strip_prefix("branch "))
-            .map(|name| name.trim().to_string())
-            .collect();
     let mut moved = Vec::new();
     for (name, tip) in candidates {
-        if elsewhere.contains(name) {
-            continue;
-        }
         let Ok(log) = git_exec(
             root,
             &[
