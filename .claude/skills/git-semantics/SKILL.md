@@ -94,10 +94,16 @@ that the commit changes or lacks (git: "not uptodate"); one only touched is git'
 there. A *Skip Worktree* file the commit leaves stays, named kept; in a sparse checkout git applies
 the patterns again, as a checkout does (an untracked file outside them where the commit has a
 file, which git leaves, is binned all the same: the patterns are not read). Names are read
-literally (`--literal-pathspecs`): a top-level `:x` is pathspec magic otherwise. Always `-c submodule.recurse=false`. `hard_reset_asked`
-with an empty preview (the question turned off) refuses whatever would go; until the
-confirmation reads the guard (the plan's phase 2b) the app calls `hard_reset`. Tests:
-`tests/hard_reset.rs`, the generator's `HardReset`.
+literally (`--literal-pathspecs`): a top-level `:x` is pathspec magic otherwise. Always `-c submodule.recurse=false`. The question of
+both entries (graph and reflog) reads the guard as a discard's does (`guarded_action`:
+`WorkingTreeAction::HardReset`): it opens with its text, names what goes (eight files, then how
+many more; `check_still` counts all of `lost` as named) and whether the bin takes it, a staged
+version with no file on disk apart (`lost_staged`, lost whatever the bin), or the refusal, and turns *Hard reset* on only once read; its answer runs
+`hard_reset_asked` with what it showed (*changed since the question* otherwise) in the dialog's
+repository. It says Undo puts the commits back, not the changes. With the question turned off the
+app runs `hard_reset_unasked` (an empty preview): refused, naming what would go and how to go on,
+whenever anything would go, `lost_staged` included. Tests: `tests/hard_reset.rs`, the generator's `HardReset`,
+`e2e_hard_reset_confirmation_*`, `e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`.
 
 **Discard of a submodule.** `git restore` and `git checkout -- <path>` leave a submodule at
 another commit and exit 0; every discard of files (one, *Discard all* of the list, the graph's

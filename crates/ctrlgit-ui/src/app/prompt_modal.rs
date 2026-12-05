@@ -81,6 +81,37 @@ pub enum DestructiveAction {
     },
 }
 
+/// What a confirmation that reads the guard says while it reads, and of the action it asks
+/// about: a discard's, or a Hard Reset's (phase 2b).
+pub(super) struct GuardWords {
+    /// Beside the spinner while the read is on its way.
+    pub checking: &'static str,
+    /// The tooltip of the destructive button while it waits for the read.
+    pub waiting: &'static str,
+    /// The tooltip of the destructive button the read turned off.
+    pub refused: &'static str,
+    /// The action, in "could not check what the … would do".
+    pub noun: &'static str,
+}
+
+/// The [`GuardWords`] of `action`'s confirmation.
+pub(super) fn guard_words(action: &DestructiveAction) -> GuardWords {
+    match action {
+        DestructiveAction::HardReset { .. } => GuardWords {
+            checking: "Checking what the reset throws away\u{2026}",
+            waiting: "Checking the working tree for what the reset throws away",
+            refused: "The reset can't run as it is: the note above says why",
+            noun: "reset",
+        },
+        _ => GuardWords {
+            checking: "Checking what else the discard reaches\u{2026}",
+            waiting: "Checking the working tree for what the list does not show",
+            refused: "The discard can't run as it is: the note above says why",
+            noun: "discard",
+        },
+    }
+}
+
 /// What the working tree's guard read of a discard, for its confirmation
 /// (`ops::working_tree_preview`, the restructuring's phase 2): the dialog opens with the list on
 /// screen, and its destructive button turns on once the read is here (decided by Matteo on
@@ -120,6 +151,16 @@ impl GuardPreview {
         root: &str,
         listed: &[String],
     ) -> Self {
+        // A Hard Reset is asked from a commit, with no list of the files it reaches on screen:
+        // its note names them all (the restructuring's residues, phase 2b).
+        if matches!(action, DestructiveAction::HardReset { .. }) {
+            let note = hard_reset_note(&preview);
+            return Self {
+                preview,
+                note,
+                kept_rows: 0,
+            };
+        }
         let beyond = preview.beyond(root, listed);
         let unlisted = (preview.refusal.is_none() && !beyond.is_empty()).then(|| {
             let shown: Vec<String> = beyond.iter().take(6).map(|p| format!("'{p}'")).collect();
@@ -194,6 +235,98 @@ fn kept_rows(preview: &ctrlgit_core::ops::WorkingTreePreview, action: &Destructi
     }
 }
 
+/// How the guard's refusal of a Hard Reset starts, as said after the reset was refused.
+const NOTHING_WAS_RESET: &str = "Nothing was reset: ";
+
+/// How many of the files a Hard Reset throws away its question names, one per line; the rest
+/// are counted.
+const HARD_RESET_NAMED: usize = 8;
+
+/// The note of a Hard Reset's question once the guard's read is here, written on the reading
+/// thread: the refusal, which says how to go on; else what the reset throws away that no commit
+/// holds, one file per line, and where it goes (the bin, or lost for good with the bin off); then
+/// what stays and why ([`ctrlgit_core::ops::WorkingTreePreview::note_besides`]: a file marked
+/// Skip Worktree, what stands where the commit writes a file) and the submodules, which keep
+/// their work (the restructuring's residues, phase 2b).
+fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<String> {
+    // The guard's refusal starts as it is said after a reset refused ("Nothing was reset: …");
+    // while the question is open nothing was tried yet, so it is said as what stops the reset.
+    if let Some(refusal) = &preview.refusal {
+        return Some(match refusal.strip_prefix(NOTHING_WAS_RESET) {
+            Some(why) => format!("The reset can't run: {why}"),
+            None => refusal.clone(),
+        });
+    }
+    let bin = ctrlgit_core::trash::bin_name();
+    let lost = &preview.lost;
+    let mut parts = Vec::new();
+    if lost.is_empty() && preview.lost_staged.is_empty() {
+        parts.push(
+            "Nothing uncommitted is thrown away: every file the reset changes or deletes holds \
+             what a commit has."
+                .to_string(),
+        );
+    } else if !lost.is_empty() {
+        let one = lost.len() == 1;
+        let (it, it_is, it_goes) = if one {
+            ("it", "it is", "It goes")
+        } else {
+            ("them", "they are", "They go")
+        };
+        let count = if one {
+            "1 file".to_string()
+        } else {
+            format!("{} files", lost.len())
+        };
+        let fate = if preview.to_trash.is_empty() {
+            format!("With Move discarded files to the {bin} off, {it_is} lost for good.")
+        } else {
+            format!("{it_goes} to the {bin} first as {it_is} now, where you can restore {it}.")
+        };
+        let mut said = format!("Thrown away, as no commit holds {it} ({count}). {fate}");
+        for name in lost.iter().take(HARD_RESET_NAMED) {
+            said.push_str("\n    ");
+            said.push_str(name);
+        }
+        if lost.len() > HARD_RESET_NAMED {
+            said.push_str(&format!(
+                "\n    \u{2026} and {} more",
+                lost.len() - HARD_RESET_NAMED
+            ));
+        }
+        parts.push(said);
+    }
+    // A version only the staging area holds, its file deleted: lost, the bin has nothing to take.
+    if !preview.lost_staged.is_empty() {
+        let staged = &preview.lost_staged;
+        let one = staged.len() == 1;
+        parts.push(format!(
+            "Also thrown away, and lost for good: the staged {} of {}, whose {} no longer on \
+             disk, so the {bin} has nothing to take.",
+            if one { "version" } else { "versions" },
+            some_quoted(staged),
+            if one { "file is" } else { "files are" },
+        ));
+    }
+    parts.extend(preview.note_besides(&[]));
+    let submodules = preview.kept_for(ctrlgit_core::ops::KeptWhy::Submodule);
+    if !submodules.is_empty() {
+        let names: Vec<String> = submodules.iter().map(|path| path.to_string()).collect();
+        parts.push(format!(
+            "{} {} at the commit {} at, with {} work: the reset does not go into submodules.",
+            some_quoted(&names),
+            if names.len() == 1 { "stays" } else { "stay" },
+            if names.len() == 1 {
+                "it is"
+            } else {
+                "they are"
+            },
+            if names.len() == 1 { "its" } else { "their" },
+        ));
+    }
+    Some(parts.join("\n\n"))
+}
+
 /// The rows of the list a discard was asked from, as paths (a rename's two names): for *Discard
 /// all changes* `all_rows`, every row of the list on the click.
 pub(super) fn listed_rows(action: &DestructiveAction, all_rows: &[String]) -> Vec<String> {
@@ -244,8 +377,8 @@ pub(super) fn guard_read_id(id: u64) -> egui::Id {
 /// The answer of a guard's read, as it waits in egui's memory.
 pub(super) type GuardAnswer = Result<GuardPreview, String>;
 
-/// The action of the working tree whose preview a discard's confirmation reads, `None` for an
-/// action that is no discard of files (a Restore says what it replaces its own way).
+/// The action of the working tree whose preview a confirmation reads (a discard of files, a Hard
+/// Reset), `None` for any other action (a Restore says what it replaces its own way).
 pub(super) fn guarded_action(
     action: &DestructiveAction,
 ) -> Option<ctrlgit_core::ops::WorkingTreeAction> {
@@ -258,6 +391,10 @@ pub(super) fn guarded_action(
             Some(WorkingTreeAction::DiscardUnstagedChanges(files.clone()))
         }
         DestructiveAction::DiscardAll { .. } => Some(WorkingTreeAction::DiscardAll),
+        // The restructuring's residues, phase 2b: the reset's question reads the guard too.
+        DestructiveAction::HardReset { hash } => Some(WorkingTreeAction::HardReset {
+            commit: hash.clone(),
+        }),
         _ => None,
     }
 }
@@ -837,7 +974,7 @@ pub(super) fn destructive_note(
     // uses the bin as the question said it, whatever the setting is by then.
     let bin_time = read
         .filter(|_| cfg!(windows))
-        .and_then(|read| bin_time_note(read.preview.to_trash.len()));
+        .and_then(|read| bin_time_note(read.preview.to_trash.len(), guard_words(action).noun));
     let notes: Vec<String> = [
         listed,
         read.and_then(|read| read.note.clone()),
@@ -854,7 +991,7 @@ pub(super) fn destructive_note(
 /// How long Windows' Recycle Bin takes for `files` files, said when it is long: 10–25 ms a file
 /// there, one by one (Windows verification of 2026-12-02: 1 000 files 21 s, 20 000 files 3.3
 /// minutes, the rest of the discard a few seconds). `None` under [`BIN_TIME_FROM_FILES`].
-fn bin_time_note(files: usize) -> Option<String> {
+fn bin_time_note(files: usize, noun: &str) -> Option<String> {
     if files < BIN_TIME_FROM_FILES {
         return None;
     }
@@ -869,7 +1006,7 @@ fn bin_time_note(files: usize) -> Option<String> {
         }
     };
     Some(format!(
-        "Moving {files} files to the {} takes Windows {} to {}; the discard waits for it, and Cancel cannot stop it.",
+        "Moving {files} files to the {} takes Windows {} to {}; the {noun} waits for it, and Cancel cannot stop it.",
         ctrlgit_core::trash::bin_name(),
         span(files * 10),
         span(files * 25)
@@ -1139,6 +1276,16 @@ pub(super) fn destructive_question_read(
         GuardRead::Read(Ok(read)) => (read.kept_rows, read.preview.refused_by_the_bin),
         _ => (0, false),
     };
+    // Once read, a Hard Reset's note says where each file goes (or why nothing runs): its
+    // question no longer says it before (phase 2b, counter-review: "lost for good" twice, or
+    // beside "nothing uncommitted is thrown away").
+    if let (DestructiveAction::HardReset { .. }, GuardRead::Read(Ok(_))) = (action, read) {
+        let (question, label) = destructive_question(action);
+        return (
+            question.replace(&format!(" {}", hard_reset_bin_note()), ""),
+            label,
+        );
+    }
     let (question, label) = if kept == 0 {
         destructive_question(action)
     } else {
@@ -1232,10 +1379,13 @@ fn destructive_question_counting(
                 "Discard all changes",
             ),
         },
+        // What Undo puts back is said apart from what it does not: the commits come back
+        // (`reset --keep` to where the branch was), the changes thrown away only from the bin.
         DestructiveAction::HardReset { hash } => (
             format!(
-                "Hard reset the current branch to {}? Uncommitted changes will be discarded, and commits after it will be removed from the branch. This cannot be undone easily.",
-                &hash[..7.min(hash.len())]
+                "Hard reset the current branch to {}? The branch, the staged changes and the files become that commit's: uncommitted changes are thrown away, and the commits after it leave the branch. Undo puts those commits back, not the changes thrown away. {}",
+                &hash[..7.min(hash.len())],
+                hard_reset_bin_note()
             ),
             "Hard reset",
         ),
@@ -1391,6 +1541,19 @@ fn undo_note() -> String {
     }
 }
 
+/// Where a Hard Reset's question says the changes it throws away go: [`undo_note`] with the bin
+/// on (a refusal of the bin takes it out again, as for a discard), lost for good with it off.
+fn hard_reset_bin_note() -> String {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        undo_note()
+    } else {
+        format!(
+            "Move discarded files to the {} is off: what is thrown away is lost for good.",
+            ctrlgit_core::trash::bin_name()
+        )
+    }
+}
+
 /// The question of *Undo Stash Apply*, above the lists of files (`ops::StashApplyUndoPlan`).
 fn undo_stash_apply_question(plan: &ctrlgit_core::ops::StashApplyUndoPlan) -> String {
     let going = plan.restored.len() + plan.removed.len();
@@ -1513,11 +1676,12 @@ fn trust_question(name: &str, commands: &[ctrlgit_core::trust::RepoCommand]) -> 
 
 /// A discard's error as the status bar says it: one git did in part (the files discarded, a
 /// submodule left at its commit, `ops::put_back_discarded_submodules_in`) as it is, since it says
-/// both; any other after "<what> failed: ".
+/// both; any other through [`super::failed`], after "<what> failed: ", as every refusal of the
+/// working tree's guard (a Hard Reset's too).
 fn discard_error(failed: &str, error: ctrlgit_core::AppError) -> String {
     match error {
         ctrlgit_core::AppError::PartlyDone(message) => message,
-        other => format!("{failed}: {other}"),
+        other => super::failed(failed, other),
     }
 }
 
@@ -1659,16 +1823,20 @@ pub(super) fn run_destructive(
         },
         // Through the working tree's guard: what goes to the bin first, a repository in the way
         // or a marked file refused before anything is touched, as a discard's refusal.
-        DestructiveAction::HardReset { hash } => {
-            match ctrlgit_core::ops::hard_reset(repo_root, hash) {
-                Ok(done) => format!(
-                    "Reset (hard) to {}{}",
-                    &hash[..7.min(hash.len())],
-                    done.in_the_bin()
-                ),
-                Err(e) => return Err(discard_error("Reset failed", e)),
-            }
-        }
+        // Asked: read again before the first command, refused when it would now throw away
+        // what the question did not name. Not asked (the confirmation off): refused when it would
+        // throw anything away, the status bar saying what and how to go on (phase 2b).
+        DestructiveAction::HardReset { hash } => match match shown {
+            Some(shown) => ctrlgit_core::ops::hard_reset_asked(repo_root, hash, shown),
+            None => ctrlgit_core::ops::hard_reset_unasked(repo_root, hash),
+        } {
+            Ok(done) => format!(
+                "Reset (hard) to {}{}",
+                &hash[..7.min(hash.len())],
+                done.in_the_bin()
+            ),
+            Err(e) => return Err(discard_error("Reset failed", e)),
+        },
         DestructiveAction::DiscardSelectedPatch { file, patch } => {
             match discard_selected_patch(repo_root, patch) {
                 Ok(()) => format!("Discarded selected changes in {}", file.path),
@@ -2143,7 +2311,15 @@ pub(super) fn render_prompt_modal(
             || matches!(m, PromptModal::CleanUpBranches(_))
             || matches!(m, PromptModal::ConflictPreview(_))
             || matches!(m, PromptModal::EditSubmodule(_))
-            || matches!(m, PromptModal::DiscardSubmodule(_));
+            || matches!(m, PromptModal::DiscardSubmodule(_))
+            // A Hard Reset's question names the files it throws away, one per line.
+            || matches!(
+                m,
+                PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::HardReset { .. },
+                    ..
+                }
+            );
         let prompt_w: f32 = if is_pr_modal {
             640.0
         } else if is_locally_ignored || is_trust {
@@ -2214,10 +2390,8 @@ pub(super) fn render_prompt_modal(
                                         ui.horizontal(|ui| {
                                             ui.spinner();
                                             ui.label(
-                                                egui::RichText::new(
-                                                    "Checking what else the discard reaches\u{2026}",
-                                                )
-                                                .color(text_muted()),
+                                                egui::RichText::new(guard_words(action).checking)
+                                                    .color(text_muted()),
                                             );
                                         });
                                     }
@@ -2225,8 +2399,9 @@ pub(super) fn render_prompt_modal(
                                         ui.add_space(8.0);
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "Could not check what the discard would do, so it \
-                                                 can't run: {error}"
+                                                "Could not check what the {} would do, so it \
+                                                 can't run: {error}",
+                                                guard_words(action).noun
                                             ))
                                             .color(danger()),
                                         );
@@ -2254,10 +2429,8 @@ pub(super) fn render_prompt_modal(
                                             solid_button(confirm_label, Tone::Danger),
                                         )
                                         .on_disabled_hover_text(match &*read {
-                                            GuardRead::Reading(_) => {
-                                                "Checking the working tree for what the list does not show"
-                                            }
-                                            _ => "The discard can't run as it is: the note above says why",
+                                            GuardRead::Reading(_) => guard_words(action).waiting,
+                                            _ => guard_words(action).refused,
                                         });
                                     if confirm.clicked() {
                                         // The app queues it behind any running staging.
@@ -5477,20 +5650,106 @@ mod trust_question_tests {
         });
     }
 
+    /// A Hard Reset's note says where each file goes once read: to the bin, lost for good with
+    /// the bin off, a staged version with no file on disk lost whatever the bin, or nothing; and
+    /// its question then no longer says it before the note (phase 2b, counter-review).
+    #[test]
+    fn a_hard_reset_question_says_where_each_file_goes_once_read() {
+        use super::{
+            DestructiveAction, GuardPreview, GuardRead, destructive_question_read, hard_reset_note,
+        };
+        use ctrlgit_core::ops::WorkingTreePreview;
+        let bin = ctrlgit_core::trash::bin_name();
+        let files = |n: usize| (0..n).map(|i| format!("f{i:02}.txt")).collect::<Vec<_>>();
+        let to_bin = WorkingTreePreview {
+            lost: files(10),
+            to_trash: files(10),
+            ..Default::default()
+        };
+        let note = hard_reset_note(&to_bin).expect("a note");
+        assert!(
+            note.starts_with(&format!(
+                "Thrown away, as no commit holds them (10 files). They go to the {bin} first"
+            )) && note.contains("\n    f00.txt")
+                && note.contains("\n    f07.txt")
+                && !note.contains("f08.txt")
+                && note.contains("\u{2026} and 2 more"),
+            "{note}"
+        );
+        let bin_off = WorkingTreePreview {
+            lost: files(1),
+            lost_staged: vec!["gone.txt".to_string()],
+            ..Default::default()
+        };
+        let note = hard_reset_note(&bin_off).expect("a note");
+        assert!(
+            note.contains(&format!(
+                "With Move discarded files to the {bin} off, it is lost for good."
+            )) && note
+                .contains("the staged version of 'gone.txt', whose file is no longer on disk"),
+            "{note}"
+        );
+        let only_staged = WorkingTreePreview {
+            lost_staged: vec!["gone.txt".to_string()],
+            ..Default::default()
+        };
+        let note = hard_reset_note(&only_staged).expect("a note");
+        assert!(!note.contains("Nothing uncommitted"), "{note}");
+        let note = hard_reset_note(&WorkingTreePreview::default()).expect("a note");
+        assert!(
+            note.starts_with("Nothing uncommitted is thrown away"),
+            "{note}"
+        );
+        // A refusal is said as what stops the reset, not as a reset that failed.
+        let refused = WorkingTreePreview::refused("Nothing was reset: 'x/' is in its way.");
+        assert_eq!(
+            hard_reset_note(&refused).as_deref(),
+            Some("The reset can't run: 'x/' is in its way.")
+        );
+        let by_the_bin = WorkingTreePreview::refused("This can't run with the bin.");
+        assert_eq!(
+            hard_reset_note(&by_the_bin).as_deref(),
+            Some("This can't run with the bin.")
+        );
+
+        let action = DestructiveAction::HardReset {
+            hash: "0123456789abcdef".to_string(),
+        };
+        for asked_the_bin in [true, false] {
+            ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                let promise = super::hard_reset_bin_note();
+                let (before, _) = destructive_question_read(&action, &GuardRead::Reading(1));
+                assert!(
+                    before.contains("Undo puts those commits back, not the changes thrown away.")
+                        && before.ends_with(&promise),
+                    "{before}"
+                );
+                let read = GuardRead::Read(Ok(GuardPreview {
+                    preview: WorkingTreePreview::default(),
+                    note: None,
+                    kept_rows: 0,
+                }));
+                let (after, _) = destructive_question_read(&action, &read);
+                assert!(!after.contains(&promise), "{after}");
+                assert!(after.ends_with("not the changes thrown away."), "{after}");
+            });
+        }
+    }
+
     /// A discard to Windows' bin says how long the bin takes from 500 files on, as measured
     /// there: 10–25 ms a file.
     #[test]
     fn a_long_move_to_the_bin_is_said_in_seconds_or_minutes() {
         use super::bin_time_note;
-        assert_eq!(bin_time_note(499), None);
-        let said = bin_time_note(1000).expect("said");
+        assert_eq!(bin_time_note(499, "discard"), None);
+        let said = bin_time_note(1000, "discard").expect("said");
         assert!(
             said.contains("1000 files") && said.contains("10 seconds to 25 seconds"),
             "{said}"
         );
-        let said = bin_time_note(5000).expect("said");
+        let said = bin_time_note(5000, "discard").expect("said");
         assert!(said.contains("50 seconds to 2 minutes"), "{said}");
-        let said = bin_time_note(20_000).expect("said");
+        let said = bin_time_note(20_000, "discard").expect("said");
         assert!(
             said.contains("3 minutes to 8 minutes") && said.contains("Cancel cannot stop it"),
             "{said}"

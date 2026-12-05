@@ -129,17 +129,187 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
     });
 }
 
-/// A Hard Reset goes through the working tree's guard: the unstaged change goes to the bin and
-/// the status bar says so; a repository where the commit has a file refuses the reset, with
-/// nothing touched, and the refusal reaches the status bar as a discard's does (phase 2a of the
-/// restructuring's residues).
+/// What the tests' bin holds: the content of each file moved there, sorted.
+fn binned_contents() -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|operation| fs::read_dir(operation.path()).into_iter().flatten())
+        .flatten()
+        .map(|item| fs::read_to_string(item.path()).unwrap_or_default())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Opens the Hard Reset's confirmation to `hash` and waits for the guard's read: the
+/// confirmation, as the graph and the reflog open it (`request_destructive`).
+fn ask_hard_reset(d: &mut Driver, hash: &str) -> prompt_modal::GuardPreview {
+    d.app.request_destructive(DestructiveAction::HardReset {
+        hash: hash.to_string(),
+    });
+    d.settle();
+    match d.app.prompt_modal.clone() {
+        Some(PromptModal::DestructiveConfirm {
+            action: DestructiveAction::HardReset { .. },
+            read: GuardRead::Read(Ok(read)),
+        }) => read,
+        other => panic!("the reset's question, read: {other:?}"),
+    }
+}
+
+/// The Hard Reset's question reads the working tree's guard (the restructuring's residues, phase
+/// 2b): it opens with its text, its button off while the read is on its way; once read it names
+/// every file the reset throws away and says they go to the bin, and that Undo puts the commits
+/// back but not those changes. Cancel touches nothing; confirmed, the files are in the bin and the
+/// branch at the commit.
 #[test]
-fn e2e_a_hard_reset_bins_what_it_throws_away_and_a_repository_in_its_way_refuses_it() {
+fn e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bin() {
     run_isolated!(
-        "e2e_a_hard_reset_bins_what_it_throws_away_and_a_repository_in_its_way_refuses_it",
+        "e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bin",
         |area| {
             let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
             let second = head_hash(&repo);
+            fs::write(repo.join("new.txt"), "staged as new\n").expect("write new.txt");
+            git(&repo, &["add", "new.txt"]);
+            let bin = ctrlgit_core::trash::bin_name();
+            let mut d = Driver::open(&repo);
+
+            // While the read is on its way (one whose answer never comes), the button is off.
+            d.app.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::HardReset { hash: base.clone() },
+                read: GuardRead::Reading(u64::MAX),
+            });
+            d.settle();
+            assert!(
+                d.has("Checking what the reset throws away\u{2026}"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Hard reset"), Some(false));
+            d.click_label("Hard reset");
+            d.settle();
+            assert!(d.app.prompt_modal.is_some(), "the click went through");
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(head_hash(&repo), second);
+
+            // From the graph's menu: read, the files named, the button on.
+            d.context_click_label("base");
+            d.click_label("\u{E038} Reset current branch to this...");
+            d.click_label("Hard (discard all changes)");
+            d.settle();
+            let Some(PromptModal::DestructiveConfirm {
+                read: GuardRead::Read(Ok(read)),
+                ..
+            }) = d.app.prompt_modal.clone()
+            else {
+                panic!("not read: {:?}", d.app.prompt_modal);
+            };
+            assert_eq!(read.preview.lost, ["dir/b.txt", "new.txt"], "{read:?}");
+            let labels = d.visible_labels();
+            assert!(
+                labels.iter().any(|label| label.contains(&format!(
+                    "Thrown away, as no commit holds them (2 files). They go to the {bin} first"
+                )) && label.contains("\n    dir/b.txt")
+                    && label.contains("\n    new.txt")),
+                "{labels:?}"
+            );
+            assert!(
+                labels.iter().any(|label| label
+                    .contains("Undo puts those commits back, not the changes thrown away.")),
+                "{labels:?}"
+            );
+            assert_eq!(d.enabled("Hard reset"), Some(true));
+            d.exercise_window("Hard Reset", &[]);
+
+            // Cancel touches nothing.
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(head_hash(&repo), second);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).ok().as_deref(),
+                Some("bee changed\n")
+            );
+            assert!(binned_contents().is_empty());
+
+            // Confirmed: the files in the bin, the branch at the commit.
+            ask_hard_reset(&mut d, &base);
+            d.click_label("Hard reset");
+            d.run_until("the reset and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(&format!("Reset (hard) to {}", &base[..7]))
+                    && status.contains(bin),
+                "{status}"
+            );
+            assert_eq!(head_hash(&repo), base);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).ok().as_deref(),
+                Some("bee\n")
+            );
+            assert!(!repo.join("new.txt").exists());
+            assert_eq!(binned_contents(), ["bee changed\n", "staged as new\n"]);
+        }
+    );
+}
+
+/// The reflog's *Hard Reset* opens the same question as the graph's: read, the file named, the
+/// reset as asked (counter-review of phase 2b: only the graph's entry had an e2e).
+#[test]
+fn e2e_hard_reset_from_the_reflog_asks_the_same_question() {
+    run_isolated!(
+        "e2e_hard_reset_from_the_reflog_asks_the_same_question",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.click_label("Reflog");
+            d.settle();
+            d.context_click_label("base");
+            d.click_label("Reset to this Entry...");
+            d.click_label("Hard Reset (--hard - discard changes)...");
+            d.settle();
+            let Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::HardReset { hash },
+                read: GuardRead::Read(Ok(read)),
+            }) = d.app.prompt_modal.clone()
+            else {
+                panic!("the reset's question, read: {:?}", d.app.prompt_modal);
+            };
+            assert_eq!(hash, base);
+            assert_eq!(read.preview.lost, ["dir/b.txt"]);
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("\n    dir/b.txt")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Hard reset");
+            d.run_until("the reset", jobs_and_their_refresh_done);
+            assert_eq!(head_hash(&repo), base);
+            assert_eq!(binned_contents(), ["bee changed\n"]);
+        }
+    );
+}
+
+/// A repository where the commit has a file refuses the reset (the bin does not take
+/// repositories): the question says so once read and its button stays off; nothing is touched.
+/// With the repository moved away, the same question reads nothing to refuse.
+#[test]
+fn e2e_hard_reset_confirmation_is_off_for_a_repository_in_its_way() {
+    run_isolated!(
+        "e2e_hard_reset_confirmation_is_off_for_a_repository_in_its_way",
+        |area| {
+            let repo = fixture_repo(area);
             // A commit with a file `nested`, then `nested/` a repository of its own where it was.
             fs::write(repo.join("nested"), "a file of the commit\n").expect("write nested");
             git(&repo, &["add", "nested"]);
@@ -147,24 +317,40 @@ fn e2e_a_hard_reset_bins_what_it_throws_away_and_a_repository_in_its_way_refuses
             let with_nested = head_hash(&repo);
             git(&repo, &["rm", "-q", "nested"]);
             git(&repo, &["commit", "-qm", "nested gone"]);
+            let head = head_hash(&repo);
             let nested = repo.join("nested");
             fs::create_dir_all(&nested).expect("a folder");
             git(&nested, &["init", "-q", "-b", "main"]);
             fs::write(nested.join("own.txt"), "its own\n").expect("a file");
             let mut d = Driver::open(&repo);
 
-            d.app
-                .request_destructive(DestructiveAction::HardReset { hash: with_nested });
-            d.settle();
-            d.click_label("Hard reset");
-            d.run_until("the reset and its refresh", jobs_and_their_refresh_done);
-            let status = status_text(&d.app);
+            let read = ask_hard_reset(&mut d, &with_nested);
+            let refusal = read.preview.refusal.clone().unwrap_or_default();
             assert!(
-                status
-                    .starts_with("Reset failed: Nothing was reset: 'nested/' is a Git repository"),
-                "{status}"
+                refusal.starts_with("Nothing was reset: 'nested/' is a Git repository"),
+                "{refusal}"
             );
-            assert!(super::super::is_failure_status(&status), "{status}");
+            // The question says what stops the reset; "Nothing was reset" is for after one.
+            let labels = d.visible_labels();
+            assert!(
+                labels.iter().any(|label| label.starts_with(
+                    "The reset can't run: 'nested/' is a Git repository in the reset's way"
+                )),
+                "{labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.contains("Nothing was reset")),
+                "{labels:?}"
+            );
+            assert_eq!(d.enabled("Hard reset"), Some(false));
+            d.click_label("Hard reset");
+            d.settle();
+            assert!(d.app.prompt_modal.is_some(), "the click went through");
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(head_hash(&repo), head);
             assert_eq!(
                 fs::read_to_string(nested.join("own.txt")).ok().as_deref(),
                 Some("its own\n")
@@ -176,23 +362,101 @@ fn e2e_a_hard_reset_bins_what_it_throws_away_and_a_repository_in_its_way_refuses
             );
 
             fs::remove_dir_all(&nested).expect("move the repository away");
-            d.app.request_destructive(DestructiveAction::HardReset {
-                hash: second.clone(),
-            });
+            let read = ask_hard_reset(&mut d, &with_nested);
+            assert_eq!(read.preview.refusal, None);
+            assert_eq!(d.enabled("Hard reset"), Some(true));
+        }
+    );
+}
+
+/// With the Hard Reset's confirmation turned off nothing is asked, and nothing is thrown away
+/// unasked: a reset that would lose uncommitted work is refused, the status bar saying what and
+/// how to go on (Matteo, 2026-12-05); one that loses nothing runs.
+#[test]
+fn e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away() {
+    run_isolated!(
+        "e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let second = head_hash(&repo);
+            let mut d = Driver::open_with(&repo, |app| app.config.confirm_hard_reset = false);
+
+            d.app
+                .request_destructive(DestructiveAction::HardReset { hash: base.clone() });
             d.settle();
-            d.click_label("Hard reset");
-            d.run_until("the reset and its refresh", jobs_and_their_refresh_done);
+            assert!(d.app.prompt_modal.is_none(), "nothing is asked");
+            d.run_until("the refusal", jobs_and_their_refresh_done);
             let status = status_text(&d.app);
             assert!(
-                status.starts_with(&format!("Reset (hard) to {}", &second[..7]))
-                    && status.contains(ctrlgit_core::trash::bin_name()),
+                status.starts_with(
+                    "Reset failed: Nothing was reset: it would throw away 'dir/b.txt'"
+                ) && status.contains("the Hard Reset confirmation is off")
+                    && status.contains("Settings → Confirmations → Hard reset"),
+                "{status}"
+            );
+            assert!(super::super::is_failure_status(&status), "{status}");
+            assert_eq!(head_hash(&repo), second);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).ok().as_deref(),
+                Some("bee changed\n")
+            );
+            assert!(binned_contents().is_empty());
+
+            // Nothing uncommitted: the reset runs, unasked.
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            d.app
+                .request_destructive(DestructiveAction::HardReset { hash: base.clone() });
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            d.run_until("the reset", jobs_and_their_refresh_done);
+            assert_eq!(head_hash(&repo), base);
+            assert!(binned_contents().is_empty());
+        }
+    );
+}
+
+/// A file changed after the question, which it did not name, stops the reset before anything is
+/// touched ("changed since the question"); asked again, it is named and goes.
+#[test]
+fn e2e_hard_reset_refuses_what_changed_since_its_question() {
+    run_isolated!(
+        "e2e_hard_reset_refuses_what_changed_since_its_question",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let second = head_hash(&repo);
+            let mut d = Driver::open(&repo);
+
+            let read = ask_hard_reset(&mut d, &base);
+            assert_eq!(read.preview.lost, ["dir/b.txt"]);
+            fs::write(repo.join("a.txt"), "one\ntwo\nsaved after the question\n").expect("edit");
+            d.click_label("Hard reset");
+            d.run_until("the reset to stop", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(
+                    "Reset failed: Nothing was reset: the working tree changed since the question."
+                ) && status.contains("'a.txt'"),
                 "{status}"
             );
             assert_eq!(head_hash(&repo), second);
             assert_eq!(
-                fs::read_to_string(repo.join("dir/b.txt")).ok().as_deref(),
-                Some("bee\n")
+                fs::read_to_string(repo.join("a.txt")).ok().as_deref(),
+                Some("one\ntwo\nsaved after the question\n")
             );
+            assert!(binned_contents().is_empty());
+
+            let read = ask_hard_reset(&mut d, &base);
+            assert_eq!(read.preview.lost, ["a.txt", "dir/b.txt"]);
+            d.click_label("Hard reset");
+            d.run_until("the reset", jobs_and_their_refresh_done);
+            assert_eq!(head_hash(&repo), base);
+            assert_eq!(binned_contents().len(), 2);
         }
     );
 }

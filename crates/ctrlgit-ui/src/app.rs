@@ -2752,11 +2752,12 @@ impl CtrlGitApp {
         self.queue_destructive(action, None);
     }
 
-    /// Opens the confirmation of `action`. A discard's opens at once with the list on screen, and
-    /// the working tree's guard reads on a thread what it would do (`ops::working_tree_preview`:
-    /// a broken or bare repository it keeps, a file marked Assume Unchanged, what goes to the
-    /// bin); its destructive button turns on once that read is here (the restructuring's phase
-    /// 2, decided by Matteo on 2026-11-30).
+    /// Opens the confirmation of `action`. A discard's (and a Hard Reset's, the restructuring's
+    /// residues, phase 2b) opens at once with its question, and the working tree's guard reads
+    /// on a thread what it would do (`ops::working_tree_preview`: a broken or bare repository it
+    /// keeps, a file marked Assume Unchanged, what goes to the bin; for a reset, every file it
+    /// throws away and what refuses it); its destructive button turns on once that read is here
+    /// (the restructuring's phase 2, decided by Matteo on 2026-11-30).
     fn ask_destructive(&mut self, action: DestructiveAction) {
         let Some(guarded) = prompt_modal::guarded_action(&action) else {
             self.open_dialog(
@@ -2781,15 +2782,22 @@ impl CtrlGitApp {
             Some(PromptModal::DestructiveConfirm { action, .. }) => action.clone(),
             _ => return,
         };
-        // The rows of the list on the click: what the read loses beyond them is named.
-        let all_rows: Vec<String> = self.repo_state.as_ref().map_or_else(Vec::new, |repo| {
-            let working = &repo.working;
-            [&working.staged, &working.unstaged, &working.conflicts]
-                .into_iter()
-                .flatten()
-                .flat_map(|file| std::iter::once(file.path.clone()).chain(file.old_path.clone()))
-                .collect()
-        });
+        // The rows of the list on the click: what the read loses beyond them is named. A Hard
+        // Reset names all it loses, whatever the list shows: no copy of its rows.
+        let all_rows: Vec<String> = self
+            .repo_state
+            .as_ref()
+            .filter(|_| !matches!(asked, DestructiveAction::HardReset { .. }))
+            .map_or_else(Vec::new, |repo| {
+                let working = &repo.working;
+                [&working.staged, &working.unstaged, &working.conflicts]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|file| {
+                        std::iter::once(file.path.clone()).chain(file.old_path.clone())
+                    })
+                    .collect()
+            });
         let listed = prompt_modal::listed_rows(&asked, &all_rows);
         self.read_then(
             "working tree",

@@ -48,7 +48,7 @@ pub(super) fn render_confirmations_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Hard reset",
-                    "Confirm before resetting the current branch with --hard",
+                    "Confirm before resetting the current branch with --hard. When off, a reset that would throw away uncommitted work is refused instead",
                     &mut config.confirm_hard_reset,
                 );
                 changed |= setting_toggle_row(

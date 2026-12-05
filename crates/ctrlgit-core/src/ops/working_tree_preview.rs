@@ -36,6 +36,11 @@ pub struct WorkingTreePreview {
     /// say) but that are still in the folder: going back to `HEAD` writes the committed version
     /// over them, which their row (a deletion) does not say. Sorted.
     pub written_over: Vec<String>,
+    /// What only the staging area holds, its file gone from the disk (`git add f; rm f`), that
+    /// the action throws away: lost whatever the bin's setting, as it has nothing to take. Only a
+    /// Hard Reset names it (the discards leave such a version unnamed, as before); not in
+    /// [`Self::lost`], which is what is on disk. Sorted.
+    pub lost_staged: Vec<String>,
     /// What the action reaches and leaves as it is, and why, sorted by path.
     pub kept: Vec<KeptPath>,
     /// Why the action would be refused before it touches anything; `lost` and `to_trash` are
@@ -150,7 +155,14 @@ impl WorkingTreePreview {
         if let Some(refusal) = &now.refusal {
             return Err(AppError::Refused(refusal.clone()));
         }
-        let unnamed = self.unnamed_in(now);
+        let mut unnamed = self.unnamed_in(now);
+        // A version only the index holds that the question did not name (a Hard Reset's).
+        unnamed.extend(
+            now.lost_staged
+                .iter()
+                .filter(|path| self.lost_staged.binary_search(path).is_err() && !self.loses(path))
+                .cloned(),
+        );
         if unnamed.is_empty() {
             return Ok(());
         }
@@ -544,7 +556,7 @@ fn refused_by_the_bin(root: &str, preview: WorkingTreePreview) -> WorkingTreePre
             WorkingTreePreview {
                 refused_by_the_bin: true,
                 ..WorkingTreePreview::refused(format!(
-                    "Nothing can be discarded with the {bin}: it would not keep these files \
+                    "This can't run with the {bin}: it would not keep the files it throws away \
                      ({why}). To go on without the {bin}, turn off Settings → Confirmations → \
                      Move discarded files to the {bin} (the palette's Preferences: \
                      Confirmations)."

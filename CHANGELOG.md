@@ -40,7 +40,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the commit's files into, which git did with the repository's history, and when a file marked Skip Worktree or
   Assume Unchanged with local changes is one the commit changes (git refused that one too, with
   *not uptodate*). It runs with `submodule.recurse` off: that setting no longer makes it throw
-  away the work inside submodules. The confirmation is the same as before.
+  away the work inside submodules. **Its confirmation now says what goes**: it opens at once,
+  reads the working tree in the background and then names the files the reset throws away (the
+  first eight, and how many more) and whether they go to the bin or are lost for good (the bin
+  off, or a staged version whose file was deleted), or why the reset is refused;
+  *Hard reset* turns on only once that is read, and stays off on a refusal. It says that *Undo*
+  puts the commits back but not the changes thrown away. A file changed after the question that
+  it did not name stops the reset with nothing touched (*changed since the question*). With the
+  confirmation turned off (*Settings → Confirmations → Hard reset*), a reset that would throw
+  away uncommitted work is refused, the status bar naming the files and how to go on; one that
+  loses nothing runs without a question, as before.
 - **On Windows, CtrlGit draws with DirectX 12 instead of Vulkan**, on every GPU (OpenGL if the GPU
   has no DirectX 12 driver). The `WGPU_BACKEND` environment variable still picks another one
   (`vulkan`, `gl`).

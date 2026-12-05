@@ -10,8 +10,8 @@ mod common;
 
 use ctrlgit_core::AppError;
 use ctrlgit_core::ops::{
-    KeptWhy, WorkingTreeAction, WorkingTreePreview, hard_reset, hard_reset_asked, reset,
-    working_tree_preview,
+    KeptWhy, WorkingTreeAction, WorkingTreePreview, hard_reset, hard_reset_asked,
+    hard_reset_unasked, reset, working_tree_preview,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -716,6 +716,83 @@ fn the_asked_hard_reset_refuses_what_its_question_did_not_name() {
     let shown = preview(&repo, "HEAD");
     hard_reset_asked(repo.root(), "HEAD", &shown).expect("as asked");
     assert_eq!(bin()["a.txt"], "work again\n");
+}
+
+/// With the confirmation turned off (phase 2b, Matteo 2026-12-05) nothing is asked and nothing
+/// is thrown away unasked: refused, with nothing touched, naming what would go and how to go on;
+/// a reset that loses nothing runs. A refusal of the guard stays the guard's.
+#[test]
+fn the_unasked_hard_reset_refuses_to_throw_work_away_and_says_how_to_go_on() {
+    let repo = Repo::new(true);
+    repo.write("a.txt", "committed\n");
+    let target = repo.commit("target");
+    repo.write("c.txt", "head's\n");
+    repo.commit("head");
+    repo.write("a.txt", "work on a\n");
+    let before = repo.state();
+
+    let why = refusal(hard_reset_unasked(repo.root(), &target));
+    assert!(
+        why.starts_with("Nothing was reset: it would throw away 'a.txt', which no commit holds")
+            && why.contains("the Hard Reset confirmation is off")
+            && why.contains("Commit it, or stash it with the untracked files included, first")
+            && why.contains("Settings → Confirmations → Hard reset"),
+        "{why}"
+    );
+    assert_eq!(repo.state(), before);
+    assert!(bin().is_empty());
+
+    // `c.txt` is HEAD's: nothing uncommitted goes, the reset runs.
+    repo.git(&["checkout", "-q", "--", "a.txt"]);
+    let done = hard_reset_unasked(repo.root(), &target).expect("nothing to lose");
+    assert!(!done.binned);
+    assert_eq!(repo.head(), target);
+    assert!(!repo.exists("c.txt"));
+    assert!(bin().is_empty());
+
+    let why = refusal(hard_reset_unasked(repo.root(), "no-such-branch"));
+    assert!(why.contains("'no-such-branch' is not a commit"), "{why}");
+}
+
+/// A version only the staging area holds, its file deleted from the disk (`git add f; rm f`), is
+/// thrown away by the reset and the bin has nothing to take: the preview names it apart
+/// (`lost_staged`, not in `lost`), the reset without a question refuses it, and an asked reset
+/// whose question did not name it stops (counter-review of phase 2b).
+#[test]
+fn a_staged_version_with_no_file_on_disk_is_named_and_not_lost_unasked() {
+    let repo = Repo::new(true);
+    repo.write("a.txt", "committed\n");
+    let head = repo.commit("head");
+    repo.write("a.txt", "staged work\n");
+    repo.write("n.txt", "staged as new\n");
+    repo.git(&["add", "a.txt", "n.txt"]);
+    fs::remove_file(repo.path().join("a.txt")).expect("delete a.txt");
+    fs::remove_file(repo.path().join("n.txt")).expect("delete n.txt");
+    let shown = preview(&repo, "HEAD");
+    assert!(shown.lost.is_empty(), "{shown:?}");
+    assert_eq!(shown.lost_staged, ["a.txt", "n.txt"]);
+    let before = repo.state();
+
+    let why = refusal(hard_reset_unasked(repo.root(), "HEAD"));
+    assert!(why.contains("'a.txt', 'n.txt'"), "{why}");
+    assert_eq!(repo.state(), before);
+
+    let why = refusal(hard_reset_asked(
+        repo.root(),
+        "HEAD",
+        &WorkingTreePreview::default(),
+    ));
+    assert!(
+        why.contains("changed since the question") && why.contains("'a.txt'"),
+        "{why}"
+    );
+    assert_eq!(repo.state(), before);
+
+    hard_reset_asked(repo.root(), "HEAD", &shown).expect("as asked");
+    assert_eq!(repo.head(), head);
+    assert_eq!(repo.read("a.txt").as_deref(), Some("committed\n"));
+    assert!(!repo.exists("n.txt"));
+    assert!(bin().is_empty(), "nothing on disk to take");
 }
 
 /// A Hard Reset needs a commit: a name git does not know is refused, and so is one written like
