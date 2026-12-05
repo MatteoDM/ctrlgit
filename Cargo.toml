@@ -58,7 +58,6 @@ merman = { version = "0.10.0", default-features = false, features = ["svg", "dia
 resvg = { version = "0.50.0", default-features = false, features = ["text"] }
 ab_glyph = "0.2"
 epaint_default_fonts = "0.37.0"
-tokio = { version = "1", features = ["full"] }
 crossbeam-channel = "0.5"
 # The credentials git used, saved in the system's keychain (Secret Service, Keychain, Credential
 # Manager) by credential_cache.rs
