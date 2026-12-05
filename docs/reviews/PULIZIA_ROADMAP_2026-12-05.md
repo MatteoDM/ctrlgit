@@ -355,7 +355,7 @@ riprovare sul codice nuovo).
 ## 6. Lista unica per la sessione Windows
 
 Da HEAD, con `CTRLGIT_CONFIG_DIR` in una cartella di prova. Prima cosa: aggiungere a
-`scripts/windows-real-window.ps1` i passi `drag`, `shiftwheel` e `xbutton` (S).
+`scripts/windows-desk-agent.ps1` i passi `drag`, `shiftwheel` e `xbutton` (S).
 
 **A. Suite, macchina di prova via SSH**
 1. `rebase_untracked_in_the_way` e i test UI del rebase su HEAD, con il test del file tenuto aperto

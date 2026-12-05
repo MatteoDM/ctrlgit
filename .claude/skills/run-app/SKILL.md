@@ -94,7 +94,7 @@ done. The shots and logs come back to `target/win-shots/<id>/`: open the PNGs wi
 keeps a file of the repository open without sharing write or delete, as an editor or Excel does, for the "file in
 use" paths of rebase, checkout and discard.
 
-The steps file is one step per line (the format is in the header of `scripts/windows-real-window.ps1`):
+The steps file is one step per line (the format is in the header of `scripts/windows-desk-agent.ps1`):
 
 ```text
 # open the palette and run Rebase Current Branch onto... main
@@ -144,9 +144,6 @@ logged on, whether the session is locked, the agent's processes, the task's stat
 - When a sync changes its script the agent starts its task again; if it is not running at all, `win.sh shot` starts
   the task. Its log is `target\desk\agent.log` in the Windows checkout. A timeout, Ctrl+C or `win.sh stop` cancels
   the job: the app and its child processes are closed.
-
-`scripts/windows-real-window.ps1` is the older one-shot way, from a shell on Windows itself: it creates two temporary
-scheduled tasks per run, so Claude cannot run it. Use `win.sh shot`.
 
 ## Prefer a headless test when possible
 

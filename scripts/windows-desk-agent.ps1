@@ -23,7 +23,22 @@
 #             "holdOpen": ["<file>", ...] }
 # The exe must be a build under a target\ folder (never the installed CtrlGit); the config folder
 # must not be the real settings (%APPDATA%\ctrlgit); the app is stopped by PID after checking its
-# path. Steps file: see scripts/windows-real-window.ps1 (same format).
+# path.
+#
+# Steps file, one step per line ('#' starts a comment). Coordinates are physical screen pixels,
+# which are the screenshot's pixels on a single monitor:
+#   activate            wait (up to 60 s) for the test window, restore it if minimized and bring
+#                       it to the front
+#   maximize            maximize the test window
+#   click X Y | rclick X Y | dclick X Y | move X Y
+#   wheel N             scroll N notches at the pointer (positive = up)
+#   keys <SendKeys>     e.g. ^+p (Ctrl+Shift+P), {ENTER}, {ESC}, %f (Alt+F); keys that leave the
+#                       app (^{ESC}, %{TAB}, %{ESC}) are refused
+#   type <text>         literal text
+#   sleep <ms>
+#   shot [name]         screenshot of the whole desktop to shots\NN[-name].png
+# If the file takes no screenshot, one is taken at the end. Input goes only to the test app: before
+# each click, wheel, keys or type step its window (or one of its dialogs) must be in front.
 #
 # Setup, once, by Matteo (Claude does not create scheduled tasks): from the Linux node,
 #   ssh win 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\headless\Projects\ctrlgit\scripts\windows-desk-agent.ps1 -Install'
@@ -169,7 +184,7 @@ function Write-Heartbeat {
 # The script's last write time, or $null while a sync has it removed or half written.
 function Get-ScriptStamp { try { (Get-Item -LiteralPath $Self -ErrorAction Stop).LastWriteTimeUtc } catch { $null } }
 
-# Parses a steps file (the format of scripts/windows-real-window.ps1); throws on a bad line.
+# Parses a steps file (the format in the header); throws on a bad line.
 function Read-Steps([string[]] $lines) {
     $n = 0
     foreach ($raw in $lines) {
