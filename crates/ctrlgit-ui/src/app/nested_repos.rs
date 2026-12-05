@@ -80,9 +80,16 @@ impl CtrlGitApp {
     /// filled in for it. One whose own settings run commands is refused until it is trusted:
     /// once a submodule, every refresh of this repository reads its status, which runs them.
     pub(crate) fn add_nested_as_submodule(&mut self, path: String) {
+        let root = self.repo_root.clone();
+        self.add_nested_as_submodule_in(&root, path);
+    }
+
+    /// [`Self::add_nested_as_submodule`] of a nested repository of the one at `root`.
+    pub(crate) fn add_nested_as_submodule_in(&mut self, root: &str, path: String) {
         let trust = self.nested_trust();
-        let asked_in = self.repo_root.clone();
-        self.read_then(
+        let asked_in = root.to_string();
+        self.read_then_in(
+            root,
             "nested repository",
             move |root| {
                 ctrlgit_core::ops::read_nested_repository(root, &path, &trust)
@@ -97,9 +104,9 @@ impl CtrlGitApp {
                     ));
                 }
                 Ok(repository) => app.offer_modal(
-                    asked_in,
+                    asked_in.clone(),
                     PromptModal::AddSubmodule {
-                        url: repository.submodule_url(&app.repo_root).unwrap_or_default(),
+                        url: repository.submodule_url(&asked_in).unwrap_or_default(),
                         path: repository.path.trim_end_matches('/').to_string(),
                         branch: String::new(),
                         existing: Some(Box::new(repository)),
@@ -114,16 +121,27 @@ impl CtrlGitApp {
     /// a repository (typed by hand, or a nested one) is checked as *Add as Submodule…* checks
     /// one, on the job's thread: one whose own settings run commands is refused until trusted
     /// (`ops::add_submodule`).
-    pub(crate) fn add_submodule(&mut self, url: String, path: String, branch: Option<String>) {
+    pub(crate) fn add_submodule(
+        &mut self,
+        root: &str,
+        url: String,
+        path: String,
+        branch: Option<String>,
+    ) {
         let trust = self.nested_trust();
-        self.queue_local_job(&format!("Adding submodule '{path}'"), None, move |root| {
-            ctrlgit_core::ops::add_submodule(root, &url, &path, branch.as_deref(), &trust)
-                .map(|_| format!("Submodule '{path}' added successfully"))
-                .map_err(|e| match e {
-                    ctrlgit_core::AppError::Refused(message) => message,
-                    other => format!("Failed to add submodule: {other}"),
-                })
-        });
+        self.queue_local_job_in(
+            root,
+            &format!("Adding submodule '{path}'"),
+            None,
+            move |root| {
+                ctrlgit_core::ops::add_submodule(root, &url, &path, branch.as_deref(), &trust)
+                    .map(|_| format!("Submodule '{path}' added successfully"))
+                    .map_err(|e| match e {
+                        ctrlgit_core::AppError::Refused(message) => message,
+                        other => format!("Failed to add submodule: {other}"),
+                    })
+            },
+        );
     }
 
     /// Runs what a nested repository's menu, panel or confirmation asked.

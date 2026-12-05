@@ -89,10 +89,17 @@ impl CtrlGitApp {
 
     /// Writes the editor of `file_path` to its file, and reads what changed with it.
     pub(super) fn write_editor_file(&mut self, file_path: &str) {
+        let root = self.repo_root.clone();
+        self.write_editor_file_in(&root, file_path);
+    }
+
+    /// [`Self::write_editor_file`] of a file of the repository at `root`: the one a dialog is
+    /// about (`app/dialog_runs.rs`), which is shown.
+    pub(super) fn write_editor_file_in(&mut self, root: &str, file_path: &str) {
         let Some(editor) = self.editors.get_mut(file_path) else {
             return;
         };
-        match editor.save(&self.repo_root) {
+        match editor.save(root) {
             Ok(()) => {
                 self.set_status(format!("Saved '{}'", file_path));
                 self.load_editor_file(file_path);

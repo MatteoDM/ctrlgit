@@ -22,6 +22,19 @@ impl CtrlGitApp {
         then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
     ) {
         let root = self.repo_root.clone();
+        self.read_then_in(&root, name, read, then);
+    }
+
+    /// [`Self::read_then`] in the repository at `root`: the one a dialog is about
+    /// (`app/dialog_runs.rs`), which is shown. The answer is applied only while it is.
+    pub(super) fn read_then_in<T: Send + 'static>(
+        &mut self,
+        root: &str,
+        name: &'static str,
+        read: impl FnOnce(&str) -> T + Send + 'static,
+        then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
+    ) {
+        let root = root.to_string();
         let (tx, repaint) = (self.read_answers_tx.clone(), self.repaint.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("ctrlgit-read-{name}"))

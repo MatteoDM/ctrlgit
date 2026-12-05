@@ -2191,13 +2191,20 @@ impl CtrlGitApp {
     /// asked (the section's refresh, the palette, the dialog). With pull requests off in
     /// Settings nothing is sent.
     pub fn load_pull_requests_async(&mut self) {
-        if self.repo_root.is_empty()
+        let root = self.repo_root.clone();
+        self.load_pull_requests_in(&root);
+    }
+
+    /// [`Self::load_pull_requests_async`] of the repository at `root`: the one the *Pull
+    /// Requests* dialog is about (`app/dialog_runs.rs`), which is shown.
+    pub(crate) fn load_pull_requests_in(&mut self, root: &str) {
+        if root.is_empty()
             || self.sidebar_state.pull_requests_loading
             || !self.config.pull_requests_enabled
         {
             return;
         }
-        let root = self.repo_root.clone();
+        let root = root.to_string();
         let provider = if let Some(state) = &self.repo_state {
             let p = ctrlgit_core::detect_forge_from_remotes(&state.remote_details);
             if p != ctrlgit_core::ForgeProvider::None {
@@ -2838,6 +2845,18 @@ impl CtrlGitApp {
         action: DestructiveAction,
         shown: Option<ctrlgit_core::ops::WorkingTreePreview>,
     ) {
+        let root = self.repo_root.clone();
+        self.queue_destructive_in(&root, action, shown);
+    }
+
+    /// [`Self::queue_destructive`] in the repository at `root`: the one its confirmation is
+    /// about (`app/dialog_runs.rs`), which is shown.
+    fn queue_destructive_in(
+        &mut self,
+        root: &str,
+        action: DestructiveAction,
+        shown: Option<ctrlgit_core::ops::WorkingTreePreview>,
+    ) {
         let follow_up = match &action {
             // Keep the file open on what is left of its diff; close it when nothing is.
             DestructiveAction::DiscardSelectedPatch { file, .. }
@@ -2880,7 +2899,7 @@ impl CtrlGitApp {
             }
         };
         let label = destructive_question(&action).1;
-        self.queue_local_job(label, follow_up, move |root| {
+        self.queue_local_job_in(root, label, follow_up, move |root| {
             run_destructive(&action, root, shown.as_ref())
         });
     }
@@ -3503,6 +3522,18 @@ impl CtrlGitApp {
         preset: Option<ctrlgit_core::interactive_rebase::RebaseAction>,
         autosquash: bool,
     ) {
+        let root = self.repo_root.clone();
+        self.open_branch_rebase_editor_in(&root, hashes, preset, autosquash);
+    }
+
+    /// [`Self::open_branch_rebase_editor_with`], its plan read in the repository at `root`.
+    fn open_branch_rebase_editor_in(
+        &mut self,
+        root: &str,
+        hashes: &[String],
+        preset: Option<ctrlgit_core::interactive_rebase::RebaseAction>,
+        autosquash: bool,
+    ) {
         let reword = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Reword);
         let drop = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Drop);
         let Some(branch) = self
@@ -3515,7 +3546,8 @@ impl CtrlGitApp {
         };
         let hashes = hashes.to_vec();
         let asked = hashes.clone();
-        self.read_then(
+        self.read_then_in(
+            root,
             "rebase plan",
             move |root| {
                 let (base, commits) = branch_rebase_plan(root, &asked)?;
@@ -3891,16 +3923,18 @@ impl CtrlGitApp {
 
     /// What runs in the repository shown, for the toolbar: the action's or local job's label.
     fn running_here(&self) -> Option<String> {
+        self.running_in(&self.repo_root)
+    }
+
+    /// What runs in the repository at `root`: the action's or local job's label, or the
+    /// background fetch when it is the one shown.
+    fn running_in(&self, root: &str) -> Option<String> {
         self.git_actions
-            .get(&self.repo_root)
+            .get(root)
             .cloned()
+            .or_else(|| self.repo_work.running_in(root).map(str::to_string))
             .or_else(|| {
-                self.repo_work
-                    .running_in(&self.repo_root)
-                    .map(str::to_string)
-            })
-            .or_else(|| {
-                self.auto_fetch_running
+                (self.auto_fetch_running && root == self.repo_root)
                     .then(|| "Background fetch".to_string())
             })
     }
@@ -3916,14 +3950,24 @@ impl CtrlGitApp {
     where
         F: FnOnce(String) -> Result<(), String> + Send + 'static,
     {
-        if self.git_action_running() {
+        let root = self.repo_root.clone();
+        self.run_git_action_async_in(&root, label, action);
+    }
+
+    /// [`Self::run_git_action_async`] in the repository at `root`: the one a dialog is about
+    /// (`app/dialog_runs.rs`), which is shown.
+    fn run_git_action_async_in<F>(&mut self, root: &str, label: &'static str, action: F)
+    where
+        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        if self.git_actions.contains_key(root) {
             self.set_status("A Git operation is already running");
             return;
         }
         self.redo_available = false;
-        self.remember_before_writes();
+        self.remember_before_writes(root);
 
-        let root = self.repo_root.clone();
+        let (asked_in, root) = (root, root.to_string());
         self.git_actions.insert(root.clone(), label.to_string());
         self.set_status(format!("{}…", label));
         let tx = self.git_action_tx.clone();
@@ -3947,8 +3991,8 @@ impl CtrlGitApp {
                 repaint.request_repaint();
             })
         {
-            self.git_actions.remove(&self.repo_root);
-            self.writes_ended(&self.repo_root.clone(), None, "", None);
+            self.git_actions.remove(asked_in);
+            self.writes_ended(asked_in, None, "", None);
             self.set_status(format!("Could not start {}: {}", label, error));
         }
     }
@@ -3960,11 +4004,26 @@ impl CtrlGitApp {
     where
         F: FnOnce(&str) -> Result<String, String> + Send + 'static,
     {
-        self.redo_available = false;
-        self.remember_before_writes();
         let root = self.repo_root.clone();
-        if !self.repo_work.queue(&root, label, Box::new(job), follow_up) {
-            self.writes_ended(&root, None, "", None);
+        self.queue_local_job_in(&root, label, follow_up, job)
+    }
+
+    /// [`Self::queue_local_job`] in the repository at `root`: the one a dialog is about
+    /// (`app/dialog_runs.rs`), which is shown.
+    fn queue_local_job_in<F>(
+        &mut self,
+        root: &str,
+        label: &str,
+        follow_up: Option<JobFollowUp>,
+        job: F,
+    ) -> bool
+    where
+        F: FnOnce(&str) -> Result<String, String> + Send + 'static,
+    {
+        self.redo_available = false;
+        self.remember_before_writes(root);
+        if !self.repo_work.queue(root, label, Box::new(job), follow_up) {
+            self.writes_ended(root, None, "", None);
             self.set_status(format!("Could not start {label}"));
             return false;
         }
@@ -4590,19 +4649,27 @@ impl CtrlGitApp {
     }
 
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
+        let root = self.repo_root.clone();
+        self.checkout_branch_in(&root, branch_or_ref);
+    }
+
+    /// [`Self::checkout_branch`] in the repository at `root`: the one a dialog is about
+    /// (`app/dialog_runs.rs`), which is shown.
+    pub(crate) fn checkout_branch_in(&mut self, root: &str, branch_or_ref: &str) {
         // A remote branch the local one has diverged from, after a rebase or force push on the
         // remote: checking out the local one would not move it, so ask, as GitKraken does.
         if let Some(modal) = self
             .reset_local_prompt(branch_or_ref)
             .filter(|m| matches!(m, PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0))
         {
-            self.open_dialog(self.repo_root.clone(), modal);
+            self.open_dialog(root.to_string(), modal);
             return;
         }
         let target = branch_or_ref.to_string();
         let job_target = target.clone();
         let autostash = self.config.checkout_autostash;
-        self.queue_local_job(
+        self.queue_local_job_in(
+            root,
             &format!("Checking out '{}'", target),
             Some(JobFollowUp::Checkout { target }),
             move |root| {
@@ -5526,7 +5593,7 @@ impl eframe::App for CtrlGitApp {
             file_tx: &self.patch_file_pick_tx,
             opened: None,
         };
-        let mut msg = render_prompt_modal(
+        let msg = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
             &dialog_root,
@@ -5555,171 +5622,7 @@ impl eframe::App for CtrlGitApp {
             self.open_dialog(dialog_root.clone(), next);
         }
         self.bind_dialog();
-        if (run.is_some() || msg.is_some()) && dialog_root != self.repo_root {
-            (run, msg) = (None, None);
-            self.set_status(format!(
-                "Nothing was done: the dialog was about {}, which is no longer shown",
-                repo_display_name(&dialog_root)
-            ));
-        }
-        match run {
-            Some(DialogRun::Job(QueuedJob {
-                label,
-                follow_up,
-                job,
-            })) => {
-                self.queue_local_job(&label, follow_up, job);
-            }
-            Some(DialogRun::Destructive(action, shown)) => self.queue_destructive(action, shown),
-            Some(DialogRun::RetryableJob { label, detail, job }) => {
-                self.queue_retryable_job_showing(&label, detail, move |root| job(root));
-            }
-            Some(DialogRun::CreateBranch { name, at }) => {
-                if let Some(QueuedJob {
-                    label,
-                    follow_up,
-                    job,
-                }) = create_branch_job(&name, &at, self.config.checkout_autostash)
-                {
-                    self.queue_local_job(&label, follow_up, job);
-                }
-            }
-            Some(DialogRun::ResetLocalToRemote(remote_branch)) => {
-                if let Some(QueuedJob {
-                    label,
-                    follow_up,
-                    job,
-                }) = reset_local_to_remote_job(&remote_branch, self.config.checkout_autostash)
-                {
-                    self.queue_local_job(&label, follow_up, job);
-                }
-            }
-            Some(DialogRun::Checkout(branch)) => self.checkout_branch(&branch),
-            Some(DialogRun::Push {
-                root,
-                request,
-                first,
-                on_branch,
-            }) => {
-                if root.as_ref().is_none_or(|root| *root == self.repo_root) {
-                    self.start_push_on(request, first, on_branch);
-                } else {
-                    self.set_status(format!(
-                        "Nothing was pushed: the question was about {}, which is no longer shown; push again there",
-                        repo_display_name(root.as_deref().unwrap_or_default())
-                    ));
-                }
-            }
-            Some(DialogRun::Sidebar(action)) => self.handle_sidebar_action(&ctx, action),
-            Some(DialogRun::ReviewDrop(hashes)) => self.open_branch_rebase_editor_with(
-                &hashes,
-                Some(ctrlgit_core::interactive_rebase::RebaseAction::Drop),
-                false,
-            ),
-            Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
-            Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
-            Some(DialogRun::StageNested {
-                paths,
-                repositories,
-                how,
-            }) => self.stage_nested(paths, repositories, how),
-            Some(DialogRun::AddNestedAsSubmodule(path)) => self.add_nested_as_submodule(path),
-            Some(DialogRun::AddSubmodule { url, path, branch }) => {
-                self.add_submodule(url, path, branch)
-            }
-            Some(DialogRun::OpenSettings(category)) => self.open_settings_page(category),
-            Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
-                self.mark_conflicts_resolved(paths, true);
-                self.refresh_after_git_action();
-            }
-            Some(DialogRun::ResolveWithAi(send)) => self.send_conflicts_to_ai(send),
-            Some(DialogRun::SendCommitToAi { root, send }) => {
-                self.send_ai_commit_message(root, send)
-            }
-            Some(DialogRun::TrustRepository { path, key }) => {
-                if !ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key) {
-                    self.config.trusted_repositories.push(key);
-                    let _ = ctrlgit_core::config::save_config(&self.config);
-                }
-                self.open_repository_now(path);
-            }
-            Some(DialogRun::DontOpen { path, at_startup }) => self.dont_open(&path, at_startup),
-            Some(DialogRun::SaveOverChangedFile { path, overwrite }) => {
-                if overwrite {
-                    self.write_editor_file(&path);
-                } else if let Some(editor) = self.editors.get_mut(&path) {
-                    match editor.reload(&self.repo_root) {
-                        Ok(()) => self.set_status(format!("Read '{path}' again from disk")),
-                        Err(error) => self.set_status(error),
-                    }
-                }
-            }
-            Some(DialogRun::CheckPatch { path, how }) => {
-                let tested = path.clone();
-                self.read_then(
-                    "patch check",
-                    move |root| ctrlgit_core::ops::check_patch(root, &path, how),
-                    move |app, result| {
-                        app.patch_check = Some((tested, how, result.map_err(|e| e.to_string())));
-                        app.repaint.request_repaint();
-                    },
-                );
-            }
-            Some(DialogRun::SaveLowConfidence(path)) => {
-                if let Some(editor) = self
-                    .inspector_state
-                    .conflict_editor
-                    .as_mut()
-                    .filter(|editor| editor.path == path)
-                {
-                    editor.accept_all_ai();
-                    self.merge_save_queued = Some(path);
-                    ctx.request_repaint();
-                }
-            }
-            Some(DialogRun::Leave {
-                target: LeaveTarget::OpenRepository(path),
-                ..
-            }) => {
-                self.open_repository_now(path);
-            }
-            Some(DialogRun::Leave {
-                target: LeaveTarget::CloseTab(index),
-                ..
-            }) => {
-                self.close_repo_tab_confirmed(index);
-            }
-            Some(DialogRun::Leave {
-                target: LeaveTarget::RemoveRepository(path),
-                ..
-            }) => {
-                self.remove_repository_confirmed(path);
-            }
-            Some(DialogRun::Leave {
-                target: LeaveTarget::Quit,
-                wait,
-            }) => {
-                if wait {
-                    self.quit_when_idle = true;
-                    self.set_status("Quitting once the running Git command finishes…");
-                } else {
-                    self.quit_confirmed = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-            None => {
-                if let Some(msg) = msg {
-                    self.set_status(msg);
-                    self.refresh_after_git_action();
-                }
-            }
-        }
-        if ctx
-            .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("ctrlgit_trigger_pr_refresh")))
-            .unwrap_or(false)
-        {
-            self.load_pull_requests_async();
-        }
+        self.run_dialog(&ctx, dialog_root, run, msg);
 
         if let Some(menu) = self.branch_drop_menu.as_ref() {
             match render_drop_menu(&ctx, menu) {
@@ -7370,6 +7273,7 @@ mod compare_view;
 mod conflict_preview;
 mod conflicts;
 mod create_pull_request;
+mod dialog_runs;
 mod diffs;
 mod external_tools;
 mod git_check;

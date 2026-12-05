@@ -522,16 +522,29 @@ impl CtrlGitApp {
         detail: Option<String>,
         job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     ) -> bool {
+        let root = self.repo_root.clone();
+        self.queue_retryable_job_in(&root, label, detail, job)
+    }
+
+    /// [`CtrlGitApp::queue_retryable_job_showing`] in the repository at `root`: the one a
+    /// dialog is about (`app/dialog_runs.rs`), which is shown.
+    pub(crate) fn queue_retryable_job_in(
+        &mut self,
+        root: &str,
+        label: &str,
+        detail: Option<String>,
+        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> bool {
         let job: JobAction = Arc::new(job);
         let ran_on = RanOn::default();
         self.retryable = Some(Retryable::Job {
-            root: self.repo_root.clone(),
+            root: root.to_string(),
             label: label.to_string(),
             detail,
             job: job.clone(),
             ran_on: ran_on.clone(),
         });
-        self.queue_local_job(label, None, move |root| {
+        self.queue_local_job_in(root, label, None, move |root| {
             run_noting_where(root, &ran_on, || job(root))
         })
     }

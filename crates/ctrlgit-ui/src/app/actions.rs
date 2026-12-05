@@ -4,8 +4,8 @@
 use super::*;
 
 impl CtrlGitApp {
-    /// Runs a sidebar action as a click in the sidebar would: from a dialog that offers what a
-    /// menu does (*Edit Submodule*), and for tests that skip the menus.
+    /// Runs a sidebar action as a click in the sidebar would: from the inspector's and the
+    /// palette's entries that do what a sidebar menu does, and for tests that skip the menus.
     pub(crate) fn handle_sidebar_action(&mut self, ctx: &egui::Context, action: SidebarAction) {
         let mut next_open_repo = None;
         self.dispatch_sidebar_action(ctx, action, &mut next_open_repo);
@@ -250,14 +250,8 @@ impl CtrlGitApp {
             }
             SidebarAction::PushTag(name) => self.push_tags(vec![name], false),
             SidebarAction::UpdateSubmodule { path, recursive } => {
-                if self.said_files_in_submodule_folder(&path, "Not initialized") {
-                    return;
-                }
-                self.queue_local_job(&format!("Updating submodule '{path}'"), None, move |root| {
-                    update_submodules(root, Some(std::slice::from_ref(&path)), recursive)
-                        .map(|_| format!("Submodule '{path}' is at its recorded commit"))
-                        .map_err(|e| failed(&format!("Update of submodule '{path}' failed"), e))
-                });
+                let root = self.repo_root.clone();
+                self.update_submodule(&root, path, recursive);
             }
             SidebarAction::AddSubmodulePrompt => {
                 self.open_dialog(
@@ -271,15 +265,8 @@ impl CtrlGitApp {
                 );
             }
             SidebarAction::SyncSubmodule(path) => {
-                self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
-                    ctrlgit_core::ops::sync_submodules(
-                        root,
-                        Some(std::slice::from_ref(&path)),
-                        false,
-                    )
-                    .map(|_| format!("Submodule '{path}' now uses the URL .gitmodules gives"))
-                    .map_err(|e| format!("Failed to sync submodule: {e}"))
-                });
+                let root = self.repo_root.clone();
+                self.sync_submodule(&root, path);
             }
             SidebarAction::SyncAllSubmodules => {
                 self.queue_local_job("Syncing submodules", None, move |root| {
@@ -299,55 +286,14 @@ impl CtrlGitApp {
             SidebarAction::DiscardSubmodulePrompt(path) => self.open_discard_submodule(&path),
             SidebarAction::DeleteSubmodulePrompt(path) => self.open_delete_submodule(&path),
             SidebarAction::UpdateSubmoduleFromRemote(path) => {
-                if self.said_files_in_submodule_folder(&path, "Not updated") {
-                    return;
-                }
-                let recursive = self.config.submodules_recurse;
-                self.queue_local_job(
-                    &format!("Updating submodule '{path}' from its remote branch"),
-                    None,
-                    move |root| {
-                        ctrlgit_core::ops::update_submodule_from_remote(root, &path, recursive)
-                            .map(|_| {
-                                format!("Submodule '{path}' is at the tip of its remote branch: commit it here to record it")
-                            })
-                            .map_err(|e| failed("Submodule update from its remote failed", e))
-                    },
-                );
+                let root = self.repo_root.clone();
+                self.update_submodule_from_remote(&root, path);
             }
             SidebarAction::DeinitSubmodulePrompt(path) => self.open_deinit_submodule(&path),
             SidebarAction::OpenSubmodule(full_path) => {
-                if std::path::Path::new(&full_path).join(".git").exists() {
-                    *next_open_repo = Some(full_path);
-                } else {
-                    // Not cloned yet: clone it in the background (it may take a
-                    // while, and may ask for credentials), then open it.
-                    let rel_str = std::path::Path::new(&full_path)
-                        .strip_prefix(&self.repo_root)
-                        .map(|r| r.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_else(|_| full_path.clone());
-                    // Files of the user's in its folder: said before, and nothing runs (the
-                    // update refuses them too, `ops::update_submodules`).
-                    if self.said_files_in_submodule_folder(&rel_str, "Not opened") {
-                        return;
-                    }
-                    let follow_up = Some(JobFollowUp::OpenRepository {
-                        path: full_path.clone(),
-                    });
-                    self.queue_local_job(
-                        &format!("Initializing submodule '{rel_str}'"),
-                        follow_up,
-                        move |root| {
-                            update_submodules(root, Some(std::slice::from_ref(&rel_str)), true)
-                                .map(|_| format!("Initialized submodule '{rel_str}'"))
-                                .map_err(|e| {
-                                    failed(
-                                        &format!("Could not initialize submodule '{rel_str}'"),
-                                        e,
-                                    )
-                                })
-                        },
-                    );
+                let root = self.repo_root.clone();
+                if let Some(path) = self.open_submodule(&root, full_path) {
+                    *next_open_repo = Some(path);
                 }
             }
             SidebarAction::RevealPath(path) => {
@@ -613,11 +559,8 @@ impl CtrlGitApp {
                 self.open_force_push(Some(branch));
             }
             BranchAction::MergeIntoCurrent(name) => {
-                self.queue_local_job(&format!("Merging '{name}'"), None, move |root| {
-                    merge(root, &name)
-                        .map(|_| format!("Merged '{name}'"))
-                        .map_err(|e| format!("Merge failed: {e}"))
-                });
+                let root = self.repo_root.clone();
+                self.merge_into_current(&root, name);
             }
             BranchAction::FastForwardCurrent(name) => {
                 self.queue_local_job(&format!("Fast-forwarding to '{name}'"), None, move |root| {
@@ -627,16 +570,8 @@ impl CtrlGitApp {
                 });
             }
             BranchAction::RebaseCurrentOnto(name) => {
-                self.queue_retryable_job(&format!("Rebasing onto '{name}'"), move |root| {
-                    rebase(root, &name, None)
-                        .map(|moved| {
-                            format!(
-                                "Rebased onto '{name}'.{} The remote branch may need a force push.",
-                                super::branch_tools::stacked_note(&moved)
-                            )
-                        })
-                        .map_err(super::branch_tools::rebase_failed)
-                });
+                let root = self.repo_root.clone();
+                self.rebase_current_onto(&root, name);
             }
             BranchAction::InteractiveRebaseCurrentOnto(name) => {
                 match self
@@ -2035,8 +1970,13 @@ impl CtrlGitApp {
     /// the Git directory (deinitialized) git checks it out there with `checkout -f`, writing the
     /// recorded commit's files over those of the same name (code review 2026-12-01b, C2). `true`
     /// when it said so. One look at the folder, on the click.
-    fn said_files_in_submodule_folder(&mut self, path: &str, nothing_done: &str) -> bool {
-        let folder = std::path::Path::new(&self.repo_root).join(path);
+    fn said_files_in_submodule_folder(
+        &mut self,
+        root: &str,
+        path: &str,
+        nothing_done: &str,
+    ) -> bool {
+        let folder = std::path::Path::new(root).join(path);
         if folder.join(".git").exists() {
             return false;
         }
@@ -2076,6 +2016,122 @@ fn files_in_folder(folder: &std::path::Path) -> Option<String> {
         said.push_str(&format!(" and {more} more"));
     }
     Some(said)
+}
+
+/// What a branch's menu, a sidebar entry or a dialog's answer runs in the repository at `root`
+/// (the dialog's, `app/dialog_runs.rs`; the one shown for a menu).
+impl CtrlGitApp {
+    /// *Merge into Current*: `git merge` of `name` into the branch checked out.
+    pub(super) fn merge_into_current(&mut self, root: &str, name: String) {
+        self.queue_local_job_in(root, &format!("Merging '{name}'"), None, move |root| {
+            merge(root, &name)
+                .map(|_| format!("Merged '{name}'"))
+                .map_err(|e| format!("Merge failed: {e}"))
+        });
+    }
+
+    /// *Rebase Current onto*: `git rebase` of the branch checked out onto `name`, again without
+    /// hooks when `pre-rebase` refuses it.
+    pub(super) fn rebase_current_onto(&mut self, root: &str, name: String) {
+        self.queue_retryable_job_in(
+            root,
+            &format!("Rebasing onto '{name}'"),
+            None,
+            move |root| {
+                rebase(root, &name, None)
+                    .map(|moved| {
+                        format!(
+                            "Rebased onto '{name}'.{} The remote branch may need a force push.",
+                            super::branch_tools::stacked_note(&moved)
+                        )
+                    })
+                    .map_err(super::branch_tools::rebase_failed)
+            },
+        );
+    }
+
+    /// `git submodule update` of the submodule at `path`, `--recursive` with `recursive`.
+    pub(super) fn update_submodule(&mut self, root: &str, path: String, recursive: bool) {
+        if self.said_files_in_submodule_folder(root, &path, "Not initialized") {
+            return;
+        }
+        self.queue_local_job_in(
+            root,
+            &format!("Updating submodule '{path}'"),
+            None,
+            move |root| {
+                update_submodules(root, Some(std::slice::from_ref(&path)), recursive)
+                    .map(|_| format!("Submodule '{path}' is at its recorded commit"))
+                    .map_err(|e| failed(&format!("Update of submodule '{path}' failed"), e))
+            },
+        );
+    }
+
+    /// `git submodule sync` of the submodule at `path`.
+    pub(super) fn sync_submodule(&mut self, root: &str, path: String) {
+        self.queue_local_job_in(
+            root,
+            &format!("Syncing submodule '{path}'"),
+            None,
+            move |root| {
+                ctrlgit_core::ops::sync_submodules(root, Some(std::slice::from_ref(&path)), false)
+                    .map(|_| format!("Submodule '{path}' now uses the URL .gitmodules gives"))
+                    .map_err(|e| format!("Failed to sync submodule: {e}"))
+            },
+        );
+    }
+
+    /// `git submodule update --remote` of the submodule at `path`.
+    pub(super) fn update_submodule_from_remote(&mut self, root: &str, path: String) {
+        if self.said_files_in_submodule_folder(root, &path, "Not updated") {
+            return;
+        }
+        let recursive = self.config.submodules_recurse;
+        self.queue_local_job_in(
+            root,
+            &format!("Updating submodule '{path}' from its remote branch"),
+            None,
+            move |root| {
+                ctrlgit_core::ops::update_submodule_from_remote(root, &path, recursive)
+                    .map(|_| {
+                        format!("Submodule '{path}' is at the tip of its remote branch: commit it here to record it")
+                    })
+                    .map_err(|e| failed("Submodule update from its remote failed", e))
+            },
+        );
+    }
+
+    /// Opens the submodule at `full_path`: the path to open now when it is checked out; else
+    /// it is cloned in the background (it may take a while, and may ask for credentials), and
+    /// opened once cloned.
+    pub(super) fn open_submodule(&mut self, root: &str, full_path: String) -> Option<String> {
+        if std::path::Path::new(&full_path).join(".git").exists() {
+            return Some(full_path);
+        }
+        let rel_str = std::path::Path::new(&full_path)
+            .strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| full_path.clone());
+        // Files of the user's in its folder: said before, and nothing runs (the update refuses
+        // them too, `ops::update_submodules`).
+        if self.said_files_in_submodule_folder(root, &rel_str, "Not opened") {
+            return None;
+        }
+        let follow_up = Some(JobFollowUp::OpenRepository {
+            path: full_path.clone(),
+        });
+        self.queue_local_job_in(
+            root,
+            &format!("Initializing submodule '{rel_str}'"),
+            follow_up,
+            move |root| {
+                update_submodules(root, Some(std::slice::from_ref(&rel_str)), true)
+                    .map(|_| format!("Initialized submodule '{rel_str}'"))
+                    .map_err(|e| failed(&format!("Could not initialize submodule '{rel_str}'"), e))
+            },
+        );
+        None
+    }
 }
 
 #[cfg(test)]

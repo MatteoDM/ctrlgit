@@ -43,7 +43,8 @@ impl CtrlGitApp {
                     && send.doubtful.is_empty()
                     && send.withheld.is_empty() =>
             {
-                self.send_conflicts_to_ai(Box::new(send));
+                let root = self.repo_root.clone();
+                self.send_conflicts_to_ai(&root, Box::new(send));
             }
             Ok(send) => {
                 let requests = send.batches.len();
@@ -88,7 +89,11 @@ impl CtrlGitApp {
     }
 
     /// Sends what the user agreed to on a thread of its own, if that file is still open.
-    pub(super) fn send_conflicts_to_ai(&mut self, send: Box<ctrlgit_core::ai::AiConflictSend>) {
+    pub(super) fn send_conflicts_to_ai(
+        &mut self,
+        root: &str,
+        send: Box<ctrlgit_core::ai::AiConflictSend>,
+    ) {
         // Turned off since it was asked (in Settings, behind the confirmation): nothing goes.
         if let Some(off) = self
             .config
@@ -115,7 +120,7 @@ impl CtrlGitApp {
             self.ai_conflicts_tx.clone(),
             self.config.ai.clone(),
             self.repaint.clone(),
-            self.repo_root.clone(),
+            root.to_string(),
         );
         std::thread::spawn(move || {
             let wake = repaint.clone();
@@ -458,8 +463,19 @@ impl CtrlGitApp {
     /// stage them anyway (`with_markers`), as `git add` would.
     pub(super) fn mark_conflicts_resolved(&mut self, paths: Vec<String>, with_markers: bool) {
         let root = self.repo_root.clone();
-        self.while_no_write(&root, "Mark resolved", |app| {
-            app.mark_conflicts_resolved_now(paths, with_markers)
+        self.mark_conflicts_resolved_in(&root, paths, with_markers);
+    }
+
+    /// [`Self::mark_conflicts_resolved`] in the repository at `root`: the one a dialog is about
+    /// (`app/dialog_runs.rs`), which is shown.
+    pub(super) fn mark_conflicts_resolved_in(
+        &mut self,
+        root: &str,
+        paths: Vec<String>,
+        with_markers: bool,
+    ) {
+        self.while_no_write(root, "Mark resolved", |app| {
+            app.mark_conflicts_resolved_now(root, paths, with_markers)
         });
     }
 
@@ -479,7 +495,7 @@ impl CtrlGitApp {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => {
                 let running = self
-                    .running_here()
+                    .running_in(root)
                     .unwrap_or_else(|| "A Git command".into());
                 self.set_status(format!(
                     "{what}: wait until '{running}' finishes in {}",
@@ -491,11 +507,11 @@ impl CtrlGitApp {
         Some(f(self))
     }
 
-    fn mark_conflicts_resolved_now(&mut self, paths: Vec<String>, with_markers: bool) {
+    fn mark_conflicts_resolved_now(&mut self, root: &str, paths: Vec<String>, with_markers: bool) {
         let failed = if with_markers {
-            ctrlgit_core::mark_conflicts_resolved_with_markers(&self.repo_root, &paths)
+            ctrlgit_core::mark_conflicts_resolved_with_markers(root, &paths)
         } else {
-            ctrlgit_core::mark_conflicts_resolved(&self.repo_root, &paths)
+            ctrlgit_core::mark_conflicts_resolved(root, &paths)
         };
         let (with_markers_left, other): (Vec<_>, Vec<_>) = failed
             .into_iter()
@@ -520,7 +536,7 @@ impl CtrlGitApp {
         }
         if !with_markers_left.is_empty() {
             self.open_dialog(
-                self.repo_root.clone(),
+                root.to_string(),
                 PromptModal::MarkResolvedWithMarkers {
                     paths: with_markers_left
                         .into_iter()
@@ -542,16 +558,15 @@ impl CtrlGitApp {
 
     /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
     /// state and reopens the conflict merge editor.
-    pub(super) fn restart_conflicts(&mut self, paths: Option<Vec<String>>) {
-        let root = self.repo_root.clone();
-        self.while_no_write(&root, "Restart conflict resolution", |app| {
-            app.restart_conflicts_now(paths)
+    pub(super) fn restart_conflicts(&mut self, root: &str, paths: Option<Vec<String>>) {
+        self.while_no_write(root, "Restart conflict resolution", |app| {
+            app.restart_conflicts_now(root, paths)
         });
     }
 
-    fn restart_conflicts_now(&mut self, paths: Option<Vec<String>>) {
+    fn restart_conflicts_now(&mut self, root: &str, paths: Option<Vec<String>>) {
         let restart_all = paths.is_none();
-        match restart_conflict_resolution(&self.repo_root, paths.as_deref()) {
+        match restart_conflict_resolution(root, paths.as_deref()) {
             Ok(count) => {
                 if restart_all {
                     self.inspector_state.operation_message_key = None;
@@ -560,7 +575,7 @@ impl CtrlGitApp {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
                 self.last_auto_opened_conflict_key = None;
-                if let Ok(unresolved) = get_unresolved_conflict_paths(&self.repo_root)
+                if let Ok(unresolved) = get_unresolved_conflict_paths(root)
                     && let Some(first) = unresolved.first()
                 {
                     self.open_conflict_file(FileChange {

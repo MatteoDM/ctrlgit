@@ -22,7 +22,10 @@ pub struct ConflictPreviewForm {
 /// What the dialog's buttons asked.
 pub(super) enum PreviewAnswer {
     Close,
-    Run(BranchAction),
+    /// Merge the branch into the one checked out.
+    Merge(String),
+    /// Rebase the branch checked out onto the branch.
+    Rebase(String),
 }
 
 /// One line of the preview: a mark, then the sentence, in the colour of what it says.
@@ -201,18 +204,14 @@ pub(super) fn render_conflict_preview(
                     .on_disabled_hover_text(blocked.clone().unwrap_or_default())
                     .clicked()
                 {
-                    answer = Some(PreviewAnswer::Run(BranchAction::MergeIntoCurrent(
-                        branch.clone(),
-                    )));
+                    answer = Some(PreviewAnswer::Merge(branch.clone()));
                 }
                 let rebase = ui.button(rebase_label.as_str());
                 if full(rebase, &full_rebase)
                     .on_disabled_hover_text(blocked.clone().unwrap_or_default())
                     .clicked()
                 {
-                    answer = Some(PreviewAnswer::Run(BranchAction::RebaseCurrentOnto(
-                        branch.clone(),
-                    )));
+                    answer = Some(PreviewAnswer::Rebase(branch.clone()));
                 }
             });
         });
