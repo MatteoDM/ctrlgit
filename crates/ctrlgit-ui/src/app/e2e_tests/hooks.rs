@@ -819,6 +819,27 @@ fn e2e_a_reword_refused_by_prepare_commit_msg_keeps_the_message_typed() {
                 d.app.inspector_state.operation_summary, "second, reworded",
                 "the message typed is in the panel, to change or keep"
             );
+            // A refresh that ran while the rebase went on, between the `pick` of 'second' and
+            // the `exec` that rewords it, read its old message at the step of this stop: shown
+            // first, that message was kept by every later read, and *Continue* would have
+            // committed it (the Windows suite under load). The next read puts back the message
+            // git prepared for this stop.
+            d.app.inspector_state.operation_message_key = None;
+            d.app
+                .repo_state
+                .as_mut()
+                .and_then(|repo| repo.operation_detail.as_mut())
+                .expect("the stop is read")
+                .message = Some("second".into());
+            d.settle();
+            assert_eq!(d.app.inspector_state.operation_summary, "second");
+            d.app.refresh_state();
+            d.run_until("the read again", idle);
+            d.settle();
+            assert_eq!(
+                d.app.inspector_state.operation_summary, "second, reworded",
+                "a read made while the rebase ran is replaced by the next"
+            );
 
             d.click_label("Continue without hooks");
             d.run_until("the rebase to finish", |app| {

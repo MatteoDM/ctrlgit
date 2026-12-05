@@ -77,19 +77,30 @@ pub fn operation_step_label(repo: &RepoState) -> Option<String> {
     }
 }
 
-/// Names the operation in progress and the commit it stopped at: the commit message edited in
-/// the panel belongs to it, and is replaced by git's once another one is shown.
+/// Names the operation in progress, the commit it stopped at and the message git prepared for
+/// it: the commit message edited in the panel belongs to them, and is replaced by git's once
+/// another one is shown. The message is part of it because one step can be read with two: a
+/// reword's `exec` line is not a step of its own, so a refresh that ran between the `pick` and
+/// that line read the commit's old message ("second") under the key of the stop that came
+/// next, the reword refused by `prepare-commit-msg` with the new one ("second, reworded").
+/// Every later read kept the old message in the panel, and *Continue* would have committed it
+/// (the Windows suite under load; a read that is not one instant can also mix two steps).
 pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
+    use std::hash::{Hash, Hasher};
     repo.operation_detail
         .as_ref()
         .map(|d| {
+            // A digest, not the message: this is compared on every frame.
+            let mut message = std::hash::DefaultHasher::new();
+            d.message.hash(&mut message);
             format!(
-                "{}:{}:{}:{}:{:?}",
+                "{}:{}:{}:{}:{:?}:{:016x}",
                 d.kind,
                 d.source,
                 d.target,
                 d.commit.as_deref().unwrap_or(""),
-                d.current_step
+                d.current_step,
+                message.finish()
             )
         })
         .unwrap_or_else(|| kind.to_string())
