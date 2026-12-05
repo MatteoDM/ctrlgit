@@ -26,8 +26,8 @@
 #                                       the real window on Windows: builds ctrlgit (debug unless
 #                                       --release), ships a throwaway repository (<dir>, default
 #                                       scripts/demo-repo.sh), and has the desk agent in the desktop
-#                                       session play the steps file (scripts/windows-real-window.ps1
-#                                       format; default: activate, wait, one shot). Shots and logs
+#                                       session play the steps file (format in the header of
+#                                       scripts/windows-desk-agent.ps1; default: activate, wait, one shot). Shots and logs
 #                                       land in target/win-shots/<id>/. --hold keeps a file of the
 #                                       repository open, as an editor does.
 #   scripts/win.sh run '<cmd>'          run a cmd.exe command line in the Windows clone (no sync)
