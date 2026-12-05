@@ -121,6 +121,10 @@ pub fn without_conflicts_comment(text: &str, comment: &str) -> String {
 }
 
 /// The branch checked out (`None`: detached HEAD or no repository), read in process when possible.
+/// Its own name, without `refs/heads/`: never `git symbolic-ref --short`'s, which is `heads/x`
+/// when a tag (or a reference `refs/x`) is also named `x` (see [`inproc::head_branch`]).
+///
+/// [`inproc::head_branch`]: crate::git::inproc::head_branch
 pub fn current_branch_name(root: &str) -> Option<String> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::head_branch(root) {
@@ -128,9 +132,9 @@ pub fn current_branch_name(root: &str) -> Option<String> {
             Err(e) => log::debug!("in-process symbolic-ref HEAD fell back to git: {e}"),
         }
     }
-    git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+    git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
         .ok()
-        .map(|branch| branch.trim().to_string())
+        .and_then(|full| full.trim().strip_prefix("refs/heads/").map(str::to_string))
         .filter(|branch| !branch.is_empty())
 }
 

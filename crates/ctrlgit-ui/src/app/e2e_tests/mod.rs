@@ -199,6 +199,11 @@ struct TextHit {
     rows: Vec<usize>,
     /// Code (diffs, merge panes) scrolls sideways like in an editor, so its clipping is expected.
     monospace: bool,
+    /// A row stretched to the wrap width: a label wrapped in a justified layout (as in a menu)
+    /// has every row epaint justifies spread across the width, a pixel or more between letters,
+    /// and a row broken early comes out letter-spaced. epaint's rule: justified, a finite wrap
+    /// width, and a row that is not the last and does not end with a newline of the text.
+    stretched: bool,
 }
 
 fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut Vec<IconHit>) {
@@ -279,6 +284,15 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
                     .sections
                     .iter()
                     .all(|section| section.format.font_id.family == egui::FontFamily::Monospace),
+                stretched: text.galley.job.justify
+                    && text.galley.job.wrap.max_width.is_finite()
+                    && text
+                        .galley
+                        .rows
+                        .iter()
+                        .rev()
+                        .skip(1)
+                        .any(|row| !row.ends_with_newline),
             })
         }
         Shape::Vec(shapes) => {
@@ -294,9 +308,7 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
 /// characters per row.
 fn text_problems<'a>(texts: impl Iterator<Item = &'a TextHit>, inputs: &[Rect]) -> Vec<String> {
     let visible: Vec<(&TextHit, Rect)> = texts
-        .filter(|t| !t.text.trim().is_empty())
-        .map(|t| (t, t.rect.intersect(t.clip)))
-        .filter(|(_, r)| r.width() > 0.5 && r.height() > 0.5)
+        .filter_map(|t| visible_part(t).map(|r| (t, r)))
         .collect();
     let mut problems = Vec::new();
     for (text, rect) in &visible {
@@ -328,6 +340,15 @@ fn text_problems<'a>(texts: impl Iterator<Item = &'a TextHit>, inputs: &[Rect]) 
             ));
         }
         let rows = &text.rows;
+        // A label wrapped in a justified layout: its wrapped rows are stretched to the width,
+        // letter by letter when one holds one or two long words (a worktree's path in the
+        // branch drop menu's note, seen in the real window on 2026-12-05).
+        if text.stretched {
+            problems.push(format!(
+                "`{}` is wrapped in a justified layout: its rows are spread across the width at {rect:?}",
+                text.text
+            ));
+        }
         if rows.len() >= 3 && rows[..rows.len() - 1].iter().all(|&chars| chars <= 2) {
             problems.push(format!(
                 "`{}` is squeezed into one or two characters per row at {rect:?}",
@@ -337,13 +358,23 @@ fn text_problems<'a>(texts: impl Iterator<Item = &'a TextHit>, inputs: &[Rect]) 
     }
     for (i, (a, ra)) in visible.iter().enumerate() {
         for (b, rb) in &visible[i + 1..] {
-            let overlap = ra.intersect(*rb);
-            if overlap.width() > 2.0 && overlap.height() > 2.0 {
-                problems.push(format!("`{}` {ra:?} overlaps `{}` {rb:?}", a.text, b.text));
-            }
+            problems.extend(overlap_problem((a, *ra), (b, *rb)));
         }
     }
     problems
+}
+
+/// The part of `text` in view: none for blank text or text clipped away.
+fn visible_part(text: &TextHit) -> Option<Rect> {
+    let rect = text.rect.intersect(text.clip);
+    (!text.text.trim().is_empty() && rect.width() > 0.5 && rect.height() > 0.5).then_some(rect)
+}
+
+/// Two texts drawn over each other, said as [`text_problems`] says it.
+fn overlap_problem((a, ra): (&TextHit, Rect), (b, rb): (&TextHit, Rect)) -> Option<String> {
+    let overlap = ra.intersect(rb);
+    (overlap.width() > 2.0 && overlap.height() > 2.0)
+        .then(|| format!("`{}` {ra:?} overlaps `{}` {rb:?}", a.text, b.text))
 }
 
 /// A widget exposed through AccessKit: its accessible name, role, centre and toggle state.
@@ -912,6 +943,28 @@ impl Driver {
                 .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
         };
         text_problems(self.texts.iter().filter(is_new), &self.inputs)
+    }
+
+    /// The problems of what appeared since `before` was taken, a view that replaces another
+    /// (the rebase editor in the graph's place): its own texts' problems, and its texts drawn
+    /// over a text that was already there (the sidebar's, the inspector's).
+    fn problems_of_what_appeared(&self, before: &[TextHit]) -> Vec<String> {
+        let is_new = |t: &TextHit| {
+            !before
+                .iter()
+                .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
+        };
+        let (new, old): (Vec<&TextHit>, Vec<&TextHit>) = self.texts.iter().partition(|t| is_new(t));
+        let mut problems = text_problems(new.iter().copied(), &self.inputs);
+        for a in &new {
+            let Some(ra) = visible_part(a) else { continue };
+            for b in &old {
+                if let Some(rb) = visible_part(b) {
+                    problems.extend(overlap_problem((a, ra), (b, rb)));
+                }
+            }
+        }
+        problems
     }
 
     /// The Material file or folder icon drawn on the last frame closest to the left of the

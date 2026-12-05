@@ -32,10 +32,7 @@ pub(crate) fn explain(root: &str, error: String) -> String {
     if !is_push_rejection(&error) {
         return error;
     }
-    let Ok(branch) =
-        ctrlgit_core::git::exec::git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .map(|name| name.trim().to_string())
-    else {
+    let Some(branch) = ctrlgit_core::ops::current_branch_name(root) else {
         return error;
     };
     // The remote-tracking branch may be behind the remote — *fetch first*, but also a

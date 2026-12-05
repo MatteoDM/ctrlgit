@@ -42,6 +42,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   then reads *Merge branch 'refs/heads/b'*, as `git merge refs/heads/b` writes it. The commits a
   rebase of a branch not checked out sets aside are read from the branch too, not from a tag of
   its name, and checking out a remote branch fast-forwards its local branch as it should.
+- **Push, reword and the interactive rebase onto a branch work on a branch checked out that a tag
+  shares its name with.** git then calls the branch `heads/b` (`git symbolic-ref --short HEAD`),
+  and CtrlGit took that for its name: *Interactive Rebase 'b' onto 'a'* checked `b` out and then
+  refused, saying it was no longer checked out (and left it checked out); a push to a branch of
+  another name sent `refs/heads/heads/b` and failed; *Force Push* and *Integrate and Replace*
+  said the branch was no longer checked out; rewording an older commit failed; and the branch's
+  own settings (`branch.b.pushRemote`, its upstream) were not found. The branch checked out is
+  read by its own name everywhere now, and named in full where git takes the name: the first push
+  of the branch (`git push --set-upstream origin b` refused it as matching more than one name),
+  and the Git LFS upload before a push without hooks, *Force Push* and a branch dropped on a remote branch included, which
+  uploaded the tag's objects instead of the branch's.
 - **Rebase, Merge into and Fast-forward of a branch checked out in another worktree are no longer
   offered** in the menu of a branch dropped on another one, where git refuses to check it out (or,
   for the fast-forward, to move it with a fetch): the menu says *'a' is checked out in the
@@ -71,13 +82,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   it or rebase it.* The interactive rebase of that branch, *Add Worktree* on it and *Clean Up
   Branches…* say it too, and a drop of commits or its Undo no longer moves it as a stacked branch
   under the operation (git does not refuse that move).
+- **The graph keeps its room in a narrow window.** With the sidebar and the inspector at their
+  default widths, a window about 650 points wide (a full HD laptop at Windows' 150 % scale with
+  CtrlGit's zoom at 180 %) left the graph no room at all, and the toolbar stood as a column. In a
+  window narrower than 800 points the side panels (the sidebar, and the inspector or Compare's
+  file list) are drawn narrower now, in proportion, so the middle keeps 220 points, what it has at
+  800; they stop at 140 points for the sidebar and 200 for the inspector (220 for Compare's file
+  list), and the middle then gets what is left. The widths you chose are kept and come back in a
+  wider window; dragging a panel's edge moves it with the pointer.
+- **The note in the menu of a branch dropped on another one is no longer letter-spaced.** Its first
+  row, broken before a worktree's path, was spread across the menu letter by letter.
 - **The interactive rebase editor is readable in a small window.** With the sidebar and the
   inspector open in a window 860 points wide, a commit's hash, subject and *+ exec* were drawn
   over each other and the buttons ran past the editor's edge. A row too narrow for its subject
   now takes two lines (the action and *+ exec*, then the commit), the buttons wrap, the
   shortcuts are listed on hover, and *Checks out '…' first.* shortens a long branch name on one
-  line instead of wrapping it. Down to a window 711 points wide (a laptop at 1280 points with
-  CtrlGit's zoom at its largest), where the editor gets about 130: a row takes three lines, the
+  line instead of wrapping it. Down to about 130 points for the editor (a window 470 points
+  wide, with the sidebar and the inspector at their narrowest): a row takes three lines, the
   title and the force push warning take one each, *Reset* and *Autosquash* (and the shortcuts) go
   in a menu beside *Cancel*, and when the window is too low for the header, the footer and a
   commit, the header scrolls with the commits so the buttons stay in the window.

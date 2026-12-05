@@ -6,8 +6,8 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra nella
 sezione giusta, in ordine di utilità. Aggiornata al 2026-12-05 (il rebase interattivo di un ramo
-su un altro, la lista dei worktree che non si legge, i seguiti prima della fase 1a: le viste a 711
-punti, i nomi ambigui rimasti, i rami tenuti da `--update-refs`; prima, al 2026-12-04: i limiti rimasti del
+su un altro, la lista dei worktree che non si legge, i seguiti prima della fase 1a: le viste in una
+finestra stretta, i nomi ambigui rimasti, i rami tenuti da `--update-refs`; prima, al 2026-12-04: i limiti rimasti del
 rebase che mette da parte i file non tracciati, `f08603bd`; prima, al 2026-12-02: la chiusura della review
 2026-12-01b; prima, al 2026-12-01: la chiusura della review 2026-12-01 e del piano della
 ristrutturazione; prima, al 2026-11-30: la chiusura dei due piani ancora aperti; prima, al
@@ -351,20 +351,28 @@ Sicurezza e flusso:
   processi: named pipe o socket).
 ### Bassa priorità
 
-- [ ] **Le viste principali a 711 punti di larghezza** (05/12/2026, trovate correggendo l'editor del
-  rebase interattivo, l'unica vista corretta allora). Un portatile full HD con la scala di Windows
-  al 150 % dà 1280 punti, che con lo zoom di CtrlGit al massimo (`UI_ZOOM_MAX = 1.8`) diventano
-  711 × circa 400. `layout_problems()` sul repository dei nomi lunghi, a 711 × 400 e 711 × 600:
-  - **Compare**: l'etichetta *Compare* in alto a destra (x 675–760) è tagliata dal bordo della
-    finestra invece di essere accorciata;
-  - **pannello dei conflitti e merge tool**: *Conflict 1: 1 line* è tagliato nei due riquadri
-    laterali (x 90–175 e 257–343, larghi circa 64 punti);
-  - **console** a 711 × 400: la riga del comando lento che il test clicca (*12345ms*) non entra.
+- [ ] **Le viste principali in una finestra stretta** (05/12/2026). Un portatile full HD con la
+  scala di Windows al 150 % dà 1280 × 820 punti, che con lo zoom di CtrlGit al massimo
+  (`UI_ZOOM_MAX = 1.8` × `UI_ZOOM_BASE = 1.1`) diventano circa 646 × 414. Il grafo ora tiene
+  `panel_widths::MIDDLE_MIN` (220 punti, quelli che le larghezze predefinite gli lasciano a 800)
+  finché i due pannelli possono stringersi, fino a 140 e 200 (220 per l'elenco di Compare); prima
+  la barra laterale e il pannello di destra alle larghezze predefinite non gli lasciavano niente
+  (visto nella finestra vera). Con 320 il pannello di destra di una finestra da 800 perdeva i
+  titoli delle sezioni ("Unstaged Files (1)" diventava "(1)"). L'editor del rebase interattivo
+  regge fino a circa 130 punti (una finestra di 470). Restano, da `layout_problems()` sul
+  repository dei nomi lunghi:
+  - a 711 × 400 e 711 × 600 (misurati prima dei pannelli che si stringono): l'etichetta *Compare*
+    in alto a destra tagliata dal bordo invece di essere accorciata; *Conflict 1: 1 line* tagliato
+    nei due riquadri laterali del pannello dei conflitti e del merge tool (larghi circa 64 punti);
+    a 711 × 400 la riga del comando lento della console (*12345ms*) che non entra;
+  - a 646 × 414 (con il centro a 220): il menu *Repository* della barra in alto tagliato invece
+    di accorciato;
+  - a 470 (i due pannelli al minimo): la scheda *Changes* della barra in alto tagliata, e la
+    casella *Push* sotto il messaggio di commit schiacciata in una o due lettere per riga nel
+    pannello di destra a 200 punti.
 
-  Grafo, *Changes* con il diff aperto e le Impostazioni (General, Appearance, Git & Identity,
-  Integrations, Graph View, Diff & Blame, Confirmations, Shortcuts) non hanno problemi.
-  `e2e_layout_survives_very_long_names` controlla 711 solo per l'editor del rebase: va esteso alle
-  altre viste quando reggono.
+  `e2e_layout_survives_very_long_names` controlla 646 e 470 solo per l'editor del rebase (i suoi
+  testi, e i suoi testi sopra quelli dei pannelli): va esteso alle altre viste quando reggono.
 
 - [ ] **Nomi ambigui rimasti fuori** (05/12/2026). Corretti i rami remoti accanto a un ramo locale
   con lo stesso nome (menu, trascinamento, palette, Compare, *Add Worktree*, *Reset Local to Here*,

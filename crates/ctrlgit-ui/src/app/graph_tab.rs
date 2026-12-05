@@ -48,7 +48,9 @@ impl CtrlGitApp {
             self.inspector_hovered = false;
         }
         if visible {
-            let insp_width = self.config.inspector_width.clamp(200.0, 750.0);
+            let insp_width = self
+                .side_panels
+                .right_drawn_for(self.config.inspector_width.clamp(200.0, 750.0), 200.0);
             let insp_response = egui::Panel::right("inspector_panel")
                 .frame(chrome_frame(ui.style()))
                 .exact_size(insp_width)
@@ -390,8 +392,11 @@ impl CtrlGitApp {
             }
             if insp_sep_resp.dragged() {
                 let delta = insp_sep_resp.drag_delta().x;
-                self.config.inspector_width =
-                    (self.config.inspector_width - delta).clamp(200.0, 750.0);
+                // The width that draws the inspector where the pointer is (`panel_widths`).
+                if delta != 0.0 {
+                    self.config.inspector_width =
+                        self.side_panels.right_for(insp_width - delta, 200.0, 750.0);
+                }
             }
             if insp_sep_resp.drag_stopped() {
                 let _ = ctrlgit_core::config::save_config(&self.config);

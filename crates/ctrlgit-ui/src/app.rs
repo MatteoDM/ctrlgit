@@ -855,6 +855,8 @@ pub struct CtrlGitApp {
     pub sidebar_state: SidebarState,
     pub inspector_state: InspectorState,
     pub inspector_hovered: bool,
+    /// The side panels' widths this frame (`panel_widths`), read before the sidebar is drawn.
+    side_panels: panel_widths::SidePanels,
     /// The interactive cherry-pick / rebase editor, shown in place of the graph while open.
     pub rebase_editor: Option<RebaseEditorState>,
     pub preferences_modal: PreferencesModalState,
@@ -1558,6 +1560,7 @@ impl CtrlGitApp {
                 ..InspectorState::default()
             },
             inspector_hovered: false,
+            side_panels: panel_widths::SidePanels::default(),
             rebase_editor: None,
             preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
@@ -5267,9 +5270,29 @@ impl eframe::App for CtrlGitApp {
                 });
         }
 
+        // The side panels' widths for this frame, narrower than chosen when the window is too
+        // narrow for both and the middle (`panel_widths`). The right one is the tab's: the
+        // inspector, or Compare's file list once there is one.
+        let alone = self.first_screen_alone();
+        let right = match self.active_tab {
+            AppTab::Graph if self.is_inspector_visible() && !alone => {
+                Some((self.config.inspector_width.clamp(200.0, 750.0), 200.0))
+            }
+            AppTab::Compare if self.compare_file_list_shown() => {
+                Some((self.config.inspector_width.clamp(220.0, 600.0), 220.0))
+            }
+            _ => None,
+        };
+        self.side_panels = panel_widths::SidePanels {
+            total: ui.available_width(),
+            left: (self.is_sidebar_visible() && !alone)
+                .then(|| self.config.sidebar_width.clamp(140.0, 600.0)),
+            right,
+        };
+
         // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
-        if self.is_sidebar_visible() && !self.first_screen_alone() {
-            let sb_width = self.config.sidebar_width.clamp(140.0, 600.0);
+        if self.is_sidebar_visible() && !alone {
+            let sb_width = self.side_panels.left_drawn();
             let sidebar_response = egui::Panel::left("sidebar_panel")
                 .frame(chrome_frame(ui.style()))
                 .exact_size(sb_width)
@@ -5335,7 +5358,12 @@ impl eframe::App for CtrlGitApp {
             }
             if sb_sep_resp.dragged() {
                 let delta = sb_sep_resp.drag_delta().x;
-                self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(140.0, 600.0);
+                // The width that draws the sidebar where the pointer is: in a narrow window,
+                // wider than that, as both panels give way in proportion (`panel_widths`).
+                if delta != 0.0 {
+                    self.config.sidebar_width =
+                        self.side_panels.left_for(sb_width + delta, 140.0, 600.0);
+                }
             }
             // Saved once, when the drag ends: `dragged()` is already false on the release frame.
             if sb_sep_resp.drag_stopped() {
@@ -7291,6 +7319,7 @@ mod latest;
 mod message_history;
 mod messages;
 mod nested_repos;
+mod panel_widths;
 mod prompt_modal;
 mod push_refusal;
 mod ref_picker;

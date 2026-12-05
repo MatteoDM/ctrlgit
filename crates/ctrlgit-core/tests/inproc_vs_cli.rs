@@ -1898,23 +1898,20 @@ fn conflict_reads_match_git(fx: &Fixture, what: &str) {
             "{what}: branches at HEAD's id"
         );
     }
+    // The branch's own name, never `--short`'s `heads/x` when a tag shares it: what `refs/heads/<name>` and `branch.<name>.*` need.
     let expected = common::git()
-        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .args(["symbolic-ref", "--quiet", "HEAD"])
         .current_dir(fx.path())
         .output()
         .expect("run git symbolic-ref");
     let expected = String::from_utf8_lossy(&expected.stdout).trim().to_string();
-    match inproc::head_branch(root) {
-        Ok(branch) => assert_eq!(
-            branch.unwrap_or_default(),
-            expected,
-            "{what}: HEAD's branch"
-        ),
-        Err(_) => assert!(
-            expected.contains('/'),
-            "{what}: only an ambiguous name is left to git: {expected}"
-        ),
-    }
+    assert_eq!(
+        inproc::head_branch(root)
+            .expect("HEAD read in process")
+            .unwrap_or_default(),
+        expected.strip_prefix("refs/heads/").unwrap_or_default(),
+        "{what}: HEAD's branch"
+    );
 }
 
 #[test]

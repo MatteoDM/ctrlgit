@@ -572,6 +572,54 @@ fn e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward() {
     );
 }
 
+/// Found in the real window, 2026-12-05: the drop menu's note about a branch checked out in
+/// another worktree was a label of its justified layout, and egui spread its first row, broken
+/// before the worktree's path, letter by letter across the menu.
+#[test]
+fn e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows() {
+    run_isolated!(
+        "e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            let elsewhere = area.join("a-worktree-with-a-rather-long-folder-name");
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    elsewhere.to_str().unwrap(),
+                    "topic",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("the worktrees to be read", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.len() == 2)
+            });
+            let before = d.texts.clone();
+
+            d.drag_label_onto("Local branch topic", "Branch label main");
+            assert!(
+                d.app.branch_drop_menu.is_some(),
+                "the drop menu opens: {:?}",
+                d.visible_labels()
+            );
+            d.settle();
+            assert!(
+                d.texts.iter().any(|t| t
+                    .text
+                    .starts_with("'topic' is checked out in the worktree at")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.overlay_problems(&before), Vec::<String>::new());
+        },
+    );
+}
+
 #[test]
 fn e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches() {
     run_isolated!(

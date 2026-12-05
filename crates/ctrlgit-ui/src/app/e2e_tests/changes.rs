@@ -2890,7 +2890,8 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
                 for size in [vec2(1440.0, 900.0), vec2(1280.0, 820.0), vec2(800.0, 500.0)] {
                     d.viewport = size;
                     d.settle_until_still();
-                    let width = d.app.config.inspector_width;
+                    // As drawn: narrower than chosen in a small window (`panel_widths`).
+                    let width = d.app.side_panels.right_drawn();
                     let panel = Rect::from_min_max(
                         pos2(size.x - width - 2.0, 0.0),
                         pos2(size.x + 0.5, size.y),

@@ -106,7 +106,7 @@ fn a_push_without_hooks_uploads_the_lfs_objects_of_what_it_pushes_first() {
     ctrlgit_core::ops::upload_lfs_before_push(root, None, &[]).expect("the branch");
     assert_eq!(
         fs::read_to_string(&log).expect("the stand-in ran"),
-        "push upstream refs/tags/v1\npush origin main\n"
+        "push upstream refs/tags/v1\npush origin refs/heads/main\n"
     );
     // Never an option where a remote or a ref goes.
     assert!(ctrlgit_core::ops::upload_lfs_before_push(root, Some("--all"), &[]).is_err());

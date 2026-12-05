@@ -1431,6 +1431,14 @@ impl CtrlGitApp {
     }
 
     /// The Compare tab: the two revisions, the stream of diffs and the changed files list.
+    /// Whether Compare shows its list of changed files on the right: once a comparison found
+    /// differences, not while it runs or after an error (`panel_widths` counts it then).
+    pub(super) fn compare_file_list_shown(&self) -> bool {
+        !self.compare_files_loading
+            && self.compare_error.is_none()
+            && !self.compare_files.is_empty()
+    }
+
     pub(super) fn render_compare_view(&mut self, ui: &mut egui::Ui) {
         let mut run_compare = false;
 
@@ -1630,7 +1638,9 @@ impl CtrlGitApp {
             } else {
                 // Two-column layout: Center Consecutive Diffs | Splitter | Right Changed Files Panel
                 let total_h = ui.available_height();
-                let right_w = self.config.inspector_width.clamp(220.0, 600.0);
+                let right_w = self
+                    .side_panels
+                    .right_drawn_for(self.config.inspector_width.clamp(220.0, 600.0), 220.0);
                 let center_w = (ui.available_width() - right_w - 6.0).max(100.0);
 
                 ui.horizontal(|ui| {
@@ -1672,8 +1682,11 @@ impl CtrlGitApp {
                     }
                     if sep_resp.dragged() {
                         let delta = sep_resp.drag_delta().x;
-                        self.config.inspector_width =
-                            (self.config.inspector_width - delta).clamp(220.0, 600.0);
+                        // The width that draws the list where the pointer is (`panel_widths`).
+                        if delta != 0.0 {
+                            self.config.inspector_width =
+                                self.side_panels.right_for(right_w - delta, 220.0, 600.0);
+                        }
                     }
                     if sep_resp.drag_stopped() {
                         let _ = ctrlgit_core::config::save_config(&self.config);

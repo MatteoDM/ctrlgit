@@ -924,37 +924,20 @@ pub fn remote_setup(root: &str) -> InprocResult<crate::git::submodule_url::Remot
     })
 }
 
-/// `git symbolic-ref --quiet --short HEAD`: the checked-out branch, `None` when HEAD is
-/// detached. A name git would shorten differently (to stay unambiguous) is left to git.
+/// `git symbolic-ref --quiet HEAD` without its `refs/heads/`: the checked-out branch's name,
+/// `None` when HEAD is detached. Never git's `--short` form, which keeps a prefix when a tag (or
+/// a reference `refs/x`, looked up before `refs/heads/x`) has the same name (`heads/x`): every caller wants the branch's own
+/// name, to build `refs/heads/<name>`, read `branch.<name>.*` or compare it with a branch.
 pub fn head_branch(root: &str) -> InprocResult<Option<String>> {
     let repo = open(root)?;
     let Some(name) = repo.head_name().map_err(err)? else {
         return Ok(None);
     };
     let full = lossy(name.as_bstr());
-    let Some(short) = full.strip_prefix("refs/heads/") else {
-        return Err(format!("HEAD points to {full}"));
-    };
-    // git keeps a prefix when the short name also means another reference. A bare name is
-    // looked up as is only in the git directory (lookups by name also try `refs/heads/`).
-    if repo.git_dir().join(short).exists() {
-        return Err(format!("'{short}' is ambiguous"));
+    match full.strip_prefix("refs/heads/") {
+        Some(branch) => Ok(Some(branch.to_string())),
+        None => Err(format!("HEAD points to {full}")),
     }
-    for other in [
-        format!("refs/{short}"),
-        format!("refs/tags/{short}"),
-        format!("refs/remotes/{short}"),
-        format!("refs/remotes/{short}/HEAD"),
-    ] {
-        if repo
-            .try_find_reference(other.as_str())
-            .map_err(err)?
-            .is_some()
-        {
-            return Err(format!("'{short}' is ambiguous"));
-        }
-    }
-    Ok(Some(short.to_string()))
 }
 
 /// `git for-each-ref --points-at <rev> --format=%(refname) refs/heads refs/remotes`: the full

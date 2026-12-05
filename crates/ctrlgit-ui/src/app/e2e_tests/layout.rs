@@ -76,6 +76,45 @@ fn e2e_the_view_menu_does_what_its_keys_do() {
     });
 }
 
+/// Seen in the real window on 2026-12-05: a full HD laptop at 150 % (1280 × 820 points of the
+/// system's) with CtrlGit's zoom at 180 % is about 646 points wide, and the sidebar and the
+/// inspector at their default widths left the graph nothing; the toolbar stood as a column. Both
+/// are drawn narrower now (`panel_widths`), and the widths chosen come back in a wider window.
+#[test]
+fn e2e_the_graph_keeps_its_room_beside_both_panels_in_a_narrow_window() {
+    run_isolated!(
+        "e2e_the_graph_keeps_its_room_beside_both_panels_in_a_narrow_window",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let chosen = (d.app.config.sidebar_width, d.app.config.inspector_width);
+            let graph_width = |d: &Driver| {
+                text_rect(d, "Commit Message").left() - text_rect(d, "BRANCH / TAG").left()
+            };
+            let wide = graph_width(&d);
+
+            d.viewport = vec2(1280.0, 820.0) / (1.8 * ctrlgit_core::config::UI_ZOOM_BASE);
+            d.settle_until_still();
+            let narrow = graph_width(&d);
+            assert!(
+                narrow >= panel_widths::MIDDLE_MIN - 40.0,
+                "the graph is {narrow} points wide at {:?}",
+                d.viewport
+            );
+            assert!(d.has("second"), "{:?}", d.visible_labels());
+            assert_eq!(
+                (d.app.config.sidebar_width, d.app.config.inspector_width),
+                chosen,
+                "the widths chosen are kept"
+            );
+
+            d.viewport = VIEWPORT;
+            d.settle_until_still();
+            assert_eq!(graph_width(&d), wide, "and drawn again in a wide window");
+        },
+    );
+}
+
 #[test]
 fn e2e_dragged_sidebar_width_is_saved() {
     run_isolated!("e2e_dragged_sidebar_width_is_saved", |area| {
@@ -206,7 +245,8 @@ fn show_interactive_rebase(d: &mut Driver, repo: &Path) {
 
 /// No text drawn over other text, nor squeezed one character per row, with very long names, at
 /// several window sizes: graph, commit card, working changes, sidebar, Compare, the conflicts
-/// panel, the merge tool and the interactive rebase editor (also at 711 points).
+/// panel, the merge tool and the interactive rebase editor (also in a laptop's window at the
+/// largest zoom, and narrower).
 #[test]
 fn e2e_layout_survives_very_long_names() {
     run_isolated!("e2e_layout_survives_very_long_names", |area| {
@@ -360,17 +400,24 @@ fn e2e_layout_survives_very_long_names() {
             d.key(Key::J, Modifiers::CTRL);
             d.settle();
         }
-        // The editor at 711 points, what a laptop at 1280 points (full HD, Windows' scale at
-        // 150 %) gives at CtrlGit's largest zoom (1.8), 400 high: about 130 points between the
-        // sidebar and the inspector. Its rows take three lines, Reset and Autosquash go in a
-        // menu, and the first commit and the buttons stay in the window. The other views are
-        // not checked there (`docs/ROADMAP.md`).
-        for size in [vec2(711.0, 400.0), vec2(711.0, 600.0)] {
+        // A laptop at 1280 × 820 points (full HD, Windows' scale at 150 %) at CtrlGit's largest
+        // zoom (1.8 × `UI_ZOOM_BASE`): about 646 × 414 points, where the side panels narrow to
+        // give the editor `panel_widths::MIDDLE_MIN`. Then 470 points, where both panels are at their
+        // narrowest and the editor gets about 130 (a window of about 930 pixels at that zoom):
+        // its rows take three lines, Reset and Autosquash go in a menu, and the first commit and
+        // the buttons stay in the window. The other views are not checked there
+        // (`docs/ROADMAP.md`).
+        let laptop = vec2(1280.0, 820.0) / (1.8 * ctrlgit_core::config::UI_ZOOM_BASE);
+        for size in [laptop, vec2(470.0, 400.0), vec2(470.0, 600.0)] {
             let mut d = Driver::open_with(&repo, |app| app.sidebar_state.branches_open = true);
             d.viewport = size;
             d.settle();
+            // What the editor draws, and its texts over the bars' and the panels' (whose own
+            // problems at these widths are in `docs/ROADMAP.md`, *Le viste principali in una
+            // finestra stretta*).
+            let before = d.texts.clone();
             show_interactive_rebase(&mut d, &repo);
-            for problem in d.layout_problems() {
+            for problem in d.problems_of_what_appeared(&before) {
                 problems.push(format!(
                     "[{}x{} interactive rebase onto a branch] {problem}",
                     size.x, size.y
@@ -390,6 +437,9 @@ fn e2e_layout_survives_very_long_names() {
                         size.x, size.y
                     ));
                 }
+            }
+            if size == laptop {
+                continue;
             }
             // Reset and Autosquash, in the menu beside Cancel.
             d.click_label("\u{E1FE}");

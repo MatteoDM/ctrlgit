@@ -1292,11 +1292,16 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
                         }
                     }
                     if let Some(note) = &menu.note {
-                        ui.label(
-                            egui::RichText::new(note)
-                                .font(font_small())
-                                .color(text_dim()),
-                        );
+                        // Out of the justified layout: egui spreads every wrapped line of a
+                        // label there across the width, and a line broken before a long
+                        // worktree path came out letter-spaced (seen in the real window).
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.label(
+                                egui::RichText::new(note)
+                                    .font(font_small())
+                                    .color(text_dim()),
+                            );
+                        });
                     }
                     ui.separator();
                     if ui.button("Cancel").clicked() {

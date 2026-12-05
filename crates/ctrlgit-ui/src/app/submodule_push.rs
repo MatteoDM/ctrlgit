@@ -383,7 +383,7 @@ impl CtrlGitApp {
                 started = self.queue_local_job("Force pushing", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
-                    let refs = [branch.clone()];
+                    let refs = [format!("refs/heads/{branch}")];
                     hooks_as_asked(&off, root, None, &refs, || {
                         ctrlgit_core::ops::push_replacing(root, &branch, &tip)
                             .map_err(|e| e.to_string())
@@ -418,7 +418,7 @@ impl CtrlGitApp {
                 started = self.queue_local_job("Force pushing", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
-                    let refs = [branch.clone()];
+                    let refs = [format!("refs/heads/{branch}")];
                     // The branch the confirmation named, never one checked out since (code review
                     // of 2026-11-25, C2): refused as such, not as a failure of git's.
                     let refused = ctrlgit_core::ops::no_longer_checked_out(&branch).to_string();
@@ -469,7 +469,7 @@ impl CtrlGitApp {
                 started = self.queue_local_job(&label, None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
-                    let refs = [local.clone()];
+                    let refs = [format!("refs/heads/{local}")];
                     hooks_as_asked(&off, root, Some(&remote), &refs, || {
                         ctrlgit_core::ops::push_branch_to(
                             root,

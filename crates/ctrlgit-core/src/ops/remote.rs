@@ -199,14 +199,11 @@ pub fn is_upstream_name_mismatch(error: &str) -> bool {
 /// current branch sent to a branch the user named, which may have another name, as
 /// `git push origin HEAD:main` does. With `set_upstream` it becomes the branch's upstream.
 pub fn push_to(root: &str, remote: &str, remote_branch: &str, set_upstream: bool) -> AppResult<()> {
-    let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map_err(|_| {
-            AppError::GitError(
-                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
-            )
-        })?
-        .trim()
-        .to_string();
+    let branch = current_branch_name(root).ok_or_else(|| {
+        AppError::GitError(
+            "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+        )
+    })?;
     let (remote, remote_branch) = (remote.trim(), remote_branch.trim());
     let remote_branch = remote_branch
         .strip_prefix("refs/heads/")
@@ -337,7 +334,9 @@ pub fn push_without_hooks(root: &str) -> AppResult<()> {
 /// Before a push made without hooks: when the repository's `pre-push` hook uploads Git LFS
 /// objects (`git lfs pre-push`, or the repository uses LFS), uploads those `refs` need to
 /// `remote` first (`git lfs push <remote> <refs>`), so the remote never gets pointers to files it
-/// doesn't have. No `refs`: the branch checked out; no `remote`: where `git push` sends it.
+/// doesn't have. No `refs`: the branch checked out; no `remote`: where `git push` sends it, read
+/// for the first of `refs` (a branch, by its name or as `refs/heads/<name>`). A branch is named in
+/// full (`refs/heads/<name>`): a bare name is a tag's when a tag shares it, as for git.
 pub fn upload_lfs_before_push(root: &str, remote: Option<&str>, refs: &[String]) -> AppResult<()> {
     let hooks = crate::hooks::active_hooks(root);
     if !crate::hooks::push_needs_lfs_upload(root, &hooks) {
@@ -345,19 +344,20 @@ pub fn upload_lfs_before_push(root: &str, remote: Option<&str>, refs: &[String])
     }
     let mut refs = refs.to_vec();
     if refs.is_empty() {
-        let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .map_err(|_| {
-                AppError::GitError(
-                    "Cannot push from detached HEAD; check out a local branch first.".to_string(),
-                )
-            })?
-            .trim()
-            .to_string();
-        refs.push(branch);
+        let branch = current_branch_name(root).ok_or_else(|| {
+            AppError::GitError(
+                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+            )
+        })?;
+        refs.push(format!("refs/heads/{branch}"));
     }
     let remote = match remote {
         Some(remote) => remote.to_string(),
-        None => push_remote(root, refs.first().map(String::as_str))?,
+        None => push_remote(
+            root,
+            refs.first()
+                .map(|name| name.strip_prefix("refs/heads/").unwrap_or(name)),
+        )?,
     };
     for name in std::iter::once(&remote).chain(&refs) {
         not_an_option(name, "push target")?;
@@ -382,14 +382,11 @@ fn push_with(
         _ => {}
     }
 
-    let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map_err(|_| {
-            AppError::GitError(
-                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
-            )
-        })?
-        .trim()
-        .to_string();
+    let branch = current_branch_name(root).ok_or_else(|| {
+        AppError::GitError(
+            "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+        )
+    })?;
     if expected.is_some_and(|expected| expected != branch) {
         return Err(no_longer_checked_out(expected.unwrap_or_default()));
     }
@@ -472,7 +469,10 @@ fn push_with(
         args.push("--no-verify");
     }
     args.extend(force_args.iter().map(String::as_str));
-    args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
+    // In full: `git push <remote> <name>` refuses a name a tag shares ("src refspec matches more
+    // than one"); the upstream set is the same.
+    let refspec = format!("refs/heads/{branch}");
+    args.extend(["--set-upstream", remote.as_str(), refspec.as_str()]);
     git_exec(root, &args)?;
     Ok(())
 }
@@ -1242,9 +1242,7 @@ pub fn push_replacing(root: &str, branch: &str, expected_tip: &str) -> AppResult
         )));
     }
     not_an_option(branch, "branch")?;
-    let current = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|name| name.trim().to_string())
-        .unwrap_or_default();
+    let current = current_branch_name(root).unwrap_or_default();
     if current != branch {
         return Err(no_longer_checked_out(branch));
     }
@@ -1302,9 +1300,7 @@ pub fn integrate_and_replace(
             "No commits to integrate.".to_string(),
         )));
     }
-    let current = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|name| name.trim().to_string())
-        .unwrap_or_default();
+    let current = current_branch_name(root).unwrap_or_default();
     if current != branch {
         return Err(IntegrateError::Picking(AppError::General(format!(
             "Nothing was integrated: '{branch}' is no longer checked out. Check it out and push again."

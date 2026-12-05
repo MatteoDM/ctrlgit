@@ -459,6 +459,40 @@ fn the_other_branch_is_the_branch_not_a_tag_of_its_name_and_its_deletion_is_said
     assert!(why.contains("'other' no longer exists"), "{why}");
 }
 
+/// Found in the real window, 2026-12-05: with a tag named like the branch being rebased, the
+/// check that it is still checked out read git's `--short` name (`heads/feature`) and refused
+/// after CtrlGit had checked it out. Its own name is read now, and the rebase runs.
+#[test]
+fn the_branch_rebased_may_share_its_name_with_a_tag() {
+    let area = Area::diverged();
+    area.git(&["tag", "feature", "main~2"]);
+    let plan = onto_rebase_plan(&area.root(), "feature", "main").expect("plan");
+    area.git(&["switch", "-q", "feature"]);
+    assert_eq!(
+        area.git(&["symbolic-ref", "--short", "HEAD"]),
+        "heads/feature"
+    );
+    let outcome = run_interactive_rebase(
+        &area.root(),
+        &target(&plan, "feature", "main"),
+        &picks(&plan),
+    )
+    .expect("the rebase runs");
+    assert!(
+        matches!(outcome, RebaseOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        area.git(&["merge-base", "refs/heads/main", "refs/heads/feature"]),
+        plan.tip
+    );
+    assert_eq!(
+        area.subjects("refs/heads/main..refs/heads/feature"),
+        ["f1", "f3"]
+    );
+    assert_eq!(area.operation(), None);
+}
+
 /// Counter-review of 2026-12-05, 4: an operation started while the editor was open (a rebase
 /// stopped in a terminal) refuses the plan before `feature` is checked out over it.
 #[test]

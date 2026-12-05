@@ -20,9 +20,9 @@ const AVATAR_SIZE: f32 = 22.0;
 const SUBJECT_MIN_WIDTH: f32 = 120.0;
 /// The footer's buttons are at least this wide.
 const BUTTON_MIN_WIDTH: f32 = 96.0;
-/// Below this width (about 130 points between the sidebar and the inspector in a window of 711,
-/// what a laptop with Windows' 150 % scale and CtrlGit's zoom at its largest gives) the header
-/// says its title and the force push on one line each.
+/// Below this width (about 130 points between the sidebar and the inspector at their narrowest,
+/// in a window of 470 points: about 930 pixels at CtrlGit's largest zoom) the header says its
+/// title and the force push on one line each.
 const NARROW_WIDTH: f32 = 200.0;
 /// The least height the commits keep, a row on three lines: with less, the header scrolls with
 /// them, and the footer stays in the window.
@@ -575,7 +575,7 @@ pub fn render_rebase_editor(
     });
     let buttons_needed = button_widths.iter().sum::<f32>() + 3.0 * ui.spacing().item_spacing.x;
     let wrapped = total < buttons_needed;
-    // Narrower still (about 130 points in a window of 711), where Start and Cancel can't share
+    // Narrower still (about 130 points in a window of 470), where Start and Cancel can't share
     // a line: Reset and Autosquash go in a menu beside Cancel, two lines of buttons instead of
     // four, which took the commits' room in a window 400 points high.
     let compact = total < button_widths[0] + button_widths[1] + ui.spacing().item_spacing.x;
@@ -1054,7 +1054,7 @@ fn render_row(
                 // sidebar and the inspector open in a small window leave the editor about 250
                 // points) the commit goes on a second line, below the action and the toggle,
                 // and the subject is shortened in what that line leaves. Narrower still (about
-                // 130 points in a window of 711), the toggle goes below the action, beside the
+                // 130 points in a window of 470), the toggle goes below the action, beside the
                 // commit or else beside the subject, which then has a line of its own.
                 let room = ui.available_width();
                 if room >= widths.beside_subject + SUBJECT_MIN_WIDTH {

@@ -494,10 +494,7 @@ pub fn onto_plan_out_of_date(
 }
 
 fn current_branch(root: &str) -> AppResult<String> {
-    git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .ok()
-        .map(|branch| branch.trim().to_string())
-        .filter(|branch| !branch.is_empty())
+    crate::ops::current_branch_name(root)
         .ok_or_else(|| AppError::GitError("Check out a branch to rebase it.".to_string()))
 }
 
