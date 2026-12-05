@@ -289,35 +289,16 @@ pub fn onto_rebase_plan(root: &str, branch: &str, onto: &str) -> AppResult<OntoP
 
 /// The commit branch `name` points at: the local branch of that name, else the remote branch,
 /// as the menus name them (a tag of the same name, which `rev-parse` would take first, is not
-/// it), else whatever `name` is. `None` when there is none.
+/// it: [`crate::ops::branch_ref`]), else whatever `name` is. `None` when there is none.
 fn branch_tip(root: &str, name: &str) -> AppResult<Option<String>> {
-    let local = format!("refs/heads/{name}");
-    let remote = format!("refs/remotes/{name}");
-    let refs = git_exec(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)",
-            &local,
-            &remote,
-        ],
-    )?;
-    let find = |wanted: &str| {
-        refs.lines()
-            .filter_map(|line| line.split_once('\0'))
-            .find(|(reference, _)| *reference == wanted)
-            .map(|(_, hash)| hash.trim().to_string())
-    };
-    if let Some(hash) = find(&local).or_else(|| find(&remote)) {
-        return Ok(Some(hash));
-    }
+    let wanted = crate::ops::branch_ref(root, name).unwrap_or_else(|| name.to_string());
     Ok(git_exec(
         root,
         &[
             "rev-parse",
             "--verify",
             "--quiet",
-            &format!("{name}^{{commit}}"),
+            &format!("{wanted}^{{commit}}"),
         ],
     )
     .ok()

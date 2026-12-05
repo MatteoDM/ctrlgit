@@ -10,6 +10,17 @@ use ctrlgit_core::interactive_rebase::{PlanCommit, PlanStep, RebaseAction, Rebas
 use egui::{Color32, CornerRadius, Key, Modifiers, RichText, Sense, Stroke, vec2};
 use std::collections::HashSet;
 
+/// The outer width of a row's action menu.
+const ACTION_BOX_WIDTH: f32 = 88.0;
+/// The room after the action menu.
+const ACTION_GAP: f32 = 6.0;
+const AVATAR_SIZE: f32 = 22.0;
+/// The least a subject is given beside the rest of its row; with less, the row takes two lines.
+const SUBJECT_MIN_WIDTH: f32 = 120.0;
+/// The footer's buttons are at least this wide.
+const BUTTON_MIN_WIDTH: f32 = 96.0;
+const AUTOSQUASH: &str = "\u{E2DE} Autosquash";
+
 const ACTIONS: [RebaseAction; 7] = [
     RebaseAction::Pick,
     RebaseAction::Reword,
@@ -438,7 +449,7 @@ fn outlined_button(
         egui::Button::new(RichText::new(label).font(font_body()).color(text_primary()))
             .fill(bg_secondary())
             .stroke(Stroke::new(1.0, color))
-            .min_size(vec2(96.0, 28.0)),
+            .min_size(vec2(BUTTON_MIN_WIDTH, 28.0)),
     )
 }
 
@@ -509,11 +520,22 @@ pub fn render_rebase_editor(
             ..
         } = &state.kind
         {
-            ui.label(
-                RichText::new(format!("Checks out '{branch}' first."))
-                    .font(font_small())
-                    .color(text_secondary()),
+            // On one line, the name shortened with "…" (it is whole in the chip above, on
+            // hover): wrapped, a long name took four lines of a small window's editor.
+            let room = ui.available_width()
+                - crate::fit::text_width(ui, "Checks out '' first.", font_small());
+            let shown = crate::fit::shortened(ui, branch, font_small(), room.max(24.0));
+            let line = ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Checks out '{shown}' first."))
+                        .font(font_small())
+                        .color(text_secondary()),
+                )
+                .truncate(),
             );
+            if shown != *branch {
+                line.on_hover_text(format!("Checks out '{branch}' first."));
+            }
         }
         if let RebaseEditorKind::Branch {
             published: true, ..
@@ -559,8 +581,9 @@ pub fn render_rebase_editor(
         .show(ui, |ui| {
             // "+ exec" stays left of the scroll bar (review 2026-12-01b, B13).
             crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
+            let beside_subject = beside_subject_width(ui);
             for index in 0..state.rows.len() {
-                let rect = render_row(ui, state, index);
+                let rect = render_row(ui, state, index, beside_subject);
                 if state.reveal && index == state.selected {
                     state.reveal = false;
                     ui.scroll_to_rect(rect, None);
@@ -598,12 +621,41 @@ pub fn render_rebase_editor(
     let problem = ctrlgit_core::validate_rebase_steps(&state.steps(), &state.target());
     let footer_top = ui.cursor().top();
     ui.add_space(6.0);
+    let total = ui.available_width();
+    // Where even the buttons are wider than the editor (about 250 points between the sidebar
+    // and the inspector in a small window) they wrap, right-aligned: on one line they ran past
+    // its left edge. The shortcuts are then one line, listed on hover: as a paragraph they took
+    // a third of the editor's height, leaving the commits a row and a half.
+    let buttons_needed = [state.start_label(), "Cancel", "Reset", AUTOSQUASH]
+        .into_iter()
+        .map(|label| {
+            crate::fit::button_width(ui, crate::fit::text_width(ui, label, font_body()))
+                .max(BUTTON_MIN_WIDTH)
+        })
+        .sum::<f32>()
+        + 3.0 * ui.spacing().item_spacing.x;
+    let wrapped = total < buttons_needed;
     let cmd = command_key();
     let shortcuts = |ui: &mut egui::Ui| {
         if let Some(problem) = &problem {
             ui.add(
                 egui::Label::new(RichText::new(problem).font(font_small()).color(warning())).wrap(),
             );
+        }
+        let list = format!(
+            "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete / Backspace Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
+        );
+        if wrapped {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Shortcuts: hover to list them")
+                        .font(font_small())
+                        .color(text_muted()),
+                )
+                .truncate(),
+            )
+            .on_hover_text(list.replace("   ", "\n"));
+            return;
         }
         ui.label(
             RichText::new("Shortcuts:")
@@ -612,23 +664,23 @@ pub fn render_rebase_editor(
         );
         ui.add(
             egui::Label::new(
-                RichText::new(format!(
-                    "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete / Backspace Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
-                ))
-                .font(font_small())
-                .color(text_secondary()),
+                RichText::new(list)
+                    .font(font_small())
+                    .color(text_secondary()),
             )
             .wrap(),
         );
     };
-    let beside = ui.available_width() - state.buttons_width - 12.0 >= 420.0;
+    let beside = total - state.buttons_width - 12.0 >= 420.0;
     if !beside {
         shortcuts(ui);
         ui.add_space(4.0);
     }
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let right = ui.cursor().right();
+    let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(wrapped);
+    ui.allocate_ui_with_layout(vec2(total, 0.0), layout, |ui| {
+        ui.set_min_width(total);
+        {
+            let (right, top) = (ui.cursor().right(), ui.cursor().top());
             if outlined_button(ui, state.start_label(), success(), problem.is_none()).clicked() {
                 result = Some(RebaseEditorAction::Start);
             }
@@ -638,18 +690,21 @@ pub fn render_rebase_editor(
             if outlined_button(ui, "Reset", accent(), true).clicked() {
                 state.reset();
             }
-            if outlined_button(ui, "\u{E2DE} Autosquash", accent(), true)
+            if outlined_button(ui, AUTOSQUASH, accent(), true)
                 .on_hover_text("Automatically arrange and mark fixup! and squash! commits")
                 .clicked()
             {
                 state.apply_autosquash();
             }
-            state.buttons_width = right - ui.cursor().right();
+            // Measured on one line only: wrapped, the cursor is on the last of their lines.
+            if (ui.cursor().top() - top).abs() < 0.5 {
+                state.buttons_width = right - ui.cursor().right();
+            }
             if beside {
                 ui.add_space(12.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), shortcuts);
             }
-        });
+        }
     });
     let footer_height = ui.cursor().top() - footer_top + 4.0;
     if (footer_height - state.footer_height).abs() > 0.5 {
@@ -725,8 +780,28 @@ fn handle_keys(
     });
 }
 
-/// One commit row; returns its rect for drag-and-drop.
-fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) -> egui::Rect {
+/// The width of what a row puts beside its subject on one line: the handle, the action, the
+/// avatar, the short hash (monospaced: any seven characters) and *+ exec*, with their spacing.
+/// Measured once a frame, for every row.
+fn beside_subject_width(ui: &egui::Ui) -> f32 {
+    crate::fit::text_width(ui, "⠿", font_body())
+        + ACTION_BOX_WIDTH
+        + 2.0
+        + ACTION_GAP
+        + AVATAR_SIZE
+        + crate::fit::text_width(ui, "0000000", font_code())
+        + crate::fit::button_width(ui, crate::fit::text_width(ui, "+ exec", font_small()))
+        + 6.0 * ui.spacing().item_spacing.x
+}
+
+/// One commit row; returns its rect for drag-and-drop. `beside_subject`:
+/// [`beside_subject_width`].
+fn render_row(
+    ui: &mut egui::Ui,
+    state: &mut RebaseEditorState,
+    index: usize,
+    beside_subject: f32,
+) -> egui::Rect {
     let selected = state.is_selected(index);
     let can_squash = state.can_squash(index);
     let row = &state.rows[index];
@@ -755,12 +830,13 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                let handle = |ui: &mut egui::Ui| {
                     ui.add(
                         egui::Label::new(RichText::new("⠿").color(text_muted()))
                             .selectable(false),
                     );
-
+                };
+                let action_box = |ui: &mut egui::Ui, new_action: &mut Option<RebaseAction>| {
                     egui::Frame::new()
                         .stroke(Stroke::new(1.0, action_color(action)))
                         .corner_radius(CornerRadius::same(4))
@@ -769,7 +845,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                                 .selected_text(
                                     RichText::new(action.label()).color(action_color(action)),
                                 )
-                                .width(88.0)
+                                .width(ACTION_BOX_WIDTH)
                                 .show_ui(ui, |ui| {
                                     for option in ACTIONS {
                                         let enabled = !option.melds() || can_squash;
@@ -787,71 +863,101 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                                             )
                                             .clicked()
                                         {
-                                            new_action = Some(option);
+                                            *new_action = Some(option);
                                         }
                                     }
                                 });
                         });
-                    ui.add_space(6.0);
-                    avatar(ui, &row.commit.author, &row.commit.email, 22.0);
+                };
+                let hash = &row.commit.hash[..7.min(row.commit.hash.len())];
+                let author = |ui: &mut egui::Ui| {
+                    avatar(ui, &row.commit.author, &row.commit.email, AVATAR_SIZE);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(&row.commit.hash[..7.min(row.commit.hash.len())])
-                                .font(font_code())
-                                .color(text_muted()),
-                        )
-                        .selectable(false),
+                        egui::Label::new(RichText::new(hash).font(font_code()).color(text_muted()))
+                            .selectable(false),
                     );
-                    let (prefix, color) = match action {
-                        RebaseAction::Drop => ("", text_dim()),
-                        RebaseAction::Squash
-                        | RebaseAction::Fixup
-                        | RebaseAction::FixupUseMessage => ("↳ ", text_secondary()),
-                        _ if selected => ("", text_bright()),
-                        _ => ("", text_primary()),
-                    };
-                    let mut subject = RichText::new(format!("{prefix}{}", row.commit.subject()))
-                        .font(font_body())
-                        .color(color);
-                    if action == RebaseAction::Drop {
-                        subject = subject.strikethrough();
-                    }
-                    // The command toggle first, on the right, so a long subject is shortened.
-                    let exec_open = row.exec_open;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let toggle = egui::Button::new(
-                            RichText::new(if exec_open { "− exec" } else { "+ exec" })
-                                .font(font_small())
-                                .color(if exec_open { info() } else { text_muted() }),
-                        )
-                        .frame(false);
-                        if ui
-                            .add(toggle)
-                            .on_hover_text("Run a shell command once this commit is applied (X); the rebase stops if it fails")
-                            .clicked()
-                        {
-                            toggle_exec = true;
+                };
+                let (prefix, color) = match action {
+                    RebaseAction::Drop => ("", text_dim()),
+                    RebaseAction::Squash
+                    | RebaseAction::Fixup
+                    | RebaseAction::FixupUseMessage => ("↳ ", text_secondary()),
+                    _ if selected => ("", text_bright()),
+                    _ => ("", text_primary()),
+                };
+                let mut subject = RichText::new(format!("{prefix}{}", row.commit.subject()))
+                    .font(font_body())
+                    .color(color);
+                if action == RebaseAction::Drop {
+                    subject = subject.strikethrough();
+                }
+                let subject_label = |ui: &mut egui::Ui| {
+                    let subject = ui.add(egui::Label::new(subject).truncate().selectable(false));
+                    match action {
+                        RebaseAction::Squash => {
+                            subject.on_hover_text("Combined with the commit below; both messages are kept");
                         }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let subject = ui.add(egui::Label::new(subject).truncate().selectable(false));
-                            match action {
-                                RebaseAction::Squash => {
-                                    subject.on_hover_text("Combined with the commit below; both messages are kept");
-                                }
-                                RebaseAction::Fixup => {
-                                    subject.on_hover_text("Combined with the commit below, whose message is kept");
-                                }
-                                RebaseAction::FixupUseMessage => {
-                                    subject.on_hover_text("Combined with the commit below, taking this commit's message instead (git's fixup -C, what an amend! commit asks for; its amend! line is left out)");
-                                }
-                                RebaseAction::Edit => {
-                                    subject.on_hover_text("The rebase stops after this commit so you can amend it; then Continue");
-                                }
-                                _ => {}
-                            }
+                        RebaseAction::Fixup => {
+                            subject.on_hover_text("Combined with the commit below, whose message is kept");
+                        }
+                        RebaseAction::FixupUseMessage => {
+                            subject.on_hover_text("Combined with the commit below, taking this commit's message instead (git's fixup -C, what an amend! commit asks for; its amend! line is left out)");
+                        }
+                        RebaseAction::Edit => {
+                            subject.on_hover_text("The rebase stops after this commit so you can amend it; then Continue");
+                        }
+                        _ => {}
+                    }
+                };
+                let exec_open = row.exec_open;
+                let exec_text = if exec_open { "− exec" } else { "+ exec" };
+                let exec_toggle = |ui: &mut egui::Ui, toggle_exec: &mut bool| {
+                    let toggle = egui::Button::new(
+                        RichText::new(exec_text)
+                            .font(font_small())
+                            .color(if exec_open { info() } else { text_muted() }),
+                    )
+                    .frame(false);
+                    if ui
+                        .add(toggle)
+                        .on_hover_text("Run a shell command once this commit is applied (X); the rebase stops if it fails")
+                        .clicked()
+                    {
+                        *toggle_exec = true;
+                    }
+                };
+                // On one line when the subject keeps some room beside the rest; otherwise (the
+                // sidebar and the inspector open in a small window leave the editor about 250
+                // points) the commit goes on a second line, below the action and the toggle,
+                // and the subject is shortened in what that line leaves.
+                if ui.available_width() >= beside_subject + SUBJECT_MIN_WIDTH {
+                    ui.horizontal(|ui| {
+                        handle(ui);
+                        action_box(ui, &mut new_action);
+                        ui.add_space(ACTION_GAP);
+                        author(ui);
+                        // The command toggle first, on the right, so a long subject is shortened.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            exec_toggle(ui, &mut toggle_exec);
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                subject_label,
+                            );
                         });
                     });
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        handle(ui);
+                        action_box(ui, &mut new_action);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            exec_toggle(ui, &mut toggle_exec);
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        author(ui);
+                        subject_label(ui);
+                    });
+                }
             });
     });
 

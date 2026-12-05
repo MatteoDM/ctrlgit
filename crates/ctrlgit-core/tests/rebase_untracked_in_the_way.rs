@@ -162,6 +162,113 @@ fn a_base_that_ignores_the_folder_too_no_longer_loses_its_files() {
     assert_build_output_kept(&repo);
 }
 
+/// The menus name branches: `git rebase main` takes a tag `main` first ("refname 'main' is
+/// ambiguous") and said "Current branch feature is up to date" with the tag on the old base.
+#[test]
+fn the_base_named_as_a_branch_is_the_branch_not_a_tag_of_its_name() {
+    let repo = Repo::formerly_tracked_folder(false);
+    repo.git(&["tag", "main", "refs/heads/main~1"]);
+    rebase(repo.root(), "main", None).expect("the rebase gets through");
+    assert_eq!(
+        repo.subjects("refs/heads/main..feature"),
+        ["A: add gen", "B", "C: ignore gen", "D"]
+    );
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/heads/feature~4"]),
+        repo.git(&["rev-parse", "refs/heads/main"])
+    );
+    assert_build_output_kept(&repo);
+
+    // A tag named in full or a commit, chosen on purpose, is still what the branch goes onto.
+    let repo = Repo::formerly_tracked_folder(false);
+    repo.git(&["tag", "main", "refs/heads/main"]);
+    let again = repo.git(&[
+        "commit-tree",
+        "-p",
+        "refs/heads/main",
+        "-m",
+        "main again",
+        "refs/heads/main^{tree}",
+    ]);
+    repo.git(&["update-ref", "refs/heads/main", again.trim()]);
+    rebase(repo.root(), "refs/tags/main", None).expect("onto the tag main, named in full");
+    let tag = repo.git(&["rev-parse", "refs/tags/main"]);
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/feature~4"]), tag);
+    assert_ne!(tag.trim(), again.trim());
+    rebase(repo.root(), again.trim(), None).expect("onto a commit");
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/heads/feature~4"]).trim(),
+        again.trim()
+    );
+    assert_build_output_kept(&repo);
+}
+
+/// The branch rewritten, named with a tag of its name beside it: git checks the branch out (it
+/// takes `<branch>` as a branch first), and the files its commits track on the way are read
+/// from the branch too, not from the tag, or nothing was set aside and git stopped on them.
+#[test]
+fn the_branch_rewritten_is_the_branch_not_a_tag_of_its_name() {
+    let repo = Repo::formerly_tracked_folder(false);
+    repo.git(&["tag", "feature", "refs/heads/main"]);
+    repo.git(&["switch", "-q", "main"]);
+    rebase(repo.root(), "main", Some("feature")).expect("the rebase gets through");
+    assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "feature");
+    assert_eq!(
+        repo.subjects("refs/heads/main..refs/heads/feature"),
+        ["A: add gen", "B", "C: ignore gen", "D"]
+    );
+    assert!(!repo.tracked().contains("gen/"));
+    assert_build_output_kept(&repo);
+}
+
+/// The conflict preview of *Rebase onto* reads the branch its button rebases onto, not a tag of
+/// its name; and with no tag beside it the branch is named to git as the user named it, so the
+/// `pre-rebase` hook and the reflog read what `git rebase main` gives them.
+#[test]
+fn the_conflict_preview_reads_the_branch_and_an_unambiguous_name_is_kept() {
+    let repo = Repo::new();
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("a.txt", "feature\n");
+    repo.commit_all("feature edits a");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("a.txt", "main\n");
+    repo.commit_all("main edits a");
+    repo.git(&["switch", "-q", "feature"]);
+    let preview = ctrlgit_core::ops::preview_rebase(repo.root(), "main", "HEAD").expect("preview");
+    // A git older than 2.44 replays no trees: nothing to compare then.
+    assert!(
+        preview.stop.is_some() || preview.not_replayed,
+        "{preview:?}"
+    );
+    repo.git(&["tag", "main", "refs/heads/main~1"]);
+    let preview = ctrlgit_core::ops::preview_rebase(repo.root(), "main", "HEAD").expect("preview");
+    assert!(
+        preview.stop.is_some() || preview.not_replayed,
+        "the tag main is the base: no conflict there, {preview:?}"
+    );
+    repo.git(&["tag", "-d", "main"]);
+
+    let hook = repo.0.join(".git").join("hooks").join("pre-rebase");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho \"$1\" > .git/pre-rebase-args\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    rebase(repo.root(), "main", None).expect_err("the hook refuses the rebase");
+    assert_eq!(
+        fs::read_to_string(repo.0.join(".git").join("pre-rebase-args"))
+            .unwrap()
+            .trim(),
+        "main"
+    );
+}
+
 #[test]
 fn files_stay_aside_while_the_rebase_stops_and_come_back_when_it_is_aborted() {
     let repo = Repo::formerly_tracked_folder(false);

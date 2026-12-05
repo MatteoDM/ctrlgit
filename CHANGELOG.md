@@ -32,6 +32,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`vulkan`, `gl`).
 
 ### Fixed
+- **Rebase 'a' onto 'b' rebases onto the branch `b` when a tag is also named `b`.** git takes
+  the tag first (`git rebase b` only warns "refname 'b' is ambiguous"), so the branch went onto
+  the tag's commit, or was said to be up to date. The rebase from the branch menus, the graph, a
+  branch dropped on another one and the command palette, and *Preview Merge and Rebase
+  Conflicts*, now name the branch in full when a tag has its name (`refs/heads/b`, or
+  `refs/remotes/…` for a remote branch), as the interactive rebase already did; the commits a
+  rebase of a branch not checked out sets aside are read from the branch too, not from a tag of
+  its name. Merge and fast-forward still take what git takes.
+- **Rebase 'a' onto 'b' is no longer offered when `a` is checked out in another worktree**, where
+  git refuses to check it out: the menu of a branch dropped on another one says *'a' is checked
+  out in the worktree at '…': rebase it there.*, as it already did for the interactive rebase.
+- **The interactive rebase editor is readable in a small window.** With the sidebar and the
+  inspector open in a window 860 points wide, a commit's hash, subject and *+ exec* were drawn
+  over each other and the buttons ran past the editor's edge. A row too narrow for its subject
+  now takes two lines (the action and *+ exec*, then the commit), the buttons wrap, the
+  shortcuts are listed on hover, and *Checks out '…' first.* shortens a long branch name on one
+  line instead of wrapping it.
 - **A rebase gets through untracked files its commits track only on the way, and leaves them on
   disk.** When the branch's first commits tracked a folder that a later commit ignored (build
   output still on disk), the rebase stopped at the first of them ("untracked working tree files

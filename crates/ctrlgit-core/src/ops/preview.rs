@@ -104,9 +104,14 @@ pub fn preview_merge(root: &str, ours: &str, theirs: &str) -> AppResult<MergePre
 /// --cherry-pick --right-only --no-merges onto...branch`, what `git rebase` replays) merged one
 /// by one onto the tree of the one before, with `git merge-tree --merge-base=<parent>`, as a
 /// cherry-pick merges them, up to the first conflict or [`REBASE_PREVIEW_COMMITS`] commits.
+///
+/// `onto` is the branch of that name, as [`rebase`](super::rebase) takes it: a tag of the same
+/// name is not it.
 pub fn preview_rebase(root: &str, onto: &str, branch: &str) -> AppResult<RebasePreview> {
     not_an_option(onto, "revision")?;
     not_an_option(branch, "revision")?;
+    let onto = super::branch::branch_revision(root, onto);
+    let onto = onto.as_str();
     let listed = git_exec(
         root,
         &[

@@ -484,7 +484,17 @@ checked out checked out at Start, as `git rebase -i b a`, only after the plan is
 moved or gone since the plan, `a` changed, or an operation started refuses it with nothing
 checked out or changed
 (`onto_plan_out_of_date`). Tests: `tests/interactive_rebase_onto.rs`,
-`e2e_a_branch_dropped_on_another_is_rebased_interactively_onto_it`.
+`e2e_a_branch_dropped_on_another_is_rebased_interactively_onto_it`. The plain *Rebase 'a' onto
+'b'* (`ops::rebase`) names `b` the same way, `refs/heads/b` else `refs/remotes/b`
+when a tag or `refs/b` has its name, `b` otherwise so hooks and reflog read what git gives them
+(`ops::branch_revision`; a commit, a tag with no branch of its name or `refs/tags/b` passes as it
+is), since `git rebase b` takes a tag `b` first with only a warning, and so does its conflict
+preview (`ops::preview_rebase`); the drop menu leaves it out for an
+`a` checked out in another worktree with the same note (`branch_menu::rebase_note`). Tests:
+`the_base_named_as_a_branch_is_the_branch_not_a_tag_of_its_name`,
+`the_branch_rewritten_is_the_branch_not_a_tag_of_its_name`,
+`the_conflict_preview_reads_the_branch_and_an_unambiguous_name_is_kept`,
+`a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`.
 
 **Untracked files a rebase tracks only on its way.** The rebase stays `git rebase` (its commits,
 hooks, stops and signing are git's). Before it starts, `ops::with_files_set_aside` moves into

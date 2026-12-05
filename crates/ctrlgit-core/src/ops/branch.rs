@@ -15,6 +15,33 @@ pub(super) fn reference_exists(root: &str, name: &str) -> bool {
     git_exec(root, &["show-ref", "--verify", name]).is_ok()
 }
 
+/// The full name of branch `name` as the menus name branches: `refs/heads/<name>` when there is
+/// such a local branch, else `refs/remotes/<name>`; `None` when neither exists. A tag of the
+/// same name is not it, although git takes it first (`git rebase b`, `git rev-parse b`: "refname
+/// 'b' is ambiguous"). Read in process when possible.
+pub(crate) fn branch_ref(root: &str, name: &str) -> Option<String> {
+    ["refs/heads/", "refs/remotes/"]
+        .into_iter()
+        .map(|prefix| format!("{prefix}{name}"))
+        .find(|reference| reference_exists(root, reference))
+}
+
+/// How to name branch `name` ([`branch_ref`]) to git so that it means the branch: `name` as it
+/// is when nothing git takes first has that name too (the hooks and the reflog then read what
+/// they read from `git` itself), its full name when a tag or a `refs/<name>` does. A name no
+/// branch has is passed as it is.
+pub(crate) fn branch_revision(root: &str, name: &str) -> String {
+    match branch_ref(root, name) {
+        Some(full)
+            if reference_exists(root, &format!("refs/tags/{name}"))
+                || reference_exists(root, &format!("refs/{name}")) =>
+        {
+            full
+        }
+        _ => name.to_string(),
+    }
+}
+
 /// Checks out `ref_name` and returns the status line to show.
 ///
 /// A remote-tracking branch (`origin/feat`) is checked out as its local branch, as git's

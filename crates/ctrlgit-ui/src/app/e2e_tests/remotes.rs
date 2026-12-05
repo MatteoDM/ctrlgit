@@ -2047,6 +2047,14 @@ fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
             d.run_until("the keychain to be read", |_| {
                 ctrlgit_core::secrets::status() != ctrlgit_core::secrets::SecretsStatus::Loading
             });
+            // Whether Git Credential Manager is installed is asked on a thread (a git process),
+            // and where it is not its answer adds a line above the protocol buttons. Under load
+            // it came during the click below: the buttons moved 23 points down between finding
+            // "SSH (with keys)" and pressing it, the click missed, nothing was saved, and the
+            // wait for the token timed out (66 runs in 300 with the CPU busy, 05/12/2026).
+            d.run_until("the Git Credential Manager check", |app| {
+                app.settings_state.gcm.installed.is_some()
+            });
             d.settle();
             assert!(
                 d.has("The system keychain can't be used (locked): kept in memory for this session only"),
@@ -2057,16 +2065,17 @@ fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
             // Kept for the session: the forge requests still get it, the file still doesn't.
             d.app.config.integrations.github.token = "gh-session-only".to_string();
             d.click_label("SSH (with keys)");
-            // Saved off the window's thread: under load it lands after a frame or two (the
-            // counter-review saw this assert fail 6 times in 32 parallel runs, 24/11/2026).
-            d.run_until("the token to be kept for the session", |_| {
+            assert_eq!(d.app.config.integrations.github.preferred_protocol, "ssh");
+            // Saved in the click's frame, on the window's thread (Settings saves what changed
+            // at once), so there is nothing to wait for.
+            assert_eq!(
                 ctrlgit_core::forge::get_saved_forge_token(
                     ctrlgit_core::ForgeProvider::GitHub,
                     "github.com",
                 )
-                .as_deref()
-                    == Some("gh-session-only")
-            });
+                .as_deref(),
+                Some("gh-session-only")
+            );
             assert!(!config_file().contains("gh-session-only"));
         },
     );

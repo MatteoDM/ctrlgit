@@ -402,7 +402,7 @@ The ruler beside B shows the whole file: conflicts in red until they are resolve
 
 ## 6. Interactive Cherry-Pick, Rebase & Reword
 
-The interactive editor replaces the graph while it is open. It lists one row per commit, newest at the top like the graph (the commits are applied bottom to top), with its action, author, short hash and subject. It opens from the right-click menu of the graph:
+The interactive editor replaces the graph while it is open. It lists one row per commit, newest at the top like the graph (the commits are applied bottom to top), with its action, author, short hash and subject. In a narrow editor (a small window with the sidebar and the inspector open) a row takes two lines, the action and **+ exec** above the commit, the buttons wrap, and the shortcuts are listed on hover. It opens from the right-click menu of the graph:
 
 - **Cherry-Pick N commit(s)...** (`Ctrl + Click` several commits first): the selected commits are applied on top of HEAD. The header reads *Applying N commits onto <branch>*.
 - **Interactive rebase from here...** on a commit of the checked-out branch: every commit from that one to HEAD is rewritten. The menu offers it, and *Edit commit message...*, only for such a commit; far down a long history, where the commits loaded can't tell, git is asked when the menu opens, and the entries stay greyed out for that instant. The header reads *Rebasing <branch> onto <parent commit>* (or *its root commit*) and warns when some of them are already on a remote, since the branch will then need a force push.
@@ -811,6 +811,7 @@ Perform branch operations fluidly by dragging branches directly in the sidebar o
   - `🔄 Interactive Rebase '<local>' onto '<target>'…`: the same rebase planned in the interactive rebase editor (see [Interactive Cherry-Pick, Rebase & Reword](#6-interactive-cherry-pick-rebase--reword)).
 - **Remote Branch onto Local Branch**: Offers *Fast-Forward*, *Merge*, *Rebase*, *Interactive Rebase…*, and *Compare*.
 - **Local Branch onto Local Branch**: Offers *Fast-Forward*, *Merge*, *Rebase* and *Interactive Rebase…* in either direction, each only when it would do something; a branch that is not checked out is checked out first (the entry's tooltip says so).
+- **Rebasing a branch checked out in another worktree**: git refuses to check it out here, so neither *Rebase* nor *Interactive Rebase…* is offered for it; the menu says *'a' is checked out in the worktree at '…': rebase it there.* A branch named like a tag is the branch, for both rebases: `git rebase b` alone would take a tag `b` first.
 - **Remote Branch onto LOCAL Header**: Creates and checks out a new tracking local branch in one gesture.
 
 ---

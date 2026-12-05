@@ -774,20 +774,40 @@ pub fn checked_out_elsewhere<'a>(repo: &'a RepoState, branch: &str) -> Option<&'
         .map(|worktree| worktree.path.as_str())
 }
 
-/// Why `branch` cannot be rebased interactively from this window, as the menus say it in place
-/// of the entry: it is checked out in another worktree.
-pub fn interactive_rebase_note(repo: &RepoState, branch: &str) -> Option<String> {
+/// Why `branch` cannot be rebased from this window, interactively or not, as the menus say it in
+/// place of the entries: it is checked out in another worktree.
+pub fn rebase_note(repo: &RepoState, branch: &str) -> Option<String> {
     checked_out_elsewhere(repo, branch).map(|folder| {
         format!("'{branch}' is checked out in the worktree at '{folder}': rebase it there.")
     })
 }
 
-/// Adds `note` to what the drop menu says, after what it already says.
+/// Adds `note` to what the drop menu says, after what it already says, unless it says it
+/// already (both rebases of a branch checked out elsewhere).
 fn add_note(menu: &mut BranchDropMenu, note: String) {
+    if menu
+        .note
+        .as_deref()
+        .is_some_and(|said| said.lines().any(|line| line == note))
+    {
+        return;
+    }
     menu.note = Some(match menu.note.take() {
         Some(earlier) => format!("{earlier}\n{note}"),
         None => note,
     });
+}
+
+/// Offers *Rebase 'branch' onto 'onto'*, or says why not when `branch` is checked out in
+/// another worktree: git refuses to check it out here.
+fn offer_rebase(menu: &mut BranchDropMenu, repo: &RepoState, branch: &str, onto: &str) {
+    match rebase_note(repo, branch) {
+        Some(note) => add_note(menu, note),
+        None => menu.actions.push(DropAction::Rebase {
+            branch: branch.to_string(),
+            onto: onto.to_string(),
+        }),
+    }
 }
 
 /// Offers *Interactive Rebase 'branch' onto 'onto'…* when `branch` has commits `onto` lacks
@@ -804,7 +824,7 @@ fn offer_interactive_rebase(
     if contained == Some(true) {
         return;
     }
-    match interactive_rebase_note(repo, branch) {
+    match rebase_note(repo, branch) {
         Some(note) => add_note(menu, note),
         None => menu.actions.push(DropAction::InteractiveRebase {
             branch: branch.to_string(),
@@ -919,10 +939,7 @@ pub fn drop_menu_for(
             });
 
         // 1. Integration operations: Rebase & Merge at the very top (GitKraken style)
-        menu.actions.push(DropAction::Rebase {
-            branch: s.clone(),
-            onto: t.clone(),
-        });
+        offer_rebase(&mut menu, repo, &s, &t);
         offer_interactive_rebase(&mut menu, repo, &s, &t, source_merged);
         menu.actions.push(DropAction::Merge {
             source: t.clone(),
@@ -1014,10 +1031,7 @@ pub fn drop_menu_for(
             });
 
         // 1. Integration operations: Rebase & Merge
-        menu.actions.push(DropAction::Rebase {
-            branch: t.clone(),
-            onto: s.clone(),
-        });
+        offer_rebase(&mut menu, repo, &t, &s);
         offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
         menu.actions.push(DropAction::Merge {
             source: s.clone(),
@@ -1102,14 +1116,8 @@ pub fn drop_menu_for(
         into: t.clone(),
     });
     if target_behind != Some(true) {
-        menu.actions.push(DropAction::Rebase {
-            branch: t.clone(),
-            onto: s.clone(),
-        });
-        menu.actions.push(DropAction::Rebase {
-            branch: s.clone(),
-            onto: t.clone(),
-        });
+        offer_rebase(&mut menu, repo, &t, &s);
+        offer_rebase(&mut menu, repo, &s, &t);
     }
     offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
     offer_interactive_rebase(&mut menu, repo, &s, &t, source_merged);
@@ -2288,6 +2296,20 @@ mod tests {
             branch: "main".into(),
             onto: "other".into()
         }));
+        // Nor rebased without the editor: git refuses to check it out here too. The other
+        // rebase stays, and the note is said once for both.
+        assert!(
+            !menu.actions.contains(&DropAction::Rebase {
+                branch: "other".into(),
+                onto: "main".into()
+            }),
+            "{:?}",
+            menu.actions
+        );
+        assert!(menu.actions.contains(&DropAction::Rebase {
+            branch: "main".into(),
+            onto: "other".into()
+        }));
         assert_eq!(
             menu.note.as_deref(),
             Some(
@@ -2309,14 +2331,16 @@ mod tests {
             Pos2::ZERO,
         );
         assert!(
-            !menu
-                .actions
-                .iter()
-                .any(|a| matches!(a, DropAction::InteractiveRebase { .. }))
+            !menu.actions.iter().any(|a| matches!(
+                a,
+                DropAction::InteractiveRebase { .. } | DropAction::Rebase { .. }
+            )),
+            "{:?}",
+            menu.actions
         );
         let note = menu.note.unwrap_or_default();
         assert!(
-            note.contains("have diverged") && note.contains("rebase it there"),
+            note.contains("have diverged") && note.matches("rebase it there").count() == 1,
             "{note}"
         );
     }
