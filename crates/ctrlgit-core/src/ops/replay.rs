@@ -161,11 +161,27 @@ pub(crate) fn moved_branches(
 /// Rebases `branch` (the one checked out when `None`) onto `onto`. The branches stacked on
 /// its commits move with them (`--update-refs`) unless `rebase.updateRefs=false` or git is
 /// older than 2.38; returns the ones that moved, sorted.
+///
+/// `onto` is the branch of that name, local, else remote ([`branch_revision`]), as the menus
+/// name it: a tag of the same name, which `git rebase <name>` would take, is not it. A name no
+/// branch has (a commit, a tag, `refs/tags/<name>`) is passed as it is.
 pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<String>> {
     not_an_option(onto, "reference")?;
     if let Some(value) = branch {
         not_an_option(value, "branch")?;
     }
+    let onto = branch_revision(root, onto);
+    let onto = onto.as_str();
+    // git checks out `<branch>` as the local branch of that name first, and rebases a commit
+    // otherwise: the commits to replay are read from the same one, not from a tag of its name.
+    let branch_rev = branch.map(|name| {
+        let local = format!("refs/heads/{name}");
+        if reference_exists(root, &local) {
+            local
+        } else {
+            name.to_string()
+        }
+    });
     let stacked = StackedBranches::read(root);
     let before = if stacked.moves() {
         Some(local_branch_tips(root)?)
@@ -182,7 +198,10 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
     // commits tracked and a later one ignored) wait in the Git directory meanwhile.
     let replay = super::Replay {
         base: Some(onto.to_string()),
-        revisions: vec![format!("{onto}...{}", branch.unwrap_or("HEAD"))],
+        revisions: vec![format!(
+            "{onto}...{}",
+            branch_rev.as_deref().unwrap_or("HEAD")
+        )],
         no_walk: false,
         skip_applied: true,
         fast_forward: usize::MAX,
