@@ -7393,6 +7393,7 @@ mod refresh;
 mod repo_tab_bar;
 mod repo_tabs;
 mod repo_view;
+mod repo_windows;
 mod repo_work;
 mod restore_file;
 mod submodule_push;

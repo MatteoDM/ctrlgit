@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -102,7 +102,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | Fase | Cosa | Stato |
 |---|---|---|
 | 1a | **Un'apertura sola per i dialoghi.** Un costruttore (`OpenDialog`) che prende la radice in cui il dialogo si apre; le 66 aperture passano da lì (un dialogo che si sostituisce da sé compreso); un test che legge i sorgenti vieta `prompt_modal = Some` fuori da quel punto. Nessun comportamento visibile cambia. | fatta: `open_dialog(root, modal)` in `app/open_dialog.rs`, unico punto in cui nasce un dialogo, con la radice presa dove l'azione parte; 68 aperture dirette convertite, più il dialogo che passa la mano a un altro e le 19 chiamate di `offer_modal`/`show_dialog_over`, che ora prendono la radice anche loro; `tests/dialog_openings.rs` vieta ogni altra scrittura di un dialogo. |
-| 1b | **Le finestre con un repository in un registro.** *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse Checkout*, il menu del trascinamento, i popup… dietro un tratto o un registro comune che `close_what_is_about_the_repository_left` scorre, invece dell'elenco a mano. | da fare |
+| 1b | **Le finestre con un repository in un registro.** *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse Checkout*, il menu del trascinamento, i popup… dietro un tratto o un registro comune che `close_what_is_about_the_repository_left` scorre, invece dell'elenco a mano. | fatta: il registro in `app/repo_windows.rs` (un tratto `RepoWindow` per le finestre con una radice: la radice e cosa dire alla chiusura) nomina **ogni campo** di `CtrlGitApp` in un pattern senza `..`, come fanno `SettingsState` e `LargeRepo`: un campo nuovo non compila finché non è messo fra ciò che il cambio chiude o fra il resto, con il perché; due domande delle Impostazioni dimenticate (*Turn On for This Repository…* del file system monitor, *Force Unlock…* di un lock LFS) ora si chiudono. |
 | 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | da fare |
 | 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | da fare |
 | 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | da fare |
@@ -201,3 +201,65 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
   chiuderlo. Il test non vede un dialogo scritto attraverso un riferimento con un altro nome e un
   valore che non si scrive `PromptModal::…`. Un blocco `#[cfg(test)]` che non si chiude alla sua
   indentazione fa fallire il test, invece di nascondere il codice che segue.
+
+### Decisioni prese per la fase 1b (05/12/2026)
+
+- **Forma.** Un modulo nuovo, `app/repo_windows.rs`, con `close_what_is_about_the_repository_left`
+  spostata da `repo_tabs.rs`. Le finestre con una radice (`BranchDropMenu`,
+  `CreatePullRequestWindow`, `CodeSearch`, `RangeDiff`, `SparseCheckoutWindow`) implementano il
+  tratto `RepoWindow`: `root()` e `closed()`, che dice cosa scrivere nella barra di stato
+  (`Closed::Unanswered(nome)`, `After(frase)` per le richieste già partite di *Create Pull
+  Request*, `Silently`). Una funzione sola, `take_left`, chiude quelle di un'altra radice e annota
+  la frase. Ciò che non ha una radice propria (la palette e il suo *Pick*, `take_file_path`,
+  `upstream_of`, le domande delle Impostazioni, i popup di egui) riguarda sempre il repository
+  mostrato e si chiude a ogni cambio, come prima. I dialoghi li chiude il loro modulo,
+  `open_dialog.rs` (`close_dialogs_left`), perché solo lì si scrivono; Create PR e Search Code
+  tengono il testo e la ricerca con due funzioni libere (`create_pull_request::keep_text`,
+  `code_search::put_away`) che i loro metodi di sempre ora chiamano.
+- **Il controllo: un pattern esaustivo, non un test sui sorgenti.** La funzione destruttura tutti
+  i 291 campi di `CtrlGitApp` (`let CtrlGitApp { …, x: _, … } = self;`, senza `..`), in quattro
+  gruppi commentati: ciò che il cambio chiude (legato per nome e usato sotto), i dialoghi (chiusi
+  da `close_dialogs_left`), ciò che riguarda un repository ma controlla da sé la propria radice
+  (le scelte di file del sistema, *Test Patch*, la domanda di git a un comando in corso), e il
+  resto. Un campo nuovo fa fallire la compilazione (E0027) finché qualcuno non decide dove va.
+  Una struct `Windows` con i soli campi delle finestre avrebbe spostato il problema (una
+  finestra nuova messa fuori dalla struct sarebbe stata dimenticata uguale) e cambiato circa 200
+  righe; un test sui sorgenti non sa riconoscere una "finestra". Il costo è una riga per ogni
+  campo nuovo di `CtrlGitApp`, accanto a quella che già serve in `new()`. Le due struct che
+  oggi tengono finestre proprie sono coperte allo stesso modo: `SettingsState`
+  (`close_what_is_about_the_repository_left`, 77 campi) e `LargeRepo`
+  (`window_about_a_repository`, 6 campi); la palette, Create PR, Search Code, Range-Diff si
+  chiudono intere. **Il limite:** gli altri stati nominati interi (`inspector_state`,
+  `sidebar_state`, `graph_state`, `reflog_state`, la console…) e la memoria di egui non sono
+  guardati dentro. Oggi lì non c'è una domanda sul repository che sopravviva al cambio (il merge
+  tool e la sua conferma li azzera `open_repository_now`; le note degli hook le scambia
+  `RepoView`), ma una conferma in linea aggiunta lì compilerebbe senza che nessuno decida: va
+  messa nel registro a mano. Destrutturare anche `InspectorState` e `SidebarState` chiuderebbe il
+  buco al prezzo di un altro centinaio di righe; non l'ho fatto. A runtime il pattern prende
+  solo dei riferimenti: nessun costo, e gira solo al cambio di repository.
+- **Visto fallire.** Un campo finto aggiunto a `CtrlGitApp`, `SettingsState` e `LargeRepo` (con
+  il suo valore in `new()`/`Default`) dà tre E0027 "pattern does not mention field", uno per
+  registro; tolto, compila.
+- **Due finestre dimenticate, corrette.** Le Impostazioni restano aperte al cambio di repository
+  (`repo_view.rs`), e con loro restavano due conferme in linea sul repository lasciato:
+  *Turn it on anyway?* dopo *Turn On for This Repository…* del file system monitor (*Turn On*
+  scriveva `core.fsmonitor` nel repository mostrato dopo) e *Take …'s lock away?* dopo *Force
+  Unlock…* nella pagina Git LFS (la domanda compariva, mai fatta, su un lock con lo stesso
+  percorso nell'altro repository). Ora si chiudono e la barra di stato le nomina con le altre
+  ("Closed 'Turn On for This Repository…' of the file system monitor, 'Force Unlock…' of
+  '<percorso>' unanswered: about …"). *Turn On Globally…* non riguarda un repository e resta.
+  Test: `e2e_the_questions_of_settings_about_a_close_when_b_is_shown`, che fallisce senza la
+  correzione; voce *Fixed* nel CHANGELOG, una frase nella guida (sezione 12).
+- **Lo scanner dei dialoghi** (`tests/dialog_openings.rs`) vede ora anche uno slot scritto in
+  forma abbreviata (`prompt_modal,` in un pattern `let CtrlGitApp { … }` o in un
+  inizializzatore): con il pattern esaustivo a una parola di distanza, legare `prompt_modal`
+  per nome fuori da `open_dialog.rs` sarebbe passato inosservato (contro-revisione).
+- **Tutto il resto è identico.** Stesse condizioni (`root != next` per le finestre con radice,
+  sempre per le altre), stessi effetti, stessi messaggi nello stesso ordine; i test e2e che li
+  controllano passano senza modifiche.
+- **Punto aperto, non corretto: le righe scelte nella sidebar.** Le righe scelte con Ctrl+clic o
+  Maiusc+clic (`sidebar_state.picks`: rami, tag, stash, rami remoti) non si azzerano al cambio
+  di repository: restano scelte nell'altro quelle con lo stesso nome (`main`, `stash@{0}`), e il
+  tasto Canc vi propone *Delete Branches*/*Drop Stashes*, passando da `request_destructive`. Non è una
+  finestra e una correzione cambierebbe un comportamento visibile: domanda a Matteo se
+  azzerarle al cambio o tenerle per repository come la selezione del grafo (`RepoView`).

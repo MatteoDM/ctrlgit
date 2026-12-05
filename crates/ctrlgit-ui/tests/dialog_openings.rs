@@ -8,7 +8,7 @@
 //! (`pending_modal`): an assignment other than `None` (a close), a struct's field given one,
 //! `replace`, `insert`, `get_or_insert*`, a push or an `extend`, a `&mut` of them handed to a
 //! function (`std::mem::replace`, `std::mem::swap`, a function that writes it) or bound to a
-//! name, a write through a `*…modal` reference, and a `PromptModal` written through any
+//! name (a pattern's `prompt_modal,` too), a write through a `*…modal` reference, and a `PromptModal` written through any
 //! reference (a dialog replaced in place). What it can't see: a dialog written through a
 //! reference with another name and a value that is not spelled `PromptModal::…`.
 //!
@@ -201,6 +201,11 @@ fn openings(code: &[(usize, &str)]) -> Vec<(usize, String)> {
                         || (variable.starts_with(|c: char| c.is_ascii_lowercase())
                             && variable.bytes().all(is_ident)
                             && !PRIMITIVES.contains(&variable)))
+            } else if rest.starts_with([',', '}']) && text[..at].trim_end().ends_with(['{', ',']) {
+                // The field's shorthand: a struct given a variable of the slot's name
+                // (`Self { prompt_modal, .. }`), or a pattern binding the slot by name
+                // (`let CtrlGitApp { prompt_modal, .. } = self;`, an implicit `&mut`).
+                true
             } else {
                 [
                     ".replace(",
@@ -379,8 +384,19 @@ fn the_scan_tells_an_opening_from_other_uses_of_the_slot() {
     );
     assert_eq!(found("Self { prompt_modal: modal, x }"), 1);
     assert_eq!(found("self.pending_modal = waiting;"), 1);
+    assert_eq!(found("Self { prompt_modal, x }"), 1);
+    assert_eq!(
+        found("let CtrlGitApp {\n    branch_drop_menu,\n    pending_modal,\n    x: _,\n} = self;"),
+        1
+    );
+    assert_eq!(found("let CtrlGitApp { a, prompt_modal } = self;"), 1);
     // Not an opening.
     assert_eq!(found("self.prompt_modal = None;"), 0);
+    assert_eq!(
+        found("let CtrlGitApp {\n    prompt_modal: _,\n    pending_modal: _,\n} = self;"),
+        0
+    );
+    assert_eq!(found("f(self.prompt_modal, x);"), 0);
     assert_eq!(found("let shown = self.prompt_modal.take();"), 0);
     assert_eq!(found("if self.prompt_modal == other {}"), 0);
     assert_eq!(found("self.prompt_modal_root = None;"), 0);

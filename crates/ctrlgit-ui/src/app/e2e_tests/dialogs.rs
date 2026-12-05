@@ -1483,6 +1483,61 @@ fn e2e_a_template_picked_in_settings_for_a_is_not_written_into_b() {
     );
 }
 
+/// Settings stays open over a switch, and two of its questions about the repository shown
+/// stayed with it (the restructuring's leftovers, phase 1b): *Turn it on anyway?*, after *Turn
+/// On for This Repository…* of the file system monitor in A, turned it on in B; *Take …'s lock
+/// away?*, after *Force Unlock…* in A, was asked unasked about a lock of the same path in B.
+/// Both close with A, and are named; turning the monitor on globally is about no repository,
+/// and stays.
+#[test]
+fn e2e_the_questions_of_settings_about_a_close_when_b_is_shown() {
+    run_isolated!(
+        "e2e_the_questions_of_settings_about_a_close_when_b_is_shown",
+        |area| {
+            use ctrlgit_core::ops::ConfigScope;
+            let a = fixture_repo(area);
+            let (b, _) = second_repo(area, "b");
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle_until_still();
+            d.app.active_tab = AppTab::Settings;
+            d.settle();
+            // Asked in A (on Linux git has no builtin monitor, so the buttons are not drawn:
+            // their state stands in for the clicks).
+            d.app.settings_state.fsmonitor_confirm = Some(ConfigScope::Repository);
+            d.app.settings_state.lfs_force_unlock_confirm = Some("assets/big.psd".into());
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            let status = status_text(&d.app);
+            assert!(
+                status.contains(
+                    "Closed 'Turn On for This Repository…' of the file system monitor, \
+                     'Force Unlock…' of 'assets/big.psd' unanswered: about "
+                ),
+                "{status}"
+            );
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            assert_eq!(d.app.settings_state.fsmonitor_confirm, None);
+            assert_eq!(d.app.settings_state.lfs_force_unlock_confirm, None);
+
+            // Globally: about no repository, it stays over the switch, unnamed.
+            d.app.settings_state.fsmonitor_confirm = Some(ConfigScope::Global);
+            d.app.status_message = None;
+            d.app.open_repository_now(a.to_string_lossy().into_owned());
+            assert!(
+                !status_text(&d.app).contains("file system monitor"),
+                "{}",
+                status_text(&d.app)
+            );
+            d.run_until("A", |app| shows_root(app, &a));
+            assert_eq!(
+                d.app.settings_state.fsmonitor_confirm,
+                Some(ConfigScope::Global)
+            );
+        }
+    );
+}
+
 /// While the repository just opened is read, the identity fields of Settings still hold the
 /// last one's values: its *Apply … to Current Repository* buttons are not offered then, as they
 /// would write those values into this one (counter-review of phase 9b).

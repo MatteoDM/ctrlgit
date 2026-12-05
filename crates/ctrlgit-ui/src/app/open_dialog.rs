@@ -130,6 +130,34 @@ impl CtrlGitApp {
         }
     }
 
+    /// Another repository than `next` leaves the screen: the dialog on screen and those waiting
+    /// their turn about another repository close, whatever they are (review 2026-11-26, A3:
+    /// only four kinds closed, and *Delete Submodule…* read in one repository deleted the
+    /// submodule of the next). Returns their names, the one on screen first, for the status
+    /// bar ([`CtrlGitApp::close_what_is_about_the_repository_left`]). One set aside while an
+    /// answer is applied is dropped by [`Self::apply_answer`] if the answer switched.
+    pub(super) fn close_dialogs_left(&mut self, next: &str) -> Vec<String> {
+        self.bind_dialog();
+        let mut names = Vec::new();
+        if self
+            .prompt_modal_root
+            .as_ref()
+            .is_some_and(|root| root != next)
+            && let Some(modal) = self.prompt_modal.take()
+        {
+            self.prompt_modal_root = None;
+            names.push(format!("'{}'", dialog_title(&modal)));
+        }
+        self.pending_modal.retain(|(root, _, modal)| {
+            let kept = root == next;
+            if !kept {
+                names.push(format!("'{}'", dialog_title(modal)));
+            }
+            kept
+        });
+        names
+    }
+
     /// Each frame: a dialog waiting for the one on screen to close, if it is about the
     /// repository shown. One set aside comes back with its number. One about another repository
     /// is dropped and named (a switch drops them first, and names them).

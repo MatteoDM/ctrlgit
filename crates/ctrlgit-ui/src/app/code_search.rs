@@ -41,6 +41,18 @@ impl Drop for CodeSearch {
     }
 }
 
+/// Closes `search`, keeping its query and options for the next one in its repository; the
+/// search running stops ([`CodeSearch`]'s `Drop`).
+pub(super) fn put_away(search: CodeSearch, ctx: &egui::Context) {
+    let last: LastSearch = (
+        search.root.clone(),
+        search.modal.query.clone(),
+        search.modal.options,
+    );
+    ctx.data_mut(|d| d.insert_temp(last_search_id(), last));
+    crate::inspector::blame_view::release_file_layouts(ctx);
+}
+
 impl CtrlGitApp {
     /// The commit *Search Code* searches when it is not pointed at: the one selected in the
     /// graph, else HEAD.
@@ -159,13 +171,7 @@ impl CtrlGitApp {
     /// Closes *Search Code*: its search stops, and the file it showed is freed.
     pub(crate) fn close_code_search(&mut self, ctx: &egui::Context) {
         if let Some(search) = self.code_search.take() {
-            let last: LastSearch = (
-                search.root.clone(),
-                search.modal.query.clone(),
-                search.modal.options,
-            );
-            ctx.data_mut(|d| d.insert_temp(last_search_id(), last));
-            crate::inspector::blame_view::release_file_layouts(ctx);
+            put_away(search, ctx);
         }
     }
 

@@ -32,6 +32,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`vulkan`, `gl`).
 
 ### Fixed
+- **Two questions of Settings no longer outlive their repository.** Settings stays open when
+  another repository is shown, and so did *Turn it on anyway?* after *Turn On for This
+  Repository…* of the file system monitor (*Turn On* then wrote `core.fsmonitor` into the
+  repository shown next) and *Take …'s lock away?* after *Force Unlock…* on the Git LFS page (it
+  was then asked, unasked, about a lock of the same path in the repository shown next). Both
+  close with their repository, and the status bar names them with the other questions left
+  unanswered.
+  *Turn On Globally…* is about no repository and stays.
 - **Rebase onto, merge and fast-forward to a branch `b` take the branch when a tag is also named
   `b`.** git takes the tag first (`git rebase b`, `git merge b` and `git merge --ff-only b` only
   warn "refname 'b' is ambiguous"), so the branch went onto the tag's commit, merged it, or was
