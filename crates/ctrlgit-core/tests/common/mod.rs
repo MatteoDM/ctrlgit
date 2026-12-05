@@ -69,3 +69,45 @@ pub fn write_executable(path: &std::path::Path, script: impl AsRef<[u8]>) {
     assert!(status.success(), "write {}: {status}", path.display());
     sent.expect("send the script");
 }
+
+/// Makes an ed25519 key with no passphrase at `path` (and `path.pub`) with the `ssh-keygen` on
+/// PATH, for the tests that sign with SSH; `false` when there is none, or it failed or hung.
+///
+/// No `ssh-keygen -?` probe first, and never an unbounded wait: the system's OpenSSH on Windows
+/// can wait for input forever when its output is not a terminal (a run of the suite there stood
+/// 17 minutes on `ssh-keygen -?`). Still running after 60 s, it is stopped and the test goes on
+/// as if there were none.
+pub fn make_ssh_key(path: &std::path::Path) -> bool {
+    let child = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "ctrlgit-test", "-f"])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else {
+        eprintln!("no ssh-keygen: skipped");
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return true,
+            Ok(Some(_)) | Err(_) => {
+                let said = child
+                    .wait_with_output()
+                    .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                    .unwrap_or_default();
+                eprintln!("ssh-keygen failed ({said}): skipped");
+                return false;
+            }
+            Ok(None) if std::time::Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                eprintln!("ssh-keygen still running after 60 s: stopped, skipped");
+                return false;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
