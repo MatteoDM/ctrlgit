@@ -76,9 +76,12 @@ impl CtrlGitApp {
             return;
         };
         if editor.changed_on_disk(&self.repo_root) {
-            self.prompt_modal = Some(PromptModal::SaveOverChangedFile {
-                path: file_path.to_string(),
-            });
+            self.open_dialog(
+                self.repo_root.clone(),
+                PromptModal::SaveOverChangedFile {
+                    path: file_path.to_string(),
+                },
+            );
             return;
         }
         self.write_editor_file(file_path);

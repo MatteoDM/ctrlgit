@@ -54,11 +54,14 @@ impl CtrlGitApp {
                     }
                     text.extend(request.lines().map(str::to_string));
                 }
-                self.prompt_modal = Some(PromptModal::ResolveWithAi {
-                    send: Box::new(send),
-                    text,
-                    show_text: false,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::ResolveWithAi {
+                        send: Box::new(send),
+                        text,
+                        show_text: false,
+                    },
+                );
             }
             Err(error) => self.set_status(format!("AI resolution not started: {error}")),
         }
@@ -362,8 +365,7 @@ impl CtrlGitApp {
                                 .on_hover_text("Reset all conflicts of this commit back to their initial conflicted state")
                                 .clicked()
                         {
-                            self.prompt_modal =
-                                Some(PromptModal::RestartConflictsConfirm { paths: None });
+                            self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths: None });
                         }
                         if let Some(kind) = operation.clone()
                             && ui
@@ -376,7 +378,7 @@ impl CtrlGitApp {
                                 .clicked()
                         {
                             let dropping = self.drop_in_progress();
-                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation: kind, dropping });
+                            self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation: kind, dropping });
                         }
                     },
                     |ui| {
@@ -517,12 +519,15 @@ impl CtrlGitApp {
             ));
         }
         if !with_markers_left.is_empty() {
-            self.prompt_modal = Some(PromptModal::MarkResolvedWithMarkers {
-                paths: with_markers_left
-                    .into_iter()
-                    .map(|(path, _)| path)
-                    .collect(),
-            });
+            self.open_dialog(
+                self.repo_root.clone(),
+                PromptModal::MarkResolvedWithMarkers {
+                    paths: with_markers_left
+                        .into_iter()
+                        .map(|(path, _)| path)
+                        .collect(),
+                },
+            );
         }
         let open_resolved = self
             .inspector_state
@@ -857,12 +862,13 @@ impl CtrlGitApp {
         if self.undoable_stash_apply().is_none() {
             return;
         }
+        let root = self.repo_root.clone();
         self.read_once_then(
             "stash apply",
             ctrlgit_core::ops::stash_apply_undo_plan,
-            |app, plan| match plan {
+            move |app, plan| match plan {
                 Ok(plan) if !app.dialog_open() => {
-                    app.prompt_modal = Some(PromptModal::UndoStashApplyConfirm(Box::new(plan)));
+                    app.open_dialog(root, PromptModal::UndoStashApplyConfirm(Box::new(plan)));
                 }
                 Ok(_) => app.set_status(
                     "Nothing was undone: answer the dialog open first, then undo the stash apply again",

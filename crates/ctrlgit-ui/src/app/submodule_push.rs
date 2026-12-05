@@ -517,12 +517,15 @@ impl CtrlGitApp {
         let Some((request, submodules, on_branch)) = question_of(error) else {
             return false;
         };
-        self.offer_modal(PromptModal::SubmodulesNotPushed {
-            root: self.repo_root.clone(),
-            request,
-            submodules,
-            on_branch,
-        });
+        self.offer_modal(
+            self.repo_root.clone(),
+            PromptModal::SubmodulesNotPushed {
+                root: self.repo_root.clone(),
+                request,
+                submodules,
+                on_branch,
+            },
+        );
         true
     }
 }

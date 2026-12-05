@@ -623,9 +623,13 @@ pub struct CtrlGitApp {
     pub muted_stashes: HashSet<String>,
     pub hide_tags: bool,
     pub hide_stashes: bool,
+    /// The dialog on screen. It is opened only in `app/open_dialog.rs`: by
+    /// [`CtrlGitApp::open_dialog`] (and `offer_modal`, `show_dialog_over`, which go through it),
+    /// and put back there when it was set aside (`show_pending_modal`, `apply_answer`); a test
+    /// (`tests/dialog_openings.rs`) reads the sources and refuses it written elsewhere.
     pub prompt_modal: Option<PromptModal>,
-    /// The repository the dialog on screen is about: the one shown when it opened
-    /// ([`CtrlGitApp::bind_dialog`]). Its buttons run there and nowhere else, and a switch to
+    /// The repository the dialog on screen is about: the one shown where its action started
+    /// ([`CtrlGitApp::open_dialog`]). Its buttons run there and nowhere else, and a switch to
     /// another repository closes it (review 2026-11-26, A3).
     pub(crate) prompt_modal_root: Option<String>,
     /// Counts the dialogs shown, one number each: the keyboard focus goes to a dialog's safe
@@ -1987,12 +1991,15 @@ impl CtrlGitApp {
             .join(patch_file_name(&format!("{prefix}{short}"), subject))
             .to_string_lossy()
             .to_string();
-        self.prompt_modal = Some(PromptModal::ExportPatch {
-            source: PatchSource::Commit(rev.to_string()),
-            description,
-            note,
-            output_path,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::ExportPatch {
+                source: PatchSource::Commit(rev.to_string()),
+                description,
+                note,
+                output_path,
+            },
+        );
     }
 
     pub fn open_export_working_patch_prompt(&mut self, staged: bool) {
@@ -2005,20 +2012,23 @@ impl CtrlGitApp {
             .join(default_file)
             .to_string_lossy()
             .to_string();
-        self.prompt_modal = Some(PromptModal::ExportPatch {
-            source: if staged {
-                PatchSource::Staged
-            } else {
-                PatchSource::Working { untracked: true }
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::ExportPatch {
+                source: if staged {
+                    PatchSource::Staged
+                } else {
+                    PatchSource::Working { untracked: true }
+                },
+                description: if staged {
+                    "Staged Changes".to_string()
+                } else {
+                    "Working Tree Changes".to_string()
+                },
+                note: (!staged).then_some(WORKING_PATCH_NOTE),
+                output_path,
             },
-            description: if staged {
-                "Staged Changes".to_string()
-            } else {
-                "Working Tree Changes".to_string()
-            },
-            note: (!staged).then_some(WORKING_PATCH_NOTE),
-            output_path,
-        });
+        );
     }
 
     pub fn open_export_archive_prompt(&mut self, tree_ish: &str) {
@@ -2033,23 +2043,29 @@ impl CtrlGitApp {
             .to_string_lossy()
             .to_string();
         let prefix = format!("{repo_name}-{safe_tree}/");
-        self.prompt_modal = Some(PromptModal::ExportArchive {
-            tree_ish: tree_ish.to_string(),
-            output_path,
-            prefix,
-            format_is_tar_gz: false,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::ExportArchive {
+                tree_ish: tree_ish.to_string(),
+                output_path,
+                prefix,
+                format_is_tar_gz: false,
+            },
+        );
     }
 
     pub fn open_apply_patch_prompt(&mut self) {
-        self.prompt_modal = Some(PromptModal::ApplyPatch {
-            patch_path: String::new(),
-            as_commit: false,
-            three_way: true,
-            index: false,
-            check_result: None,
-            checking: false,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::ApplyPatch {
+                patch_path: String::new(),
+                as_commit: false,
+                three_way: true,
+                index: false,
+                check_result: None,
+                checking: false,
+            },
+        );
     }
 
     pub fn open_pull_requests_modal(&mut self) {
@@ -2070,12 +2086,15 @@ impl CtrlGitApp {
             .as_deref()
             .unwrap_or(&self.config.integrations.pr_state_filter)
             .to_uppercase();
-        self.prompt_modal = Some(PromptModal::PullRequests {
-            filter: String::new(),
-            state_filter,
-            prs,
-            provider,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::PullRequests {
+                filter: String::new(),
+                state_filter,
+                prs,
+                provider,
+            },
+        );
         if (self.sidebar_state.pull_requests.is_empty()
             || self.sidebar_state.pull_requests_error.is_some())
             && !self.sidebar_state.pull_requests_loading
@@ -2285,10 +2304,13 @@ impl CtrlGitApp {
         } else {
             String::new()
         };
-        self.prompt_modal = Some(PromptModal::AddRemote {
-            name: default_name,
-            url: String::new(),
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::AddRemote {
+                name: default_name,
+                url: String::new(),
+            },
+        );
     }
 
     pub fn open_edit_remote_url(&mut self, remote_name: &str) {
@@ -2304,25 +2326,34 @@ impl CtrlGitApp {
             })
             .unwrap_or_default();
         let separate_push = !push.is_empty() && push != fetch;
-        self.prompt_modal = Some(PromptModal::EditRemoteUrl {
-            name: remote_name.to_string(),
-            url: fetch,
-            push_url: push,
-            separate_push,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::EditRemoteUrl {
+                name: remote_name.to_string(),
+                url: fetch,
+                push_url: push,
+                separate_push,
+            },
+        );
     }
 
     pub fn open_rename_remote(&mut self, remote_name: &str) {
-        self.prompt_modal = Some(PromptModal::RenameRemote {
-            old: remote_name.to_string(),
-            new: remote_name.to_string(),
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::RenameRemote {
+                old: remote_name.to_string(),
+                new: remote_name.to_string(),
+            },
+        );
     }
 
     pub fn open_remove_remote(&mut self, remote_name: &str) {
-        self.prompt_modal = Some(PromptModal::RemoveRemoteConfirm {
-            name: remote_name.to_string(),
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::RemoveRemoteConfirm {
+                name: remote_name.to_string(),
+            },
+        );
     }
 
     pub fn prune_remote_named(&mut self, remote_name: &str) {
@@ -2387,18 +2418,21 @@ impl CtrlGitApp {
                 branch.name.clone(),
             ),
         };
-        self.prompt_modal = Some(PromptModal::PushTo {
-            branch: branch.name.clone(),
-            remotes: repo.remotes.clone(),
-            remote,
-            target,
-            set_upstream: branch.upstream.is_none(),
-            upstream: if refused {
-                upstream.map(|(_, name)| name)
-            } else {
-                None
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::PushTo {
+                branch: branch.name.clone(),
+                remotes: repo.remotes.clone(),
+                remote,
+                target,
+                set_upstream: branch.upstream.is_none(),
+                upstream: if refused {
+                    upstream.map(|(_, name)| name)
+                } else {
+                    None
+                },
             },
-        });
+        );
     }
 
     /// *Confirm Force Push* for `branch` (`None`: the one checked out), saying what it replaces:
@@ -2416,6 +2450,7 @@ impl CtrlGitApp {
             return;
         };
         let named = branch.clone();
+        let root = self.repo_root.clone();
         self.read_once_then(
             "force push destination",
             move |root| ctrlgit_core::ops::push_destination(root, &named),
@@ -2426,11 +2461,14 @@ impl CtrlGitApp {
                     );
                     return;
                 }
-                app.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                    reason: force_push_reason(&branch, destination),
-                    branch,
-                    replace: None,
-                });
+                app.open_dialog(
+                    root,
+                    PromptModal::ForcePushConfirm {
+                        reason: force_push_reason(&branch, destination),
+                        branch,
+                        replace: None,
+                    },
+                );
             },
         );
     }
@@ -2459,18 +2497,21 @@ impl CtrlGitApp {
                 .clone();
             (remote, String::new())
         });
-        self.prompt_modal = Some(PromptModal::PullFrom {
-            remotes: repo.remotes.clone(),
-            branches: repo
-                .remote_branches
-                .iter()
-                .map(|b| b.name.clone())
-                .filter(|name| !name.ends_with("/HEAD"))
-                .collect(),
-            remote,
-            branch,
-            pull: self.configured_pull(),
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::PullFrom {
+                remotes: repo.remotes.clone(),
+                branches: repo
+                    .remote_branches
+                    .iter()
+                    .map(|b| b.name.clone())
+                    .filter(|name| !name.ends_with("/HEAD"))
+                    .collect(),
+                remote,
+                branch,
+                pull: self.configured_pull(),
+            },
+        );
     }
 
     /// Selects the working tree, so the inspector lists the uncommitted changes.
@@ -2711,18 +2752,24 @@ impl CtrlGitApp {
     /// 2, decided by Matteo on 2026-11-30).
     fn ask_destructive(&mut self, action: DestructiveAction) {
         let Some(guarded) = prompt_modal::guarded_action(&action) else {
-            self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                action,
-                read: prompt_modal::GuardRead::NotAsked,
-            });
+            self.open_dialog(
+                self.repo_root.clone(),
+                PromptModal::DestructiveConfirm {
+                    action,
+                    read: prompt_modal::GuardRead::NotAsked,
+                },
+            );
             return;
         };
         self.guard_reads += 1;
         let id = self.guard_reads;
-        self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-            action,
-            read: prompt_modal::GuardRead::Reading(id),
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::DestructiveConfirm {
+                action,
+                read: prompt_modal::GuardRead::Reading(id),
+            },
+        );
         let asked = match &self.prompt_modal {
             Some(PromptModal::DestructiveConfirm { action, .. }) => action.clone(),
             _ => return,
@@ -3023,7 +3070,7 @@ impl CtrlGitApp {
                 let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", has_repo, compact)
                     .on_hover_text("Create a branch at HEAD");
                 if branch_button.clicked() {
-                    self.prompt_modal = Some(PromptModal::CreateBranch {
+                    self.open_dialog(self.repo_root.clone(), PromptModal::CreateBranch {
                         at: "HEAD".to_string(),
                         name: String::new(),
                     });
@@ -3056,7 +3103,7 @@ impl CtrlGitApp {
                             crate::popup::close(ui);
                         }
                         if ui.button("Stash with message / options…").clicked() {
-                            self.prompt_modal = Some(PromptModal::StashSave {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::StashSave {
                                 message: String::new(),
                                 staged_only: false,
                                 include_untracked: true,
@@ -3262,20 +3309,24 @@ impl CtrlGitApp {
                 RewordScope::Older(None)
             }
         };
-        self.prompt_modal = Some(PromptModal::RewordCommit {
-            hash,
-            message,
-            impact,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::RewordCommit {
+                hash,
+                message,
+                impact,
+            },
+        );
     }
 
     /// Asks to delete `tag` from the remote tags go to ([`tag_remote`]), or says why there is
     /// none.
     fn confirm_delete_remote_tag(&mut self, tag: String) {
         match tag_remote(&self.repo_root) {
-            Ok(remote) => {
-                self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag, remote })
-            }
+            Ok(remote) => self.open_dialog(
+                self.repo_root.clone(),
+                PromptModal::DeleteRemoteTagConfirm { tag, remote },
+            ),
             Err(error) => self.set_status(format!("Cannot delete remote tag '{tag}': {error}")),
         }
     }
@@ -3361,14 +3412,17 @@ impl CtrlGitApp {
                 format!("{} {subject}{at}", &parent[..7.min(parent.len())])
             })
             .collect();
-        self.prompt_modal = Some(PromptModal::ReplayMerge {
-            revert,
-            hashes,
-            merge,
-            merges: merges.len(),
-            parents,
-            mainline: 1,
-        });
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::ReplayMerge {
+                revert,
+                hashes,
+                merge,
+                merges: merges.len(),
+                parents,
+                mainline: 1,
+            },
+        );
     }
 
     /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
@@ -3426,12 +3480,13 @@ impl CtrlGitApp {
             self.set_status("Select the commits to drop in the graph first");
             return;
         }
+        let asked_in = self.repo_root.clone();
         self.read_once_then(
             "drop plan",
             move |root| ctrlgit_core::interactive_rebase::drop_plan(root, &hashes),
-            |app, plan| match plan {
+            move |app, plan| match plan {
                 Ok(plan) if !app.dialog_open() => {
-                    app.prompt_modal = Some(PromptModal::DropCommits(Box::new(plan)));
+                    app.open_dialog(asked_in, PromptModal::DropCommits(Box::new(plan)));
                 }
                 Ok(_) => app.set_status(
                     "Nothing was dropped: answer the dialog open first, then drop again",
@@ -4541,7 +4596,7 @@ impl CtrlGitApp {
             .reset_local_prompt(branch_or_ref)
             .filter(|m| matches!(m, PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0))
         {
-            self.prompt_modal = Some(modal);
+            self.open_dialog(self.repo_root.clone(), modal);
             return;
         }
         let target = branch_or_ref.to_string();
@@ -4631,7 +4686,10 @@ impl CtrlGitApp {
             Some(reference) => form.choose_reference(&reference),
             None => form.reference = repo.branch.clone().unwrap_or_else(|| "HEAD".to_string()),
         }
-        self.prompt_modal = Some(PromptModal::AddWorktree(Box::new(form)));
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::AddWorktree(Box::new(form)),
+        );
     }
 
     /// Runs `git submodule update` after a checkout when the user asked for it in Settings, as a
@@ -5454,6 +5512,7 @@ impl eframe::App for CtrlGitApp {
             }
         }
         let mut run = None;
+        let mut handed_over = None;
         // The dialog acts on the repository it is about, never on another one shown since
         // (review 2026-11-26, A3): a switch closes it, and this is the last line of defence.
         self.bind_dialog();
@@ -5474,6 +5533,7 @@ impl eframe::App for CtrlGitApp {
             instance,
             &mut pickers,
             &mut run,
+            &mut handed_over,
             self.repo_state.as_ref(),
             &mut self.sidebar_state.ci,
         );
@@ -5489,6 +5549,10 @@ impl eframe::App for CtrlGitApp {
                 });
             }
             None => {}
+        }
+        // The next dialog of one that handed over, about the same repository.
+        if let Some(next) = handed_over {
+            self.open_dialog(dialog_root.clone(), next);
         }
         self.bind_dialog();
         if (run.is_some() || msg.is_some()) && dialog_root != self.repo_root {
@@ -7319,6 +7383,7 @@ mod latest;
 mod message_history;
 mod messages;
 mod nested_repos;
+mod open_dialog;
 mod panel_widths;
 mod prompt_modal;
 mod push_refusal;

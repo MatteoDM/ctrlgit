@@ -149,12 +149,15 @@ impl CtrlGitApp {
                                 "\u{E6A2} Nothing sent yet: the changes may hold a password or a key."
                             });
                             let text = send.text().lines().map(str::to_string).collect();
-                            self.offer_modal(PromptModal::SendCommitToAi {
-                                root,
-                                send,
-                                text,
-                                show_text: false,
-                            });
+                            self.offer_modal(
+                                root.clone(),
+                                PromptModal::SendCommitToAi {
+                                    root,
+                                    send,
+                                    text,
+                                    show_text: false,
+                                },
+                            );
                         } else {
                             self.set_status(
                                 "AI generation not started: another dialog is open. Nothing was sent.",
@@ -316,10 +319,13 @@ impl CtrlGitApp {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
                     if message.contains("not fully merged") =>
                 {
-                    self.offer_modal(PromptModal::DeleteBranchConfirm {
-                        name,
-                        unmerged: true,
-                    });
+                    self.offer_modal(
+                        root.clone(),
+                        PromptModal::DeleteBranchConfirm {
+                            name,
+                            unmerged: true,
+                        },
+                    );
                 }
                 (Err(message), _) if super::submodule_push::is_question(&message) => {
                     self.ask_about_unpushed_submodules(&message);
@@ -616,7 +622,7 @@ impl CtrlGitApp {
             match res {
                 Ok(locks) => {
                     self.set_status(format!("{} Git LFS lock(s)", locks.len()));
-                    self.offer_modal(PromptModal::LfsLocks { locks });
+                    self.offer_modal(root.clone(), PromptModal::LfsLocks { locks });
                 }
                 Err(e) => self.set_status(format!("Could not read Git LFS locks: {e}")),
             }
@@ -652,7 +658,7 @@ impl CtrlGitApp {
             match res {
                 Ok(detail) => {
                     self.set_status(format!("Read tag '{name}'"));
-                    self.offer_modal(PromptModal::TagDetail(detail));
+                    self.offer_modal(root.clone(), PromptModal::TagDetail(detail));
                 }
                 Err(e) => self.set_status(format!("Failed to read tag details: {e}")),
             }
@@ -1046,7 +1052,7 @@ impl CtrlGitApp {
                     });
                     match refusal {
                         Some(refusal) if replace => {
-                            self.offer_modal(PromptModal::ReplaceRemote {
+                            self.offer_modal(root.clone(), PromptModal::ReplaceRemote {
                                 root: self.repo_root.clone(),
                                 refusal,
                                 pull: self.configured_pull(),
@@ -1058,7 +1064,7 @@ impl CtrlGitApp {
                                 .map(|r| r.branch.clone())
                                 .or_else(|| self.repo_state.as_ref().and_then(|r| r.branch.clone()))
                                 .unwrap_or_else(|| "HEAD".to_string());
-                            self.offer_modal(PromptModal::PushRejected {
+                            self.offer_modal(root.clone(), PromptModal::PushRejected {
                                 branch,
                                 pull: self.configured_pull(),
                                 refusal: refusal.filter(|r| {

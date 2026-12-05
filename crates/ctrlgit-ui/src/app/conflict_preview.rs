@@ -253,6 +253,7 @@ impl CtrlGitApp {
             self.set_status("Check out a branch to preview a merge or a rebase into it");
             return;
         };
+        let asked_in = self.repo_root.clone();
         self.read_then(
             "conflict preview",
             move |root| ConflictPreviewForm {
@@ -264,8 +265,8 @@ impl CtrlGitApp {
                 branch,
                 current,
             },
-            |app, form| {
-                app.offer_modal(PromptModal::ConflictPreview(Box::new(form)));
+            move |app, form| {
+                app.offer_modal(asked_in, PromptModal::ConflictPreview(Box::new(form)));
             },
         );
     }

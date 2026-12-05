@@ -978,8 +978,10 @@ impl CtrlGitApp {
                         self.reflog_state.last_filter.clear();
                         self.reflog_state.filtered_indices.clear();
                     }
-                    self.prompt_modal =
-                        Some(crate::app::PromptModal::CreateBranch { at: hash, name });
+                    self.open_dialog(
+                        self.repo_root.clone(),
+                        crate::app::PromptModal::CreateBranch { at: hash, name },
+                    );
                 }
                 ReflogAction::Reset { hash, mode: "hard" } => {
                     self.request_destructive(crate::app::DestructiveAction::HardReset { hash });

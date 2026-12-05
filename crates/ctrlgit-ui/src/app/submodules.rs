@@ -411,9 +411,13 @@ impl CtrlGitApp {
     pub(crate) fn open_edit_submodule(&mut self, path: &str) {
         match self.submodule_named(path) {
             Some(sub) => {
-                self.prompt_modal = Some(PromptModal::EditSubmodule(Box::new(
-                    SubmoduleEditor::new(sub, self.config.submodules_recurse),
-                )));
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::EditSubmodule(Box::new(SubmoduleEditor::new(
+                        sub,
+                        self.config.submodules_recurse,
+                    ))),
+                );
             }
             None => self.set_status(format!("No submodule at '{path}'")),
         }
@@ -425,14 +429,15 @@ impl CtrlGitApp {
     pub(crate) fn open_discard_submodule(&mut self, path: &str) {
         let reading = next_reading();
         let id = preview_id(reading);
-        self.prompt_modal = Some(PromptModal::DiscardSubmodule(Box::new(
-            SubmoduleDiscardForm {
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::DiscardSubmodule(Box::new(SubmoduleDiscardForm {
                 path: path.to_string(),
                 preview: None,
                 remove_untracked: false,
                 reading,
-            },
-        )));
+            })),
+        );
         let read_path = path.to_string();
         self.read_then(
             "submodule changes",
@@ -467,8 +472,9 @@ impl CtrlGitApp {
         let gitmodules_unstaged = gitmodules_unstaged(self.repo_state.as_ref());
         let reading = next_reading();
         let id = lost_id(reading);
-        self.prompt_modal = Some(PromptModal::DeleteSubmodule(Box::new(
-            SubmoduleDeleteForm {
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::DeleteSubmodule(Box::new(SubmoduleDeleteForm {
                 path: path.clone(),
                 name: name.clone(),
                 lost: None,
@@ -476,8 +482,8 @@ impl CtrlGitApp {
                 remove_clone: false,
                 reading,
                 gitmodules_unstaged,
-            },
-        )));
+            })),
+        );
         self.read_then(
             "submodule's changes",
             move |root| {
@@ -518,15 +524,16 @@ impl CtrlGitApp {
         let path = sub.path.clone();
         let reading = next_reading();
         let id = deinit_lost_id(reading);
-        self.prompt_modal = Some(PromptModal::DeinitSubmodule(Box::new(
-            SubmoduleDeinitForm {
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::DeinitSubmodule(Box::new(SubmoduleDeinitForm {
                 path: path.clone(),
                 force: false,
                 lost: None,
                 needs_force: false,
                 reading,
-            },
-        )));
+            })),
+        );
         self.read_then(
             "submodule's changes",
             move |root| {
@@ -646,7 +653,10 @@ impl CtrlGitApp {
             set_aside: ctrlgit_core::ops::set_aside_waiting(&wt.path)
                 .map(|folder| folder.display().to_string()),
         };
-        self.prompt_modal = Some(PromptModal::RemoveWorktree(Box::new(form)));
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::RemoveWorktree(Box::new(form)),
+        );
     }
 }
 

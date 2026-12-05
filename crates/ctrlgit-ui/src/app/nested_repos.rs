@@ -81,13 +81,14 @@ impl CtrlGitApp {
     /// once a submodule, every refresh of this repository reads its status, which runs them.
     pub(crate) fn add_nested_as_submodule(&mut self, path: String) {
         let trust = self.nested_trust();
+        let asked_in = self.repo_root.clone();
         self.read_then(
             "nested repository",
             move |root| {
                 ctrlgit_core::ops::read_nested_repository(root, &path, &trust)
                     .map_err(|e| e.to_string())
             },
-            |app, read| match read {
+            move |app, read| match read {
                 Ok(repository) if !repository.commands.is_empty() => {
                     app.note_nested_trust(&repository);
                     app.set_status(format!(
@@ -95,12 +96,15 @@ impl CtrlGitApp {
                         untrusted_words(&repository)
                     ));
                 }
-                Ok(repository) => app.offer_modal(PromptModal::AddSubmodule {
-                    url: repository.submodule_url(&app.repo_root).unwrap_or_default(),
-                    path: repository.path.trim_end_matches('/').to_string(),
-                    branch: String::new(),
-                    existing: Some(Box::new(repository)),
-                }),
+                Ok(repository) => app.offer_modal(
+                    asked_in,
+                    PromptModal::AddSubmodule {
+                        url: repository.submodule_url(&app.repo_root).unwrap_or_default(),
+                        path: repository.path.trim_end_matches('/').to_string(),
+                        branch: String::new(),
+                        existing: Some(Box::new(repository)),
+                    },
+                ),
                 Err(error) => app.set_status(format!("Could not add it as a submodule: {error}")),
             },
         );

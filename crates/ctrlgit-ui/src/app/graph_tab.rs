@@ -145,17 +145,17 @@ impl CtrlGitApp {
                                         .and_then(|repo| repo.operation_detail.as_ref())
                                         .and_then(|detail| detail.commit.clone());
                                     let dropping = self.drop_in_progress();
-                                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm { operation, commit, dropping });
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::SkipCommitConfirm { operation, commit, dropping });
                                 }
                                 InspectorAction::AbortOperation(operation) => {
                                     let dropping = self.drop_in_progress();
-                                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation, dropping });
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation, dropping });
                                 }
                                 InspectorAction::MarkResolved(paths) => {
                                     self.mark_conflicts_resolved(paths, false);
                                 }
                                 InspectorAction::RestartConflicts(paths) => {
-                                    self.prompt_modal = Some(PromptModal::RestartConflictsConfirm { paths });
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths });
                                 }
                                 InspectorAction::StageFiles(paths) => self.stage_paths(paths),
                                 InspectorAction::UnstageFiles(paths) => self.unstage_paths(paths),
@@ -245,7 +245,7 @@ impl CtrlGitApp {
                                     self.open_lfs_locks();
                                 }
                                 InspectorAction::StashFilesPrompt(paths) => {
-                                    self.prompt_modal = Some(PromptModal::StashSave {
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::StashSave {
                                         message: String::new(),
                                         staged_only: false,
                                         include_untracked: true,
@@ -354,7 +354,7 @@ impl CtrlGitApp {
                                     self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
                                 }
                                 InspectorAction::BranchFromStash(r) => {
-                                    self.prompt_modal = Some(PromptModal::BranchFromStash {
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::BranchFromStash {
                                         stash_ref: r,
                                         branch_name: String::new(),
                                     });
@@ -503,7 +503,7 @@ impl CtrlGitApp {
                         let editor = self.inspector_state.conflict_editor.as_ref();
                         let answers = editor.map_or(0, |editor| editor.ai_low_to_review());
                         let doubt = editor.and_then(|editor| editor.ai_file_doubt());
-                        self.prompt_modal = Some(PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
+                        self.open_dialog(self.repo_root.clone(), PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
                     }
                     Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
                         let root = self.repo_root.clone();
@@ -1446,10 +1446,10 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::CreateBranchPrompt(hash) => {
-                            self.prompt_modal = Some(PromptModal::CreateBranch { at: hash, name: String::new() });
+                            self.open_dialog(self.repo_root.clone(), PromptModal::CreateBranch { at: hash, name: String::new() });
                         }
                         GraphAction::CreateTagPrompt(hash) => {
-                            self.prompt_modal = Some(PromptModal::CreateTag {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::CreateTag {
                                 at: hash,
                                 name: String::new(),
                                 message: String::new(),
@@ -1468,7 +1468,7 @@ impl CtrlGitApp {
                             self.run_git_action_async("Stash staged changes", |root| stash_push(&root, None, true, Some("CtrlGit staged stash")).map_err(|e| e.to_string()));
                         }
                         GraphAction::StashPrompt => {
-                            self.prompt_modal = Some(PromptModal::StashSave {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::StashSave {
                                 message: String::new(),
                                 staged_only: false,
                                 include_untracked: true,
@@ -1485,7 +1485,7 @@ impl CtrlGitApp {
                             self.request_destructive(DestructiveAction::DropStash { stash_ref: ref_name });
                         }
                         GraphAction::BranchFromStashPrompt(ref_name) => {
-                            self.prompt_modal = Some(PromptModal::BranchFromStash {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::BranchFromStash {
                                 stash_ref: ref_name,
                                 branch_name: String::new(),
                             });
@@ -1497,7 +1497,7 @@ impl CtrlGitApp {
                             self.handle_branch_action(ui.ctx(), action);
                         }
                         GraphAction::DeleteRemoteBranchPrompt(name) => {
-                            self.prompt_modal = Some(PromptModal::DeleteRemoteBranchConfirm { name });
+                            self.open_dialog(self.repo_root.clone(), PromptModal::DeleteRemoteBranchConfirm { name });
                         }
                         GraphAction::DeleteTag(name) => {
                             self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
@@ -1522,14 +1522,14 @@ impl CtrlGitApp {
                             self.restore_remote_tag(remote, tag);
                         }
                         GraphAction::DeleteAllBranchesPrompt { commit_hash, branches } => {
-                            self.prompt_modal = Some(PromptModal::DeleteAllBranchesConfirm {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::DeleteAllBranchesConfirm {
                                 commit_hash,
                                 branches,
                                 force: false,
                             });
                         }
                         GraphAction::DeleteAllTagsPrompt { commit_hash, tags } => {
-                            self.prompt_modal = Some(PromptModal::DeleteAllTagsConfirm {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::DeleteAllTagsConfirm {
                                 commit_hash,
                                 tags,
                             });
@@ -1581,7 +1581,7 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::CreateSquashCommit(target) => {
-                            self.prompt_modal = Some(PromptModal::CreateSquashCommit {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::CreateSquashCommit {
                                 target,
                                 message: String::new(),
                             });
@@ -1593,7 +1593,7 @@ impl CtrlGitApp {
                             let target_summary = self.repo_state.as_ref()
                                 .and_then(|r| r.rows.iter().find(|row| row.hash == target).map(|row| row.subject.clone()))
                                 .unwrap_or_default();
-                            self.prompt_modal = Some(PromptModal::CommitDropAction {
+                            self.open_dialog(self.repo_root.clone(), PromptModal::CommitDropAction {
                                 source_hash: source,
                                 source_summary,
                                 target_hash: target,

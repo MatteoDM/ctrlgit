@@ -87,11 +87,14 @@ impl CtrlGitApp {
     pub(crate) fn push_current(&mut self) {
         match self.rewritten_here().cloned() {
             Some(refusal) => {
-                self.prompt_modal = Some(PromptModal::ReplaceRemote {
-                    root: self.repo_root.clone(),
-                    refusal,
-                    pull: self.configured_pull(),
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::ReplaceRemote {
+                        root: self.repo_root.clone(),
+                        refusal,
+                        pull: self.configured_pull(),
+                    },
+                );
             }
             None => {
                 self.start_push(PushRequest::Current, SubmodulesFirst::Check);

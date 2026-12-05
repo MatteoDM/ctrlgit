@@ -69,11 +69,14 @@ impl CtrlGitApp {
         if is_active {
             let reasons = self.unsaved_work(false);
             if !reasons.is_empty() {
-                self.show_dialog_over(PromptModal::LeaveConfirm {
-                    target: LeaveTarget::CloseTab(index),
-                    reasons,
-                    running: false,
-                });
+                self.show_dialog_over(
+                    self.repo_root.clone(),
+                    PromptModal::LeaveConfirm {
+                        target: LeaveTarget::CloseTab(index),
+                        reasons,
+                        running: false,
+                    },
+                );
                 return;
             }
         }
@@ -88,11 +91,14 @@ impl CtrlGitApp {
         if path == self.repo_root {
             let reasons = self.unsaved_work(false);
             if !reasons.is_empty() {
-                self.show_dialog_over(PromptModal::LeaveConfirm {
-                    target: LeaveTarget::RemoveRepository(path),
-                    reasons,
-                    running: false,
-                });
+                self.show_dialog_over(
+                    self.repo_root.clone(),
+                    PromptModal::LeaveConfirm {
+                        target: LeaveTarget::RemoveRepository(path),
+                        reasons,
+                        running: false,
+                    },
+                );
                 return;
             }
         }
@@ -261,11 +267,14 @@ impl CtrlGitApp {
             .then(|| (target.clone(), self.repo_root.clone()));
         let reasons = self.unsaved_work(false);
         if target != self.repo_root && !reasons.is_empty() {
-            self.show_dialog_over(PromptModal::LeaveConfirm {
-                target: LeaveTarget::OpenRepository(path),
-                reasons,
-                running: false,
-            });
+            self.show_dialog_over(
+                self.repo_root.clone(),
+                PromptModal::LeaveConfirm {
+                    target: LeaveTarget::OpenRepository(path),
+                    reasons,
+                    running: false,
+                },
+            );
             return;
         }
         self.open_repository_now(path);
@@ -361,11 +370,14 @@ impl CtrlGitApp {
                     *asked = reasons;
                     *asked_running = running.is_some();
                 } else {
-                    self.show_dialog_over(PromptModal::LeaveConfirm {
-                        target: LeaveTarget::Quit,
-                        reasons,
-                        running: running.is_some(),
-                    });
+                    self.show_dialog_over(
+                        self.repo_root.clone(),
+                        PromptModal::LeaveConfirm {
+                            target: LeaveTarget::Quit,
+                            reasons,
+                            running: running.is_some(),
+                        },
+                    );
                 }
             }
         }
@@ -388,10 +400,13 @@ impl CtrlGitApp {
             return false;
         };
         // Asked after a git command failed: it waits for a dialog opened meanwhile.
-        self.offer_modal(PromptModal::RemoveStaleLock {
-            path: path.display().to_string(),
-            minutes: age.as_secs() / 60,
-        });
+        self.offer_modal(
+            self.repo_root.clone(),
+            PromptModal::RemoveStaleLock {
+                path: path.display().to_string(),
+                minutes: age.as_secs() / 60,
+            },
+        );
         true
     }
 
@@ -487,12 +502,15 @@ impl CtrlGitApp {
                 self.open_repository_now(path);
             }
         } else {
-            self.offer_modal(PromptModal::TrustRepository {
-                path,
-                key,
-                commands,
-                at_startup,
-            });
+            self.offer_modal(
+                self.repo_root.clone(),
+                PromptModal::TrustRepository {
+                    path,
+                    key,
+                    commands,
+                    at_startup,
+                },
+            );
         }
     }
 
