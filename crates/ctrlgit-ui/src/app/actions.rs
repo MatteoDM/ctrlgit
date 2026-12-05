@@ -31,18 +31,24 @@ impl CtrlGitApp {
                 self.checkout_branch(&branch);
             }
             SidebarAction::CreateBranchPrompt(at) => {
-                self.prompt_modal = Some(PromptModal::CreateBranch {
-                    at,
-                    name: String::new(),
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::CreateBranch {
+                        at,
+                        name: String::new(),
+                    },
+                );
             }
             SidebarAction::CreateTagPrompt(at) => {
-                self.prompt_modal = Some(PromptModal::CreateTag {
-                    at,
-                    name: String::new(),
-                    message: String::new(),
-                    sign: false,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::CreateTag {
+                        at,
+                        name: String::new(),
+                        message: String::new(),
+                        sign: false,
+                    },
+                );
             }
             SidebarAction::ViewTagDetails(name) => self.open_tag_detail(name),
             SidebarAction::SoloRemoteBranch(branch) => {
@@ -254,12 +260,15 @@ impl CtrlGitApp {
                 });
             }
             SidebarAction::AddSubmodulePrompt => {
-                self.prompt_modal = Some(PromptModal::AddSubmodule {
-                    url: String::new(),
-                    path: String::new(),
-                    branch: String::new(),
-                    existing: None,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::AddSubmodule {
+                        url: String::new(),
+                        path: String::new(),
+                        branch: String::new(),
+                        existing: None,
+                    },
+                );
             }
             SidebarAction::SyncSubmodule(path) => {
                 self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
@@ -422,18 +431,24 @@ impl CtrlGitApp {
                 self.open_export_commit_patch_prompt(&hash, &message);
             }
             SidebarAction::BranchFromStashPrompt(r) => {
-                self.prompt_modal = Some(PromptModal::BranchFromStash {
-                    stash_ref: r,
-                    branch_name: String::new(),
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::BranchFromStash {
+                        stash_ref: r,
+                        branch_name: String::new(),
+                    },
+                );
             }
             SidebarAction::StashPrompt => {
-                self.prompt_modal = Some(PromptModal::StashSave {
-                    message: String::new(),
-                    staged_only: false,
-                    include_untracked: true,
-                    paths: None,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::StashSave {
+                        message: String::new(),
+                        staged_only: false,
+                        include_untracked: true,
+                        paths: None,
+                    },
+                );
             }
             SidebarAction::OpenRepo(path) => {
                 *next_open_repo = Some(path);
@@ -487,10 +502,13 @@ impl CtrlGitApp {
             }
             SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
             SidebarAction::LockWorktreePrompt(path) => {
-                self.prompt_modal = Some(PromptModal::LockWorktree {
-                    path,
-                    reason: String::new(),
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::LockWorktree {
+                        path,
+                        reason: String::new(),
+                    },
+                );
             }
             SidebarAction::UnlockWorktree(path) => {
                 self.queue_local_job("Unlocking worktree", None, move |root| {
@@ -631,18 +649,24 @@ impl CtrlGitApp {
                 }
             }
             BranchAction::CreateBranchPrompt(at) => {
-                self.prompt_modal = Some(PromptModal::CreateBranch {
-                    at,
-                    name: String::new(),
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::CreateBranch {
+                        at,
+                        name: String::new(),
+                    },
+                );
             }
             BranchAction::CreateTagPrompt(at) => {
-                self.prompt_modal = Some(PromptModal::CreateTag {
-                    at,
-                    name: String::new(),
-                    message: String::new(),
-                    sign: false,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::CreateTag {
+                        at,
+                        name: String::new(),
+                        message: String::new(),
+                        sign: false,
+                    },
+                );
             }
             BranchAction::CreateWorktreePrompt(branch) => self.open_add_worktree(Some(branch)),
             BranchAction::Solo(branch) => {
@@ -653,7 +677,7 @@ impl CtrlGitApp {
             }
             BranchAction::ResetLocalToRemote(remote_branch) => {
                 match self.reset_local_prompt(&remote_branch) {
-                    Some(modal) => self.prompt_modal = Some(modal),
+                    Some(modal) => self.open_dialog(self.repo_root.clone(), modal),
                     None => self.set_status(format!(
                         "No local branch tracking '{remote_branch}' points elsewhere: nothing to reset"
                     )),
@@ -672,10 +696,13 @@ impl CtrlGitApp {
                 self.refresh_state();
             }
             BranchAction::RenamePrompt(old) => {
-                self.prompt_modal = Some(PromptModal::RenameBranch {
-                    new: old.clone(),
-                    old,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::RenameBranch {
+                        new: old.clone(),
+                        old,
+                    },
+                );
             }
             BranchAction::CopyName(name) => {
                 ctx.copy_text(name.clone());
@@ -697,10 +724,13 @@ impl CtrlGitApp {
                 self.active_tab = AppTab::Compare;
             }
             BranchAction::ForceDeletePrompt(name) => {
-                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
-                    name,
-                    unmerged: true,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::DeleteBranchConfirm {
+                        name,
+                        unmerged: true,
+                    },
+                );
             }
             BranchAction::SetUpstreamPrompt(branch) => self.set_upstream_prompt(branch),
             BranchAction::UnsetUpstream(branch) => self.unset_upstream_of(branch),
@@ -1181,10 +1211,13 @@ impl CtrlGitApp {
             }
             PaletteCommand::RenameCurrentBranch => {
                 let current = self.current_branch_name();
-                self.prompt_modal = Some(PromptModal::RenameBranch {
-                    new: current.clone(),
-                    old: current,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::RenameBranch {
+                        new: current.clone(),
+                        old: current,
+                    },
+                );
             }
             PaletteCommand::CreatePullRequest => {
                 let head = self.current_branch_name();
@@ -1284,11 +1317,14 @@ impl CtrlGitApp {
                         .and_then(|r| r.operation_detail.as_ref())
                         .and_then(|detail| detail.commit.clone());
                     let dropping = self.drop_in_progress();
-                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm {
-                        operation,
-                        commit,
-                        dropping,
-                    });
+                    self.open_dialog(
+                        self.repo_root.clone(),
+                        PromptModal::SkipCommitConfirm {
+                            operation,
+                            commit,
+                            dropping,
+                        },
+                    );
                 }
             }
             PaletteCommand::UndoStashApply => self.request_undo_stash_apply(),
@@ -1296,10 +1332,13 @@ impl CtrlGitApp {
                 if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
                 {
                     let dropping = self.drop_in_progress();
-                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm {
-                        operation,
-                        dropping,
-                    });
+                    self.open_dialog(
+                        self.repo_root.clone(),
+                        PromptModal::AbortOperationConfirm {
+                            operation,
+                            dropping,
+                        },
+                    );
                 }
             }
             PaletteCommand::BisectStart => {
@@ -1477,26 +1516,35 @@ impl CtrlGitApp {
             }
             PaletteCommand::AddWorktree => self.open_add_worktree(None),
             PaletteCommand::CreateBranch => {
-                self.prompt_modal = Some(PromptModal::CreateBranch {
-                    at: "HEAD".to_string(),
-                    name: String::new(),
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::CreateBranch {
+                        at: "HEAD".to_string(),
+                        name: String::new(),
+                    },
+                );
             }
             PaletteCommand::CreateTag => {
-                self.prompt_modal = Some(PromptModal::CreateTag {
-                    at: "HEAD".to_string(),
-                    name: String::new(),
-                    message: String::new(),
-                    sign: false,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::CreateTag {
+                        at: "HEAD".to_string(),
+                        name: String::new(),
+                        message: String::new(),
+                        sign: false,
+                    },
+                );
             }
             PaletteCommand::StashSave => {
-                self.prompt_modal = Some(PromptModal::StashSave {
-                    message: String::new(),
-                    staged_only: false,
-                    include_untracked: true,
-                    paths: None,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::StashSave {
+                        message: String::new(),
+                        staged_only: false,
+                        include_untracked: true,
+                        paths: None,
+                    },
+                );
             }
             PaletteCommand::StashPop => {
                 self.run_git_action_async("Pop stash", |root| {
@@ -1611,14 +1659,18 @@ impl CtrlGitApp {
             }
             PaletteCommand::ManageLocallyIgnored => {
                 // `git ls-files -v` on a thread: a large repository lists for a while.
+                let asked_in = self.repo_root.clone();
                 self.read_then(
                     "locally ignored",
                     |root| ctrlgit_core::ops::list_locally_ignored_files(root).unwrap_or_default(),
-                    |app, files| {
-                        app.offer_modal(PromptModal::LocallyIgnoredFiles {
-                            filter: String::new(),
-                            files,
-                        });
+                    move |app, files| {
+                        app.offer_modal(
+                            asked_in,
+                            PromptModal::LocallyIgnoredFiles {
+                                filter: String::new(),
+                                files,
+                            },
+                        );
                     },
                 );
             }
@@ -1638,12 +1690,15 @@ impl CtrlGitApp {
             }
             PaletteCommand::RefreshGitView => self.refresh_git_view(),
             PaletteCommand::AddSubmodule => {
-                self.prompt_modal = Some(PromptModal::AddSubmodule {
-                    url: String::new(),
-                    path: String::new(),
-                    branch: String::new(),
-                    existing: None,
-                });
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::AddSubmodule {
+                        url: String::new(),
+                        path: String::new(),
+                        branch: String::new(),
+                        existing: None,
+                    },
+                );
             }
             PaletteCommand::SyncAllSubmodules => {
                 self.queue_local_job("Syncing submodules", None, move |root| {

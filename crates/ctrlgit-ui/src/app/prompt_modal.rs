@@ -2079,7 +2079,9 @@ fn waiting_for_its_read(m: &PromptModal) -> bool {
 }
 
 /// Draws the dialog on screen. `repo_root` is the repository it is about (the one it was
-/// opened in, which its buttons act on) and `instance` its number ([`CtrlGitApp::bind_dialog`]).
+/// opened in, which its buttons act on) and `instance` its number ([`CtrlGitApp::open_dialog`]).
+/// A dialog that hands over to another one (Push Rejected → Confirm Force Push) closes, and the
+/// next one is left in `handed_over`, for the caller to open about the same repository.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_prompt_modal(
     ctx: &egui::Context,
@@ -2089,6 +2091,7 @@ pub(super) fn render_prompt_modal(
     // The pickers of its **Browse…** buttons; which one it opened is told back in them.
     pickers: &mut crate::dialog::DialogPickers,
     run: &mut Option<DialogRun>,
+    handed_over: &mut Option<PromptModal>,
     // The repository shown, for the names a new branch or tag can't take.
     repo: Option<&ctrlgit_core::types::RepoState>,
     // The CI status of the pull requests.
@@ -5365,9 +5368,8 @@ Commits on your local branches will not be affected."
         }
     }
 
-    if let Some(next) = next_modal {
-        *modal = Some(next);
-    } else if close {
+    *handed_over = next_modal;
+    if handed_over.is_some() || close {
         *modal = None;
     }
 

@@ -438,14 +438,16 @@ fn e2e_every_background_answer_waits_for_the_dialog_on_screen() {
 
 /// Review 2026-11-18, B24, the guardrail for the answers taken from the channels each frame
 /// (`messages.rs`): they open a dialog only through `offer_modal`, never in place of the one on
-/// screen. The answers of `read_then` go through `apply_answer`, which holds the same rule.
+/// screen (`open_dialog`; a direct `prompt_modal = Some(..)` is refused anywhere by
+/// `tests/dialog_openings.rs`). The answers of `read_then` go through `apply_answer`, which holds
+/// the same rule.
 #[test]
 fn background_answers_open_dialogs_only_through_offer_modal() {
     let source = include_str!("../messages.rs");
     let direct: Vec<(usize, &str)> = source
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains("prompt_modal = Some("))
+        .filter(|(_, line)| line.contains("prompt_modal = Some(") || line.contains("open_dialog("))
         .map(|(i, line)| (i + 1, line.trim()))
         .collect();
     assert!(
@@ -741,7 +743,12 @@ fn e2e_the_same_question_is_asked_once_and_focused_each_time() {
                 d.app.read_then(
                     "the same question",
                     |_| (),
-                    |app, ()| app.offer_modal(PromptModal::LfsLocks { locks: Vec::new() }),
+                    |app, ()| {
+                        app.offer_modal(
+                            app.repo_root.clone(),
+                            PromptModal::LfsLocks { locks: Vec::new() },
+                        )
+                    },
                 );
             }
             d.run_until("every answer", |app| app.reads_pending == 0);
@@ -759,8 +766,10 @@ fn e2e_the_same_question_is_asked_once_and_focused_each_time() {
                 },
                 read: GuardRead::NotAsked,
             };
-            d.app.offer_modal(drop("stash@{0}"));
-            d.app.offer_modal(drop("stash@{1}"));
+            d.app
+                .offer_modal(d.app.repo_root.clone(), drop("stash@{0}"));
+            d.app
+                .offer_modal(d.app.repo_root.clone(), drop("stash@{1}"));
             d.settle();
             assert_eq!(d.app.pending_modal.len(), 1, "the second waits");
             for which in ["first", "second"] {
@@ -956,7 +965,7 @@ fn e2e_a_question_waiting_is_not_dropped_without_a_word() {
                 refusal: None,
             };
             let title = dialog_title(&rejected);
-            d.app.offer_modal(rejected);
+            d.app.offer_modal(d.app.repo_root.clone(), rejected);
             assert_eq!(d.app.pending_modal.len(), 1, "it waits");
             d.click_label("Trust and Open");
             d.run_until("the trusted repository", |app| {
@@ -1403,7 +1412,7 @@ fn e2e_closing_a_tab_names_the_questions_it_drops() {
             refusal: None,
         };
         let title = dialog_title(&rejected);
-        d.app.offer_modal(rejected);
+        d.app.offer_modal(d.app.repo_root.clone(), rejected);
         assert_eq!(d.app.pending_modal.len(), 1, "it waits behind the palette");
         d.app.command_palette.close();
         // *Tabs: Close Active Repository Tab*.
@@ -1524,7 +1533,7 @@ fn e2e_removing_the_only_tab_names_its_questions_now_not_later() {
                 refusal: None,
             };
             let title = dialog_title(&rejected);
-            d.app.offer_modal(rejected);
+            d.app.offer_modal(d.app.repo_root.clone(), rejected);
             assert_eq!(d.app.pending_modal.len(), 1);
             d.app
                 .remove_repository_from_list(a.to_string_lossy().into_owned());

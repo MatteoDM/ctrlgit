@@ -337,10 +337,11 @@ impl CtrlGitApp {
     /// *Clean Up Branches…*: reads which local branches are merged or lost their remote
     /// branch (two `for-each-ref`, off the window's thread), then asks which go.
     pub(crate) fn open_branch_cleanup(&mut self) {
+        let asked_in = self.repo_root.clone();
         self.read_then(
             "branches to clean up",
             ctrlgit_core::ops::branch_cleanup,
-            |app, cleanup| match cleanup {
+            move |app, cleanup| match cleanup {
                 Ok(cleanup) if cleanup.branches.is_empty() => {
                     let into = cleanup
                         .head
@@ -357,7 +358,7 @@ impl CtrlGitApp {
                     app.set_status(status);
                 }
                 Ok(cleanup) => {
-                    app.offer_modal(PromptModal::CleanUpBranches(Box::new(
+                    app.offer_modal(asked_in, PromptModal::CleanUpBranches(Box::new(
                         BranchCleanupForm::new(cleanup),
                     )));
                 }

@@ -106,6 +106,7 @@ impl CtrlGitApp {
         // the Stage reads it: the question offers nothing the Stage would refuse (review
         // 2026-11-26, B20).
         let trust = self.nested_trust();
+        let asked_in = self.repo_root.clone();
         self.read_once_then(
             "nested repositories",
             move |root| {
@@ -122,13 +123,16 @@ impl CtrlGitApp {
                 (without_commit, untrusted)
             },
             move |app, (without_commit, untrusted)| {
-                app.offer_modal(PromptModal::StageNestedRepositories {
-                    paths,
-                    repositories,
-                    others,
-                    without_commit,
-                    untrusted,
-                })
+                app.offer_modal(
+                    asked_in,
+                    PromptModal::StageNestedRepositories {
+                        paths,
+                        repositories,
+                        others,
+                        without_commit,
+                        untrusted,
+                    },
+                )
             },
         );
     }
@@ -406,15 +410,16 @@ impl CtrlGitApp {
                 .branch
                 .clone()
                 .or_else(|| half_done.before.branch.clone());
-            self.offer_modal(PromptModal::CheckoutCancelled(Box::new(
-                super::half_done::CancelledCheckout {
+            self.offer_modal(
+                self.repo_root.clone(),
+                PromptModal::CheckoutCancelled(Box::new(super::half_done::CancelledCheckout {
                     target,
                     from,
                     paths: written,
                     stash: half_done.stash.clone(),
                     autostash: self.config.checkout_autostash,
-                },
-            )));
+                })),
+            );
         }
     }
 

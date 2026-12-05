@@ -1,7 +1,7 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **proposto il 04/12/2026** (da `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con
-prove su Git 2.56.0), da approvare. È ciò che resta della prima voce di *Alta priorità* di
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026** (proposto il 04/12/2026 da
+`e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
 [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)), ma ognuno ha lasciato un
@@ -101,7 +101,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 
 | Fase | Cosa | Stato |
 |---|---|---|
-| 1a | **Un'apertura sola per i dialoghi.** Un costruttore (`OpenDialog`) che prende la radice in cui il dialogo si apre; le 66 aperture passano da lì (un dialogo che si sostituisce da sé compreso); un test che legge i sorgenti vieta `prompt_modal = Some` fuori da quel punto. Nessun comportamento visibile cambia. | da fare |
+| 1a | **Un'apertura sola per i dialoghi.** Un costruttore (`OpenDialog`) che prende la radice in cui il dialogo si apre; le 66 aperture passano da lì (un dialogo che si sostituisce da sé compreso); un test che legge i sorgenti vieta `prompt_modal = Some` fuori da quel punto. Nessun comportamento visibile cambia. | fatta: `open_dialog(root, modal)` in `app/open_dialog.rs`, unico punto in cui nasce un dialogo, con la radice presa dove l'azione parte; 68 aperture dirette convertite, più il dialogo che passa la mano a un altro e le 19 chiamate di `offer_modal`/`show_dialog_over`, che ora prendono la radice anche loro; `tests/dialog_openings.rs` vieta ogni altra scrittura di un dialogo. |
 | 1b | **Le finestre con un repository in un registro.** *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse Checkout*, il menu del trascinamento, i popup… dietro un tratto o un registro comune che `close_what_is_about_the_repository_left` scorre, invece dell'elenco a mano. | da fare |
 | 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | da fare |
 | 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | da fare |
@@ -156,4 +156,48 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 
 ## Decisioni prese
 
-(vuoto: si riempie con le risposte alle domande e durante le fasi)
+### Decisioni prese per la fase 1a (05/12/2026)
+
+- **Forma.** Un metodo, `CtrlGitApp::open_dialog(root: String, modal: PromptModal)`, non un tipo
+  `OpenDialog`: un tipo non aggiungeva nulla a una coppia radice-dialogo. Sta in un modulo nuovo,
+  `app/open_dialog.rs`, con tutto ciò che mette un dialogo a schermo o lo rimette da parte
+  (`offer_modal`, `show_dialog_over`, `show_pending_modal`, `apply_answer`, `bind_dialog`,
+  `dialog_numbered`…), spostato da `app/shortcuts.rs` senza altri cambi. Il test dice "fuori da
+  questo modulo" come `working_tree_rewrites.rs` dice "fuori dal guard".
+- **Le aperture contate.** Fuori dai test le aperture dirette erano 68, non 70: app.rs 22,
+  actions.rs 18, graph_tab.rs 15, submodules.rs 5, conflicts.rs 5, diffs.rs 1, push_refusal.rs 1,
+  reflog_view.rs 1. Il `grep` del brief contava anche una chiusura (`= None`) e un `if let … =
+  &mut self.prompt_modal`. A queste si aggiungono le due scritture degli helper (`show_dialog`, ora
+  dentro `open_dialog`, e il ritorno di un dialogo messo da parte in `show_pending_modal`) e il
+  dialogo che si sostituisce da sé (`*modal = Some(next)` in `render_prompt_modal`).
+- **La radice.** Nelle azioni sincrone è `self.repo_root.clone()` scritto nel punto in cui il
+  dialogo si apre: è il repository mostrato al clic, e la 1c lo sostituirà con la radice passata
+  come argomento. Nelle risposte di un thread (`read_then`, `read_once_then`) è la radice
+  catturata quando la lettura parte; nei canali di `messages.rs` è la `root` del lavoro finito.
+- **Anche `offer_modal` e `show_dialog_over` prendono la radice** (19 chiamate), perché un
+  dialogo nasca con la sua anche quando aspetta il suo turno in `pending_modal`. Il test che già
+  vietava a `messages.rs` di aprire un dialogo sopra un altro ora vieta anche `open_dialog` lì.
+- **Una radice non più mostrata non apre nulla.** `open_dialog` e `show_dialog_over` rifiutano un
+  dialogo su un repository diverso da quello mostrato, e la barra di stato lo dice ("Not asked:
+  '…' is about …, which is no longer shown"). Oggi nessun chiamante ci arriva: tutti passano il
+  repository mostrato, o quello di una risposta che si applica solo mentre è mostrato. L'unico
+  caso raggiungibile in teoria è il dialogo che passa la mano a un altro mentre il suo
+  repository non è più mostrato; prima il secondo dialogo appariva legato al repository vecchio,
+  con i pulsanti fermati dal controllo dopo il disegno; ora non si apre e lo si dice. È la difesa
+  che la fase voleva; il controllo dopo il disegno in `app.rs` resta.
+- **Il dialogo che passa la mano** (*Push Rejected* → *Confirm Force Push*, *Git LFS Locks* →
+  *Force Unlock*) torna a chi lo disegna in `handed_over` e si apre con `open_dialog`, con un numero
+  nuovo; prima teneva quello del dialogo che sostituiva. Non si vede: il fuoco segue anche il
+  titolo, che cambia, e nessuno dei due dialoghi di partenza apre un selettore di file.
+- **`bind_dialog` resta**, ma ora serve solo a pulire la radice di un dialogo chiuso e a legare i
+  dialoghi che i test mettono a schermo a mano.
+- **Cosa vieta il test** (`crates/ctrlgit-ui/tests/dialog_openings.rs`). Fuori da
+  `app/open_dialog.rs` e dai test: un'assegnazione diversa da `None` a `prompt_modal`,
+  `prompt_modal_root`, `prompt_modal_instance`, `answer_under_dialog` o `pending_modal`; un campo di
+  una struttura che riceve un dialogo; `replace`, `insert`, `get_or_insert*`, `push_*`, `extend`;
+  un `&mut` di questi campi passato a una funzione o legato a un nome; una scrittura attraverso un
+  `*…modal`; un `PromptModal` scritto attraverso qualunque riferimento (un dialogo sostituito sul
+  posto). Un'eccezione sola: `render_prompt_modal` riceve `&mut self.prompt_modal` per disegnarlo e
+  chiuderlo. Il test non vede un dialogo scritto attraverso un riferimento con un altro nome e un
+  valore che non si scrive `PromptModal::…`. Un blocco `#[cfg(test)]` che non si chiude alla sua
+  indentazione fa fallire il test, invece di nascondere il codice che segue.
