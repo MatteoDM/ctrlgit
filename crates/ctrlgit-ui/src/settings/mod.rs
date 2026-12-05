@@ -549,6 +549,120 @@ impl Default for SettingsState {
 }
 
 impl SettingsState {
+    /// Another repository is shown: what the page asked about the one left closes, and its
+    /// names are returned for the status bar, in this order. Settings stays open over the
+    /// switch, so each would otherwise act on the next repository: a file picked for the
+    /// commit template or the signing key would fill its fields, which *Apply … to Current
+    /// Repository* writes there; *Turn it on anyway?* of the file system monitor would turn it
+    /// on there; *Take …'s lock away?* would offer, unasked, to force the unlock of a lock of
+    /// the same path there. Turning the monitor on globally is about no repository and stays.
+    ///
+    /// Every field of the page is named here: one added to it does not compile until it is
+    /// put among these or among the rest (the restructuring's leftovers, phase 1b,
+    /// `CtrlGitApp::close_what_is_about_the_repository_left`).
+    pub(crate) fn close_what_is_about_the_repository_left(&mut self) -> Vec<String> {
+        let SettingsState {
+            // About the repository shown, closed below.
+            commit_template_pick,
+            signing_key_pick,
+            fsmonitor_confirm,
+            lfs_force_unlock_confirm,
+            // The rest: about no repository (accounts, tools, the page's own layout), a read
+            // kept with the repository it was made for, a field filled again for each
+            // repository (`identity_loaded_for`), or a click the app takes in the same frame.
+            active_category: _,
+            forge_active_tab: _,
+            forge_test_status: _,
+            forge_test_target: _,
+            forge_test_loading: _,
+            forge_test_rx: _,
+            forge_show_token: _,
+            gcm: _,
+            ssh: _,
+            custom_host_input: _,
+            custom_token_input: _,
+            custom_kind_input: _,
+            search_query: _,
+            last_saved_time: _,
+            save_error: _,
+            feedback_message: _,
+            confirm_reset: _,
+            sidebar_footer_height: _,
+            body_shown_for: _,
+            confirm_clear_repositories: _,
+            git_name_input: _,
+            git_email_input: _,
+            identity_loaded_for: _,
+            identity_of_repository_shown: _,
+            signing_format_input: _,
+            signing_key_input: _,
+            sign_commits_input: _,
+            request_signing_apply: _,
+            request_sign_commits: _,
+            request_signing_key_picker: _,
+            commit_template_input: _,
+            request_commit_template_apply: _,
+            request_commit_template_picker: _,
+            commit_template_status: _,
+            clone_folder_input: _,
+            editor_command_input: _,
+            merge_tool_input: _,
+            diff_tool_input: _,
+            autocrlf: _,
+            update_refs: _,
+            push_recurse_submodules: _,
+            request_clone_folder_picker: _,
+            request_export_settings_picker: _,
+            request_import_settings_picker: _,
+            git_executable_input: _,
+            request_git_executable_picker: _,
+            request_forget_credentials: _,
+            git_executable_check: _,
+            system_git: _,
+            ai_test_status: _,
+            ai_test_loading: _,
+            ai_test_rx: _,
+            lfs_pattern_input: _,
+            cached_lfs_state: _,
+            lfs_state_rx: _,
+            request_lfs_action: _,
+            repo_health: _,
+            repo_health_reads: _,
+            fsmonitor_origins: _,
+            fsmonitor_origins_rx: _,
+            fsmonitor_builtin: _,
+            fsmonitor_builtin_rx: _,
+            fsmonitor_page_seen_pass: _,
+            request_speedup: _,
+            request_open_sparse: _,
+            request_fetch_full_history: _,
+            scroll_to_large_repos: _,
+            large_repos_at: _,
+            request_identity_apply: _,
+            lfs_actions_pending: _,
+            lfs_page_seen_pass: _,
+            drawn_frame: _,
+            initialized: _,
+        } = self;
+        let mut names = Vec::new();
+        if commit_template_pick.take().is_some() {
+            names.push("the commit template being picked".to_string());
+        }
+        if signing_key_pick.take().is_some() {
+            names.push("the signing key being picked".to_string());
+        }
+        if fsmonitor_confirm
+            .take_if(|scope| *scope == ctrlgit_core::ops::ConfigScope::Repository)
+            .is_some()
+        {
+            names.push("'Turn On for This Repository…' of the file system monitor".to_string());
+        }
+        if let Some(path) = lfs_force_unlock_confirm.take() {
+            names.push(format!("'Force Unlock…' of '{path}'"));
+        }
+        names
+    }
+
     /// Asks the app to run an LFS command; the page waits for [`Self::lfs_action_done`].
     fn queue_lfs_action(&mut self, action: LfsAction) {
         self.request_lfs_action = Some(action);

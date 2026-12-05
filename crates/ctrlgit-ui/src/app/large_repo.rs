@@ -42,6 +42,25 @@ fn same_path(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
+impl LargeRepo {
+    /// Its window about a repository, for the switch to another one to close
+    /// ([`CtrlGitApp::close_what_is_about_the_repository_left`]). Every field is named: one
+    /// added here does not compile until it is put with the window or with the rest.
+    pub(super) fn window_about_a_repository(&mut self) -> &mut Option<SparseCheckoutWindow> {
+        let LargeRepo {
+            sparse_window,
+            // A read kept with the repository it was made for, and a window that opens only
+            // once its repository is the one open.
+            health: _,
+            asked_for: _,
+            answer: _,
+            stale: _,
+            sparse_after_clone: _,
+        } = self;
+        sparse_window
+    }
+}
+
 impl CtrlGitApp {
     /// The health of the repository open, once read.
     pub(crate) fn repo_health(&self) -> Option<&RepoHealth> {

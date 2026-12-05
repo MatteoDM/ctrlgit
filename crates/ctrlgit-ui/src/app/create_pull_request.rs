@@ -546,17 +546,21 @@ impl CtrlGitApp {
     /// Closes the *Create Pull Request* window; what was typed in it (and not yet sent) is
     /// kept for the next time it opens for the same branch.
     pub(super) fn close_create_pr_keeping_text(&mut self) {
-        let Some(window) = self.create_pr.take() else {
-            return;
-        };
-        if window.edited && !matches!(window.phase, CreatePrPhase::Done(_)) {
-            self.create_pr_kept = Some(KeptPullRequestText {
-                root: window.root.clone(),
-                head: window.head.label(),
-                title: window.title,
-                body: window.body,
-                draft: window.draft,
-            });
+        if let Some(window) = self.create_pr.take() {
+            keep_text(window, &mut self.create_pr_kept);
         }
+    }
+}
+
+/// Keeps in `kept` what was typed in `window`, closed before it created anything.
+pub(super) fn keep_text(window: CreatePullRequestWindow, kept: &mut Option<KeptPullRequestText>) {
+    if window.edited && !matches!(window.phase, CreatePrPhase::Done(_)) {
+        *kept = Some(KeptPullRequestText {
+            root: window.root.clone(),
+            head: window.head.label(),
+            title: window.title,
+            body: window.body,
+            draft: window.draft,
+        });
     }
 }
