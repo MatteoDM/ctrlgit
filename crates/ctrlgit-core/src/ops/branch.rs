@@ -42,6 +42,24 @@ pub(crate) fn branch_revision(root: &str, name: &str) -> String {
     }
 }
 
+/// How to name remote branch `name` (`origin/feat`, or in full `refs/remotes/origin/feat`) to
+/// git so that it means that remote branch: its short name when nothing git takes first has that
+/// name too (the hooks and the reflog then read what they read from `git` itself), its full name
+/// when a local branch, a tag or a `refs/<name>` does. git takes a local branch `origin/feat`
+/// before the remote branch, with only a warning ("refname 'origin/feat' is ambiguous"), and
+/// `git checkout -b feat --track origin/feat` fails. Read in process when possible.
+pub(crate) fn remote_branch_revision(root: &str, name: &str) -> String {
+    let short = name.strip_prefix("refs/remotes/").unwrap_or(name);
+    let shadowed = ["refs/", "refs/tags/", "refs/heads/"]
+        .into_iter()
+        .any(|prefix| reference_exists(root, &format!("{prefix}{short}")));
+    if shadowed {
+        format!("refs/remotes/{short}")
+    } else {
+        short.to_string()
+    }
+}
+
 /// Checks out `ref_name` and returns the status line to show.
 ///
 /// A remote-tracking branch (`origin/feat`) is checked out as its local branch, as git's
@@ -49,13 +67,23 @@ pub(crate) fn branch_revision(root: &str, name: &str) -> String {
 /// fast-forwarded only when it tracks that remote branch and has no commits of its own; when it
 /// has diverged, or tracks another remote, it is left where it is and the line says so.
 ///
+/// A local branch named like a remote branch (`origin/feat`) is what `origin/feat` names, as for
+/// git; the remote branch is then named in full, `refs/remotes/origin/feat`, and checked out as
+/// its local branch `feat` all the same.
+///
 /// A checkout git did only in part, HEAD moved but a file it could not replace (in use by
 /// another program), is an error that names the files ([`checkout_step`]).
 pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     not_an_option(ref_name, "reference")?;
-    let is_local_branch = reference_exists(root, &format!("refs/heads/{ref_name}"));
-    let is_remote_ref =
-        !is_local_branch && reference_exists(root, &format!("refs/remotes/{ref_name}"));
+    let named_remote = ref_name
+        .strip_prefix("refs/remotes/")
+        .filter(|_| reference_exists(root, ref_name));
+    let is_local_branch =
+        named_remote.is_none() && reference_exists(root, &format!("refs/heads/{ref_name}"));
+    let is_remote_ref = named_remote.is_some()
+        || (!is_local_branch && reference_exists(root, &format!("refs/remotes/{ref_name}")));
+    // What the lines say: `origin/feat`, however it was named.
+    let ref_name = named_remote.unwrap_or(ref_name);
     fn switched_to(name: &str) -> impl FnOnce() -> String + '_ {
         move || format!("Switched to '{name}'")
     }
@@ -78,8 +106,8 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
 
     let branch_name = local_name_of_remote_branch(ref_name);
     let local = format!("refs/heads/{branch_name}");
-    // The remote branch, not a tag of its name, which git would take first.
-    let remote = branch_revision(root, ref_name);
+    // The remote branch, not a local branch or a tag of its name, which git would take first.
+    let remote = remote_branch_revision(root, ref_name);
     if !reference_exists(root, &local) {
         match checkout_step(
             root,
@@ -176,9 +204,12 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     }
 }
 
-/// The local branch a remote-tracking branch is checked out as: `feat` for `origin/feat`, as
-/// [`checkout`] names it.
+/// The local branch a remote-tracking branch is checked out as: `feat` for `origin/feat` (or
+/// `refs/remotes/origin/feat`), as [`checkout`] names it.
 pub fn local_name_of_remote_branch(remote_branch: &str) -> &str {
+    let remote_branch = remote_branch
+        .strip_prefix("refs/remotes/")
+        .unwrap_or(remote_branch);
     remote_branch
         .split_once('/')
         .map_or(remote_branch, |(_, branch)| branch)
@@ -191,16 +222,24 @@ pub fn local_name_of_remote_branch(remote_branch: &str) -> &str {
 /// `reset --keep`, not `--hard`: uncommitted changes stay, and git refuses when they touch files
 /// the reset would change (with autostash they go through a stash, as for a checkout). The reset
 /// is a `reset:` entry of the reflog, so Undo puts the dropped commits back.
+///
+/// `remote_branch` (`origin/feat`, or `refs/remotes/origin/feat`) is the remote branch, also when
+/// a local branch has its name ([`remote_branch_revision`]).
 pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<String> {
     not_an_option(remote_branch, "remote branch")?;
+    let remote_branch = remote_branch
+        .strip_prefix("refs/remotes/")
+        .unwrap_or(remote_branch);
     if !reference_exists(root, &format!("refs/remotes/{remote_branch}")) {
         return Err(AppError::GitError(format!(
             "'{remote_branch}' is not a remote branch."
         )));
     }
+    // The remote branch, not a local branch or a tag of its name, which git would take first.
+    let remote = remote_branch_revision(root, remote_branch);
     let branch = local_name_of_remote_branch(remote_branch);
     if !reference_exists(root, &format!("refs/heads/{branch}")) {
-        return checkout(root, remote_branch);
+        return checkout(root, &format!("refs/remotes/{remote_branch}"));
     }
     super::undo::refuse_during_operation(root, "resetting a branch")?;
     let current = git_exec(root, &["branch", "--show-current"])?;
@@ -216,14 +255,11 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
             Some(&not_reset),
         )?;
     }
-    let dropped = git_exec(
-        root,
-        &["rev-list", "--count", &format!("{remote_branch}..HEAD")],
-    )?
-    .trim()
-    .parse::<usize>()
-    .unwrap_or(0);
-    git_exec(root, &["reset", "--keep", remote_branch])?;
+    let dropped = git_exec(root, &["rev-list", "--count", &format!("{remote}..HEAD")])?
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0);
+    git_exec(root, &["reset", "--keep", &remote])?;
     Ok(if dropped == 0 {
         format!("Reset '{branch}' to '{remote_branch}'")
     } else {
@@ -752,9 +788,18 @@ pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()
 /// Makes local `branch` track `upstream` (a remote branch, `origin/feat`) without pushing
 /// anything: `git branch --set-upstream-to=<upstream> <branch>`, Fork's, Tower's and
 /// GitKraken's *Set Upstream*. Pull, push and the ahead / behind counts follow it from then on.
+///
+/// A remote branch `upstream` is named in full when a local branch has its name
+/// ([`remote_branch_revision`]): `git branch --set-upstream-to=origin/feat` refuses it then
+/// ("ambiguous object name").
 pub fn set_upstream(root: &str, branch: &str, upstream: &str) -> AppResult<()> {
     not_an_option(branch, "branch name")?;
     not_an_option(upstream, "upstream")?;
+    let upstream = if reference_exists(root, &format!("refs/remotes/{upstream}")) {
+        remote_branch_revision(root, upstream)
+    } else {
+        upstream.to_string()
+    };
     git_exec(
         root,
         &["branch", &format!("--set-upstream-to={upstream}"), branch],
@@ -889,7 +934,8 @@ pub struct BranchCleanup {
     /// The branch checked out, which the others are merged into; `None` on a detached HEAD.
     pub head: Option<String>,
     pub branches: Vec<CleanupBranch>,
-    /// Merged or gone, but checked out in another worktree: git refuses to delete them.
+    /// Merged or gone, but checked out in another worktree: git refuses to delete them. One a
+    /// rebase or a bisect holds there is named with it: `a (being rebased)`.
     pub in_other_worktrees: Vec<String>,
 }
 
@@ -927,6 +973,8 @@ pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
         .map(|name| name.to_string())
         .collect();
     let mut locals = Vec::new();
+    // Listed only once a branch is a candidate: most repositories have none.
+    let mut held = None;
     for line in refs.lines() {
         let fields: Vec<&str> = line.split('\0').collect();
         let [refname, head, track, worktree, symref] = fields[..] else {
@@ -958,6 +1006,22 @@ pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
         if !worktree.is_empty() {
             cleanup.in_other_worktrees.push(name.to_string());
             continue;
+        }
+        // Held by a rebase or a bisect in a worktree, HEAD detached there: `%(worktreepath)`
+        // leaves it out, and git refuses to delete it. The one being rebased here is the branch
+        // checked out here.
+        match held
+            .get_or_insert_with(|| crate::repo::held_branches(root))
+            .get(refname)
+        {
+            Some((_, _, true)) => continue,
+            Some((_, by, false)) => {
+                cleanup
+                    .in_other_worktrees
+                    .push(format!("{name} ({})", by.being()));
+                continue;
+            }
+            None => {}
         }
         locals.push((name.to_string(), is_merged, gone));
     }

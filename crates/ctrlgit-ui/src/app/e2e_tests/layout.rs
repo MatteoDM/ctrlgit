@@ -159,9 +159,54 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
     );
 }
 
+/// Opens *Interactive Rebase 'a' onto 'b'…* of the long names' repository, with no git (the
+/// console's rows are counted later): a short subject, a long one reworded (its message box), one squashed, and one with its command box
+/// open.
+fn show_interactive_rebase(d: &mut Driver, repo: &Path) {
+    let hashes = git_stdout(repo, &["rev-list", "-3", "--all"]);
+    let commits: Vec<_> = hashes
+        .lines()
+        .zip([
+            "Fix sin/cos FuSa diagnostic",
+            "GEN-5908: keep the sensor fusion diagnostic of the sin/cos channel within its fault tolerant time interval on every derivative",
+            "fixup! Fix sin/cos FuSa diagnostic",
+        ])
+        .map(|(hash, message)| ctrlgit_core::interactive_rebase::PlanCommit {
+            hash: hash.to_string(),
+            author: "Thibault, Vincent Alexandre Maximilian".to_string(),
+            email: "vincent.alexandre.maximilian.thibault@an-example-company.invalid".to_string(),
+            date: 0,
+            message: message.to_string(),
+        })
+        .collect();
+    assert_eq!(commits.len(), 3, "{hashes}");
+    let reworded = HashSet::from([commits[1].hash.clone()]);
+    let mut editor = crate::rebase_editor::RebaseEditorState::new(
+        crate::rebase_editor::RebaseEditorKind::Onto {
+            branch: LONG_BRANCH.to_string(),
+            onto: format!("origin/{LONG_RELEASE}"),
+            tip: String::new(),
+            published: true,
+            checkout: true,
+        },
+        commits,
+        &reworded,
+    );
+    // The newest row (the first) melds into the one below it.
+    editor.set_action(0, ctrlgit_core::interactive_rebase::RebaseAction::Squash);
+    assert_eq!(
+        editor.rows[0].action,
+        ctrlgit_core::interactive_rebase::RebaseAction::Squash
+    );
+    editor.toggle_exec(2);
+    d.app.rebase_editor = Some(editor);
+    d.app.active_tab = AppTab::Graph;
+    d.settle();
+}
+
 /// No text drawn over other text, nor squeezed one character per row, with very long names, at
 /// several window sizes: graph, commit card, working changes, sidebar, Compare, the conflicts
-/// panel and the merge tool.
+/// panel, the merge tool and the interactive rebase editor (also at 711 points).
 #[test]
 fn e2e_layout_survives_very_long_names() {
     run_isolated!("e2e_layout_survives_very_long_names", |area| {
@@ -209,48 +254,7 @@ fn e2e_layout_survives_very_long_names() {
             // *Interactive Rebase 'a' onto 'b'…*: both names in the editor's header, and the
             // branch it checks out first, at every size: at 860 points the sidebar and the
             // inspector leave the editor about 250, where its rows drew over each other.
-            // No git: the console's rows are counted further on. A short subject, a long one,
-            // reworded (its message box), squashed, and one with its command box open.
-            let hashes = git_stdout(&repo, &["rev-list", "-3", "--all"]);
-            let commits: Vec<_> = hashes
-                .lines()
-                .zip([
-                    "Fix sin/cos FuSa diagnostic",
-                    "GEN-5908: keep the sensor fusion diagnostic of the sin/cos channel within its fault tolerant time interval on every derivative",
-                    "fixup! Fix sin/cos FuSa diagnostic",
-                ])
-                .map(|(hash, message)| ctrlgit_core::interactive_rebase::PlanCommit {
-                    hash: hash.to_string(),
-                    author: "Thibault, Vincent Alexandre Maximilian".to_string(),
-                    email: "vincent.alexandre.maximilian.thibault@an-example-company.invalid"
-                        .to_string(),
-                    date: 0,
-                    message: message.to_string(),
-                })
-                .collect();
-            assert_eq!(commits.len(), 3, "{hashes}");
-            let reworded = HashSet::from([commits[1].hash.clone()]);
-            let mut editor = crate::rebase_editor::RebaseEditorState::new(
-                crate::rebase_editor::RebaseEditorKind::Onto {
-                    branch: LONG_BRANCH.to_string(),
-                    onto: format!("origin/{LONG_RELEASE}"),
-                    tip: String::new(),
-                    published: true,
-                    checkout: true,
-                },
-                commits,
-                &reworded,
-            );
-            // The newest row (the first) melds into the one below it.
-            editor.set_action(0, ctrlgit_core::interactive_rebase::RebaseAction::Squash);
-            assert_eq!(
-                editor.rows[0].action,
-                ctrlgit_core::interactive_rebase::RebaseAction::Squash
-            );
-            editor.toggle_exec(2);
-            d.app.rebase_editor = Some(editor);
-            d.app.active_tab = AppTab::Graph;
-            d.settle();
+            show_interactive_rebase(&mut d, &repo);
             check(&d, "interactive rebase onto a branch", &mut problems);
             d.app.rebase_editor = None;
             d.settle();
@@ -267,24 +271,6 @@ fn e2e_layout_survives_very_long_names() {
                     size.x, size.y
                 ));
             }
-            if size.x < 900.0 {
-                let mut v: Vec<_> = d
-                    .texts
-                    .iter()
-                    .filter(|t| t.center.y > 130.0 && t.center.y < 215.0)
-                    .map(|t| {
-                        (
-                            t.text.chars().take(20).collect::<String>(),
-                            t.center.x as i32,
-                            t.center.y as i32,
-                            t.clip.min.x as i32,
-                            t.clip.max.x as i32,
-                        )
-                    })
-                    .collect();
-                v.sort_by_key(|t| (t.2, t.1));
-                eprintln!("DBGA {v:?}");
-            }
             if let Some(pos) = d.commit_row(&head_short, &head_subject) {
                 d.click(pos);
                 d.run_until("the commit detail to load", |app| {
@@ -293,22 +279,6 @@ fn e2e_layout_survives_very_long_names() {
                 d.settle();
                 check(&d, "commit card", &mut problems);
             } else {
-                let mut v: Vec<_> = d
-                    .texts
-                    .iter()
-                    .filter(|t| t.center.y > 120.0 && t.center.y < 260.0)
-                    .map(|t| {
-                        (
-                            t.text.clone(),
-                            t.center.x as i32,
-                            t.center.y as i32,
-                            t.clip.min.x as i32,
-                            t.clip.max.x as i32,
-                        )
-                    })
-                    .collect();
-                v.sort_by_key(|t| (t.2, t.1));
-                eprintln!("DBGT {v:?}");
                 problems.push(format!(
                     "[{}x{}] commit {head_short} not visible",
                     size.x, size.y
@@ -389,6 +359,48 @@ fn e2e_layout_survives_very_long_names() {
             check(&d, "console", &mut problems);
             d.key(Key::J, Modifiers::CTRL);
             d.settle();
+        }
+        // The editor at 711 points, what a laptop at 1280 points (full HD, Windows' scale at
+        // 150 %) gives at CtrlGit's largest zoom (1.8), 400 high: about 130 points between the
+        // sidebar and the inspector. Its rows take three lines, Reset and Autosquash go in a
+        // menu, and the first commit and the buttons stay in the window. The other views are
+        // not checked there (`docs/ROADMAP.md`).
+        for size in [vec2(711.0, 400.0), vec2(711.0, 600.0)] {
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.branches_open = true);
+            d.viewport = size;
+            d.settle();
+            show_interactive_rebase(&mut d, &repo);
+            for problem in d.layout_problems() {
+                problems.push(format!(
+                    "[{}x{} interactive rebase onto a branch] {problem}",
+                    size.x, size.y
+                ));
+            }
+            let window = egui::Rect::from_min_size(Pos2::ZERO, size);
+            // The first row's action and subject (shortened), and the buttons.
+            for label in ["Start Rebase", "Cancel", "Squash", "\u{21B3} fixup!"] {
+                let shown = d.texts.iter().any(|t| {
+                    t.text.starts_with(label)
+                        && window.contains(t.rect.center())
+                        && t.clip.contains(t.rect.center())
+                });
+                if !shown {
+                    problems.push(format!(
+                        "[{}x{}] `{label}` is not in the window",
+                        size.x, size.y
+                    ));
+                }
+            }
+            // Reset and Autosquash, in the menu beside Cancel.
+            d.click_label("\u{E1FE}");
+            assert!(d.has("\u{E2DE} Autosquash"), "{:?}", d.visible_labels());
+            d.click_label("Reset");
+            let editor = d.app.rebase_editor.as_ref().expect("the editor stays open");
+            assert_ne!(
+                editor.rows[0].action,
+                ctrlgit_core::interactive_rebase::RebaseAction::Squash,
+                "Reset puts the plan back"
+            );
         }
         let conflict = long_names_conflict_repo(area);
         for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {

@@ -4,6 +4,7 @@
 //! commit edited in place. Several rows can be selected (Ctrl/Cmd+click, Shift+click,
 //! Shift+↑/↓): the action keys, Delete and the action menu of a selected row act on all of them.
 
+use crate::icons::Codicon;
 use crate::inspector::commit_info::avatar;
 use crate::theme::*;
 use ctrlgit_core::interactive_rebase::{PlanCommit, PlanStep, RebaseAction, RebaseTarget};
@@ -19,7 +20,15 @@ const AVATAR_SIZE: f32 = 22.0;
 const SUBJECT_MIN_WIDTH: f32 = 120.0;
 /// The footer's buttons are at least this wide.
 const BUTTON_MIN_WIDTH: f32 = 96.0;
+/// Below this width (about 130 points between the sidebar and the inspector in a window of 711,
+/// what a laptop with Windows' 150 % scale and CtrlGit's zoom at its largest gives) the header
+/// says its title and the force push on one line each.
+const NARROW_WIDTH: f32 = 200.0;
+/// The least height the commits keep, a row on three lines: with less, the header scrolls with
+/// them, and the footer stays in the window.
+const LIST_MIN_HEIGHT: f32 = 90.0;
 const AUTOSQUASH: &str = "\u{E2DE} Autosquash";
+const AUTOSQUASH_HOVER: &str = "Automatically arrange and mark fixup! and squash! commits";
 
 const ACTIONS: [RebaseAction; 7] = [
     RebaseAction::Pick,
@@ -93,6 +102,8 @@ pub struct RebaseEditorState {
     reveal: bool,
     /// Height of the footer in the last frame: the shortcuts wrap in a narrow window.
     footer_height: f32,
+    /// Height of the header the last time it was drawn above the commits.
+    header_height: f32,
     /// Width of the footer's buttons in the last frame.
     buttons_width: f32,
     /// The repository's hooks and the operation they run for, said in the header before the
@@ -143,6 +154,7 @@ impl RebaseEditorState {
             row_rects: Vec::new(),
             reveal: false,
             footer_height: 64.0,
+            header_height: 0.0,
             buttons_width: 480.0,
             hooks: None,
         }
@@ -438,18 +450,20 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32, band_width: f32) {
     }
 }
 
+/// A footer button at least `min_width` wide.
 fn outlined_button(
     ui: &mut egui::Ui,
     label: &str,
     color: Color32,
     enabled: bool,
+    min_width: f32,
 ) -> egui::Response {
     ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(label).font(font_body()).color(text_primary()))
             .fill(bg_secondary())
             .stroke(Stroke::new(1.0, color))
-            .min_size(vec2(BUTTON_MIN_WIDTH, 28.0)),
+            .min_size(vec2(min_width, 28.0)),
     )
 }
 
@@ -473,103 +487,23 @@ pub fn render_rebase_editor(
         handle_keys(ui, state, &mut result);
     }
     state.editing_message = false;
+    let width = ui.available_width();
 
-    // Header: what is replayed onto what.
-    chrome_band(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let band_width = ui.available_width();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(state.title())
-                    .font(font_heading())
-                    .strong()
-                    .color(text_bright()),
-            );
-            ui.add_space(12.0);
-            match &state.kind {
-                RebaseEditorKind::CherryPick { onto } => {
-                    let count = state.rows.len();
-                    ui.label(
-                        RichText::new(format!(
-                            "Applying {count} commit{} onto",
-                            if count == 1 { "" } else { "s" }
-                        ))
-                        .color(text_secondary()),
-                    );
-                    chip(ui, onto, info(), band_width);
-                }
-                RebaseEditorKind::Branch {
-                    branch, base_label, ..
-                } => {
-                    ui.label(RichText::new("Rebasing").color(text_secondary()));
-                    chip(ui, branch, info(), band_width);
-                    ui.label(RichText::new("onto").color(text_secondary()));
-                    chip(ui, base_label, purple(), band_width);
-                }
-                RebaseEditorKind::Onto { branch, onto, .. } => {
-                    ui.label(RichText::new("Rebasing").color(text_secondary()));
-                    chip(ui, branch, info(), band_width);
-                    ui.label(RichText::new("onto").color(text_secondary()));
-                    chip(ui, onto, purple(), band_width);
-                }
-            }
-        });
-        if let RebaseEditorKind::Onto {
-            branch,
-            checkout: true,
-            ..
-        } = &state.kind
-        {
-            // On one line, the name shortened with "…" (it is whole in the chip above, on
-            // hover): wrapped, a long name took four lines of a small window's editor.
-            let room = ui.available_width()
-                - crate::fit::text_width(ui, "Checks out '' first.", font_small());
-            let shown = crate::fit::shortened(ui, branch, font_small(), room.max(24.0));
-            let line = ui.add(
-                egui::Label::new(
-                    RichText::new(format!("Checks out '{shown}' first."))
-                        .font(font_small())
-                        .color(text_secondary()),
-                )
-                .truncate(),
-            );
-            if shown != *branch {
-                line.on_hover_text(format!("Checks out '{branch}' first."));
-            }
+    // Header: what is replayed onto what. Where it and the footer would leave the commits
+    // less than `LIST_MIN_HEIGHT` (a window about 400 points high at CtrlGit's largest zoom), it
+    // scrolls with them, and the footer's buttons stay in the window.
+    let header_scrolls =
+        ui.available_height() < state.header_height + state.footer_height + LIST_MIN_HEIGHT;
+    if !header_scrolls {
+        let top = ui.cursor().top();
+        chrome_band(ui, |ui| render_header(ui, state));
+        ui.add_space(8.0);
+        let height = ui.cursor().top() - top;
+        if (height - state.header_height).abs() > 0.5 {
+            state.header_height = height;
+            ui.ctx().request_repaint();
         }
-        if let RebaseEditorKind::Branch {
-            published: true, ..
-        }
-        | RebaseEditorKind::Onto {
-            published: true, ..
-        } = state.kind
-        {
-            ui.label(
-                RichText::new("Some of these commits are already on a remote: the branch will need a force push.")
-                    .font(font_small())
-                    .color(warning()),
-            );
-        }
-        // Not when *Skip hooks when replaying commits* runs it without them.
-        if let Some((hooks, operation)) = &state.hooks
-            && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
-        {
-            crate::inspector::hook_note::hooks_run_here(ui, hooks, *operation);
-        }
-        let dropped = state.dropped();
-        if dropped > 0 {
-            ui.label(
-                RichText::new(if dropped == 1 {
-                    "1 commit will be dropped".to_string()
-                } else {
-                    format!("{dropped} commits will be dropped")
-                })
-                .font(font_small())
-                .color(danger()),
-            );
-        }
-    });
-    ui.add_space(8.0);
+    }
 
     let list_height = (ui.available_height() - state.footer_height).max(80.0);
     let mut row_rects = Vec::with_capacity(state.rows.len());
@@ -581,9 +515,17 @@ pub fn render_rebase_editor(
         .show(ui, |ui| {
             // "+ exec" stays left of the scroll bar (review 2026-12-01b, B13).
             crate::inspector::panel_kit::keep_clear_of_scroll_bar(ui);
-            let beside_subject = beside_subject_width(ui);
+            if header_scrolls {
+                egui::Frame::new()
+                    .fill(chrome())
+                    .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| render_header(ui, state));
+                ui.add_space(8.0);
+            }
+            let widths = RowWidths::measure(ui);
             for index in 0..state.rows.len() {
-                let rect = render_row(ui, state, index, beside_subject);
+                let rect = render_row(ui, state, index, &widths);
                 if state.reveal && index == state.selected {
                     state.reveal = false;
                     ui.scroll_to_rect(rect, None);
@@ -621,30 +563,38 @@ pub fn render_rebase_editor(
     let problem = ctrlgit_core::validate_rebase_steps(&state.steps(), &state.target());
     let footer_top = ui.cursor().top();
     ui.add_space(6.0);
-    let total = ui.available_width();
+    // The editor's width, even if something above ran wider.
+    let total = ui.available_width().min(width);
     // Where even the buttons are wider than the editor (about 250 points between the sidebar
     // and the inspector in a small window) they wrap, right-aligned: on one line they ran past
     // its left edge. The shortcuts are then one line, listed on hover: as a paragraph they took
     // a third of the editor's height, leaving the commits a row and a half.
-    let buttons_needed = [state.start_label(), "Cancel", "Reset", AUTOSQUASH]
-        .into_iter()
-        .map(|label| {
-            crate::fit::button_width(ui, crate::fit::text_width(ui, label, font_body()))
-                .max(BUTTON_MIN_WIDTH)
-        })
-        .sum::<f32>()
-        + 3.0 * ui.spacing().item_spacing.x;
+    let button_widths = [state.start_label(), "Cancel", "Reset", AUTOSQUASH].map(|label| {
+        crate::fit::button_width(ui, crate::fit::text_width(ui, label, font_body()))
+            .max(BUTTON_MIN_WIDTH)
+    });
+    let buttons_needed = button_widths.iter().sum::<f32>() + 3.0 * ui.spacing().item_spacing.x;
     let wrapped = total < buttons_needed;
+    // Narrower still (about 130 points in a window of 711), where Start and Cancel can't share
+    // a line: Reset and Autosquash go in a menu beside Cancel, two lines of buttons instead of
+    // four, which took the commits' room in a window 400 points high.
+    let compact = total < button_widths[0] + button_widths[1] + ui.spacing().item_spacing.x;
     let cmd = command_key();
+    let list = format!(
+        "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete / Backspace Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
+    );
+    // One a line, for a hover.
+    let shortcut_list = list.replace("   ", "\n");
     let shortcuts = |ui: &mut egui::Ui| {
         if let Some(problem) = &problem {
             ui.add(
                 egui::Label::new(RichText::new(problem).font(font_small()).color(warning())).wrap(),
             );
         }
-        let list = format!(
-            "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete / Backspace Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
-        );
+        if compact {
+            // In the menu beside Cancel.
+            return;
+        }
         if wrapped {
             ui.add(
                 egui::Label::new(
@@ -654,7 +604,7 @@ pub fn render_rebase_editor(
                 )
                 .truncate(),
             )
-            .on_hover_text(list.replace("   ", "\n"));
+            .on_hover_text(&shortcut_list);
             return;
         }
         ui.label(
@@ -664,7 +614,7 @@ pub fn render_rebase_editor(
         );
         ui.add(
             egui::Label::new(
-                RichText::new(list)
+                RichText::new(&list)
                     .font(font_small())
                     .color(text_secondary()),
             )
@@ -681,20 +631,63 @@ pub fn render_rebase_editor(
         ui.set_min_width(total);
         {
             let (right, top) = (ui.cursor().right(), ui.cursor().top());
-            if outlined_button(ui, state.start_label(), success(), problem.is_none()).clicked() {
+            let start = outlined_button(
+                ui,
+                state.start_label(),
+                success(),
+                problem.is_none(),
+                BUTTON_MIN_WIDTH,
+            );
+            if start.clicked() {
                 result = Some(RebaseEditorAction::Start);
             }
-            if outlined_button(ui, "Cancel", danger(), true).clicked() {
+            // Its own width when compact, so that the menu fits beside it.
+            let cancel_width = if compact { 0.0 } else { BUTTON_MIN_WIDTH };
+            if outlined_button(ui, "Cancel", danger(), true, cancel_width).clicked() {
                 result = Some(RebaseEditorAction::Cancel);
             }
-            if outlined_button(ui, "Reset", accent(), true).clicked() {
-                state.reset();
-            }
-            if outlined_button(ui, AUTOSQUASH, accent(), true)
-                .on_hover_text("Automatically arrange and mark fixup! and squash! commits")
-                .clicked()
-            {
-                state.apply_autosquash();
+            if compact {
+                let more = egui::Button::new(
+                    RichText::new(Codicon::Ellipsis.glyph().to_string())
+                        .font(font_body())
+                        .color(text_primary()),
+                )
+                .fill(bg_secondary())
+                .stroke(Stroke::new(1.0, accent()))
+                .min_size(vec2(28.0, 28.0));
+                let (response, _) =
+                    egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
+                        if ui.button("Reset").clicked() {
+                            state.reset();
+                            crate::popup::close(ui);
+                        }
+                        if ui
+                            .button(AUTOSQUASH)
+                            .on_hover_text(AUTOSQUASH_HOVER)
+                            .clicked()
+                        {
+                            state.apply_autosquash();
+                            crate::popup::close(ui);
+                        }
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Shortcuts: hover to list them")
+                                .font(font_small())
+                                .color(text_muted()),
+                        )
+                        .on_hover_text(&shortcut_list);
+                    });
+                response.on_hover_text("Reset, Autosquash and the keyboard shortcuts");
+            } else {
+                if outlined_button(ui, "Reset", accent(), true, BUTTON_MIN_WIDTH).clicked() {
+                    state.reset();
+                }
+                if outlined_button(ui, AUTOSQUASH, accent(), true, BUTTON_MIN_WIDTH)
+                    .on_hover_text(AUTOSQUASH_HOVER)
+                    .clicked()
+                {
+                    state.apply_autosquash();
+                }
             }
             // Measured on one line only: wrapped, the cursor is on the last of their lines.
             if (ui.cursor().top() - top).abs() < 0.5 {
@@ -712,6 +705,120 @@ pub fn render_rebase_editor(
         ui.ctx().request_repaint();
     }
     result
+}
+
+/// The header: the title, what is replayed onto what, and what the rebase will do besides
+/// (check out the branch, need a force push, run hooks, drop commits).
+fn render_header(ui: &mut egui::Ui, state: &RebaseEditorState) {
+    ui.set_width(ui.available_width());
+    let band_width = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
+        let title = egui::Label::new(
+            RichText::new(state.title())
+                .font(font_heading())
+                .strong()
+                .color(text_bright()),
+        );
+        // On one line, whole on hover, where it would take two.
+        ui.add(if band_width < NARROW_WIDTH {
+            title.truncate()
+        } else {
+            title
+        });
+        ui.add_space(12.0);
+        match &state.kind {
+            RebaseEditorKind::CherryPick { onto } => {
+                let count = state.rows.len();
+                ui.label(
+                    RichText::new(format!(
+                        "Applying {count} commit{} onto",
+                        if count == 1 { "" } else { "s" }
+                    ))
+                    .color(text_secondary()),
+                );
+                chip(ui, onto, info(), band_width);
+            }
+            RebaseEditorKind::Branch {
+                branch, base_label, ..
+            } => {
+                ui.label(RichText::new("Rebasing").color(text_secondary()));
+                chip(ui, branch, info(), band_width);
+                ui.label(RichText::new("onto").color(text_secondary()));
+                chip(ui, base_label, purple(), band_width);
+            }
+            RebaseEditorKind::Onto { branch, onto, .. } => {
+                ui.label(RichText::new("Rebasing").color(text_secondary()));
+                chip(ui, branch, info(), band_width);
+                ui.label(RichText::new("onto").color(text_secondary()));
+                chip(ui, onto, purple(), band_width);
+            }
+        }
+    });
+    if let RebaseEditorKind::Onto {
+        branch,
+        checkout: true,
+        ..
+    } = &state.kind
+    {
+        // On one line, the name shortened with "…" (it is whole in the chip above, on
+        // hover): wrapped, a long name took four lines of a small window's editor.
+        let room =
+            ui.available_width() - crate::fit::text_width(ui, "Checks out '' first.", font_small());
+        let shown = crate::fit::shortened(ui, branch, font_small(), room.max(24.0));
+        let line = ui.add(
+            egui::Label::new(
+                RichText::new(format!("Checks out '{shown}' first."))
+                    .font(font_small())
+                    .color(text_secondary()),
+            )
+            .truncate(),
+        );
+        if shown != *branch {
+            line.on_hover_text(format!("Checks out '{branch}' first."));
+        }
+    }
+    if let RebaseEditorKind::Branch {
+        published: true, ..
+    }
+    | RebaseEditorKind::Onto {
+        published: true, ..
+    } = state.kind
+    {
+        const PUBLISHED: &str =
+            "Some of these commits are already on a remote: the branch will need a force push.";
+        if band_width < NARROW_WIDTH {
+            // On one line, whole on hover: wrapped, it took six lines of a narrow editor.
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Needs a force push: already on a remote")
+                        .font(font_small())
+                        .color(warning()),
+                )
+                .truncate(),
+            )
+            .on_hover_text(PUBLISHED);
+        } else {
+            ui.label(RichText::new(PUBLISHED).font(font_small()).color(warning()));
+        }
+    }
+    // Not when *Skip hooks when replaying commits* runs it without them.
+    if let Some((hooks, operation)) = &state.hooks
+        && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
+    {
+        crate::inspector::hook_note::hooks_run_here(ui, hooks, *operation);
+    }
+    let dropped = state.dropped();
+    if dropped > 0 {
+        ui.label(
+            RichText::new(if dropped == 1 {
+                "1 commit will be dropped".to_string()
+            } else {
+                format!("{dropped} commits will be dropped")
+            })
+            .font(font_small())
+            .color(danger()),
+        );
+    }
 }
 
 fn handle_keys(
@@ -780,27 +887,44 @@ fn handle_keys(
     });
 }
 
-/// The width of what a row puts beside its subject on one line: the handle, the action, the
-/// avatar, the short hash (monospaced: any seven characters) and *+ exec*, with their spacing.
-/// Measured once a frame, for every row.
-fn beside_subject_width(ui: &egui::Ui) -> f32 {
-    crate::fit::text_width(ui, "⠿", font_body())
-        + ACTION_BOX_WIDTH
-        + 2.0
-        + ACTION_GAP
-        + AVATAR_SIZE
-        + crate::fit::text_width(ui, "0000000", font_code())
-        + crate::fit::button_width(ui, crate::fit::text_width(ui, "+ exec", font_small()))
-        + 6.0 * ui.spacing().item_spacing.x
+/// How wide the parts of a row are, to lay it out on one, two or three lines. Measured once a
+/// frame, for every row.
+struct RowWidths {
+    /// What a row puts beside its subject on one line: the handle, the action, the avatar, the
+    /// short hash (monospaced: any seven characters) and *+ exec*, with their spacing.
+    beside_subject: f32,
+    /// The handle, the action and *+ exec*: the first of two lines.
+    first_line: f32,
+    /// The avatar, the short hash and *+ exec*.
+    author_and_exec: f32,
 }
 
-/// One commit row; returns its rect for drag-and-drop. `beside_subject`:
-/// [`beside_subject_width`].
+impl RowWidths {
+    fn measure(ui: &egui::Ui) -> Self {
+        let spacing = ui.spacing().item_spacing.x;
+        let handle = crate::fit::text_width(ui, "⠿", font_body());
+        let author = AVATAR_SIZE + crate::fit::text_width(ui, "0000000", font_code());
+        let exec = crate::fit::button_width(ui, crate::fit::text_width(ui, "+ exec", font_small()));
+        Self {
+            beside_subject: handle
+                + ACTION_BOX_WIDTH
+                + 2.0
+                + ACTION_GAP
+                + author
+                + exec
+                + 6.0 * spacing,
+            first_line: handle + ACTION_BOX_WIDTH + 2.0 + exec + 3.0 * spacing,
+            author_and_exec: author + exec + 3.0 * spacing,
+        }
+    }
+}
+
+/// One commit row; returns its rect for drag-and-drop.
 fn render_row(
     ui: &mut egui::Ui,
     state: &mut RebaseEditorState,
     index: usize,
-    beside_subject: f32,
+    widths: &RowWidths,
 ) -> egui::Rect {
     let selected = state.is_selected(index);
     let can_squash = state.can_squash(index);
@@ -929,8 +1053,11 @@ fn render_row(
                 // On one line when the subject keeps some room beside the rest; otherwise (the
                 // sidebar and the inspector open in a small window leave the editor about 250
                 // points) the commit goes on a second line, below the action and the toggle,
-                // and the subject is shortened in what that line leaves.
-                if ui.available_width() >= beside_subject + SUBJECT_MIN_WIDTH {
+                // and the subject is shortened in what that line leaves. Narrower still (about
+                // 130 points in a window of 711), the toggle goes below the action, beside the
+                // commit or else beside the subject, which then has a line of its own.
+                let room = ui.available_width();
+                if room >= widths.beside_subject + SUBJECT_MIN_WIDTH {
                     ui.horizontal(|ui| {
                         handle(ui);
                         action_box(ui, &mut new_action);
@@ -945,7 +1072,7 @@ fn render_row(
                             );
                         });
                     });
-                } else {
+                } else if room >= widths.first_line {
                     ui.horizontal(|ui| {
                         handle(ui);
                         action_box(ui, &mut new_action);
@@ -956,6 +1083,34 @@ fn render_row(
                     ui.horizontal(|ui| {
                         author(ui);
                         subject_label(ui);
+                    });
+                } else {
+                    let exec_beside_author = room >= widths.author_and_exec;
+                    ui.horizontal(|ui| {
+                        handle(ui);
+                        action_box(ui, &mut new_action);
+                    });
+                    ui.horizontal(|ui| {
+                        author(ui);
+                        if exec_beside_author {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| exec_toggle(ui, &mut toggle_exec),
+                            );
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if exec_beside_author {
+                            subject_label(ui);
+                            return;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            exec_toggle(ui, &mut toggle_exec);
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                subject_label,
+                            );
+                        });
                     });
                 }
             });

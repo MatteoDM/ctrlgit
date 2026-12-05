@@ -2304,7 +2304,10 @@ pub fn render_sidebar(
             if let Some(source) = header.dropped_payload {
                 requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
                     source,
-                    target: "LOCAL".to_string(),
+                    target: crate::branch_menu::BranchDragPayload {
+                        name: "LOCAL".to_string(),
+                        remote: false,
+                    },
                 }));
             }
             if let Some(title) = header.title_response {
@@ -2343,7 +2346,10 @@ pub fn render_sidebar(
                 if let Some(source) = dropped_source.clone() {
                     requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
                         source,
-                        target: branch_name.clone(),
+                        target: crate::branch_menu::BranchDragPayload {
+                            name: branch_name.clone(),
+                            remote: false,
+                        },
                     }));
                 }
                 if is_current {
@@ -2651,7 +2657,10 @@ Push:  {push}"));
                             {
                                 requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
                                     source: (*payload).clone(),
-                                    target: r_name_clone.clone(),
+                                    target: crate::branch_menu::BranchDragPayload {
+                                        name: r_name_clone.clone(),
+                                        remote: false,
+                                    },
                                 }));
                             }
                             if resp.hovered() {
@@ -2798,7 +2807,10 @@ Push:  {push}"));
                                     if let Some(source) = dropped_source {
                                         requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
                                             source,
-                                            target: rb_name.clone(),
+                                            target: crate::branch_menu::BranchDragPayload {
+                                                name: rb_name.clone(),
+                                                remote: true,
+                                            },
                                         }));
                                     }
                                     if resp.hovered() {
@@ -2832,15 +2844,17 @@ Push:  {push}"));
                                         requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
                                     }
 
+                                    // In full when a local branch has its name, which git takes first.
+                                    let checkout = || SidebarAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb_name, true));
                                     if resp.double_clicked() && !eye_resp.hovered() {
-                                        requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
+                                        requested_action = Some(checkout());
                                     }
                                     match state.keys.row(ui, egui::Id::unique(("sidebar-remote", rb_name.as_str())), &resp) {
                                         Some(keys::RowAsk::Select) => {
                                             requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
                                         }
                                         Some(keys::RowAsk::Activate) => {
-                                            requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
+                                            requested_action = Some(checkout());
                                         }
                                         None => {}
                                     }

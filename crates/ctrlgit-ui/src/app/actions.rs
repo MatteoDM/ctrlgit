@@ -987,12 +987,14 @@ impl CtrlGitApp {
     }
 
     /// The branches a command picks from: the local ones but the checked-out one, then the
-    /// remote ones when `remote` (without `origin/HEAD`).
+    /// remote ones when `remote` (without `origin/HEAD`), each given back as the actions name it
+    /// to git (`crate::branch_menu::branch_revision`).
     pub(super) fn branch_pick_items(&self, local: bool, remote: bool) -> Vec<PickItem> {
         let Some(repo) = self.repo_state.as_ref() else {
             return Vec::new();
         };
         let mut items = Vec::new();
+        let revisions = crate::branch_menu::BranchRevisions::new(repo);
         if local {
             items.extend(
                 repo.branches
@@ -1013,7 +1015,7 @@ impl CtrlGitApp {
                     .map(|b| PickItem {
                         label: b.name.clone(),
                         detail: "remote".to_string(),
-                        value: b.name.clone(),
+                        value: revisions.revision(&b.name, true),
                     }),
             );
         }
@@ -1875,7 +1877,9 @@ impl CtrlGitApp {
                         .upstream
                         .as_ref()
                         .filter(|u| !u.gone)?;
-                    Some((upstream.name.clone(), name))
+                    // In full when a local branch has its name, as the branch menu's.
+                    let old = crate::branch_menu::branch_revision(repo, &upstream.name, true);
+                    Some((old, name))
                 });
                 if let Some((old, new)) = target {
                     let base = self.range_diff_base(&new);

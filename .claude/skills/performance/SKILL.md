@@ -308,6 +308,15 @@ python scripts/bench_repos.py sparse <scratch>/big-sparse
 CTRLGIT_BENCH_REPO=<scratch>/big-sparse cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture
 ```
 
+What the refresh's read of the worktrees costs with many of them: the operation in progress in
+each and the branch a rebase or a bisect holds there (it builds its own repository with 300 linked
+worktrees, `CTRLGIT_BENCH_WORKTREES` to change it, a third in a rebase and some in a bisect, or
+reads `CTRLGIT_BENCH_REPO`):
+
+```bash
+cargo test --release -p ctrlgit-core --test bench_worktrees -- --ignored --nocapture
+```
+
 **A change of up to ~10 % after a commit that doesn't touch the code being measured can be code
 layout, not a regression.** The linker puts ctrlgit-core's code before the dependencies' code, so
 any change in ctrlgit-core moves the code of zlib-rs, gix and the rest by a multiple of 16 bytes,
@@ -413,6 +422,7 @@ machine, after the work that introduced this skill:
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | a GitLab group of 5 000 projects (`bench_hosting_pages`, Windows): server at 200 ms a page / instant | 4.2 s / 1.0 s, 11 curl processes (was 12.5 s / 2.3 s, 51: one curl per page, in turn); three pages, instant: 185 ms (was 176 ms: the third page is asked with a fourth, the answers through files) |
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
+| the worktrees' operations and the branches a rebase or a bisect holds there, 300 worktrees (`bench_worktrees`, Linux): all / each; a full refresh | 10.0-10.1 ms / 33.4-33.7 µs; 29.0 ms (was 9.0-9.2 ms / 30.1-30.6 µs and 27.7-28.9 ms reading the operations alone: a `BISECT_LOG` probe per worktree, `head-name` or `BISECT_START` only where one is in progress) |
 | whether the branch was rewritten here, for the toolbar's *Force Push ↑N* (`bench_rewritten`, a reflog of 20 000 entries, Linux): upstream's tip in the reflog / not in it (all its 5 000 newest entries read) | 0.1 ms / 2.8 ms, 0 git processes; the same 0.1 ms on the kernel (1.5 million commits); a full refresh of `big-history` 36-38 ms as before (a first version walked from every reflog state, as `git rev-list <tip> --not <reflog>`: gix painted down to the oldest, 129 ms a refresh, over a minute on the kernel) |
 | the refresh's ahead/behind and `rewritten_here` walked as git walks (`git::inproc_walk`, review 2026-11-25 M27; `bench_rewritten`, `big-history` with `main` amended after its push / 5 000 commits ahead, Linux) | 0.16 ms / counts 9.3–9.4 ms (was 0.14 ms / 10.8–11.8 ms with gix's walk, wrong with dates out of order: the 0.02 ms are git's five commits of `SLOP`); Linux kernel, 43 branches without a commit-graph: 478 s (was 575 s; git 22 s) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |

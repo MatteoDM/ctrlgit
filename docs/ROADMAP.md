@@ -6,7 +6,8 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra nella
 sezione giusta, in ordine di utilità. Aggiornata al 2026-12-05 (il rebase interattivo di un ramo
-su un altro, la lista dei worktree che non si legge; prima, al 2026-12-04: i limiti rimasti del
+su un altro, la lista dei worktree che non si legge, i seguiti prima della fase 1a: le viste a 711
+punti, i nomi ambigui rimasti, i rami tenuti da `--update-refs`; prima, al 2026-12-04: i limiti rimasti del
 rebase che mette da parte i file non tracciati, `f08603bd`; prima, al 2026-12-02: la chiusura della review
 2026-12-01b; prima, al 2026-12-01: la chiusura della review 2026-12-01 e del piano della
 ristrutturazione; prima, al 2026-11-30: la chiusura dei due piani ancora aperti; prima, al
@@ -349,6 +350,47 @@ Sicurezza e flusso:
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
 ### Bassa priorità
+
+- [ ] **Le viste principali a 711 punti di larghezza** (05/12/2026, trovate correggendo l'editor del
+  rebase interattivo, l'unica vista corretta allora). Un portatile full HD con la scala di Windows
+  al 150 % dà 1280 punti, che con lo zoom di CtrlGit al massimo (`UI_ZOOM_MAX = 1.8`) diventano
+  711 × circa 400. `layout_problems()` sul repository dei nomi lunghi, a 711 × 400 e 711 × 600:
+  - **Compare**: l'etichetta *Compare* in alto a destra (x 675–760) è tagliata dal bordo della
+    finestra invece di essere accorciata;
+  - **pannello dei conflitti e merge tool**: *Conflict 1: 1 line* è tagliato nei due riquadri
+    laterali (x 90–175 e 257–343, larghi circa 64 punti);
+  - **console** a 711 × 400: la riga del comando lento che il test clicca (*12345ms*) non entra.
+
+  Grafo, *Changes* con il diff aperto e le Impostazioni (General, Appearance, Git & Identity,
+  Integrations, Graph View, Diff & Blame, Confirmations, Shortcuts) non hanno problemi.
+  `e2e_layout_survives_very_long_names` controlla 711 solo per l'editor del rebase: va esteso alle
+  altre viste quando reggono.
+
+- [ ] **Nomi ambigui rimasti fuori** (05/12/2026). Corretti i rami remoti accanto a un ramo locale
+  con lo stesso nome (menu, trascinamento, palette, Compare, *Add Worktree*, *Reset Local to Here*,
+  *Set Upstream…*) e i tag nel confronto. Restano:
+  - *Take File from Branch…* di un ramo locale `b` con un tag `b` prende il file del tag: la lista
+    è quella di *Switch to branch*, dove `refs/heads/b` staccherebbe HEAD;
+  - *Range-Diff*: `new` (un ramo locale) accanto a un tag con il suo nome, e la base che sceglie
+    da sé (`range_diff_base`, per esempio `origin/main`) accanto a un ramo locale `origin/main`.
+
+- [ ] **Rami tenuti da un rebase con `--update-refs` in un altro worktree** (05/12/2026, provato con
+  git 2.56). Oltre al ramo in rebase o in bisect, che CtrlGit ora tratta come checked out là
+  (`gitdir::held_branch_in`), git conta come in uso anche i rami di `rebase-merge/update-refs` del
+  rebase in corso: rifiuta `fetch` in quei rami, `branch -f` e `branch -D` ("used by worktree
+  at …"), ma non il checkout. CtrlGit non li legge: il menu del trascinamento offre ancora
+  *Fast-forward* di quel ramo, *Clean Up Branches…* lo propone, e un drop di commit lo sposta con
+  `update-ref` sotto il rebase. Anche la riga del worktree nella barra laterale dice "detached"
+  senza nominare il ramo in rebase. Dalla contro-revisione dello stesso giorno: un worktree
+  *prunable* (cartella sparita) non è letto dal refresh, quindi il menu del trascinamento e *Add
+  Worktree* non vedono un ramo che un rebase vi tiene ancora, mentre le azioni del core sì
+  (`gitdir::held_branches` legge la Git directory); e `Worktree::held_branch` tiene un solo ramo
+  per worktree, dove git ne conta due (il rebase di `a` iniziato durante un bisect partito da `b`).
+
+- [ ] **Un ramo locale chiamato `LOCAL` o come un remoto, come bersaglio del trascinamento**
+  (contro-revisione del 05/12/2026, c'era già prima): `drop_menu_offers` lo prende per l'intestazione
+  LOCAL o per il gruppo del remoto (`origin`), perché il bersaglio non distingue una sezione da un
+  ramo.
 
 - [ ] **Fiducia oltre il controllo all'apertura** (tolto il 30/11/2026 dal piano
   [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md), che nella sezione

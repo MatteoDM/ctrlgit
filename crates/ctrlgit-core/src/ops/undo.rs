@@ -217,7 +217,13 @@ fn branches_moved_along(
         Err(_) => return Ok(Vec::new()),
     };
     // A branch checked out in another worktree stays where it is: moving it would change the
-    // commit under that worktree's files.
+    // commit under that worktree's files. So does one a rebase or a bisect holds there (HEAD
+    // detached, so `%(worktreepath)` leaves it out), which git counts as checked out there.
+    let held = if listed.trim().is_empty() {
+        Default::default()
+    } else {
+        crate::repo::held_branches(root)
+    };
     let candidates: Vec<(&str, &str)> = listed
         .lines()
         .filter_map(|line| {
@@ -225,7 +231,8 @@ fn branches_moved_along(
             let name = fields.next()?;
             let tip = fields.next()?;
             let worktree = fields.next().unwrap_or("");
-            (name != current && worktree.is_empty()).then_some((name, tip))
+            (name != current && worktree.is_empty() && !held.contains_key(name))
+                .then_some((name, tip))
         })
         .collect();
     if candidates.is_empty() {

@@ -1662,3 +1662,214 @@ fn a_worktree_list_git_cannot_read_comes_with_its_error() {
     assert_eq!(again.worktrees.len(), 2);
     assert_eq!(again.worktrees_error, None);
 }
+
+/// A branch being rebased or bisected in another worktree: `git worktree list` says that
+/// worktree is detached and `%(worktreepath)` leaves the branch out, but git refuses to check it
+/// out, move it or delete it there ("branch refs/heads/a is being rebased at …", git 2.56). The
+/// refresh reads which branch from that worktree's Git directory (`rebase-merge/head-name`,
+/// `BISECT_START`), and what refuses a branch checked out elsewhere refuses it too: the
+/// interactive rebase's plan and *Clean Up Branches…*. A bisect started on a detached HEAD holds
+/// nothing.
+#[test]
+fn a_branch_being_rebased_or_bisected_in_another_worktree_is_held_there() {
+    let repo = Scratch::new("held_branch");
+    for n in 1..=4 {
+        repo.commit("f.txt", &format!("{n}\n"), &format!("main {n}"));
+    }
+    run_git(&repo.0, &["branch", "a", "main~2"]);
+    run_git(&repo.0, &["branch", "b", "main~1"]);
+    struct RemovedOnDrop(Vec<std::path::PathBuf>);
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let beside = |name: &str| {
+        repo.0.with_file_name(format!(
+            "{}-{name}",
+            repo.0.file_name().unwrap().to_str().unwrap()
+        ))
+    };
+    let sides = RemovedOnDrop(vec![beside("a"), beside("b"), beside("c")]);
+    let [side_a, side_b, side_c] = &sides.0[..] else {
+        unreachable!()
+    };
+    run_git(
+        &repo.0,
+        &["worktree", "add", "-q", side_a.to_str().unwrap(), "a"],
+    );
+    run_git(
+        &repo.0,
+        &["worktree", "add", "-q", side_b.to_str().unwrap(), "b"],
+    );
+    run_git(
+        &repo.0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            side_c.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(side_a.join("f.txt"), "theirs\n").unwrap();
+    run_git(side_a, &["commit", "-qam", "conflicting"]);
+    let rebase = common::git()
+        .args(["rebase", "main"])
+        .current_dir(side_a)
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase stops at its conflict");
+    run_git(side_b, &["bisect", "start", "main", "main~3"]);
+    run_git(side_c, &["bisect", "start", "main", "main~3"]);
+
+    let state = assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
+        .expect("assemble repository state");
+    let held = |side: &std::path::Path| {
+        let side = std::fs::canonicalize(side).unwrap();
+        let worktree = state
+            .worktrees
+            .iter()
+            .find(|w| std::fs::canonicalize(&w.path).ok().as_ref() == Some(&side))
+            .expect("the worktree is listed");
+        assert_eq!(worktree.branch, None, "listed detached");
+        worktree.held_branch.clone()
+    };
+    use ctrlgit_core::types::{HeldBranch, HeldBy};
+    assert_eq!(
+        held(side_a),
+        Some(HeldBranch {
+            name: "a".into(),
+            by: HeldBy::Rebase
+        })
+    );
+    assert_eq!(
+        held(side_b),
+        Some(HeldBranch {
+            name: "b".into(),
+            by: HeldBy::Bisect
+        })
+    );
+    assert_eq!(held(side_c), None, "a bisect of a detached HEAD");
+
+    let refused = ctrlgit_core::interactive_rebase::onto_rebase_plan(repo.root(), "a", "main")
+        .expect_err("git would refuse to check 'a' out");
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("'a' is being rebased in the worktree at '")
+            && refused.ends_with("': finish the rebase there to rebase it."),
+        "{refused}"
+    );
+
+    // `b` is merged into main, and git refuses to delete it.
+    let cleanup = ctrlgit_core::ops::branch_cleanup(repo.root()).expect("clean-up");
+    assert!(
+        !cleanup.branches.iter().any(|branch| branch.name == "b"),
+        "{cleanup:?}"
+    );
+    assert_eq!(cleanup.in_other_worktrees, ["b (being bisected)"]);
+
+    // Once the rebase and the bisect end, nothing is held.
+    run_git(side_a, &["rebase", "--abort"]);
+    run_git(side_b, &["bisect", "reset"]);
+    let state = assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
+        .expect("assemble repository state");
+    assert!(state.worktrees.iter().all(|w| w.held_branch.is_none()));
+}
+
+/// A rebase of the detached HEAD a bisect left still holds the bisected branch (git refuses to
+/// check it out elsewhere: "'d' is already used by worktree"), and a worktree added with
+/// relative paths (`worktree.useRelativePaths`) is named by its folder, not by the relative
+/// path its Git directory keeps.
+#[test]
+fn a_bisect_under_a_detached_rebase_and_a_relative_worktree_still_hold_their_branch() {
+    let repo = Scratch::new("held_under_rebase");
+    for n in 1..=4 {
+        repo.commit("f.txt", &format!("{n}\n"), &format!("main {n}"));
+    }
+    run_git(&repo.0, &["branch", "d", "main"]);
+    run_git(&repo.0, &["branch", "e", "main~2"]);
+    run_git(&repo.0, &["checkout", "-q", "--detach"]);
+    struct RemovedOnDrop(Vec<std::path::PathBuf>);
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let beside = |name: &str| {
+        repo.0.with_file_name(format!(
+            "{}-{name}",
+            repo.0.file_name().unwrap().to_str().unwrap()
+        ))
+    };
+    let sides = RemovedOnDrop(vec![beside("d"), beside("e")]);
+    let [side_d, side_e] = &sides.0[..] else {
+        unreachable!()
+    };
+    run_git(
+        &repo.0,
+        &["worktree", "add", "-q", side_d.to_str().unwrap(), "d"],
+    );
+    run_git(side_d, &["bisect", "start", "d", "d~3"]);
+    let rebase = common::git()
+        .args(["rebase", "--exec", "false", "HEAD~1"])
+        .current_dir(side_d)
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase stops at its command");
+    run_git(
+        &repo.0,
+        &[
+            "-c",
+            "worktree.useRelativePaths=true",
+            "worktree",
+            "add",
+            "-q",
+            side_e.to_str().unwrap(),
+            "e",
+        ],
+    );
+    std::fs::write(side_e.join("f.txt"), "theirs\n").unwrap();
+    run_git(side_e, &["commit", "-qam", "conflicting"]);
+    let rebase = common::git()
+        .args(["rebase", "main"])
+        .current_dir(side_e)
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase stops at its conflict");
+
+    let state = assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
+        .expect("assemble repository state");
+    let mut held: Vec<_> = state
+        .worktrees
+        .iter()
+        .filter_map(|w| w.held_branch.clone())
+        .map(|held| (held.name, held.by))
+        .collect();
+    held.sort_by(|a, b| a.0.cmp(&b.0));
+    use ctrlgit_core::types::HeldBy;
+    assert_eq!(
+        held,
+        [
+            ("d".to_string(), HeldBy::Bisect),
+            ("e".to_string(), HeldBy::Rebase)
+        ]
+    );
+
+    let refused = ctrlgit_core::interactive_rebase::onto_rebase_plan(repo.root(), "e", "main")
+        .expect_err("git would refuse to check 'e' out")
+        .to_string();
+    let folder = std::fs::canonicalize(side_e).unwrap();
+    assert!(
+        refused.contains(&format!(
+            "'e' is being rebased in the worktree at '{}'",
+            folder.display()
+        )),
+        "{refused}"
+    );
+}

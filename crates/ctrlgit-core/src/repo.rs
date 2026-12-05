@@ -652,29 +652,13 @@ fn assemble_repo_state_with_status(
             .unwrap_or_default();
             parse_stashes(&stash_out)
         });
-        let t_worktrees = checks.spawn(s, || {
-            let listing = worktree_listing(|| {
-                read_or_git(
-                    root,
-                    inproc_state::worktree_output,
-                    &["worktree", "list", "--porcelain"],
-                )
-            });
+        let t_worktrees = checks.spawn(s, || match read_worktrees(root) {
+            Ok(worktrees) => (worktrees, None),
             // A list that cannot be read is not an empty one: the sidebar says why.
-            let (worktree_out, error) = match listing {
-                Ok(out) => (out, None),
-                Err(error) => {
-                    log::warn!("`git worktree list` failed: {error}");
-                    (String::new(), Some(git_message(error)))
-                }
-            };
-            let mut worktrees = parse_worktrees(&worktree_out, root);
-            mark_current_worktree_by_real_path(&mut worktrees, root);
-            for worktree in worktrees.iter_mut().filter(|w| !w.current && !w.prunable) {
-                worktree.operation =
-                    crate::git::gitdir::detect_operation(Path::new(&worktree.path));
+            Err(error) => {
+                log::warn!("`git worktree list` failed: {error}");
+                (Vec::new(), Some(git_message(error)))
             }
-            (worktrees, error)
         });
         let t_remotes = checks.spawn(s, || {
             let remote_v_out = read_or_git(root, inproc_state::remote_v_output, &["remote", "-v"])
@@ -1784,6 +1768,53 @@ pub(crate) fn worktree_listing(mut read: impl FnMut() -> AppResult<String>) -> A
         std::thread::sleep(std::time::Duration::from_millis(50));
         read()
     })
+}
+
+/// The worktrees of the repository at `root`, as `git worktree list` lists them
+/// ([`worktree_listing`]), the current one marked, with the operation in progress in each other
+/// one and the local branch a rebase or a bisect holds in each
+/// (`gitdir::detect_worktree_operation`): a few probes per worktree, never per branch, and a
+/// git process only when the list can't be read in process. A branch being rebased or bisected
+/// there is listed detached, and is still checked out there to git.
+pub fn read_worktrees(root: &str) -> AppResult<Vec<Worktree>> {
+    let listing = worktree_listing(|| {
+        read_or_git(
+            root,
+            inproc_state::worktree_output,
+            &["worktree", "list", "--porcelain"],
+        )
+    })?;
+    let mut worktrees = parse_worktrees(&listing, root);
+    mark_current_worktree_by_real_path(&mut worktrees, root);
+    for worktree in worktrees.iter_mut().filter(|w| !w.prunable) {
+        let (operation, held) =
+            crate::git::gitdir::detect_worktree_operation(Path::new(&worktree.path));
+        worktree.held_branch = held;
+        // The current one's is `RepoState::operation`.
+        if !worktree.current {
+            worktree.operation = operation;
+        }
+    }
+    Ok(worktrees)
+}
+
+/// The local branches a rebase or a bisect holds in a worktree of the repository at `root`
+/// (`gitdir::held_branches`), by full name (`refs/heads/a`): that worktree's folder, what holds
+/// the branch, and whether it is the worktree at `root`. `%(worktreepath)` of `git for-each-ref`
+/// leaves them out (HEAD is detached there), but git refuses to check them out, move them or
+/// delete them.
+pub(crate) fn held_branches(
+    root: &str,
+) -> std::collections::HashMap<String, (String, crate::types::HeldBy, bool)> {
+    crate::git::gitdir::held_branches(Path::new(root))
+        .into_iter()
+        .map(|(held, folder, here)| {
+            (
+                format!("refs/heads/{}", held.name),
+                (folder.to_string_lossy().into_owned(), held.by, here),
+            )
+        })
+        .collect()
 }
 
 /// What git said, without the "Git error: " a git failure is shown with elsewhere.

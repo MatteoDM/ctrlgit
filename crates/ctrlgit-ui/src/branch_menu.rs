@@ -4,7 +4,7 @@
 
 use crate::icons::*;
 use crate::theme::*;
-use ctrlgit_core::types::{Branch, RepoState, Row, Scope};
+use ctrlgit_core::types::{Branch, HeldBy, RepoState, Row, Scope};
 use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -67,10 +67,11 @@ pub enum BranchAction {
     /// Show what merging the branch into the checked-out one, or rebasing onto it, would
     /// leave in conflict (`git merge-tree --write-tree`), then offer to run either.
     PreviewConflicts(String),
-    /// `source` was dropped on local branch `target`: open the drop menu there.
+    /// `source` was dropped on branch `target` (or on the LOCAL section, `LOCAL`, or on a remote,
+    /// its name, neither of them remote): open the drop menu there.
     Dropped {
         source: BranchDragPayload,
-        target: String,
+        target: BranchDragPayload,
     },
 }
 
@@ -621,6 +622,8 @@ pub fn remote_branch_menu(
         }
     };
     let mut preview_action = None;
+    // What the actions that run git name it: in full when a local branch or a tag has its name.
+    let revision = branch_revision(repo, name, true);
     let local = ctrlgit_core::ops::local_name_of_remote_branch(name);
     let local_exists = repo.branches.iter().any(|b| b.name == local);
     let checkout_label = if local_exists {
@@ -632,7 +635,7 @@ pub fn remote_branch_menu(
         ui,
         checkout_label.into(),
         "",
-        BranchAction::Checkout(name.to_string()),
+        BranchAction::Checkout(revision.clone()),
     );
     if let Some(branch) = local_to_reset(repo, name) {
         item(
@@ -641,7 +644,7 @@ pub fn remote_branch_menu(
                 .color(warning())
                 .into(),
             "Move the local branch to this remote branch, dropping commits only it has: after a rebase or force push on the remote",
-            BranchAction::ResetLocalToRemote(name.to_string()),
+            BranchAction::ResetLocalToRemote(revision.clone()),
         );
     }
     if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
@@ -652,7 +655,7 @@ pub fn remote_branch_menu(
                 ui,
                 format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
                 "git merge --ff-only",
-                BranchAction::FastForwardCurrent(name.to_string()),
+                BranchAction::FastForwardCurrent(revision.clone()),
             );
         }
         if !contained {
@@ -660,14 +663,14 @@ pub fn remote_branch_menu(
                 ui,
                 format!("\u{E280} Merge '{name}' into '{current}'").into(),
                 "",
-                BranchAction::MergeIntoCurrent(name.to_string()),
+                BranchAction::MergeIntoCurrent(revision.clone()),
             );
             if !behind {
                 item(
                     ui,
                     format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
                     "",
-                    BranchAction::RebaseCurrentOnto(name.to_string()),
+                    BranchAction::RebaseCurrentOnto(revision.clone()),
                 );
             }
         }
@@ -678,11 +681,11 @@ pub fn remote_branch_menu(
                 ui,
                 format!("\u{E026} Interactive Rebase '{current}' onto '{name}'…").into(),
                 "git rebase -i",
-                BranchAction::InteractiveRebaseCurrentOnto(name.to_string()),
+                BranchAction::InteractiveRebaseCurrentOnto(revision.clone()),
             );
         }
         if !contained {
-            preview_action = preview_conflicts_item(ui, name);
+            preview_action = preview_conflicts_item(ui, &revision);
         }
         if head != hash {
             item(
@@ -690,8 +693,8 @@ pub fn remote_branch_menu(
                 format!("\u{E0A0} Compare '{name}' with '{current}'").into(),
                 "",
                 BranchAction::Compare {
-                    base: current.to_string(),
-                    head: name.to_string(),
+                    base: branch_revision(repo, current, false),
+                    head: revision.clone(),
                 },
             );
         }
@@ -701,19 +704,19 @@ pub fn remote_branch_menu(
         ui,
         "\u{E3D4} Create Branch Here...".into(),
         "",
-        BranchAction::CreateBranchPrompt(name.to_string()),
+        BranchAction::CreateBranchPrompt(revision.clone()),
     );
     item(
         ui,
         "\u{E478} Create Tag Here...".into(),
         "",
-        BranchAction::CreateTagPrompt(name.to_string()),
+        BranchAction::CreateTagPrompt(revision.clone()),
     );
     item(
         ui,
         "\u{E25E} Create Worktree...".into(),
         "",
-        BranchAction::CreateWorktreePrompt(name.to_string()),
+        BranchAction::CreateWorktreePrompt(revision.clone()),
     );
     if is_solo_ref(repo, &remote_solo_ref(name)) {
         item(
@@ -751,6 +754,70 @@ pub fn remote_branch_menu(
     action.or(preview_action)
 }
 
+/// How an action names branch `name`, a remote branch when `remote`, to git so that it means
+/// that branch: its full name when something git takes first has the same name — a local branch
+/// for a remote branch (`origin/feat`: git takes the local branch `origin/feat`, with only a
+/// warning, "refname 'origin/feat' is ambiguous"), a tag for either — and `name` otherwise, so
+/// that hooks, the reflog and merge messages read what they read from git itself. From the loaded
+/// state, no git. A local branch's full name is only for reads (Compare): `git checkout
+/// refs/heads/b` detaches HEAD, and `ops::checkout`, `ops::merge` and the rest already take the
+/// branch `b` over a tag `b`.
+pub fn branch_revision(repo: &RepoState, name: &str, remote: bool) -> String {
+    let local = || repo.branches.iter().any(|branch| branch.name == name);
+    let tag = || repo.tags.iter().any(|tag| tag.name == name);
+    revision_of(name, remote, local, tag)
+}
+
+/// [`branch_revision`] of many branches, as a list draws them every frame (Compare's picker):
+/// the names of the local branches and the tags are gathered once, not walked for each branch.
+pub struct BranchRevisions<'a> {
+    locals: HashSet<&'a str>,
+    tags: HashSet<&'a str>,
+}
+
+impl<'a> BranchRevisions<'a> {
+    pub fn new(repo: &'a RepoState) -> Self {
+        Self {
+            locals: repo.branches.iter().map(|b| b.name.as_str()).collect(),
+            tags: repo.tags.iter().map(|t| t.name.as_str()).collect(),
+        }
+    }
+
+    pub fn revision(&self, name: &str, remote: bool) -> String {
+        revision_of(
+            name,
+            remote,
+            || self.locals.contains(name),
+            || self.tags.contains(name),
+        )
+    }
+}
+
+fn revision_of(
+    name: &str,
+    remote: bool,
+    local: impl Fn() -> bool,
+    tag: impl Fn() -> bool,
+) -> String {
+    if remote {
+        if local() || tag() {
+            return format!("refs/remotes/{name}");
+        }
+    } else if tag() {
+        return format!("refs/heads/{name}");
+    }
+    name.to_string()
+}
+
+/// [`branch_revision`] of the branch `payload` carries.
+fn payload_revision(repo: &RepoState, payload: &BranchDragPayload) -> String {
+    if payload.remote {
+        branch_revision(repo, &payload.name, true)
+    } else {
+        payload.name.clone()
+    }
+}
+
 fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&'a str> {
     if payload.remote {
         repo.remote_branches
@@ -765,14 +832,25 @@ fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&
     }
 }
 
-/// The folder of the other worktree where local branch `branch` is checked out, if it is: git
-/// refuses to check it out here, and so to rebase or merge into it, and to move it with a fetch
-/// (the fast-forward of a branch not checked out). From the loaded state, no git.
-pub fn checked_out_elsewhere<'a>(repo: &'a RepoState, branch: &str) -> Option<&'a str> {
+/// The folder of the other worktree where local branch `branch` is checked out, if it is, with
+/// what holds it there when that worktree's HEAD is detached: a rebase or a bisect of it, which
+/// git counts as checked out there too (`None` for a branch simply checked out). git refuses to
+/// check it out here, and so to rebase or merge into it, and to move it with a fetch (the
+/// fast-forward of a branch not checked out). From the loaded state, no git.
+pub fn checked_out_elsewhere<'a>(
+    repo: &'a RepoState,
+    branch: &str,
+) -> Option<(&'a str, Option<HeldBy>)> {
     repo.worktrees
         .iter()
-        .find(|worktree| !worktree.current && worktree.branch.as_deref() == Some(branch))
-        .map(|worktree| worktree.path.as_str())
+        .filter(|worktree| !worktree.current)
+        .find_map(|worktree| {
+            if worktree.branch.as_deref() == Some(branch) {
+                return Some((worktree.path.as_str(), None));
+            }
+            let held = worktree.held_branch.as_ref()?;
+            (held.name == branch).then_some((worktree.path.as_str(), Some(held.by)))
+        })
 }
 
 /// Adds `note` to what the drop menu says, after what it already says.
@@ -829,10 +907,13 @@ fn changes_branch(action: &DropAction) -> Option<(&str, &'static str)> {
 
 /// Leaves out the actions on a branch checked out in another worktree, which git would refuse
 /// (to check it out, or to fetch into it), and says why once per branch, with what was left out:
-/// *'a' is checked out in the worktree at '…': merge into it or rebase it there.*
+/// *'a' is checked out in the worktree at '…': merge into it or rebase it there.* A branch a
+/// rebase or a bisect holds there is said so: *'a' is being rebased in the worktree at '…':
+/// finish the rebase there to merge into it or rebase it.*
 fn leave_out_branches_checked_out_elsewhere(menu: &mut BranchDropMenu, repo: &RepoState) {
-    // (branch, its folder, what was left out) in the order the menu offered them.
-    let mut left_out: Vec<(String, String, Vec<&'static str>)> = Vec::new();
+    // (branch, its folder, what holds it, what was left out) in the order the menu offered them.
+    type LeftOut = (String, String, Option<HeldBy>, Vec<&'static str>);
+    let mut left_out: Vec<LeftOut> = Vec::new();
     menu.actions.retain(|action| {
         let Some((branch, verb)) = changes_branch(action) else {
             return true;
@@ -841,17 +922,17 @@ fn leave_out_branches_checked_out_elsewhere(menu: &mut BranchDropMenu, repo: &Re
         if repo.branch.as_deref() == Some(branch) {
             return true;
         }
-        let Some(folder) = checked_out_elsewhere(repo, branch) else {
+        let Some((folder, held)) = checked_out_elsewhere(repo, branch) else {
             return true;
         };
         match left_out.iter_mut().find(|(name, ..)| *name == branch) {
             Some((.., verbs)) if !verbs.contains(&verb) => verbs.push(verb),
             Some(_) => {}
-            None => left_out.push((branch.to_string(), folder.to_string(), vec![verb])),
+            None => left_out.push((branch.to_string(), folder.to_string(), held, vec![verb])),
         }
         false
     });
-    for (branch, folder, mut verbs) in left_out {
+    for (branch, folder, held, mut verbs) in left_out {
         let order = |verb: &&str| {
             ["fast-forward it", "merge into it", "rebase it"]
                 .iter()
@@ -863,10 +944,17 @@ fn leave_out_branches_checked_out_elsewhere(menu: &mut BranchDropMenu, repo: &Re
             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
             None => continue,
         };
-        add_note(
-            menu,
-            format!("'{branch}' is checked out in the worktree at '{folder}': {said} there."),
-        );
+        let note = match held {
+            None => {
+                format!("'{branch}' is checked out in the worktree at '{folder}': {said} there.")
+            }
+            Some(by) => format!(
+                "'{branch}' is {} in the worktree at '{folder}': finish the {} there to {said}.",
+                by.being(),
+                by.operation()
+            ),
+        };
+        add_note(menu, note);
     }
 }
 
@@ -876,7 +964,7 @@ pub fn drop_menu_for(
     repo: &RepoState,
     ancestry: &dyn Fn(&str, &str) -> Option<bool>,
     source: &BranchDragPayload,
-    target: &str,
+    target: &BranchDragPayload,
     pos: Pos2,
 ) -> BranchDropMenu {
     let mut menu = drop_menu_offers(repo, ancestry, source, target, pos);
@@ -889,13 +977,13 @@ fn drop_menu_offers(
     repo: &RepoState,
     ancestry: &dyn Fn(&str, &str) -> Option<bool>,
     source: &BranchDragPayload,
-    target: &str,
+    target: &BranchDragPayload,
     pos: Pos2,
 ) -> BranchDropMenu {
     let mut menu = BranchDropMenu {
         root: repo.root.clone(),
         source: source.name.clone(),
-        target: target.to_string(),
+        target: target.name.clone(),
         current: repo.branch.clone(),
         pos,
         actions: Vec::new(),
@@ -903,24 +991,20 @@ fn drop_menu_offers(
     };
 
     // Case 0: Dropping a remote branch onto LOCAL section
-    if target == "LOCAL" {
+    if !target.remote && target.name == "LOCAL" {
         if source.remote {
-            let short_name = source
-                .name
-                .split_once('/')
-                .map(|(_, b)| b)
-                .unwrap_or(&source.name);
             menu.actions.push(DropAction::CheckoutRemote {
-                remote_branch: source.name.clone(),
-                local_name: short_name.to_string(),
+                remote_branch: branch_revision(repo, &source.name, true),
+                local_name: ctrlgit_core::ops::local_name_of_remote_branch(&source.name)
+                    .to_string(),
             });
         }
         return menu;
     }
 
     // Case 1: Dropping a local branch onto a remote group (e.g. target == "origin")
-    if !source.remote && repo.remotes.iter().any(|r| r == target) {
-        let remote_name = target.to_string();
+    if !source.remote && !target.remote && repo.remotes.contains(&target.name) {
+        let remote_name = target.name.clone();
         let remote_branch_name = source.name.clone();
         let full_remote_ref = format!("{remote_name}/{remote_branch_name}");
         menu.actions.push(DropAction::Push {
@@ -950,33 +1034,32 @@ fn drop_menu_offers(
             .any(|rb| rb.name == full_remote_ref)
         {
             menu.actions.push(DropAction::Compare {
-                base: full_remote_ref,
-                head: source.name.clone(),
+                base: branch_revision(repo, &full_remote_ref, true),
+                head: branch_revision(repo, &source.name, false),
             });
         }
         return menu;
     }
 
-    let target_is_remote = repo.remote_branches.iter().any(|rb| rb.name == target);
+    let target_is_remote = target.remote;
     let source_hash = branch_hash(repo, source);
-    let target_hash = if target_is_remote {
-        repo.remote_branches
-            .iter()
-            .find(|rb| rb.name == target)
-            .map(|rb| rb.hash.as_str())
-    } else {
-        repo.branches
-            .iter()
-            .find(|b| b.name == target)
-            .map(|b| b.hash.as_str())
-    };
+    let target_hash = branch_hash(repo, target);
 
     let (Some(source_hash), Some(target_hash)) = (source_hash, target_hash) else {
         menu.note = Some("This branch no longer exists.".to_string());
         return menu;
     };
 
-    let (s, t) = (source.name.clone(), target.to_string());
+    // `s` and `t` are what the menu says; `s_rev` and `t_rev` what the actions that run git
+    // name: a remote branch in full when a local branch or a tag has its name.
+    let (s, t) = (source.name.clone(), target.name.clone());
+    let (s_rev, t_rev) = (
+        payload_revision(repo, source),
+        payload_revision(repo, target),
+    );
+    // What Compare reads: a local branch in full when a tag has its name.
+    let compared =
+        |payload: &BranchDragPayload| branch_revision(repo, &payload.name, payload.remote);
     let target_behind = ancestry(target_hash, source_hash);
     let source_merged = ancestry(source_hash, target_hash);
 
@@ -990,10 +1073,10 @@ fn drop_menu_offers(
             });
 
         // 1. Integration operations: Rebase & Merge at the very top (GitKraken style)
-        offer_rebase(&mut menu, &s, &t);
-        offer_interactive_rebase(&mut menu, &s, &t, source_merged);
+        offer_rebase(&mut menu, &s, &t_rev);
+        offer_interactive_rebase(&mut menu, &s, &t_rev, source_merged);
         menu.actions.push(DropAction::Merge {
-            source: t.clone(),
+            source: t_rev.clone(),
             into: s.clone(),
         });
 
@@ -1064,8 +1147,8 @@ fn drop_menu_offers(
 
         // 3. Inspection & PR
         menu.actions.push(DropAction::Compare {
-            base: t.clone(),
-            head: s.clone(),
+            base: compared(target),
+            head: compared(source),
         });
         menu.actions
             .push(DropAction::CreatePullRequest { head: s, base: t });
@@ -1082,10 +1165,10 @@ fn drop_menu_offers(
             });
 
         // 1. Integration operations: Rebase & Merge
-        offer_rebase(&mut menu, &t, &s);
-        offer_interactive_rebase(&mut menu, &t, &s, target_behind);
+        offer_rebase(&mut menu, &t, &s_rev);
+        offer_interactive_rebase(&mut menu, &t, &s_rev, target_behind);
         menu.actions.push(DropAction::Merge {
-            source: s.clone(),
+            source: s_rev.clone(),
             into: t.clone(),
         });
 
@@ -1097,7 +1180,7 @@ fn drop_menu_offers(
         } else if target_behind != Some(false) {
             menu.actions.push(DropAction::FastForward {
                 branch: t.clone(),
-                to: s.clone(),
+                to: s_rev.clone(),
             });
         } else if source_merged == Some(true) {
             add_note(&mut menu, format!("'{t}' already contains '{s}'."));
@@ -1116,8 +1199,8 @@ fn drop_menu_offers(
 
         // 3. Inspection & PR
         menu.actions.push(DropAction::Compare {
-            base: s.clone(),
-            head: t.clone(),
+            base: compared(source),
+            head: compared(target),
         });
         menu.actions
             .push(DropAction::CreatePullRequest { head: t, base: s });
@@ -1133,8 +1216,8 @@ fn drop_menu_offers(
             );
         }
         menu.actions.push(DropAction::Compare {
-            base: t.clone(),
-            head: s.clone(),
+            base: compared(target),
+            head: compared(source),
         });
         menu.actions
             .push(DropAction::CreatePullRequest { head: s, base: t });
@@ -1245,7 +1328,8 @@ pub fn branch_drag_and_drop(
         name: name.to_string(),
         remote,
     });
-    let droppable = |payload: &BranchDragPayload| payload.name != name;
+    // Not on itself; a local branch named like a remote branch is another branch.
+    let droppable = |payload: &BranchDragPayload| payload.name != name || payload.remote != remote;
     if resp
         .dnd_hover_payload::<BranchDragPayload>()
         .is_some_and(|payload| droppable(&payload))
@@ -1495,8 +1579,8 @@ pub fn local_branch_menu(
                     ui,
                     format!("\u{E0A0} Compare with '{}'", upstream.name).into(),
                     BranchAction::Compare {
-                        base: upstream.name.clone(),
-                        head: name.clone(),
+                        base: branch_revision(repo, &upstream.name, true),
+                        head: branch_revision(repo, name, false),
                     },
                 );
             }
@@ -1561,8 +1645,8 @@ pub fn local_branch_menu(
                 ui,
                 format!("\u{E0A0} Compare '{name}' with '{current}'").into(),
                 BranchAction::Compare {
-                    base: current.to_string(),
-                    head: name.clone(),
+                    base: branch_revision(repo, current, false),
+                    head: branch_revision(repo, name, false),
                 },
             );
         }
@@ -1593,7 +1677,7 @@ pub fn local_branch_menu(
             ui,
             format!("\u{E0A0} Range-Diff with '{}'…", upstream.name).into(),
             BranchAction::RangeDiff {
-                old: upstream.name.clone(),
+                old: branch_revision(repo, &upstream.name, true),
                 new: name.clone(),
             },
         );
@@ -1802,6 +1886,13 @@ mod tests {
         BranchDragPayload {
             name: name.into(),
             remote: false,
+        }
+    }
+
+    fn remote(name: &str) -> BranchDragPayload {
+        BranchDragPayload {
+            name: name.into(),
+            remote: true,
         }
     }
 
@@ -2247,7 +2338,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "main",
+            &local("main"),
             Pos2::ZERO,
         );
         assert_eq!(
@@ -2272,7 +2363,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("other"),
-            "main",
+            &local("main"),
             Pos2::ZERO,
         );
         assert!(
@@ -2301,7 +2392,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("old"),
-            "main",
+            &local("main"),
             Pos2::ZERO,
         );
         assert_eq!(
@@ -2327,12 +2418,13 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
+            held_branch: None,
         }];
         let menu = drop_menu_for(
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("other"),
-            "main",
+            &local("main"),
             Pos2::ZERO,
         );
         assert!(
@@ -2378,7 +2470,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("other"),
-            "origin/main",
+            &remote("origin/main"),
             Pos2::ZERO,
         );
         assert!(
@@ -2417,6 +2509,7 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
+            held_branch: None,
         }];
         // old is behind feature: fast-forward and merge into old are left out, the interactive
         // rebase of feature onto old stays.
@@ -2424,7 +2517,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "old",
+            &local("old"),
             Pos2::ZERO,
         );
         assert_eq!(
@@ -2448,7 +2541,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("main"),
-            "other",
+            &local("other"),
             Pos2::ZERO,
         );
         assert_eq!(
@@ -2478,7 +2571,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "main",
+            &local("main"),
             Pos2::ZERO,
         );
         assert_eq!(
@@ -2508,7 +2601,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "main",
+            &local("main"),
             Pos2::ZERO,
         );
         assert!(
@@ -2523,6 +2616,189 @@ mod tests {
             menu.actions
         );
         assert_eq!(menu.note, None);
+    }
+
+    /// A branch a rebase or a bisect holds in another worktree: `git worktree list` says that
+    /// worktree is detached, but git refuses to check the branch out here (merge into it, rebase
+    /// it) and to fetch into it (fast-forward it), as for a branch checked out there. The menu
+    /// leaves those out and says it is being rebased or bisected there.
+    #[test]
+    fn a_branch_being_rebased_or_bisected_in_another_worktree_is_left_out_as_checked_out_there() {
+        let mut repo = repo();
+        repo.worktrees = vec![ctrlgit_core::types::Worktree {
+            path: "/work/other-worktree".into(),
+            hash: "a".into(),
+            branch: None,
+            current: false,
+            main: false,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: Some("rebase".into()),
+            held_branch: Some(ctrlgit_core::types::HeldBranch {
+                name: "other".into(),
+                by: HeldBy::Rebase,
+            }),
+        }];
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("main"),
+            &local("other"),
+            Pos2::ZERO,
+        );
+        assert_eq!(
+            menu.actions,
+            [
+                DropAction::Rebase {
+                    branch: "main".into(),
+                    onto: "other".into()
+                },
+                DropAction::InteractiveRebase {
+                    branch: "main".into(),
+                    onto: "other".into()
+                },
+            ]
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'other' is being rebased in the worktree at '/work/other-worktree': finish the rebase there to merge into it or rebase it."
+            )
+        );
+
+        // A bisect of `old` there: fast-forwarding it and merging into it are left out.
+        repo.worktrees[0].operation = None;
+        repo.worktrees[0].held_branch = Some(ctrlgit_core::types::HeldBranch {
+            name: "old".into(),
+            by: HeldBy::Bisect,
+        });
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            &local("old"),
+            Pos2::ZERO,
+        );
+        assert_eq!(
+            menu.actions,
+            [DropAction::InteractiveRebase {
+                branch: "feature".into(),
+                onto: "old".into()
+            }]
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'old' is being bisected in the worktree at '/work/other-worktree': finish the bisect there to fast-forward it or merge into it."
+            )
+        );
+        // The worktree open here holds nothing elsewhere.
+        repo.worktrees[0].current = true;
+        assert_eq!(checked_out_elsewhere(&repo, "old"), None);
+    }
+
+    /// A local branch `origin/feature` beside the remote branch `origin/feature`: git takes the
+    /// local one for `origin/feature`, so what acts on the remote branch names it in full, and a
+    /// drop on the local branch is a drop on a local branch. A tag has a branch named in full for
+    /// Compare only.
+    #[test]
+    fn a_remote_branch_beside_a_local_branch_of_its_name_is_named_in_full() {
+        let mut repo = repo();
+        repo.branches.push(branch("origin/feature", "c", false));
+        repo.remote_branches = vec![
+            ctrlgit_core::types::NamedRef {
+                name: "origin/feature".into(),
+                hash: "d".into(),
+            },
+            ctrlgit_core::types::NamedRef {
+                name: "origin/main".into(),
+                hash: "b".into(),
+            },
+        ];
+        repo.tags = vec![ctrlgit_core::types::NamedRef {
+            name: "feature".into(),
+            hash: "a".into(),
+        }];
+        assert_eq!(
+            branch_revision(&repo, "origin/feature", true),
+            "refs/remotes/origin/feature"
+        );
+        assert_eq!(branch_revision(&repo, "origin/main", true), "origin/main");
+        assert_eq!(
+            branch_revision(&repo, "origin/feature", false),
+            "origin/feature"
+        );
+        assert_eq!(
+            branch_revision(&repo, "feature", false),
+            "refs/heads/feature"
+        );
+        assert_eq!(branch_revision(&repo, "main", false), "main");
+        let ancestry = |a: &str, d: &str| is_ancestor(&repo, a, d);
+        let drop = |source: &BranchDragPayload, target: &BranchDragPayload| {
+            drop_menu_for(&repo, &ancestry, source, target, Pos2::ZERO)
+        };
+
+        // The remote branch (d, diverged from main) onto main.
+        let menu = drop(&remote("origin/feature"), &local("main"));
+        let full = "refs/remotes/origin/feature".to_string();
+        for action in [
+            DropAction::Merge {
+                source: full.clone(),
+                into: "main".into(),
+            },
+            DropAction::Rebase {
+                branch: "main".into(),
+                onto: full.clone(),
+            },
+            DropAction::Compare {
+                base: full.clone(),
+                head: "main".into(),
+            },
+        ] {
+            assert!(
+                menu.actions.contains(&action),
+                "{action:?}: {:?}",
+                menu.actions
+            );
+        }
+        assert_eq!(menu.source, "origin/feature", "said by its name");
+
+        // main onto the remote branch: the remote branch's Rebase and Merge, its Push.
+        let menu = drop(&local("main"), &remote("origin/feature"));
+        assert!(menu.actions.contains(&DropAction::Rebase {
+            branch: "main".into(),
+            onto: full.clone(),
+        }));
+        assert!(menu.actions.iter().any(
+            |a| matches!(a, DropAction::Push { remote_branch, .. } if remote_branch == "feature")
+        ));
+
+        // main onto the local branch `origin/feature` (c, ahead of main): a local branch, no
+        // Push to a remote; it already contains main.
+        let menu = drop(&local("main"), &local("origin/feature"));
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::Push { .. })),
+            "{:?}",
+            menu.actions
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some("'origin/feature' already contains 'main'.")
+        );
+
+        // The remote branch onto the LOCAL section: checked out as `feature` from it.
+        let menu = drop(&remote("origin/feature"), &local("LOCAL"));
+        assert_eq!(
+            menu.actions,
+            [DropAction::CheckoutRemote {
+                remote_branch: full,
+                local_name: "feature".into(),
+            }]
+        );
     }
 
     #[test]
@@ -2545,7 +2821,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "origin/feature",
+            &remote("origin/feature"),
             Pos2::ZERO,
         );
         assert!(menu.actions.iter().any(|a| matches!(
@@ -2575,7 +2851,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "origin/main",
+            &remote("origin/main"),
             Pos2::ZERO,
         );
         assert!(menu.actions.iter().any(|a| matches!(
@@ -2591,7 +2867,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &local("feature"),
-            "origin",
+            &local("origin"),
             Pos2::ZERO,
         );
         assert!(
@@ -2609,7 +2885,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &remote_payload,
-            "LOCAL",
+            &local("LOCAL"),
             Pos2::ZERO,
         );
         assert_eq!(
@@ -2629,7 +2905,7 @@ mod tests {
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
             &remote_main,
-            "old",
+            &local("old"),
             Pos2::ZERO,
         );
         assert!(

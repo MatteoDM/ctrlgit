@@ -47,12 +47,40 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for the fast-forward, to move it with a fetch): the menu says *'a' is checked out in the
   worktree at '…': merge into it or rebase it there.*, naming what it left out, as it
   already did for the interactive rebase.
+- **A remote branch is the one acted on when a local branch has its name.** With a local branch
+  `origin/feat` beside the remote branch `origin/feat`, git takes the local one for
+  `origin/feat` (only a warning, "refname 'origin/feat' is ambiguous"), so checking out the
+  remote branch switched to the local branch (or failed: `git checkout -b feat --track
+  origin/feat` refuses the name), and merging it, rebasing onto it, fast-forwarding to it,
+  comparing with it or previewing its conflicts used the local branch. The remote branch's menu
+  (sidebar and graph, and the commit's own menu in the graph), its double click, the drop menu, the command palette, the Compare tab's
+  picker and *Add Worktree* now name it `refs/remotes/origin/feat` in that case, and its short
+  name otherwise; *Reset Local to Here* resets to the remote branch, and *Set Upstream…* sets
+  it (git refused the short name: "ambiguous object name"). A local branch dropped on a
+  remote branch of the same name, or the other way round, opens the drop menu. Compare also
+  names a local branch `refs/heads/b` when a tag has its name.
+- ***Create Branch Here…* and *Create Tag Here…* on a branch name it whole** in their dialog
+  (*Create new branch starting at origin/main*): it was cut to seven characters, as for a commit's
+  hash (*origin/*).
+- **A branch being rebased or bisected in another worktree counts as checked out there.** `git
+  worktree list` says that worktree is detached, so CtrlGit did not see that the branch was in
+  use, and the drop menu offered *Merge into*, *Fast-forward* and the rebases that git then
+  refuses. The refresh reads which branch a rebase or a bisect holds in each worktree (`head-name`
+  of `rebase-merge/` or `rebase-apply/`, `BISECT_START`), and the drop menu leaves those actions
+  out and says *'a' is being rebased in the worktree at '…': finish the rebase there to merge into
+  it or rebase it.* The interactive rebase of that branch, *Add Worktree* on it and *Clean Up
+  Branches…* say it too, and a drop of commits or its Undo no longer moves it as a stacked branch
+  under the operation (git does not refuse that move).
 - **The interactive rebase editor is readable in a small window.** With the sidebar and the
   inspector open in a window 860 points wide, a commit's hash, subject and *+ exec* were drawn
   over each other and the buttons ran past the editor's edge. A row too narrow for its subject
   now takes two lines (the action and *+ exec*, then the commit), the buttons wrap, the
   shortcuts are listed on hover, and *Checks out '…' first.* shortens a long branch name on one
-  line instead of wrapping it.
+  line instead of wrapping it. Down to a window 711 points wide (a laptop at 1280 points with
+  CtrlGit's zoom at its largest), where the editor gets about 130: a row takes three lines, the
+  title and the force push warning take one each, *Reset* and *Autosquash* (and the shortcuts) go
+  in a menu beside *Cancel*, and when the window is too low for the header, the footer and a
+  commit, the header scrolls with the commits so the buttons stay in the window.
 - **A rebase gets through untracked files its commits track only on the way, and leaves them on
   disk.** When the branch's first commits tracked a folder that a later commit ignored (build
   output still on disk), the rebase stopped at the first of them ("untracked working tree files

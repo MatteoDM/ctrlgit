@@ -312,7 +312,121 @@ pub(crate) fn has_no_commit_yet_with(root: &Path, dot_git_is_dir: Option<bool>) 
 /// Detects an operation in progress (rebase, merge, cherry-pick, revert) from the marker
 /// files Git leaves in the worktree's Git directory.
 pub fn detect_operation(root: &Path) -> Option<String> {
-    let git_dir = resolve_git_dirs(root)?.git_dir;
+    operation_in(&resolve_git_dirs(root)?.git_dir)
+}
+
+/// [`detect_operation`] of the worktree at `root`, and the local branch a rebase or a bisect in
+/// progress there holds ([`held_branch_in`]): the Git directory is found once. What the refresh
+/// reads for each worktree but the current one.
+pub fn detect_worktree_operation(
+    root: &Path,
+) -> (Option<String>, Option<crate::types::HeldBranch>) {
+    let Some(git_dir) = resolve_git_dirs(root).map(|dirs| dirs.git_dir) else {
+        return (None, None);
+    };
+    let operation = operation_in(&git_dir);
+    let held = held_branch_in(&git_dir, operation.as_deref());
+    (operation, held)
+}
+
+/// The local branch a rebase or a bisect in progress in the worktree whose Git directory is
+/// `git_dir` holds, read as git reads it (`wt_status_check_rebase`, `wt_status_check_bisect`):
+/// `head-name` of `rebase-merge/` or `rebase-apply/` while `operation` ([`operation_in`]) is a
+/// rebase (`git am` holds nothing), else `BISECT_START` while `BISECT_LOG` is there. A rebase or
+/// a bisect started on a detached HEAD holds nothing. One probe more than [`operation_in`] when
+/// nothing is in progress, never a git process.
+pub fn held_branch_in(git_dir: &Path, operation: Option<&str>) -> Option<crate::types::HeldBranch> {
+    use crate::types::{HeldBranch, HeldBy};
+    let first_line = |path: PathBuf| {
+        let text = probe(|| read_small_text(&path))?;
+        Some(text.lines().next().unwrap_or("").trim().to_string())
+    };
+    if operation == Some("rebase") {
+        let name = ["rebase-merge/head-name", "rebase-apply/head-name"]
+            .into_iter()
+            .find_map(|file| first_line(git_dir.join(file)));
+        // "detached HEAD" for a rebase of a detached HEAD, which a bisect may have detached: its
+        // branch is then still held (git refuses to check it out elsewhere).
+        if let Some(name) = name
+            .as_deref()
+            .and_then(|name| name.strip_prefix("refs/heads/"))
+            .filter(|name| !name.is_empty())
+        {
+            return Some(HeldBranch {
+                name: name.to_string(),
+                by: HeldBy::Rebase,
+            });
+        }
+    }
+    if !probe(|| git_dir.join("BISECT_LOG").is_file()) {
+        return None;
+    }
+    let start = first_line(git_dir.join("BISECT_START"))?;
+    let name = start.strip_prefix("refs/heads/").unwrap_or(&start);
+    // A bisect started on a detached HEAD wrote its commit.
+    let commit = matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit());
+    (!name.is_empty() && !commit).then(|| HeldBranch {
+        name: name.to_string(),
+        by: HeldBy::Bisect,
+    })
+}
+
+/// The local branches a rebase or a bisect in progress holds in the worktrees of the repository
+/// whose worktree is at `root` ([`held_branch_in`] of the main Git directory and of each one in
+/// its `worktrees/`), with that worktree's folder and whether it is the one at `root`. Read from
+/// the Git directories, never from `git worktree list`, which dies on a `locked` file it can't
+/// read: a few probes per worktree, never per branch.
+pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, bool)> {
+    let Some(dirs) = resolve_git_dirs(root) else {
+        return Vec::new();
+    };
+    let main_folder = if dirs.git_dir == dirs.common_dir {
+        root.to_path_buf()
+    } else if dirs
+        .common_dir
+        .file_name()
+        .is_some_and(|name| name == ".git")
+    {
+        dirs.common_dir
+            .parent()
+            .map_or_else(|| dirs.common_dir.clone(), Path::to_path_buf)
+    } else {
+        dirs.common_dir.clone()
+    };
+    // The folder is read only for a worktree that holds a branch.
+    let mut git_dirs = vec![(dirs.common_dir.clone(), Some(main_folder))];
+    if let Ok(entries) = probe(|| fs::read_dir(dirs.common_dir.join("worktrees"))) {
+        git_dirs.extend(entries.flatten().map(|entry| (entry.path(), None)));
+    }
+    let here = probe(|| dirs.git_dir.canonicalize()).unwrap_or_else(|_| dirs.git_dir.clone());
+    git_dirs
+        .into_iter()
+        .filter_map(|(git_dir, folder)| {
+            let held = held_branch_in(&git_dir, operation_in(&git_dir).as_deref())?;
+            // `gitdir` names the worktree's `.git` file, relative to `git_dir` with
+            // `worktree.useRelativePaths`.
+            let folder = folder.or_else(|| {
+                let dot_git = PathBuf::from(git_line(&probe(|| {
+                    read_small_text(&git_dir.join("gitdir"))
+                })?));
+                let dot_git = if dot_git.is_relative() {
+                    git_dir.join(dot_git)
+                } else {
+                    dot_git
+                };
+                let dot_git = probe(|| dot_git.canonicalize()).unwrap_or(dot_git);
+                dot_git.parent().map(Path::to_path_buf)
+            });
+            // Still held where its `gitdir` can't be read: named by its Git directory.
+            let folder = folder.unwrap_or_else(|| git_dir.clone());
+            let this = probe(|| git_dir.canonicalize()).is_ok_and(|dir| dir == here);
+            Some((held, folder, this))
+        })
+        .collect()
+}
+
+/// [`detect_operation`] in Git directory `git_dir`.
+fn operation_in(git_dir: &Path) -> Option<String> {
     if git_dir.join("rebase-merge").exists() {
         return Some("rebase".to_string());
     }
