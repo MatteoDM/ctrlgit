@@ -393,6 +393,13 @@ do_shot() {
   done
   [ -z "$steps" ] || { [[ $steps == /* ]] || steps="$CALLER_PWD/$steps"; [ -f "$steps" ] || die "no steps file $steps"; }
   [ -z "$repo" ] || { [[ $repo == /* ]] || repo="$CALLER_PWD/$repo"; [ -d "$repo/.git" ] || die "$repo is not a git repository"; }
+  # A throwaway repository has no network remote: the app on Windows could push to it (credentials
+  # live there). file:// and plain paths are fine.
+  if [ -n "$repo" ]; then
+    local bad
+    bad=$(git -C "$repo" remote -v | awk '{ print $2 }' | sort -u | grep -Ev '^(file://|/|\.)' || true)
+    [ -z "$bad" ] || die "$repo has a network remote ($bad): shot takes throwaway repositories only (remove it, or use a file:// one)"
+  fi
 
   desk_ready                                    # fail fast, before a build that may take minutes
 

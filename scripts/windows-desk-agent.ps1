@@ -111,6 +111,9 @@ public static class CtrlGitDeskNative {
   [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint GetPid(IntPtr h, out uint pid);
+  public static uint ForegroundPid() { uint p = 0; GetPid(GetForegroundWindow(), out p); return p; }
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -181,7 +184,10 @@ function Read-Steps([string[]] $lines) {
             { $_ -in 'click', 'rclick', 'dclick', 'move' } { $arg -match '^-?\d+\s+-?\d+$' }
             'wheel' { $arg -match '^-?\d+$' }
             'sleep' { $arg -match '^\d+$' }
-            { $_ -in 'keys', 'type' } { [bool]$arg }
+            # Keys that leave the test app (Start menu, task switching) are refused: a job drives
+            # CtrlGit, not the desktop.
+            'keys' { [bool]$arg -and $arg -notmatch '\^\{ESC\}|%\{(TAB|ESC)\}|%\(\{TAB\}' }
+            'type' { [bool]$arg }
             'shot' { $arg -match '^[\w.-]*$' }
             default { $false }
         }
@@ -267,8 +273,18 @@ function Invoke-Job([string] $dir) {
             } finally { $g.Dispose(); $bmp.Dispose() }
         }
 
+        # Input goes only to the test app: before each input step its window (or one of its own
+        # dialogs) must be in front; one attempt to bring it back, then the job stops.
+        function Assert-AppInFront {
+            if ([CtrlGitDeskNative]::ForegroundPid() -eq [uint32]$app.Id) { return }
+            $h = Get-TestWindow
+            if ($h -ne [IntPtr]::Zero) { [void][CtrlGitDeskNative]::Activate($h); Start-Sleep -Milliseconds 300 }
+            if ([CtrlGitDeskNative]::ForegroundPid() -ne [uint32]$app.Id) { throw 'the test app is not in front: input refused (a job only drives CtrlGit)' }
+        }
+
         foreach ($s in $steps) {
             Write-Note "step: $($s.Line)"
+            if ($s.Cmd -in 'click', 'rclick', 'dclick', 'wheel', 'keys', 'type') { Assert-AppInFront }
             $xy = $s.Arg -split '\s+'
             switch ($s.Cmd) {
                 'activate' {

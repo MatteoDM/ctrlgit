@@ -71,6 +71,9 @@ next step, closes the app and its child processes.
   `ssh win 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\headless\Projects\ctrlgit\scripts\windows-desk-agent.ps1 -Install'`
   (`-Uninstall` removes it). Claude never creates or changes scheduled tasks: if the task is missing, give him that
   command.
+- A job drives CtrlGit only: before each input step the test app must be in front (one attempt to bring it back,
+  then the job stops), and keys that leave it (`^{ESC}`, `%{TAB}`, `%{ESC}`) are refused. `--repo` refuses a
+  repository with a network remote: the app on Windows could push with the credentials there.
 - Notification toasts are off for `headless` (`HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications`,
   `ToastEnabled=0`, set by Matteo), so none covers the bottom-right corner of the shots.
 - It needs: autologon of `headless` (`AutoAdminLogon=1`, so a reboot brings it back), the screen never locked (the
