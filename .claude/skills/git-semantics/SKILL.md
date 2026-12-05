@@ -489,12 +489,22 @@ checked out or changed
 when a tag or `refs/b` has its name, `b` otherwise so hooks and reflog read what git gives them
 (`ops::branch_revision`; a commit, a tag with no branch of its name or `refs/tags/b` passes as it
 is), since `git rebase b` takes a tag `b` first with only a warning, and so does its conflict
-preview (`ops::preview_rebase`); the drop menu leaves it out for an
-`a` checked out in another worktree with the same note (`branch_menu::rebase_note`). Tests:
+preview (`ops::preview_rebase`). *Merge* (`ops::merge`, `ops::preview_merge`) and
+*Fast-forward* (`ops::fast_forward`, `ops::fast_forward_branch`) name the branch the same way:
+`git merge b` and `git merge --ff-only b` take the tag too; the merge commit then reads *Merge
+branch 'refs/heads/b'*, as git writes it for that name. Checking out remote branch `origin/b`
+(`ops::checkout`) counts and fast-forwards `refs/heads/b` against the remote branch named the
+same way, not against a tag `b`. The drop menu leaves out every action on a
+branch checked out in another worktree (rebase it, merge into it: git refuses the checkout;
+fast-forward it: git refuses the fetch into it) and says it once per branch, naming what it left
+out (`branch_menu::leave_out_branches_checked_out_elsewhere`). Tests:
 `the_base_named_as_a_branch_is_the_branch_not_a_tag_of_its_name`,
 `the_branch_rewritten_is_the_branch_not_a_tag_of_its_name`,
 `the_conflict_preview_reads_the_branch_and_an_unambiguous_name_is_kept`,
-`a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`.
+`merge_and_fast_forward_take_the_branch_not_a_tag_of_its_name`,
+`a_merge_preview_reads_the_branch_not_a_tag_of_its_name`,
+`a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`,
+`a_branch_checked_out_in_another_worktree_is_not_offered_to_merge_into_or_fast_forward`.
 
 **Untracked files a rebase tracks only on its way.** The rebase stays `git rebase` (its commits,
 hooks, stops and signing are git's). Before it starts, `ops::with_files_set_aside` moves into

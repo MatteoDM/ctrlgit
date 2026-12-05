@@ -1,9 +1,13 @@
 //! Branches and their upstream: set and unset without a push (`git branch --set-upstream-to`,
-//! `--unset-upstream`), and the clean-up of merged and gone branches.
+//! `--unset-upstream`), the clean-up of merged and gone branches, and a branch merged or
+//! fast-forwarded to with a tag of its name beside it.
 
 mod common;
 
-use ctrlgit_core::ops::{branch_cleanup, delete_branches, set_upstream, unset_upstream};
+use ctrlgit_core::ops::{
+    branch_cleanup, checkout, delete_branches, fast_forward, fast_forward_branch, merge,
+    set_upstream, unset_upstream,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -301,4 +305,90 @@ fn a_branch_ahead_of_its_remote_branch_is_not_offered_as_merged() {
         reason.contains("merged") && !reason.ends_with(" to"),
         "{reason}"
     );
+}
+
+/// The menus name branches: `git merge feature` and `git merge --ff-only feature` take a tag
+/// `feature` first ("refname 'feature' is ambiguous") and said "Already up to date" with the tag
+/// on an old commit. Merge, the fast-forward of the branch checked out and of another one, to a
+/// local branch and to a remote one, all take the branch.
+#[test]
+fn merge_and_fast_forward_take_the_branch_not_a_tag_of_its_name() {
+    let area = Area::new("tag_beside");
+    let me = area.me();
+    let root = area.root();
+    let rev = |name: &str| git(&me, &["rev-parse", name]).trim().to_string();
+    let base = rev("HEAD");
+    git(&me, &["switch", "-q", "-c", "feature"]);
+    let tip = area.commit("f.txt", "feature");
+    git(&me, &["push", "-q", "origin", "feature"]);
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["tag", "feature", &base]);
+    git(&me, &["tag", "origin/feature", &base]);
+
+    fast_forward(&root, "feature").expect("fast-forward main to feature");
+    assert_eq!(rev("refs/heads/main"), tip);
+    git(&me, &["reset", "-q", "--hard", &base]);
+    fast_forward(&root, "origin/feature").expect("fast-forward main to origin/feature");
+    assert_eq!(rev("refs/heads/main"), tip);
+    git(&me, &["reset", "-q", "--hard", &base]);
+
+    // A branch not checked out, moved with a fetch from the repository itself.
+    git(&me, &["branch", "other", &base]);
+    fast_forward_branch(&root, "other", "feature").expect("fast-forward other to feature");
+    assert_eq!(rev("refs/heads/other"), tip);
+    git(&me, &["branch", "-f", "other", &base]);
+    fast_forward_branch(&root, "other", "origin/feature").expect("to the remote branch");
+    assert_eq!(rev("refs/heads/other"), tip);
+    // The checked-out branch named to it goes through `merge --ff-only`.
+    fast_forward_branch(&root, "main", "feature").expect("fast-forward main through it");
+    assert_eq!(rev("refs/heads/main"), tip);
+    git(&me, &["reset", "-q", "--hard", &base]);
+
+    area.commit("m.txt", "main moves on");
+    merge(&root, "feature").expect("merge feature into main");
+    assert_eq!(rev("HEAD^2"), tip, "the branch was merged, not the tag");
+    git(&me, &["reset", "-q", "--hard", "HEAD^"]);
+    merge(&root, "origin/feature").expect("merge origin/feature into main");
+    assert_eq!(rev("HEAD^2"), tip);
+    git(&me, &["reset", "-q", "--hard", "HEAD^"]);
+
+    // A tag named in full, chosen on purpose, is still the tag: main already has it.
+    let main = rev("HEAD");
+    merge(&root, "refs/tags/feature").expect("the tag is merged");
+    assert_eq!(rev("HEAD"), main, "already up to date");
+
+    // With no tag beside it the branch is named to git as the user named it, so the merge
+    // message reads as `git merge feature` writes it.
+    git(&me, &["tag", "-d", "feature"]);
+    merge(&root, "feature").expect("merge feature");
+    assert_eq!(
+        git(&me, &["log", "-1", "--format=%s"]).trim(),
+        "Merge branch 'feature'"
+    );
+}
+
+/// Checking out a remote branch whose local branch is behind it fast-forwards that branch, also
+/// with a tag of its name beside it: the counts read `feature...origin/feature` with the tag in
+/// place of the branch, said "Checked out 'feature'" and left it behind.
+#[test]
+fn checking_out_a_remote_branch_reads_the_local_branch_not_a_tag_of_its_name() {
+    let area = Area::new("checkout_tag_beside");
+    let me = area.me();
+    let root = area.root();
+    let rev = |name: &str| git(&me, &["rev-parse", name]).trim().to_string();
+    git(&me, &["switch", "-q", "-c", "feature"]);
+    let first = area.commit("f.txt", "feature one");
+    let tip = area.commit("g.txt", "feature two");
+    git(&me, &["push", "-q", "-u", "origin", "feature"]);
+    git(&me, &["reset", "-q", "--hard", &first]);
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["tag", "feature", &tip]);
+
+    let said = checkout(&root, "origin/feature").expect("check out origin/feature");
+    assert_eq!(
+        said,
+        "Checked out 'feature' and fast-forwarded it to 'origin/feature'"
+    );
+    assert_eq!(rev("refs/heads/feature"), tip);
+    assert_eq!(git(&me, &["branch", "--show-current"]).trim(), "feature");
 }

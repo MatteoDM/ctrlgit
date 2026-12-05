@@ -122,6 +122,33 @@ fn a_merge_preview_lists_the_conflicts_and_touches_nothing() {
     assert!(preview_merge(repo.root(), "main", "nowhere").is_err());
 }
 
+/// The preview of *Merge 'b' into 'a'* reads the branch the button merges, not a tag of its name
+/// (`git merge-tree a b` takes the tag first, as `git merge b` does).
+#[test]
+fn a_merge_preview_reads_the_branch_not_a_tag_of_its_name() {
+    let repo = Repo::new("merge_tag");
+    if !has(&repo, MERGE_TREE_GIT) {
+        return;
+    }
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("a.txt", "side\n");
+    repo.commit("side");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("a.txt", "main\n");
+    repo.commit("main");
+    repo.git(&["tag", "side", &base]);
+    let preview = preview_merge(repo.root(), "HEAD", "side").expect("preview");
+    assert_eq!(
+        preview.conflicts,
+        ["a.txt"],
+        "the tag side would merge cleanly"
+    );
+    // Named in full, the tag is the tag.
+    let preview = preview_merge(repo.root(), "HEAD", "refs/tags/side").expect("preview");
+    assert!(preview.conflicts.is_empty());
+}
+
 #[test]
 fn a_rebase_preview_says_which_commit_stops_on_which_files() {
     let repo = Repo::new("rebase");

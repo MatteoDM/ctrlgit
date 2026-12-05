@@ -766,7 +766,8 @@ fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&
 }
 
 /// The folder of the other worktree where local branch `branch` is checked out, if it is: git
-/// refuses to check it out here, and so to rebase it. From the loaded state, no git.
+/// refuses to check it out here, and so to rebase or merge into it, and to move it with a fetch
+/// (the fast-forward of a branch not checked out). From the loaded state, no git.
 pub fn checked_out_elsewhere<'a>(repo: &'a RepoState, branch: &str) -> Option<&'a str> {
     repo.worktrees
         .iter()
@@ -774,49 +775,27 @@ pub fn checked_out_elsewhere<'a>(repo: &'a RepoState, branch: &str) -> Option<&'
         .map(|worktree| worktree.path.as_str())
 }
 
-/// Why `branch` cannot be rebased from this window, interactively or not, as the menus say it in
-/// place of the entries: it is checked out in another worktree.
-pub fn rebase_note(repo: &RepoState, branch: &str) -> Option<String> {
-    checked_out_elsewhere(repo, branch).map(|folder| {
-        format!("'{branch}' is checked out in the worktree at '{folder}': rebase it there.")
-    })
-}
-
-/// Adds `note` to what the drop menu says, after what it already says, unless it says it
-/// already (both rebases of a branch checked out elsewhere).
+/// Adds `note` to what the drop menu says, after what it already says.
 fn add_note(menu: &mut BranchDropMenu, note: String) {
-    if menu
-        .note
-        .as_deref()
-        .is_some_and(|said| said.lines().any(|line| line == note))
-    {
-        return;
-    }
     menu.note = Some(match menu.note.take() {
         Some(earlier) => format!("{earlier}\n{note}"),
         None => note,
     });
 }
 
-/// Offers *Rebase 'branch' onto 'onto'*, or says why not when `branch` is checked out in
-/// another worktree: git refuses to check it out here.
-fn offer_rebase(menu: &mut BranchDropMenu, repo: &RepoState, branch: &str, onto: &str) {
-    match rebase_note(repo, branch) {
-        Some(note) => add_note(menu, note),
-        None => menu.actions.push(DropAction::Rebase {
-            branch: branch.to_string(),
-            onto: onto.to_string(),
-        }),
-    }
+/// Offers *Rebase 'branch' onto 'onto'*.
+fn offer_rebase(menu: &mut BranchDropMenu, branch: &str, onto: &str) {
+    menu.actions.push(DropAction::Rebase {
+        branch: branch.to_string(),
+        onto: onto.to_string(),
+    });
 }
 
 /// Offers *Interactive Rebase 'branch' onto 'onto'…* when `branch` has commits `onto` lacks
 /// (`contained`: whether `branch` is contained in `onto`, from the loaded history; unknown offers
-/// it, and the plan says when there is nothing to rebase), or says why not when it is checked
-/// out in another worktree.
+/// it, and the plan says when there is nothing to rebase).
 fn offer_interactive_rebase(
     menu: &mut BranchDropMenu,
-    repo: &RepoState,
     branch: &str,
     onto: &str,
     contained: Option<bool>,
@@ -824,17 +803,89 @@ fn offer_interactive_rebase(
     if contained == Some(true) {
         return;
     }
-    match rebase_note(repo, branch) {
-        Some(note) => add_note(menu, note),
-        None => menu.actions.push(DropAction::InteractiveRebase {
-            branch: branch.to_string(),
-            onto: onto.to_string(),
-        }),
+    menu.actions.push(DropAction::InteractiveRebase {
+        branch: branch.to_string(),
+        onto: onto.to_string(),
+    });
+}
+
+/// What `action` does to a local branch that git refuses while that branch is checked out in
+/// another worktree, as the note says it ("fast-forward it", "merge into it", "rebase it"), and that
+/// branch. The fast-forward of the branch checked out here is `git merge --ff-only`; of another
+/// one, a fetch into it, which git refuses for a branch checked out elsewhere.
+fn changes_branch(action: &DropAction) -> Option<(&str, &'static str)> {
+    match action {
+        DropAction::FastForward { branch, .. } => Some((branch.as_str(), "fast-forward it")),
+        DropAction::Merge { into, .. } => Some((into.as_str(), "merge into it")),
+        DropAction::Rebase { branch, .. } | DropAction::InteractiveRebase { branch, .. } => {
+            Some((branch.as_str(), "rebase it"))
+        }
+        DropAction::Push { .. }
+        | DropAction::Compare { .. }
+        | DropAction::CheckoutRemote { .. }
+        | DropAction::CreatePullRequest { .. } => None,
     }
 }
 
-/// The actions that make sense after dropping `source` on branch or target `target`.
+/// Leaves out the actions on a branch checked out in another worktree, which git would refuse
+/// (to check it out, or to fetch into it), and says why once per branch, with what was left out:
+/// *'a' is checked out in the worktree at '…': merge into it or rebase it there.*
+fn leave_out_branches_checked_out_elsewhere(menu: &mut BranchDropMenu, repo: &RepoState) {
+    // (branch, its folder, what was left out) in the order the menu offered them.
+    let mut left_out: Vec<(String, String, Vec<&'static str>)> = Vec::new();
+    menu.actions.retain(|action| {
+        let Some((branch, verb)) = changes_branch(action) else {
+            return true;
+        };
+        // A branch checked out here as well (`git worktree add -f`) is changed here.
+        if repo.branch.as_deref() == Some(branch) {
+            return true;
+        }
+        let Some(folder) = checked_out_elsewhere(repo, branch) else {
+            return true;
+        };
+        match left_out.iter_mut().find(|(name, ..)| *name == branch) {
+            Some((.., verbs)) if !verbs.contains(&verb) => verbs.push(verb),
+            Some(_) => {}
+            None => left_out.push((branch.to_string(), folder.to_string(), vec![verb])),
+        }
+        false
+    });
+    for (branch, folder, mut verbs) in left_out {
+        let order = |verb: &&str| {
+            ["fast-forward it", "merge into it", "rebase it"]
+                .iter()
+                .position(|known| known == verb)
+        };
+        verbs.sort_by_key(order);
+        let said = match verbs.split_last() {
+            Some((last, [])) => last.to_string(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => continue,
+        };
+        add_note(
+            menu,
+            format!("'{branch}' is checked out in the worktree at '{folder}': {said} there."),
+        );
+    }
+}
+
+/// The actions that make sense after dropping `source` on branch or target `target`. An action
+/// on a branch checked out in another worktree is left out, and the menu says why.
 pub fn drop_menu_for(
+    repo: &RepoState,
+    ancestry: &dyn Fn(&str, &str) -> Option<bool>,
+    source: &BranchDragPayload,
+    target: &str,
+    pos: Pos2,
+) -> BranchDropMenu {
+    let mut menu = drop_menu_offers(repo, ancestry, source, target, pos);
+    leave_out_branches_checked_out_elsewhere(&mut menu, repo);
+    menu
+}
+
+/// [`drop_menu_for`] before the actions on a branch checked out elsewhere are left out.
+fn drop_menu_offers(
     repo: &RepoState,
     ancestry: &dyn Fn(&str, &str) -> Option<bool>,
     source: &BranchDragPayload,
@@ -939,8 +990,8 @@ pub fn drop_menu_for(
             });
 
         // 1. Integration operations: Rebase & Merge at the very top (GitKraken style)
-        offer_rebase(&mut menu, repo, &s, &t);
-        offer_interactive_rebase(&mut menu, repo, &s, &t, source_merged);
+        offer_rebase(&mut menu, &s, &t);
+        offer_interactive_rebase(&mut menu, &s, &t, source_merged);
         menu.actions.push(DropAction::Merge {
             source: t.clone(),
             into: s.clone(),
@@ -1031,8 +1082,8 @@ pub fn drop_menu_for(
             });
 
         // 1. Integration operations: Rebase & Merge
-        offer_rebase(&mut menu, repo, &t, &s);
-        offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
+        offer_rebase(&mut menu, &t, &s);
+        offer_interactive_rebase(&mut menu, &t, &s, target_behind);
         menu.actions.push(DropAction::Merge {
             source: s.clone(),
             into: t.clone(),
@@ -1108,7 +1159,7 @@ pub fn drop_menu_for(
     if source_merged == Some(true) {
         add_note(&mut menu, format!("'{t}' already contains '{s}'."));
         // Its own commits since then can still be rewritten.
-        offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
+        offer_interactive_rebase(&mut menu, &t, &s, target_behind);
         return menu;
     }
     menu.actions.push(DropAction::Merge {
@@ -1116,11 +1167,11 @@ pub fn drop_menu_for(
         into: t.clone(),
     });
     if target_behind != Some(true) {
-        offer_rebase(&mut menu, repo, &t, &s);
-        offer_rebase(&mut menu, repo, &s, &t);
+        offer_rebase(&mut menu, &t, &s);
+        offer_rebase(&mut menu, &s, &t);
     }
-    offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
-    offer_interactive_rebase(&mut menu, repo, &s, &t, source_merged);
+    offer_interactive_rebase(&mut menu, &t, &s, target_behind);
+    offer_interactive_rebase(&mut menu, &s, &t, source_merged);
     menu
 }
 
@@ -2333,16 +2384,145 @@ mod tests {
         assert!(
             !menu.actions.iter().any(|a| matches!(
                 a,
-                DropAction::InteractiveRebase { .. } | DropAction::Rebase { .. }
+                DropAction::InteractiveRebase { .. }
+                    | DropAction::Rebase { .. }
+                    | DropAction::Merge { .. }
             )),
             "{:?}",
             menu.actions
         );
         let note = menu.note.unwrap_or_default();
         assert!(
-            note.contains("have diverged") && note.matches("rebase it there").count() == 1,
+            note.contains("have diverged")
+                && note.matches("checked out in the worktree").count() == 1
+                && note.contains(": merge into it or rebase it there."),
             "{note}"
         );
+    }
+
+    /// *Merge into* and *Fast-forward* of a branch checked out in another worktree: git refuses to
+    /// check it out here for the merge, and to fetch into it for the fast-forward ("refusing to
+    /// fetch into branch … checked out at …"). They are left out and said once, with the rebases;
+    /// the same actions on the branch checked out here stay.
+    #[test]
+    fn a_branch_checked_out_in_another_worktree_is_not_offered_to_merge_into_or_fast_forward() {
+        let mut repo = repo();
+        repo.worktrees = vec![ctrlgit_core::types::Worktree {
+            path: "/work/old-worktree".into(),
+            hash: "a".into(),
+            branch: Some("old".into()),
+            current: false,
+            main: false,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: None,
+        }];
+        // old is behind feature: fast-forward and merge into old are left out, the interactive
+        // rebase of feature onto old stays.
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "old",
+            Pos2::ZERO,
+        );
+        assert_eq!(
+            menu.actions,
+            [DropAction::InteractiveRebase {
+                branch: "feature".into(),
+                onto: "old".into()
+            }]
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'old' is checked out in the worktree at '/work/old-worktree': fast-forward it or merge into it there."
+            )
+        );
+
+        // other, checked out there, has diverged from main: merging into it and rebasing it are
+        // said together; main, checked out here, is still rebased onto it.
+        repo.worktrees[0].branch = Some("other".into());
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("main"),
+            "other",
+            Pos2::ZERO,
+        );
+        assert_eq!(
+            menu.actions,
+            [
+                DropAction::Rebase {
+                    branch: "main".into(),
+                    onto: "other".into()
+                },
+                DropAction::InteractiveRebase {
+                    branch: "main".into(),
+                    onto: "other".into()
+                },
+            ]
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'other' is checked out in the worktree at '/work/old-worktree': merge into it or rebase it there."
+            )
+        );
+
+        // The branch checked out there is the one merged and fast-forwarded to: main, checked
+        // out here, can take it.
+        repo.worktrees[0].branch = Some("feature".into());
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "main",
+            Pos2::ZERO,
+        );
+        assert_eq!(
+            menu.actions,
+            [
+                DropAction::FastForward {
+                    branch: "main".into(),
+                    to: "feature".into()
+                },
+                DropAction::Merge {
+                    source: "feature".into(),
+                    into: "main".into()
+                },
+            ]
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'feature' is checked out in the worktree at '/work/old-worktree': rebase it there."
+            )
+        );
+
+        // The branch checked out here, checked out there as well (`git worktree add -f`): git
+        // changes it here, so nothing is left out.
+        repo.worktrees[0].branch = Some("main".into());
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "main",
+            Pos2::ZERO,
+        );
+        assert!(
+            menu.actions.contains(&DropAction::FastForward {
+                branch: "main".into(),
+                to: "feature".into()
+            }) && menu.actions.contains(&DropAction::Merge {
+                source: "feature".into(),
+                into: "main".into()
+            }),
+            "{:?}",
+            menu.actions
+        );
+        assert_eq!(menu.note, None);
     }
 
     #[test]
