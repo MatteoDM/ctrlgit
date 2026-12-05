@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -103,12 +103,12 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 |---|---|---|
 | 1a | **Un'apertura sola per i dialoghi.** Un costruttore (`OpenDialog`) che prende la radice in cui il dialogo si apre; le 66 aperture passano da lì (un dialogo che si sostituisce da sé compreso); un test che legge i sorgenti vieta `prompt_modal = Some` fuori da quel punto. Nessun comportamento visibile cambia. | fatta: `open_dialog(root, modal)` in `app/open_dialog.rs`, unico punto in cui nasce un dialogo, con la radice presa dove l'azione parte; 68 aperture dirette convertite, più il dialogo che passa la mano a un altro e le 19 chiamate di `offer_modal`/`show_dialog_over`, che ora prendono la radice anche loro; `tests/dialog_openings.rs` vieta ogni altra scrittura di un dialogo. |
 | 1b | **Le finestre con un repository in un registro.** *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse Checkout*, il menu del trascinamento, i popup… dietro un tratto o un registro comune che `close_what_is_about_the_repository_left` scorre, invece dell'elenco a mano. | fatta: il registro in `app/repo_windows.rs` (un tratto `RepoWindow` per le finestre con una radice: la radice e cosa dire alla chiusura) nomina **ogni campo** di `CtrlGitApp` in un pattern senza `..`, come fanno `SettingsState` e `LargeRepo`: un campo nuovo non compila finché non è messo fra ciò che il cambio chiude o fra il resto, con il perché; due domande delle Impostazioni dimenticate (*Turn On for This Repository…* del file system monitor, *Force Unlock…* di un lock LFS) ora si chiudono. |
-| 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | da fare |
+| 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | fatta: le risposte dei dialoghi girano in una funzione sola, `run_dialog` in `app/dialog_runs.rs`, che riceve la radice data a `open_dialog` e la passa a ogni azione (23 risposte, 28 azioni con i sei pulsanti di *Edit Submodule*); i lavori, le letture e i dialoghi che aprono partono da quella (`queue_local_job_in`, `read_then_in`, `open_dialog(root, …)`…); `tests/dialog_actions_root.rs` segue le chiamate da `run_dialog` e vieta `self.repo_root` letto per agire. Nessuna azione agiva sul repository sbagliato. Domanda 6, risposta di Matteo: no, il dialogo chiuso dal cambio resta chiuso e la barra di stato lo dice; la parte opzionale non si fa. |
 | 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | da fare |
 | 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | da fare |
 | 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | da fare |
 | 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | da fare |
-| 5 | **Le classi 5, 6, 8 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | da fare |
+| 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | da fare |
 | 6 | **Chiusura.** Generatore con molti casi, suite completa, la voce di *Alta priorità* della roadmap chiusa o ridotta a ciò che resta, i punti da provare su Windows nella sezione 2 della roadmap. | da fare |
 
 ## Fuori dal piano, e perché
@@ -116,8 +116,8 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 - **Le chiavi che eseguono, annullate a ogni comando, e `--end-of-options`** (roadmap, *Bassa
   priorità*, "Fiducia oltre il controllo all'apertura"), e le letture gix dentro un annidato con un
   `.git` rotto: nessun concorrente lo fa e le CVE note riguardano l'apertura, già controllata.
-- **Classi 3 e 9 del generatore**: fanno ciò che fa git; servono le decisioni di Matteo (domande 7
-  e 8), non codice.
+- **Classe 3 del generatore**: fa ciò che fa git, e resta così (domanda 7). La classe 9 è passata
+  alla fase 5 (domanda 8).
 - **Il restore e *Undo Stash Apply* con la loro conferma**: hanno già l'anteprima del guard; unire le
   conferme è estetica.
 - **`worktree remove --force`** (`worktree.rs`): cancella un intero worktree collegato (modifiche,
@@ -130,31 +130,54 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 
 ## Domande a Matteo prima di partire
 
-1. **Hard Reset**: i file che butta nel Cestino (a Cestino acceso), un repository di mezzo che fa
+Tutte con risposta il 05/12/2026: le risposte in *Decisioni prese › Risposte alle domande*.
+
+1. *(risposta)* **Hard Reset**: i file che butta nel Cestino (a Cestino acceso), un repository di mezzo che fa
    rifiutare il reset, i file in conflitto nel Cestino e non rifiutati (l'Hard Reset è la via
    d'uscita solita da un merge), `submodule.recurse` spento per il reset, e con la conferma spenta
    il rifiuto senza domanda. GitKraken e Fork fanno un `reset --hard` con una conferma; GitHub
    Desktop non ce l'ha. Proposta: sì a tutto.
-2. **Use Ours / Theirs / Base su un file che differisce dal lato scelto**: nel Cestino senza domanda,
+2. *(risposta)* **Use Ours / Theirs / Base su un file che differisce dal lato scelto**: nel Cestino senza domanda,
    o una domanda? (VS Code, *Accept Current/Incoming*, cambia il buffer dell'editor, che Ctrl+Z e la
    Local History riportano indietro; GitKraken e Fork scrivono sopra.) E *Restart Conflict
    Resolution*, che chiede già: anche nel Cestino? Proposta: Cestino, senza domanda, per tutti e
    quattro.
-3. **Stash rapidi**: senza dialogo, la domanda appare prima di partire (una lettura del guard prima
+3. *(risposta)* **Stash rapidi**: senza dialogo, la domanda appare prima di partire (una lettura del guard prima
    dello stash), o lo stash parte e si ferma come l'autostash, dicendo perché? Proposta: la lettura
    prima, la domanda solo se qualcosa andrebbe perso.
-4. ***Stash Anyway***: va contro la regola "CtrlGit non cancella repository" dell'autostash. La tua
+4. *(risposta)* ***Stash Anyway***: va contro la regola "CtrlGit non cancella repository" dell'autostash. La tua
    decisione del 30/11 ("chiedere") dice di sì; confermi? In alternativa i file *Assume Unchanged*
    nel Cestino prima, e i repository sempre rifiutati.
-5. **Pull e rebase con autostash** nella fase 4, come dice la decisione del 30/11?
-6. **Un dialogo chiuso dal cambio di repository** rimesso da parte e ridato al ritorno (fase 1c), o
+5. *(risposta)* **Pull e rebase con autostash** nella fase 4, come dice la decisione del 30/11?
+6. *(risposta)* **Un dialogo chiuso dal cambio di repository** rimesso da parte e ridato al ritorno (fase 1c), o
    resta che si chiude e la barra di stato lo nomina?
-7. **Classe 3**: il checkout (anche dopo l'autostash) che scrive sopra un file ignorato dove il ramo
+7. *(risposta)* **Classe 3**: il checkout (anche dopo l'autostash) che scrive sopra un file ignorato dove il ramo
    ha un file: resta come git, o va nel Cestino prima?
-8. **Classe 9**: un file ignorato dove git rimette una cartella va nel Cestino senza riga: aggiungere
+8. *(risposta)* **Classe 9**: un file ignorato dove git rimette una cartella va nel Cestino senza riga: aggiungere
    la riga nella conferma, o resta?
 
 ## Decisioni prese
+
+### Risposte alle domande (Matteo, 05/12/2026)
+
+1. **Hard Reset:** sì a tutta la proposta. Con il Cestino acceso i file che git butta vanno nel
+   Cestino, compresi quelli in conflitto; un repository di mezzo fa rifiutare il reset; *Skip
+   Worktree* è rifiutato prima; `submodule.recurse` è spento durante il reset; con la conferma
+   spenta, il reset è rifiutato senza domanda se qualcosa andrebbe perso.
+2. ***Use Ours* / *Use Theirs* / *Use Base* e il lato che cancella:** il file nel Cestino senza
+   domanda, per tutti e quattro, anche *Restart Conflict Resolution*.
+3. **Stash rapidi:** prima la lettura, poi la domanda solo se qualcosa andrebbe perso.
+4. ***Stash Anyway*:** confermato: si chiede, con *Stash Anyway* e *Cancel*.
+5. **Pull e rebase con autostash:** sì, entrano nella fase 4.
+6. **Un dialogo chiuso dal cambio di repository:** no, resta chiuso e la barra di stato lo dice;
+   la parte opzionale della 1c non si fa.
+7. **Classe 3:** resta come git.
+8. **Classe 9:** sì, la conferma nomina il file ignorato che va nel Cestino; passa dal *Fuori dal
+   piano* alla fase 5.
+
+**Un'altra decisione, punto aperto da fare dopo la 1c:** le righe della barra laterale scelte con
+Ctrl+clic o Maiusc+clic si azzerano quando si cambia repository (il punto aperto della fase 1b).
+Non è fatto nella 1c.
 
 ### Decisioni prese per la fase 1a (05/12/2026)
 
@@ -263,3 +286,102 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
   tasto Canc vi propone *Delete Branches*/*Drop Stashes*, passando da `request_destructive`. Non è una
   finestra e una correzione cambierebbe un comportamento visibile: domanda a Matteo se
   azzerarle al cambio o tenerle per repository come la selezione del grafo (`RepoView`).
+  Risposta del 05/12/2026: si azzerano al cambio; da fare dopo la 1c.
+
+### Decisioni prese per la fase 1c (05/12/2026)
+
+- **Forma.** Il `match` sulle risposte (`DialogRun`) esce da `app.rs` e va in un modulo suo,
+  `app/dialog_runs.rs`: `run_dialog(ctx, root, run, msg)`, chiamata subito dopo il disegno con la
+  radice del dialogo. Fa prima il controllo di sempre (radice diversa da quella mostrata: niente
+  gira, "Nothing was done: the dialog was about …"), poi passa `root` a ogni ramo. Le azioni
+  prendono `root: &str`; quelle che servono anche ai clic e ai menu tengono il nome di prima, che
+  passa il repository mostrato, e hanno una forma `…_in(root, …)` (`checkout_branch_in`,
+  `queue_local_job_in`, `queue_retryable_job_in`, `queue_destructive_in`,
+  `run_git_action_async_in`, `read_then_in`, `open_range_diff_in`, `load_pull_requests_in`,
+  `mark_conflicts_resolved_in`, `write_editor_file_in`, `add_nested_as_submodule_in`,
+  `open_discard_submodule_in`, `open_delete_submodule_in`, `open_branch_rebase_editor_in`);
+  quelle chiamate solo da un dialogo prendono la radice e basta (`start_push_on`,
+  `restart_conflicts`, `stage_nested`, `add_submodule`, `send_conflicts_to_ai`). Anche
+  `remember_before_writes` e il messaggio "wait until … finishes" di `while_no_write`
+  (`running_in`) guardano la radice data.
+- **Inventario.** 23 risposte ricevono la radice: `Job`, `Destructive`, `RetryableJob`,
+  `CreateBranch`, `ResetLocalToRemote`, `Checkout`, `Push`, `Submodule` (sei pulsanti: *Update*,
+  *Update from Remote*, *Sync*, *Open*, *Discard Changes…*, *Delete This Submodule…*),
+  `ReviewDrop`, `Merge`, `Rebase`, `RangeDiff`, `RefreshPullRequests`, `RestartConflicts`,
+  `StageNested`, `AddNestedAsSubmodule`, `AddSubmodule`, `MarkResolvedWithMarkers`,
+  `ResolveWithAi`, `SendCommitToAi`, `SaveOverChangedFile`, `CheckPatch`, `RemoveLockFile`;
+  28 azioni in tutto.
+  Non la ricevono, e non serve: `OpenSettings` (nessun repository), `TrustRepository`,
+  `DontOpen` e i quattro `Leave` (aprono, chiudono o dimenticano un repository per percorso o per
+  indice di scheda), `SaveLowConfidence` (le risposte dell'AI nell'editor di merge aperto).
+- **Due risposte ristrette.** `DialogRun::Sidebar(SidebarAction)` e `DialogRun::Branch(BranchAction)`
+  passavano per `handle_sidebar_action` e `handle_branch_action`, che da lì raggiungono 126
+  funzioni, 54 delle quali leggono `self.repo_root` 94 volte (i menu interi; contate con gli
+  stessi `STOPS` sul commit di partenza). Un dialogo ne usava sei e tre:
+  ora *Edit Submodule* dà un `SubmoduleRun` (in `submodules.rs`) e il conflict preview e
+  *Push Rejected* danno `Merge`, `Rebase`, `RangeDiff`. I rami di quei due menu chiamano le
+  stesse funzioni nuove (`update_submodule`, `sync_submodule`, `update_submodule_from_remote`,
+  `open_submodule`, `merge_into_current`, `rebase_current_onto`) con il repository mostrato.
+  *Open This Submodule* ora porta il percorso relativo e la radice del dialogo lo completa
+  (prima era la radice letta dallo stato del repository mostrato).
+- **Una strada fuori dal controllo, portata dentro.** Il *Refresh* del dialogo *Pull Requests*
+  passava un flag nella memoria di egui, letto dopo il controllo e senza radice
+  (`load_pull_requests_async` sul repository mostrato). Ora è `DialogRun::RefreshPullRequests`
+  e passa dal controllo come le altre. Non era un difetto raggiungibile: il cambio chiude il
+  dialogo, e ricaricare l'elenco non cambia niente nel repository. Allo stesso modo *Remove lock
+  file* (il dialogo del lock lasciato da un altro programma) toglieva il lock mentre il dialogo
+  si disegnava, sulla radice del dialogo, e la risposta poteva poi dire "Nothing was done":
+  ora è `DialogRun::RemoveLockFile`, dopo il controllo (contro-revisione). Il campo `root` di
+  `PromptModal::SendCommitToAi` e di `DialogRun::SendCommitToAi` è tolto: era la radice del
+  dialogo scritta due volte.
+- **Il controllo: un test sui sorgenti che segue le chiamate, non un tipo.**
+  `crates/ctrlgit-ui/tests/dialog_actions_root.rs` legge i sorgenti di `ctrlgit-ui` (senza
+  stringhe, commenti e codice di test), trova i metodi dei blocchi `impl CtrlGitApp`, parte da
+  `run_dialog` e segue `self.f(…)`, `app.f(…)` (le closure delle risposte) e `Self::f`; fallisce
+  su ogni `self.repo_root`/`app.repo_root` che non sia un confronto (`root == self.repo_root` è
+  permesso: chiede se è quello mostrato), con la catena delle chiamate. Non entra nelle funzioni
+  di `STOPS`, ognuna col perché: `open_repository_now`, `open_repository`,
+  `close_repo_tab_confirmed`, `remove_repository_confirmed` (aprono o lasciano un repository per
+  percorso), `refresh_state`, `load_editor_file`, `reload_open_diff`, `open_conflict_file`,
+  `open_next_conflict` (disegnano il repository mostrato, che mentre la risposta gira è quello
+  del dialogo). Uno stop non più raggiunto fa fallire il test; il test controlla anche di
+  raggiungere sette funzioni note (`queue_local_job_in`, `start_push_on`…), perché uno scanner
+  rotto che non legge niente non passi, e che nessun altro file smonti un `DialogRun`
+  (un `DialogRun::X`, o `Self::X` in un `impl DialogRun`, seguito da `=>`, `|`, `=` o da una
+  guardia `if`; e nessun `use` o `type` che dia un altro nome a `DialogRun` o alle sue
+  varianti); che `dialog_runs.rs` contenga solo `use` e blocchi `impl CtrlGitApp`; e che un
+  metodo percorso non passi l'app a una funzione che il percorso non segue (una funzione libera,
+  il metodo di un altro tipo). Segue anche `(*self).f(…)` e `CtrlGitApp::f(self, …)`. La
+  contro-revisione, in due giri, aveva trovato che passavano una guardia, gli alias (`as`,
+  `type`, una variante importata), un `impl DialogRun`, queste due forme di chiamata, e un
+  `impl DialogRun` o una funzione libera nello stesso `dialog_runs.rs`: ora fanno fallire il
+  test, provate sui sorgenti veri. Un tipo `DialogRoot` non sarebbe bastato: una
+  funzione che lo riceve può comunque leggere `self.repo_root` accanto, e solo i sorgenti lo
+  dicono. `rust_files`, `code_lines` e `test_only` passano da `dialog_openings.rs` a un modulo
+  comune dei test, `tests/source_scan/mod.rs`.
+- **Visto fallire**, tre volte, ognuna da sola: `merge_into_current` con `queue_local_job` al posto
+  di `queue_local_job_in` (fallisce su `app.rs` in `queue_local_job`, catena `run_dialog ->
+  merge_into_current -> queue_local_job`); un ramo che chiama `handle_branch_action` (28 letture,
+  da `checkout_branch` a `run_git_action_async`); un `if let Some(DialogRun::Checkout(..)) = &run`
+  in `app.rs` (fallisce: smontato fuori da `dialog_runs.rs`). I due test dello scanner provano su
+  codice scritto apposta le chiamate su più righe, i confronti, stringhe, commenti, lifetime e
+  `'{'`, e i metodi di altri tipi con lo stesso nome.
+- **Nessuna azione agiva sul repository sbagliato.** Ogni `DialogRun` passava già dal controllo
+  dopo il disegno, quindi `self.repo_root` era la radice del dialogo; niente CHANGELOG. Cosa
+  cambia: senza il controllo, un'azione ora andrebbe nel repository del dialogo e non in quello
+  mostrato. Il test e2e `e2e_a_dialog_of_a_repository_no_longer_shown_runs_nothing`
+  (`e2e_tests/dialogs.rs`) mette a mano *Create Branch* di A con B mostrato: nessun ramo in A
+  né in B, e la barra lo dice; lo stesso dialogo di B crea il ramo in B. Tolto il controllo
+  fallisce, con il ramo creato in A (prima della fase sarebbe nato in B).
+- **Limiti.** Il test non vede un metodo chiamato attraverso un riferimento con un altro nome
+  (`let this = &mut *self`) o un puntatore a funzione non scritto `Self::f` o `CtrlGitApp::f`,
+  né ciò che un dialogo fa da sé mentre si disegna (un campo, un selettore, gli appunti), e non segue i metodi degli altri tipi (che non
+  hanno `repo_root`). Le azioni leggono ancora ciò che è a schermo, lo stato del repository
+  mostrato (il ramo corrente, i sottomoduli, l'editor aperto): è giusto solo perché
+  `run_dialog` non fa girare niente se il repository del dialogo non è quello mostrato. Il
+  dialogo *Edit Submodule* cerca il sottomodulo nello stato del repository mostrato, come prima.
+- **Domanda 6: no** (Matteo, 05/12/2026). Un dialogo chiuso dal cambio di repository resta
+  chiuso e la barra di stato lo nomina, come oggi; la parte opzionale della 1c non si fa.
+- **Le righe scelte nella sidebar** si azzerano al cambio di repository (decisione di Matteo del
+  05/12/2026): non fatto qui, è un punto aperto da fare dopo la 1c.
+

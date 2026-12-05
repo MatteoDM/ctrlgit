@@ -504,9 +504,8 @@ pub enum PromptModal {
         show_text: bool,
     },
     /// Send changes that may hold a password or a key to the AI for a commit message? `send` is
-    /// what goes, to whom, made in the repository at `root`.
+    /// what goes, to whom, made in the dialog's repository.
     SendCommitToAi {
-        root: String,
         send: Box<ctrlgit_core::ai::AiCommitSend>,
         /// Its lines, for the view of what goes, and whether that view is open.
         text: Vec<String>,
@@ -648,11 +647,8 @@ pub(super) enum DialogRun {
     RestartConflicts(Option<Vec<String>>),
     /// Send what the user saw to the AI, about the file still open.
     ResolveWithAi(Box<ctrlgit_core::ai::AiConflictSend>),
-    /// Send what the user saw to the AI for a commit message of the repository at `root`.
-    SendCommitToAi {
-        root: String,
-        send: Box<ctrlgit_core::ai::AiCommitSend>,
-    },
+    /// Send what the user saw to the AI for a commit message of the dialog's repository.
+    SendCommitToAi(Box<ctrlgit_core::ai::AiCommitSend>),
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
     /// Write the editor's text over the file changed on disk, or (`overwrite` false) read the
@@ -661,8 +657,19 @@ pub(super) enum DialogRun {
         path: String,
         overwrite: bool,
     },
-    /// Run this action of a branch's menu (Merge or Rebase from the conflict preview).
-    Branch(crate::branch_menu::BranchAction),
+    /// Merge this branch into the one checked out (the conflict preview's *Merge*).
+    Merge(String),
+    /// Rebase the branch checked out onto this one (the conflict preview's *Rebase*).
+    Rebase(String),
+    /// Compare two versions of a branch commit by commit (*Push Rejected*'s *Compare…*).
+    RangeDiff {
+        old: String,
+        new: String,
+    },
+    /// Read the pull requests again (*Pull Requests*' *Refresh*).
+    RefreshPullRequests,
+    /// Remove the lock file a Git program left behind (*Remove lock file*).
+    RemoveLockFile,
     /// Trust the repository at `path` (under `key`) and open it.
     TrustRepository {
         path: String,
@@ -678,8 +685,8 @@ pub(super) enum DialogRun {
         path: PathBuf,
         how: ctrlgit_core::ops::PatchApply,
     },
-    /// Run what this entry of a sidebar menu runs (*Edit Submodule*'s buttons).
-    Sidebar(crate::sidebar::SidebarAction),
+    /// What a button of *Edit Submodule* runs.
+    Submodule(super::submodules::SubmoduleRun),
     /// The rebase editor of the branch, with these commits set to Drop (*Review in Rebase
     /// Editor…* of *Drop Commits*).
     ReviewDrop(Vec<String>),
@@ -2381,10 +2388,7 @@ pub(super) fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Remove lock file", Tone::Warning)).clicked() {
-                                    status_update = Some(match remove_stale_lock_file(repo_root) {
-                                        Ok(path) => format!("Removed {path}; try again"),
-                                        Err(error) => format!("Could not remove the lock file: {error}"),
-                                    });
+                                    *run = Some(DialogRun::RemoveLockFile);
                                     close = true;
                                 }
                             });
@@ -2802,7 +2806,7 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::SendCommitToAi { root, send, text, show_text } => {
+                    PromptModal::SendCommitToAi { send, text, show_text, .. } => {
                         let doubtful = !send.doubtful.is_empty();
                         if doubtful {
                             let files = match send.doubtful.as_slice() {
@@ -2861,7 +2865,7 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let tone = if doubtful { Tone::Warning } else { Tone::Accent };
                                 if ui.add(solid_button("Send to AI", tone)).clicked() {
-                                    *run = Some(DialogRun::SendCommitToAi { root: root.clone(), send: send.clone() });
+                                    *run = Some(DialogRun::SendCommitToAi(send.clone()));
                                     close = true;
                                 }
                             });
@@ -3824,10 +3828,10 @@ Commits on your local branches will not be affected."
                                     .on_hover_text(format!("Compare the two versions commit by commit (range-diff of '{remote_branch}' and '{branch}'); push again afterwards"))
                                     .clicked()
                                 {
-                                    *run = Some(DialogRun::Branch(crate::branch_menu::BranchAction::RangeDiff {
+                                    *run = Some(DialogRun::RangeDiff {
                                         old: remote_branch.clone(),
                                         new: branch.clone(),
-                                    }));
+                                    });
                                     close = true;
                                 }
                                 ui.add_space(4.0);
@@ -5019,7 +5023,7 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("\u{E094} Refresh").on_hover_text(format!("Reload {item_title}s from remote")).clicked() {
-                                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("ctrlgit_trigger_pr_refresh"), true));
+                                    *run = Some(DialogRun::RefreshPullRequests);
                                 }
                             });
                         });
@@ -5354,8 +5358,12 @@ Commits on your local branches will not be affected."
                     PromptModal::ConflictPreview(form) => {
                         match super::conflict_preview::render_conflict_preview(ui, form, focus_now) {
                             Some(super::conflict_preview::PreviewAnswer::Close) => close = true,
-                            Some(super::conflict_preview::PreviewAnswer::Run(action)) => {
-                                *run = Some(DialogRun::Branch(action));
+                            Some(super::conflict_preview::PreviewAnswer::Merge(branch)) => {
+                                *run = Some(DialogRun::Merge(branch));
+                                close = true;
+                            }
+                            Some(super::conflict_preview::PreviewAnswer::Rebase(branch)) => {
+                                *run = Some(DialogRun::Rebase(branch));
                                 close = true;
                             }
                             None => {}

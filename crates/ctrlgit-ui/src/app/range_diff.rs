@@ -55,8 +55,20 @@ impl CtrlGitApp {
 
     /// Opens *Range-Diff* on `old` and `new` (revisions) since `base`, and compares them.
     pub(crate) fn open_range_diff(&mut self, old: String, new: String, base: String) {
+        let root = self.repo_root.clone();
+        self.open_range_diff_in(&root, old, new, base);
+    }
+
+    /// [`Self::open_range_diff`] in the repository at `root`.
+    pub(crate) fn open_range_diff_in(
+        &mut self,
+        root: &str,
+        old: String,
+        new: String,
+        base: String,
+    ) {
         self.range_diff = Some(RangeDiff {
-            root: self.repo_root.clone(),
+            root: root.to_string(),
             window: RangeDiffWindow::new(old, new, base),
             request: 0,
         });
@@ -110,7 +122,9 @@ impl CtrlGitApp {
         let old = range.window.old.trim().to_string();
         let new = range.window.new.trim().to_string();
         let base = range.window.base.trim().to_string();
-        self.read_then(
+        let root = range.root.clone();
+        self.read_then_in(
+            &root,
             "range-diff",
             move |root| {
                 let base = (!base.is_empty()).then_some(base.as_str());

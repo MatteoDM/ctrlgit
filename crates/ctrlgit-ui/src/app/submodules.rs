@@ -399,6 +399,28 @@ impl CtrlGitApp {
             || self.pending_modal.iter().any(|(_, _, modal)| waits(modal))
     }
 
+    /// Runs what a button of *Edit Submodule* asked, in the repository at `root`, the dialog's.
+    pub(super) fn run_submodule_action(&mut self, root: &str, action: SubmoduleRun) {
+        match action {
+            SubmoduleRun::Update { path, recursive } => {
+                self.update_submodule(root, path, recursive)
+            }
+            SubmoduleRun::UpdateFromRemote(path) => self.update_submodule_from_remote(root, path),
+            SubmoduleRun::Sync(path) => self.sync_submodule(root, path),
+            SubmoduleRun::Open(path) => {
+                let full = std::path::Path::new(root)
+                    .join(&path)
+                    .to_string_lossy()
+                    .to_string();
+                if let Some(full) = self.open_submodule(root, full) {
+                    self.open_repository(full);
+                }
+            }
+            SubmoduleRun::DiscardPrompt(path) => self.open_discard_submodule_in(root, &path),
+            SubmoduleRun::DeletePrompt(path) => self.open_delete_submodule_in(root, &path),
+        }
+    }
+
     fn submodule_named(&self, path: &str) -> Option<&Submodule> {
         self.repo_state
             .as_ref()?
@@ -427,10 +449,16 @@ impl CtrlGitApp {
     /// The answer reaches the dialog through egui's memory ([`preview_id`]): an answer is applied
     /// with the dialog on screen set aside (`apply_answer`), so it can't fill it in place.
     pub(crate) fn open_discard_submodule(&mut self, path: &str) {
+        let root = self.repo_root.clone();
+        self.open_discard_submodule_in(&root, path);
+    }
+
+    /// [`Self::open_discard_submodule`] of a submodule of the repository at `root`.
+    pub(crate) fn open_discard_submodule_in(&mut self, root: &str, path: &str) {
         let reading = next_reading();
         let id = preview_id(reading);
         self.open_dialog(
-            self.repo_root.clone(),
+            root.to_string(),
             PromptModal::DiscardSubmodule(Box::new(SubmoduleDiscardForm {
                 path: path.to_string(),
                 preview: None,
@@ -439,7 +467,8 @@ impl CtrlGitApp {
             })),
         );
         let read_path = path.to_string();
-        self.read_then(
+        self.read_then_in(
+            root,
             "submodule changes",
             move |root| {
                 ctrlgit_core::ops::submodule_discard_preview(root, &read_path)
@@ -464,6 +493,12 @@ impl CtrlGitApp {
     /// on a thread: the refresh does not look inside a submodule set to `ignore = dirty`, and
     /// its counts may be seconds old (review 2026-11-20, section 4).
     pub(crate) fn open_delete_submodule(&mut self, path: &str) {
+        let root = self.repo_root.clone();
+        self.open_delete_submodule_in(&root, path);
+    }
+
+    /// [`Self::open_delete_submodule`] of a submodule of the repository at `root`.
+    pub(crate) fn open_delete_submodule_in(&mut self, root: &str, path: &str) {
         let Some(sub) = self.submodule_named(path) else {
             self.set_status(format!("No submodule at '{path}'"));
             return;
@@ -473,7 +508,7 @@ impl CtrlGitApp {
         let reading = next_reading();
         let id = lost_id(reading);
         self.open_dialog(
-            self.repo_root.clone(),
+            root.to_string(),
             PromptModal::DeleteSubmodule(Box::new(SubmoduleDeleteForm {
                 path: path.clone(),
                 name: name.clone(),
@@ -484,7 +519,8 @@ impl CtrlGitApp {
                 gitmodules_unstaged,
             })),
         );
-        self.read_then(
+        self.read_then_in(
+            root,
             "submodule's changes",
             move |root| {
                 let lost = ctrlgit_core::ops::submodule_uncommitted(root, &path)
@@ -828,10 +864,28 @@ pub(crate) fn render_work_inside_submodule(
     action
 }
 
+/// What a button of *Edit Submodule* runs, on the submodule at `path` of the dialog's
+/// repository ([`CtrlGitApp::run_submodule_action`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SubmoduleRun {
+    /// `git submodule update` (`--init` too), `--recursive` with `recursive`.
+    Update { path: String, recursive: bool },
+    /// `git submodule update --remote`.
+    UpdateFromRemote(String),
+    /// `git submodule sync`: the URL `.gitmodules` gives.
+    Sync(String),
+    /// Open it in a tab, cloning it first when it is not checked out.
+    Open(String),
+    /// *Discard Submodule Changes…*: read, then asked.
+    DiscardPrompt(String),
+    /// *Delete This Submodule…*: read, then asked.
+    DeletePrompt(String),
+}
+
 /// Which URLs git uses for the submodule when they are not the one `.gitmodules` gives, with
 /// *Sync URL* beside them (not while fields are changed: `typed`, which closing would lose);
 /// nothing when they are. Returns the action clicked.
-fn url_drift_note(ui: &mut egui::Ui, sub: &Submodule, typed: bool) -> Option<SidebarAction> {
+fn url_drift_note(ui: &mut egui::Ui, sub: &Submodule, typed: bool) -> Option<SubmoduleRun> {
     let drift = sub.url_drift.as_ref()?;
     let tone = if drift.needs_sync() {
         warning()
@@ -921,7 +975,7 @@ fn url_drift_note(ui: &mut egui::Ui, sub: &Submodule, typed: bool) -> Option<Sid
                 .on_disabled_hover_text("Save or revert the changes typed below first")
                 .clicked()
             {
-                action = Some(SidebarAction::SyncSubmodule(sub.path.clone()));
+                action = Some(SubmoduleRun::Sync(sub.path.clone()));
             }
         });
     action
@@ -984,7 +1038,7 @@ pub(super) fn render_edit_submodule(
     state_line(ui, &sub);
     let typed = editor.url_changed() || editor.branch_changed() || editor.path_changed();
     if let Some(action) = url_drift_note(ui, &sub, typed) {
-        *run = Some(DialogRun::Sidebar(action));
+        *run = Some(DialogRun::Submodule(action));
         *close = true;
     }
     ui.add_space(8.0);
@@ -1068,7 +1122,7 @@ pub(super) fn render_edit_submodule(
             )
             .clicked()
         {
-            *run = Some(DialogRun::Sidebar(SidebarAction::UpdateSubmodule {
+            *run = Some(DialogRun::Submodule(SubmoduleRun::Update {
                 path: sub.path.clone(),
                 recursive,
             }));
@@ -1084,7 +1138,7 @@ pub(super) fn render_edit_submodule(
                 .on_hover_text("Check out the recorded commit (git submodule update)")
                 .clicked()
         {
-            action = Some(SidebarAction::UpdateSubmodule {
+            action = Some(SubmoduleRun::Update {
                 path: sub.path.clone(),
                 recursive,
             });
@@ -1096,7 +1150,7 @@ pub(super) fn render_edit_submodule(
             )
             .clicked()
         {
-            action = Some(SidebarAction::UpdateSubmoduleFromRemote(sub.path.clone()));
+            action = Some(SubmoduleRun::UpdateFromRemote(sub.path.clone()));
         }
         let can_discard = sub.initialized && (sub.is_dirty() || sub.is_moved());
         if ui
@@ -1107,12 +1161,11 @@ pub(super) fn render_edit_submodule(
             .on_disabled_hover_text("Nothing to discard")
             .clicked()
         {
-            action = Some(SidebarAction::DiscardSubmodulePrompt(sub.path.clone()));
+            action = Some(SubmoduleRun::DiscardPrompt(sub.path.clone()));
         }
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let root = repo.map(|r| r.root.clone()).unwrap_or_default();
         if ui
             .button(format!(
                 "{} {}",
@@ -1126,11 +1179,7 @@ pub(super) fn render_edit_submodule(
             ))
             .clicked()
         {
-            let full = std::path::Path::new(&root)
-                .join(&sub.path)
-                .to_string_lossy()
-                .to_string();
-            action = Some(SidebarAction::OpenSubmodule(full));
+            action = Some(SubmoduleRun::Open(sub.path.clone()));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
@@ -1140,12 +1189,12 @@ pub(super) fn render_edit_submodule(
                 ))
                 .clicked()
             {
-                action = Some(SidebarAction::DeleteSubmodulePrompt(sub.path.clone()));
+                action = Some(SubmoduleRun::DeletePrompt(sub.path.clone()));
             }
         });
     });
     if let Some(action) = action {
-        *run = Some(DialogRun::Sidebar(action));
+        *run = Some(DialogRun::Submodule(action));
         *close = true;
     }
     ui.add_space(8.0);

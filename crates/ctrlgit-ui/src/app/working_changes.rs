@@ -143,6 +143,7 @@ impl CtrlGitApp {
     /// with no commit: it fails the whole command.
     pub(super) fn stage_nested(
         &mut self,
+        root: &str,
         paths: Option<Vec<String>>,
         repositories: Vec<String>,
         how: ctrlgit_core::ops::NestedStaging,
@@ -155,7 +156,7 @@ impl CtrlGitApp {
         // A repository whose own settings run commands is embedded only once trusted: any `git
         // status` of this repository would then look inside it, running them.
         let trust = self.nested_trust();
-        self.queue_local_job("Staging", follow_up, move |root| {
+        self.queue_local_job_in(root, "Staging", follow_up, move |root| {
             let done = ctrlgit_core::ops::stage_with_nested_repositories(
                 root,
                 paths.as_deref(),
@@ -324,10 +325,12 @@ impl CtrlGitApp {
         }
     }
 
-    /// A job or Git action is about to be queued in the repository shown: when it is the first
-    /// of a run, what the working tree holds now is kept, to tell what a cancel left.
-    pub(super) fn remember_before_writes(&mut self) {
-        if self.before_writes.contains_key(&self.repo_root) {
+    /// A job or Git action is about to be queued in the repository at `root`: when it is the
+    /// first of a run, what the working tree holds now is kept, to tell what a cancel left.
+    /// What the working tree holds is known only for the repository shown: nothing is kept for
+    /// another one.
+    pub(super) fn remember_before_writes(&mut self, root: &str) {
+        if root != self.repo_root || self.before_writes.contains_key(root) {
             return;
         }
         // A cancel of an earlier run never told (its repository was left before its refresh)
@@ -335,14 +338,14 @@ impl CtrlGitApp {
         if self
             .half_done
             .as_ref()
-            .is_some_and(|half| half.root == self.repo_root)
+            .is_some_and(|half| half.root == root)
         {
             self.half_done = None;
             self.half_done_due = false;
         }
         if let Some(repo) = self.repo_state.as_ref() {
             self.before_writes
-                .insert(self.repo_root.clone(), BeforeWrites::of(repo));
+                .insert(root.to_string(), BeforeWrites::of(repo));
         }
     }
 

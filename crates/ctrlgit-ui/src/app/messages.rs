@@ -152,7 +152,6 @@ impl CtrlGitApp {
                             self.offer_modal(
                                 root.clone(),
                                 PromptModal::SendCommitToAi {
-                                    root,
                                     send,
                                     text,
                                     show_text: false,

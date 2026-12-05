@@ -331,13 +331,15 @@ impl CtrlGitApp {
     /// `push_without_hooks_next` says so (taken here).
     /// Returns whether it started (a job refused by the queue did not).
     pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) -> bool {
-        self.start_push_on(request, first, None)
+        let root = self.repo_root.clone();
+        self.start_push_on(&root, request, first, None)
     }
 
     /// [`Self::start_push`], a push of the branch checked out going on only while `on_branch` is
     /// (the branch *Submodule Commits Not Pushed* asked about).
     pub(crate) fn start_push_on(
         &mut self,
+        root: &str,
         request: PushRequest,
         first: SubmodulesFirst,
         on_branch: Option<String>,
@@ -348,7 +350,7 @@ impl CtrlGitApp {
             .and_then(|off| off.on_branch.clone())
             .or(on_branch.filter(|_| request.pushes_head()));
         self.last_push = Some(super::hooks::LastPush {
-            root: self.repo_root.clone(),
+            root: root.to_string(),
             label: request.label(),
             again: super::hooks::PushAgain::Branch {
                 request: request.clone(),
@@ -364,7 +366,7 @@ impl CtrlGitApp {
         let mut started = true;
         match request.clone() {
             PushRequest::Current => {
-                self.run_git_action_async("Push", move |root| {
+                self.run_git_action_async_in(root, "Push", move |root| {
                     still_on_branch(on_branch.as_deref(), &root)?;
                     before_push(&root, &request, first)?;
                     // A rejection is explained here, on the push's thread: the answer picks the
@@ -380,7 +382,7 @@ impl CtrlGitApp {
                 remote_branch,
                 tip,
             } => {
-                started = self.queue_local_job("Force pushing", None, move |root| {
+                started = self.queue_local_job_in(root, "Force pushing", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [format!("refs/heads/{branch}")];
@@ -407,7 +409,7 @@ impl CtrlGitApp {
                 tip,
                 commits,
             } => {
-                started = self.queue_local_job("Integrating", None, move |root| {
+                started = self.queue_local_job_in(root, "Integrating", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     super::push_refusal::integrate(root, &branch, &remote_branch, &tip, &commits)
@@ -415,7 +417,7 @@ impl CtrlGitApp {
                 });
             }
             PushRequest::Force { branch, flag } => {
-                started = self.queue_local_job("Force pushing", None, move |root| {
+                started = self.queue_local_job_in(root, "Force pushing", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [format!("refs/heads/{branch}")];
@@ -447,7 +449,7 @@ impl CtrlGitApp {
                 set_upstream,
             } => {
                 let label = format!("Push to {remote}/{target}");
-                started = self.queue_local_job(&label, None, move |root| {
+                started = self.queue_local_job_in(root, &label, None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     hooks_as_asked(&off, root, Some(&remote), &[], || {
@@ -466,7 +468,7 @@ impl CtrlGitApp {
                 force,
             } => {
                 let force = force.then_some("forceWithLease");
-                started = self.queue_local_job(&label, None, move |root| {
+                started = self.queue_local_job_in(root, &label, None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
                     let refs = [format!("refs/heads/{local}")];
@@ -491,7 +493,8 @@ impl CtrlGitApp {
                 target,
                 set_upstream,
             } => {
-                self.run_git_action_async(
+                self.run_git_action_async_in(
+                    root,
                     create_pull_request::PUBLISH_FOR_PULL_REQUEST,
                     move |root| {
                         before_push(&root, &request, first)?;

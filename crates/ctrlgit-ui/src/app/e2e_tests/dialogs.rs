@@ -1281,6 +1281,60 @@ fn e2e_a_read_in_flight_does_not_refuse_the_same_click_in_the_next_repository() 
     );
 }
 
+/// A dialog's answer runs in the repository the dialog is about, and only while it is shown
+/// (restructuring's leftovers, phase 1c): a dialog of A left on screen with B shown (a switch
+/// closes it; this is the case the last line of defence is for) creates no branch, in A or
+/// in B, and says why. The same dialog about B, the one shown, creates it in B only.
+#[test]
+fn e2e_a_dialog_of_a_repository_no_longer_shown_runs_nothing() {
+    run_isolated!(
+        "e2e_a_dialog_of_a_repository_no_longer_shown_runs_nothing",
+        |area| {
+            let a = fixture_repo(area);
+            let (b, _) = second_repo(area, "b");
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle_until_still();
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle_until_still();
+            let create = |name: &str| PromptModal::CreateBranch {
+                at: "HEAD".into(),
+                name: name.into(),
+            };
+            // About A, B shown.
+            d.app.prompt_modal = Some(create("from-a"));
+            d.app.prompt_modal_root = Some(a.to_string_lossy().into_owned());
+            d.settle();
+            d.click_label("Create & Checkout");
+            d.settle();
+            d.run_until("the jobs", jobs_and_their_refresh_done);
+            assert!(d.app.prompt_modal.is_none(), "the dialog stayed open");
+            assert!(
+                !local_branches(&a).contains(&"from-a".to_string())
+                    && !local_branches(&b).contains(&"from-a".to_string()),
+                "a branch was created: A has {:?}, B has {:?}",
+                local_branches(&a),
+                local_branches(&b)
+            );
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("Nothing was done: the dialog was about")
+                    && said.contains("no longer shown"),
+                "{said}"
+            );
+            // About B, shown: it runs, in B.
+            d.app
+                .open_dialog(b.to_string_lossy().into_owned(), create("from-b"));
+            d.settle();
+            d.click_label("Create & Checkout");
+            d.run_until("the branch of B", current_branch_is("from-b"));
+            d.run_until("the jobs", jobs_and_their_refresh_done);
+            assert!(local_branches(&b).contains(&"from-b".to_string()));
+            assert!(!local_branches(&a).contains(&"from-b".to_string()));
+        }
+    );
+}
+
 /// A file picker opened by a dialog of A answered whatever dialog of the same kinds was on
 /// screen when the pick arrived, in whatever repository: the file picked for *Apply Patch* in A
 /// became the destination of *Export Patch* in B, which would write over it (review
