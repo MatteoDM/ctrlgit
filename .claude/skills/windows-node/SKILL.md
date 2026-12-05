@@ -19,7 +19,7 @@ Everything goes through `scripts/win.sh`; `scripts/win.sh help` prints the usage
 | `win.sh test [filter]` | sync, then `cargo test --workspace --locked --no-fail-fast [filter]`. Arguments starting with `-` go to `cargo test --locked` as they are, without `--workspace` (`win.sh test -p ctrlgit-core stash`). Ends with the summed `passed/failed/ignored` and each failed test. |
 | `win.sh check` / `clippy` | sync, `cargo check` / `cargo clippy … -- -D warnings` on the workspace, all targets. |
 | `win.sh build [--release]` | sync, `cargo build --locked -p ctrlgit`. |
-| `win.sh package` | sync, `scripts/package.ps1`: setup.exe and portable zip in `dist\`. It packages the synced working tree: for a release, run it on the clean, tagged checkout. |
+| `win.sh package [--dry-run]` | sync, `scripts/package.ps1`: setup.exe and portable zip in `dist\` (`dist\dry-run\` with `--dry-run`). It packages the synced working tree: for a release, run it on the clean, tagged checkout (`release` skill). |
 | `win.sh linux-packages [--dry-run]` | The Linux packages of tag `vX.Y.Z` (the version in `Cargo.toml`) in Docker on Windows, with the arm64 smoke test, copied into `dist\`. `--dry-run` packages the synced snapshot with no tag anywhere, into `dist\dry-run\`. |
 | `win.sh fetch <dir> [--version X.Y.Z] [--dry-run]` | Copies `dist\ctrlgit-vX.Y.Z-*` (`dist\dry-run\` with `--dry-run`) into `<dir>`. |
 | `win.sh shot [<steps>] [--repo <dir>] [--hold <file>]… [--release] [--no-build]` | The real window: builds, ships a throwaway repository, has the desk agent play the steps in the desktop session, brings the shots back to `target/win-shots/<id>/` (`run-app` skill). |
@@ -71,6 +71,8 @@ next step, closes the app and its child processes.
   `ssh win 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\headless\Projects\ctrlgit\scripts\windows-desk-agent.ps1 -Install'`
   (`-Uninstall` removes it). Claude never creates or changes scheduled tasks: if the task is missing, give him that
   command.
+- Notification toasts are off for `headless` (`HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications`,
+  `ToastEnabled=0`, set by Matteo), so none covers the bottom-right corner of the shots.
 - It needs: autologon of `headless` (`AutoAdminLogon=1`, so a reboot brings it back), the screen never locked (the
   agent keeps the display awake; no password on the screen saver), and **no RDP**. The dummy DisplayPort plug gives
   the desktop 1920x1080.

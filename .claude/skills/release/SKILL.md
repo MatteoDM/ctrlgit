@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; while Actions cannot run, build the Windows and Linux packages locally (package.ps1, Docker) and publish them with gh; install the new build on this PC; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, package binaries, or install the release locally.
+description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; while Actions cannot run, build the Windows and Linux packages on the Windows node from the Linux node (scripts/win.sh) and publish them with gh; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
 disable-model-invocation: true
 model: sonnet
 ---
@@ -72,56 +72,66 @@ publishing.
 
 ## Release without Actions
 
-Windows and Linux are built on this PC; macOS is not (the notes say so). Used for v0.15.0–v0.21.0.
-Keep the files of the release in a folder of the session's scratchpad, `$S` below.
+Claude works on the Linux node and builds the packages on the Windows node through `scripts/win.sh` (`windows-node`
+skill): the Windows setup and zip with `package.ps1`, the Linux packages in Docker Desktop there. macOS is not built
+(the notes say so). Keep the files of the release in a folder of the session's
+scratchpad, `$S` below.
 
-1. Steps 1–4 above, then **ask before tagging**. With the OK: `git tag vX.Y.Z`, push `main` and the
-   tag. The tag push starts a CI run that fails at once: expected.
-2. **Windows**: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1` (Inno
-   Setup 6 and cargo-about are installed) writes `dist/ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` and
-   `…-portable.zip`. The workflow's install/uninstall smoke test is skipped: it would remove
-   Matteo's own per-user CtrlGit. It can run while the Docker build runs; the test suite cannot.
-3. **Linux** (x86_64 and aarch64, in `ubuntu:22.04` for the CI's glibc):
-   - Docker Desktop must be running: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"`,
-     then wait for `docker info`.
-   - `git bundle create "$S/ctrlgit.bundle" refs/tags/vX.Y.Z`
-   - The `docker run` in the header of `scripts/release_linux.sh`, with `--platform linux/amd64`
-     always (the cached `ubuntu:22.04` may be the arm64 image) and the output to a log file. It
-     ends with `=== LINUX BUILD OK`; on failure it prints the failing line.
-   - The arm64 deb on an emulated arm64 system:
-     ```bash
-     docker run --rm --platform linux/arm64 -v "$S/out:/out:ro" ubuntu:22.04 bash -c 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -y /out/ctrlgit-vX.Y.Z-linux-aarch64.deb >/dev/null; uname -m; test -s /usr/share/licenses/ctrlgit/THIRD_PARTY_LICENSES.txt; ctrlgit --version'
-     ```
-     A dpkg error under qemu happened once and passed on the retry: retry before suspecting the
-     package. An aarch64 AppImage cannot run under qemu binfmt; the script checks the x86_64 one.
-4. **Collect**: copy `$S/out/*` and the two Windows files into `$S/publish/`, then write
-   `SHA256SUMS.txt` in the Linux format (two spaces, no `*`):
-   `sha256sum ctrlgit-vX.Y.Z-* | sed 's/ \*/  /' > SHA256SUMS.txt`. Expect 10 packages + the sums.
-5. **Notes**: the CHANGELOG section of the version, preceded by the line
-   *This release has Windows and Linux builds only; macOS builds are not included.*, in `$S/notes.md`.
-6. **Publish** (the project settings make it prompt):
-   `gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file "$S/notes.md" "$S"/publish/*`,
-   then `gh release view vX.Y.Z`.
+1. Steps 1–4 above, here on the Linux node (version, CHANGELOG, `verify`, commit).
+2. **Windows natively**, in the background: `scripts/win.sh test` and `scripts/win.sh clippy`. Report the numbers; a
+   failure stops the release.
+3. **Ask before tagging.** With the OK, tag **locally only**: `git tag vX.Y.Z`. Nothing is pushed until the packages
+   are built, so a packaging failure never leaves a public tag to move.
+4. **Packages on Windows.** Both refuse to run unless this checkout is clean (untracked files too) and `HEAD` is at
+   `vX.Y.Z`: `win.sh` packages the synced working tree, which must be exactly the tag.
+   - `scripts/win.sh package` writes `dist\ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` and `…-portable.zip` in the
+     Windows checkout (older files of that version are deleted first). The workflow's install/uninstall smoke test is
+     skipped: it would remove the per-user CtrlGit installed there.
+   - `scripts/win.sh linux-packages` bundles the tag, runs `scripts/release_linux.sh` in `ubuntu:22.04`
+     (`--platform linux/amd64`, the CI's glibc; x86_64 natively, aarch64 cross-compiled, smoke tests), then the arm64
+     deb on an emulated arm64 system, and copies the 8 Linux packages into the same `dist\`. It ends with
+     `=== LINUX PACKAGES OK`; on failure the log (`target/win-logs/`) has the failing line. A dpkg error under qemu
+     in the arm64 check happened once and passed on the retry: retry before suspecting the package. An aarch64
+     AppImage cannot run under qemu binfmt; the script checks the x86_64 one.
+   - Docker Desktop must be running on Windows (it starts at the logon of `headless`); `win.sh` says so if not.
+     `win.sh` runs one job at a time, and `win.sh test` refuses to start while Docker builds.
+5. **Collect**: `scripts/win.sh fetch "$S/publish"` copies `dist\ctrlgit-vX.Y.Z-*` here. In `$S/publish`, write the
+   sums as the CI does: `sha256sum ctrlgit-vX.Y.Z-* > SHA256SUMS.txt`. Expect 10 packages + the sums.
+6. **Notes**, as the CI writes them (the version's CHANGELOG section without its heading), preceded by the line
+   *This release has Windows and Linux builds only; macOS builds are not included.* and a blank line:
+   ```bash
+   { printf '%s\n\n' 'This release has Windows and Linux builds only; macOS builds are not included.'
+     awk -v version=X.Y.Z '/^## \[/ { if (found) exit; found = index($0, "[" version "]") > 0; next } found { print }' CHANGELOG.md
+   } > "$S/notes.md"
+   ```
+7. **Ask before publishing.** With the OK: push `main` and the tag (`git push origin main vX.Y.Z`; the tag push starts
+   a CI run that fails at once: expected), then (`gh` is authenticated on the Linux node; the project settings make
+   both prompt)
+   `gh release create vX.Y.Z --verify-tag --title "CtrlGit vX.Y.Z" --notes-file "$S/notes.md" "$S"/publish/*`,
+   adding `--prerelease` for a version with a `-` (as the CI does), then `gh release view vX.Y.Z`.
+8. Matteo installs the Arch package (`…-linux-x86_64.pkg.tar.zst`) on his laptop himself; Claude installs nothing.
 
-### Install the build on this PC
+**Dry run** (packaging changed, or before a first release from this setup): the same packages, no tag, nothing
+published, written straight to `dist\dry-run\` on Windows (older files of that version deleted first), apart
+from real packages:
 
-When Matteo asks: check that no CtrlGit is running, then (the project settings make it prompt)
-```powershell
-Start-Process -FilePath "dist\ctrlgit-vX.Y.Z-windows-x86_64-setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait
-& "$env:LOCALAPPDATA\Programs\CtrlGit\ctrlgit.exe" --version
+```bash
+scripts/win.sh package --dry-run
+scripts/win.sh linux-packages --dry-run     # the synced working tree, named as the version in Cargo.toml
+scripts/win.sh fetch "$S/dry" --dry-run     # then sha256sum as in step 5
 ```
-It upgrades the per-user install in place.
 
-### Docker and the disk
+### Docker and the disk (Windows node)
 
+- Check the space first: `ssh win "Get-PSDrive C"`.
 - The volumes `ctrlgit-release-{cargo,rustup,target}` (about 5 GB) are kept between releases: a
   warm build takes about 3 minutes, a cold one about 7.
 - `docker_data.vhdx` only grows (it reached 93 GB once). When C: is short of space, offer: remove
-  the volumes (they prompt), then Matteo runs Docker Desktop → Troubleshoot → **Clean up data** →
+  the volumes (`ssh win "docker volume rm ctrlgit-release-target …"`, only with Matteo's OK), then Matteo runs Docker Desktop → Troubleshoot → **Clean up data** →
   *WSL 2* only. Never *Reset to factory defaults*: it undoes the fix below.
 - If Docker Desktop crashes at start with "Inference manager … cannot be accessed" (the antivirus
   on its socket), set `EnableDockerAI` and `EnableInference` to `false` in
-  `%APPDATA%\Docker\settings-store.json`.
+  `%APPDATA%\Docker\settings-store.json` on the Windows node (Matteo's change to make).
 
 ## When a release run fails
 

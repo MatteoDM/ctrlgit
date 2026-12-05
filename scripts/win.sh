@@ -10,9 +10,10 @@
 #   scripts/win.sh check                sync, cargo check --workspace --all-targets --locked
 #   scripts/win.sh clippy               sync, cargo clippy --workspace --all-targets --locked -- -D warnings
 #   scripts/win.sh build [--release]    sync, cargo build --locked -p ctrlgit
-#   scripts/win.sh package              sync, scripts/package.ps1 (setup.exe and portable zip in dist\):
+#   scripts/win.sh package [--dry-run]  sync, scripts/package.ps1 (setup.exe and portable zip in dist\):
 #                                       it packages the synced working tree, so for a release run it
-#                                       on the clean, tagged checkout
+#                                       on the clean checkout at the tag (checked); --dry-run writes
+#                                       them to dist\dry-run\ instead
 #   scripts/win.sh linux-packages [--dry-run]
 #                                       the Linux packages of tag vX.Y.Z (the version in Cargo.toml) in
 #                                       Docker on Windows (scripts/release_linux.sh); --dry-run builds
@@ -140,6 +141,7 @@ workspace_version() {
 }
 
 check_arg() {  # arguments are put into a command line: keep them to a plain character set
+  [ -n "$1" ] || die "an empty argument"
   [[ $1 =~ ^[A-Za-z0-9_:./=+@,-]+$ ]] || die "argument '$1' has characters win.sh does not pass on"
 }
 
@@ -262,6 +264,17 @@ cargo_job() {  # name, cmd.exe line
   return "$rc"
 }
 
+# A real release packages exactly the tag: the working tree clean (untracked files too, they would be
+# synced) and HEAD at tag vX.Y.Z of the version in Cargo.toml.
+release_checkout_or_die() {
+  local ver dirty
+  ver=$(workspace_version); [ -n "$ver" ] || die "no version in Cargo.toml"
+  git rev-parse -q --verify "refs/tags/v$ver" >/dev/null || die "no tag v$ver here: tag first (ask Matteo), or --dry-run"
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse "v$ver^{commit}")" ] || die "HEAD is not at v$ver: check out the tag's commit, or --dry-run"
+  dirty=$(git status --porcelain --untracked-files=normal)
+  [ -z "$dirty" ] || die "the working tree is not clean (it would be packaged): commit, stash or remove first, or --dry-run"$'\n'"$dirty"
+}
+
 linux_packages() {
   local dry=0 ver tag commit stage bundle tmpgit rc dest
   case "$#:${1:-}" in
@@ -271,9 +284,8 @@ linux_packages() {
   esac
   ver=$(workspace_version); [ -n "$ver" ] || die "no version in Cargo.toml"
   tag=refs/tags/v$ver
-  if [ $dry = 0 ]; then
-    git rev-parse -q --verify "$tag" >/dev/null || die "no tag v$ver here: tag first (ask Matteo), or --dry-run"
-  fi
+  # Real: the tag, and the clean checkout at it (release_linux.sh is mounted from the synced tree).
+  [ $dry = 1 ] || release_checkout_or_die
   logged do_sync || return $?                   # scripts\ in the clone mounts as /scripts
   bundle=$(mktemp --suffix=.bundle)
   if [ $dry = 1 ]; then
@@ -311,6 +323,7 @@ if (\$LASTEXITCODE) { "linux build failed: exit \$LASTEXITCODE"; exit 1 }
 docker run --rm --label ctrlgit-release=1 --platform linux/arm64 -v "${stage}\\out:/out:ro" ubuntu:22.04 bash -c \$check
 if (\$LASTEXITCODE) { "arm64 smoke test failed: exit \$LASTEXITCODE (a dpkg error under qemu happened once and passed on the retry)"; exit 1 }
 New-Item -ItemType Directory -Force '${dest}' | Out-Null
+Remove-Item '${dest}\\ctrlgit-v$ver-linux-*' -ErrorAction SilentlyContinue
 Copy-Item '${stage}\\out\\*' '${dest}\\' -Force
 Get-ChildItem '${dest}\\ctrlgit-v$ver-linux-*' | ForEach-Object { "in ${dest}: " + \$_.Name }
 "=== LINUX PACKAGES OK"
@@ -512,7 +525,15 @@ case "$CMD" in
       --release) cargo_job build "cargo build --release --locked -p ctrlgit" ;;
       *) die "usage: win.sh build [--release]" ;;
     esac ;;
-  package) cargo_job package "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\package.ps1" ;;
+  package)
+    case "$#:${1:-}" in
+      0:)
+        release_checkout_or_die
+        cargo_job package "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\package.ps1" ;;
+      1:--dry-run)
+        cargo_job package "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\package.ps1 -OutDir dist\\dry-run" ;;
+      *) die "usage: win.sh package [--dry-run]" ;;
+    esac ;;
   linux-packages) linux_packages "$@" ;;
   fetch) logged fetch_dist "$@" ;;
   shot) logged do_shot "$@" ;;
