@@ -31,6 +31,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
   clippy, packages and the Linux packages (Docker Desktop) on command, through `scripts/win.sh` (`windows-node`
   skill), with no Claude session needed there; Matteo copies nothing between machines. Its only checkout,
   `C:\Users\headless\Projects\ctrlgit`, belongs to `win.sh`: each sync overwrites it with this node's working tree.
+- **`Win11`** (`D:\Local_projects\ctrlgit`) is another Windows machine, not used for now: nothing runs there.
 - **Matteo's laptop** only runs the Claude app: at most he pulls and runs CtrlGit there. Never build or run anything
   on it.
 
