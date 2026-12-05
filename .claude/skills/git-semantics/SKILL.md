@@ -506,6 +506,37 @@ out (`branch_menu::leave_out_branches_checked_out_elsewhere`). Tests:
 `a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`,
 `a_branch_checked_out_in_another_worktree_is_not_offered_to_merge_into_or_fast_forward`.
 
+**A remote branch beside a local branch of its name.** git takes a local branch `origin/b` for
+`origin/b` before the remote branch (only a warning for `merge`, `rebase`, `rev-parse`, `diff`;
+`checkout -b b --track origin/b` and `branch --set-upstream-to=origin/b` fail: "ambiguous object
+name"). Every action that means the remote branch names it `refs/remotes/origin/b` then, and
+`origin/b` otherwise: in the UI from the loaded state (`branch_menu::branch_revision`, used by
+the remote branch's menu, its double click, the drop menu, whose target carries `remote` like its
+source, the palette's branch lists, Compare's picker, *Add Worktree*), in the core where the
+action can only mean a remote branch (`ops::remote_branch_revision`: `ops::reset_branch_to_remote`,
+`ops::set_upstream`, the remote side of `ops::checkout`). `ops::checkout` takes
+`refs/remotes/origin/b` as the remote branch and checks out `b` from it; `origin/b` alone is the
+local branch, as for git. Compare names a local branch `refs/heads/b` beside a tag `b` (a read;
+never a checkout, where `refs/heads/b` detaches HEAD). Tests:
+`checking_out_a_remote_branch_named_in_full_takes_it_not_a_local_branch_of_its_name`,
+`resetting_a_branch_to_its_remote_branch_takes_it_not_a_local_branch_of_its_name`,
+`a_remote_branch_beside_a_local_branch_of_its_name_is_named_in_full`,
+`e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on`.
+
+**A branch held by a rebase or a bisect in another worktree.** `git worktree list` and
+`%(worktreepath)` say that worktree is detached, but git refuses to check the branch out
+elsewhere, move it (`branch -f`, a fetch into it), rename it or delete it. The refresh reads which
+branch each worktree holds (`Worktree::held_branch`: `head-name` of `rebase-merge/` or
+`rebase-apply/`, not for `git am`; `BISECT_START` while `BISECT_LOG` is there; a detached start
+holds nothing), a probe per worktree; the core reads it from the Git directories at the action
+(`gitdir::held_branches`, never `git worktree list`). Everything that treats a branch checked out
+elsewhere does the same with it, saying *being rebased* / *being bisected*: the drop menu, *Add
+Worktree*, the interactive rebase's plan, *Clean Up Branches…*, the stacked branches a drop or its
+Undo moves (`update-ref`, which git does not refuse). Not yet the branches of a rebase's
+`update-refs` (`docs/ROADMAP.md`). Tests: `a_branch_being_rebased_or_bisected_in_another_worktree_is_held_there`,
+`a_drop_leaves_a_stacked_branch_being_bisected_in_another_worktree_where_it_is`,
+`a_branch_being_rebased_or_bisected_in_another_worktree_is_left_out_as_checked_out_there`.
+
 **Untracked files a rebase tracks only on its way.** The rebase stays `git rebase` (its commits,
 hooks, stops and signing are git's). Before it starts, `ops::with_files_set_aside` moves into
 `.git/ctrlgit-set-aside/<n>/` the untracked files, ignored or not, at the paths whose *last*

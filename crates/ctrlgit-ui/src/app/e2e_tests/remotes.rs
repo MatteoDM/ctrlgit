@@ -1324,6 +1324,131 @@ fn e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here() {
     );
 }
 
+/// A local branch `origin/feature` beside the remote branch `origin/feature` (`git branch
+/// origin/feature`): git takes the local one for `origin/feature` ("refname 'origin/feature' is
+/// ambiguous"). What the user picks on the remote branch acts on the remote branch: its menu
+/// merges it, a double click checks out `feature` from it, the palette and the drop menu name it
+/// in full. Before, the merge said "Already up to date" and the checkout switched to the local
+/// branch `origin/feature`.
+#[test]
+fn e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on() {
+    run_isolated!(
+        "e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/repo.git",
+                ],
+            );
+            let main = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            let remote = commit_at(&repo, "2030-01-01T10:00:00", "remote.txt");
+            git(
+                &repo,
+                &["update-ref", "refs/remotes/origin/feature", &remote],
+            );
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["branch", "-q", "-D", "feature"]);
+            git(&repo, &["branch", "origin/feature", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.remotes_open = true);
+            d.settle();
+            let picked: Vec<(String, String)> = d
+                .app
+                .branch_pick_items(true, true)
+                .into_iter()
+                .filter(|item| item.label == "origin/feature")
+                .map(|item| (item.detail, item.value))
+                .collect();
+            assert_eq!(
+                picked,
+                [
+                    ("local".to_string(), "origin/feature".to_string()),
+                    (
+                        "remote".to_string(),
+                        "refs/remotes/origin/feature".to_string()
+                    ),
+                ]
+            );
+
+            d.context_click_label("Remote branch origin/feature");
+            d.click_label("\u{E280} Merge 'origin/feature' into 'main'");
+            d.run_until("main to take the remote branch", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.head.as_deref() == Some(remote.as_str()))
+            });
+            assert_eq!(head_hash(&repo), remote, "{}", status_text(&d.app));
+
+            git(&repo, &["reset", "-q", "--keep", &main]);
+            d.app.refresh_state();
+            d.run_until("main back", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.head.as_deref() == Some(main.as_str()))
+            });
+            d.drag_label_onto(
+                "Remote branch origin/feature",
+                "Local branch origin/feature",
+            );
+            let menu = d.app.branch_drop_menu.take().expect("the drop menu");
+            assert!(
+                menu.actions.contains(&DropAction::Merge {
+                    source: "refs/remotes/origin/feature".to_string(),
+                    into: "origin/feature".to_string(),
+                }),
+                "{:?}",
+                menu.actions
+            );
+            d.settle();
+
+            d.double_click(
+                d.target("Remote branch origin/feature")
+                    .expect("the remote branch's row"),
+            );
+            d.run_until("feature checked out from the remote branch", |app| {
+                app.local_jobs_pending == 0 && current_branch_is("feature")(app)
+            });
+            assert_eq!(head_hash(&repo), remote);
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "refs/heads/origin/feature"]).trim(),
+                main
+            );
+
+            // The commit's own menu in the graph checks it out the same way.
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["branch", "-q", "-D", "feature"]);
+            d.app.refresh_state();
+            d.run_until("main without feature", |app| {
+                current_branch_is("main")(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| !r.branches.iter().any(|b| b.name == "feature"))
+            });
+            d.settle();
+            let row = d
+                .commit_row(&remote[..7], "remote.txt work")
+                .expect("the remote branch's commit in the graph");
+            d.click_with(row, PointerButton::Secondary);
+            d.click_label("\u{E182} Checkout 'origin/feature' (create tracking branch 'feature')");
+            d.run_until("feature checked out from the commit's menu", |app| {
+                app.local_jobs_pending == 0 && current_branch_is("feature")(app)
+            });
+            assert_eq!(head_hash(&repo), remote);
+        },
+    );
+}
+
 #[test]
 fn e2e_fetch_button_arrow_chooses_the_default_operation() {
     run_isolated!(

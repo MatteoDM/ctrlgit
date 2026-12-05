@@ -6,6 +6,7 @@
 use crate::theme::*;
 use ctrlgit_core::ops::{default_worktree_path, worktree_folder_name};
 use egui::vec2;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// What the dialog shows and the user types.
@@ -24,6 +25,8 @@ pub struct AddWorktreeForm {
     pub tags: Vec<String>,
     /// Branches checked out in a worktree, with its folder: git refuses them a second time.
     pub checked_out: Vec<(String, String)>,
+    /// Branches a rebase or a bisect in a worktree holds, with its folder: git refuses them too.
+    pub held: Vec<(ctrlgit_core::types::HeldBranch, String)>,
     /// The main worktree, next to which new ones go.
     pub main_root: String,
     /// `ctrlgit.worktrees.folder`.
@@ -53,7 +56,11 @@ impl AddWorktreeForm {
     fn name(&self) -> &str {
         Some(self.new_branch.trim())
             .filter(|b| !b.is_empty())
-            .unwrap_or(self.reference.trim())
+            .unwrap_or_else(|| {
+                let reference = self.reference.trim();
+                // A remote branch named in full is named as the list shows it.
+                reference.strip_prefix("refs/remotes/").unwrap_or(reference)
+            })
     }
 
     /// Where the worktree goes when no folder is typed.
@@ -91,18 +98,33 @@ impl AddWorktreeForm {
     }
 
     /// The user chose `reference` from the list. A remote branch gets a local branch of the same
-    /// name, as checking it out does, unless one exists already or a name was typed.
+    /// name, as checking it out does, unless one exists already or a name was typed. A remote
+    /// branch named in full (`refs/remotes/origin/feat`, where a local branch `origin/feat` is
+    /// what the short name means to git) is one too.
     pub fn choose_reference(&mut self, reference: &str) {
         self.reference = reference.to_string();
-        if self.remote_branches.iter().any(|r| r == reference) && self.new_branch.trim().is_empty()
-        {
-            let short = reference
-                .split_once('/')
-                .map_or(reference, |(_, branch)| branch);
+        let remote = reference.strip_prefix("refs/remotes/").unwrap_or(reference);
+        if self.remote_branches.iter().any(|r| r == remote) && self.new_branch.trim().is_empty() {
+            let short = ctrlgit_core::ops::local_name_of_remote_branch(remote);
             if !self.local_branches.iter().any(|b| b == short) {
                 self.new_branch = short.to_string();
             }
         }
+    }
+
+    /// How remote branch `name` is checked out: in full, `refs/remotes/<name>`, when a local
+    /// branch or a tag has its name, which git would take first; `name` otherwise.
+    pub fn remote_revision(&self, name: &str) -> String {
+        remote_revision_among(&self.shadowing(), name)
+    }
+
+    /// The names git takes before a remote branch's: the local branches and the tags.
+    fn shadowing(&self) -> HashSet<&str> {
+        self.local_branches
+            .iter()
+            .chain(&self.tags)
+            .map(String::as_str)
+            .collect()
     }
 
     /// Why the worktree can't be created as filled in, said before git refuses it.
@@ -119,9 +141,24 @@ impl AddWorktreeForm {
                 .any(|b| b == new_branch)
                 .then(|| format!("A branch named '{new_branch}' already exists: choose it as the reference, or another name"));
         }
-        self.checked_out.iter().find(|(branch, _)| branch == reference).map(|(_, folder)| {
-            format!("'{reference}' is already checked out in '{folder}': name a new branch to create from it")
-        })
+        if let Some((_, folder)) = self
+            .checked_out
+            .iter()
+            .find(|(branch, _)| branch == reference)
+        {
+            return Some(format!(
+                "'{reference}' is already checked out in '{folder}': name a new branch to create from it"
+            ));
+        }
+        self.held
+            .iter()
+            .find(|(held, _)| held.name == reference)
+            .map(|(held, folder)| {
+                format!(
+                    "'{reference}' is {} in '{folder}': name a new branch to create from it",
+                    held.by.being()
+                )
+            })
     }
 
     /// One sentence saying what git will do.
@@ -192,10 +229,12 @@ pub fn render_add_worktree(
                     );
                 combo.show_ui(ui, |ui| {
                     ui.set_min_width(260.0);
-                    for (heading, names) in [
-                        ("Local branches", &form.local_branches),
-                        ("Remote branches", &form.remote_branches),
-                        ("Tags", &form.tags),
+                    // Gathered once: the list is drawn every frame while it is open.
+                    let shadowing = form.shadowing();
+                    for (heading, names, remote) in [
+                        ("Local branches", &form.local_branches, false),
+                        ("Remote branches", &form.remote_branches, true),
+                        ("Tags", &form.tags, false),
                     ] {
                         if names.is_empty() {
                             continue;
@@ -206,8 +245,13 @@ pub fn render_add_worktree(
                                 .color(text_dim()),
                         );
                         for name in names {
-                            if ui.selectable_label(form.reference == *name, name).clicked() {
-                                chosen = Some(name.clone());
+                            let value = if remote {
+                                remote_revision_among(&shadowing, name)
+                            } else {
+                                name.clone()
+                            };
+                            if ui.selectable_label(form.reference == value, name).clicked() {
+                                chosen = Some(value);
                             }
                         }
                     }
@@ -330,6 +374,15 @@ pub fn render_add_worktree(
     outcome
 }
 
+/// [`AddWorktreeForm::remote_revision`] with the shadowing names gathered.
+fn remote_revision_among(shadowing: &HashSet<&str>, name: &str) -> String {
+    if shadowing.contains(name) {
+        format!("refs/remotes/{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +447,42 @@ mod tests {
         );
         form.reference = "  ".into();
         assert!(form.problem().is_some());
+
+        // A branch a rebase in another worktree holds: listed detached there, refused by git.
+        let mut form = self::form();
+        form.held = vec![(
+            ctrlgit_core::types::HeldBranch {
+                name: "topic".into(),
+                by: ctrlgit_core::types::HeldBy::Rebase,
+            },
+            "/src/app.worktrees/topic".into(),
+        )];
+        form.reference = "topic".into();
+        assert_eq!(
+            form.problem().as_deref(),
+            Some(
+                "'topic' is being rebased in '/src/app.worktrees/topic': name a new branch to create from it"
+            )
+        );
+    }
+
+    /// A local branch `origin/feature/login` beside the remote branch: picking the remote one
+    /// names it in full, which git would otherwise take for the local one, and still proposes
+    /// its local branch.
+    #[test]
+    fn a_remote_branch_beside_a_local_branch_of_its_name_is_named_in_full() {
+        let mut form = form();
+        form.local_branches.push("origin/feature/login".into());
+        assert_eq!(
+            form.remote_revision("origin/feature/login"),
+            "refs/remotes/origin/feature/login"
+        );
+        assert_eq!(form.remote_revision("origin/main"), "origin/main");
+        form.choose_reference("refs/remotes/origin/feature/login");
+        assert_eq!(form.new_branch, "feature/login");
+        assert_eq!(
+            form.request().reference,
+            "refs/remotes/origin/feature/login"
+        );
     }
 }

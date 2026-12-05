@@ -514,7 +514,10 @@ fn ref_label_chip(
             if let Some(source) = branch_drag_and_drop(ui, &resp, rect, &branch.name, false) {
                 action = Some(GraphAction::Branch(BranchAction::Dropped {
                     source,
-                    target: branch.name.clone(),
+                    target: crate::branch_menu::BranchDragPayload {
+                        name: branch.name.clone(),
+                        remote: false,
+                    },
                 }));
             } else if resp.double_clicked() {
                 if !branch.current {
@@ -528,7 +531,10 @@ fn ref_label_chip(
             if let Some(source) = branch_drag_and_drop(ui, &resp, rect, &rb.name, true) {
                 action = Some(GraphAction::Branch(BranchAction::Dropped {
                     source,
-                    target: rb.name.clone(),
+                    target: crate::branch_menu::BranchDragPayload {
+                        name: rb.name.clone(),
+                        remote: true,
+                    },
                 }));
             }
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
@@ -537,7 +543,9 @@ fn ref_label_chip(
                     .or(remote_branch_menu(ui, repo, rb, row, state))
             });
             if resp.double_clicked() {
-                action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                // In full when a local branch has its name, which git takes first.
+                let revision = crate::branch_menu::branch_revision(repo, &rb.name, true);
+                action = Some(GraphAction::CheckoutBranch(revision));
             } else if resp.clicked() {
                 action = Some(GraphAction::SelectCommit(row.hash.clone()));
             }
@@ -3354,7 +3362,7 @@ pub fn render_graph_canvas(
                                         .on_hover_text("Checkout local branch and fast-forward to remote")
                                         .clicked()
                                     {
-                                        requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                                        requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
                                         crate::popup::close(ui);
                                     }
                                 } else {
@@ -3362,7 +3370,7 @@ pub fn render_graph_canvas(
                                         .on_hover_text("Create local tracking branch and checkout")
                                         .clicked()
                                     {
-                                        requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                                        requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
                                         crate::popup::close(ui);
                                     }
                                 }
@@ -3374,7 +3382,7 @@ pub fn render_graph_canvas(
                                         .on_hover_text("Move the local branch to the remote one, dropping commits only it has")
                                         .clicked()
                                 {
-                                    requested_action = Some(GraphAction::Branch(BranchAction::ResetLocalToRemote(rb.name.clone())));
+                                    requested_action = Some(GraphAction::Branch(BranchAction::ResetLocalToRemote(crate::branch_menu::branch_revision(repo, &rb.name, true))));
                                     crate::popup::close(ui);
                                 }
 
@@ -3455,7 +3463,7 @@ pub fn render_graph_canvas(
                                     && ahead_of_branch
                                     && ui.button(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked()
                                 {
-                                    requested_action = Some(GraphAction::FastForward(rb.name.clone()));
+                                    requested_action = Some(GraphAction::FastForward(crate::branch_menu::branch_revision(repo, &rb.name, true)));
                                     crate::popup::close(ui);
                                 }
                             }
@@ -4849,6 +4857,7 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
+            held_branch: None,
         };
         state.worktrees_by_hash.insert(
             hash.into(),

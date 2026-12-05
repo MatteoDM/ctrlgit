@@ -76,32 +76,43 @@ fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefCho
         });
     }
     let Some(repo) = repo else { return choices };
-    let mut push_refs =
-        |group: &'static str, icon: Codicon, color: egui::Color32, names: Vec<&str>| {
-            let mut ranked: Vec<(&str, (u8, usize))> = names
-                .into_iter()
-                .filter_map(|name| ref_match_rank(name, query).map(|rank| (name, rank)))
-                .collect();
-            ranked.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.cmp(b)));
-            choices.extend(ranked.into_iter().map(|(name, _)| RefChoice {
-                group,
-                icon,
-                color,
-                label: name.to_string(),
-                value: name.to_string(),
-            }));
-        };
+    // A branch is picked as git reads it: in full when a tag has its name, or, for a remote
+    // branch, a local branch (`crate::branch_menu::branch_revision`).
+    let revisions = crate::branch_menu::BranchRevisions::new(repo);
+    let mut push_refs = |group: &'static str,
+                         icon: Codicon,
+                         color: egui::Color32,
+                         names: Vec<&str>,
+                         branches: Option<bool>| {
+        let mut ranked: Vec<(&str, (u8, usize))> = names
+            .into_iter()
+            .filter_map(|name| ref_match_rank(name, query).map(|rank| (name, rank)))
+            .collect();
+        ranked.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.cmp(b)));
+        choices.extend(ranked.into_iter().map(|(name, _)| RefChoice {
+            group,
+            icon,
+            color,
+            label: name.to_string(),
+            value: match branches {
+                Some(remote) => revisions.revision(name, remote),
+                None => name.to_string(),
+            },
+        }));
+    };
     push_refs(
         "Tags",
         Codicon::Tag,
         warning(),
         repo.tags.iter().map(|t| t.name.as_str()).collect(),
+        None,
     );
     push_refs(
         "Local Branches",
         Codicon::GitBranch,
         accent(),
         repo.branches.iter().map(|b| b.name.as_str()).collect(),
+        Some(false),
     );
     push_refs(
         "Remote Branches",
@@ -111,6 +122,7 @@ fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefCho
             .iter()
             .map(|b| b.name.as_str())
             .collect(),
+        Some(true),
     );
     let stashes = repo.stashes.iter().filter(|st| {
         query.is_empty()
@@ -175,7 +187,13 @@ pub(super) fn render_ref_picker(
         Codicon::Edit
     } else if repo.is_some_and(|r| r.tags.iter().any(|t| &t.name == selected)) {
         Codicon::Tag
-    } else if repo.is_some_and(|r| r.remote_branches.iter().any(|b| &b.name == selected)) {
+    } else if selected.starts_with("refs/remotes/")
+        || repo.is_some_and(|r| {
+            // A local branch named like a remote branch is what the name means.
+            !r.branches.iter().any(|b| &b.name == selected)
+                && r.remote_branches.iter().any(|b| &b.name == selected)
+        })
+    {
         Codicon::Cloud
     } else if selected.starts_with("stash@{") {
         Codicon::Stash

@@ -3021,7 +3021,7 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::CreateBranch { at, name } => {
-                        let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
+                        let short_at = start_point_shown(at);
                         ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(text_secondary()));
                         ui.add_space(6.0);
                         ui.label("Branch name:");
@@ -3050,7 +3050,7 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::CreateTag { at, name, message, sign } => {
-                        let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
+                        let short_at = start_point_shown(at);
                         ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(text_secondary()));
                         ui.add_space(6.0);
                         ui.label("Tag name:");
@@ -5372,6 +5372,17 @@ Commits on your local branches will not be affected."
     }
 
     status_update
+}
+
+/// Where *Create Branch Here…* and *Create Tag Here…* start, as their dialog says it: a commit by
+/// its short hash, a branch whole (a remote branch named in full where a local branch has its
+/// name, by its name).
+fn start_point_shown(at: &str) -> &str {
+    if at.len() >= 7 && at.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &at[..7]
+    } else {
+        at.strip_prefix("refs/remotes/").unwrap_or(at)
+    }
 }
 
 #[cfg(test)]

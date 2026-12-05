@@ -711,6 +711,47 @@ fn undo_of_a_drop_does_not_need_the_worktree_list() {
     }
 }
 
+/// A branch stacked on dropped commits that a bisect holds in another worktree (HEAD detached
+/// there, so `%(worktreepath)` leaves it out) stays where it is, as one checked out there: the
+/// drop's reset moved it with `update-ref`, which git does not refuse, under that bisect. The
+/// rebase's `--update-refs` leaves it out too, and its Undo does not move it.
+#[test]
+fn a_drop_leaves_a_stacked_branch_being_bisected_in_another_worktree_where_it_is() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let two = repo.hash("two");
+    repo.git(&["branch", "feat", &two]);
+    let side = SideWorktree(PathBuf::from(format!("{}_side", repo.root())));
+    let path = side.0.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", path, "feat"]);
+    let bisect = common::git()
+        .args(["bisect", "start", "feat", "feat~2"])
+        .current_dir(&side.0)
+        .output()
+        .unwrap();
+    assert!(bisect.status.success(), "{bisect:?}");
+    let on_branch = common::git()
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .current_dir(&side.0)
+        .output()
+        .unwrap();
+    assert!(
+        !on_branch.status.success(),
+        "the bisect detached HEAD there"
+    );
+
+    // Nothing left to replay: the reset path, which moves stacked branches itself.
+    let outcome = drop_commits(repo.root(), &[two.clone(), repo.hash("three")]).expect("drop");
+    assert_eq!(outcome, RebaseOutcome::Finished { moved: Vec::new() });
+    assert_eq!(
+        repo.git(&["rev-parse", "feat"]),
+        two,
+        "left under the bisect"
+    );
+    let message = undo(repo.root()).expect("undo the drop");
+    assert!(!message.contains("'feat'"), "{message}");
+    assert_eq!(repo.git(&["rev-parse", "feat"]), two);
+}
+
 /// Undo and Redo of a drop move back only the branches that drop (or the Undo before) took along
 /// (counter-review of phase 5): never a branch that was checked out during an earlier drop or
 /// Undo (its entry says `… : updating HEAD`), nor one an earlier drop moved as a stacked branch

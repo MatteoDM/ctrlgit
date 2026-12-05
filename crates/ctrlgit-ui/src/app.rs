@@ -4568,10 +4568,14 @@ impl CtrlGitApp {
     /// the local branch of its name tracks it and points elsewhere; `None` otherwise.
     pub(crate) fn reset_local_prompt(&self, remote_branch: &str) -> Option<PromptModal> {
         let repo = self.repo_state.as_ref()?;
-        // A local branch named like a remote one (`origin/feat`) is what `git checkout` takes.
-        if repo.branches.iter().any(|b| b.name == remote_branch) {
-            return None;
-        }
+        // `refs/remotes/origin/feat` is the remote branch, named in full because a local branch
+        // has its name (`crate::branch_menu::branch_revision`); that local branch is what the
+        // short name means, as for `git checkout`.
+        let remote_branch = match remote_branch.strip_prefix("refs/remotes/") {
+            Some(name) => name,
+            None if repo.branches.iter().any(|b| b.name == remote_branch) => return None,
+            None => remote_branch,
+        };
         let local = crate::branch_menu::local_to_reset(repo, remote_branch)?;
         let upstream = local.upstream.as_ref()?;
         Some(PromptModal::ResetLocalToRemote {
@@ -4606,6 +4610,11 @@ impl CtrlGitApp {
                 .worktrees
                 .iter()
                 .filter_map(|w| Some((w.branch.clone()?, w.path.clone())))
+                .collect(),
+            held: repo
+                .worktrees
+                .iter()
+                .filter_map(|w| Some((w.held_branch.clone()?, w.path.clone())))
                 .collect(),
             init_submodules: (!repo.submodules.is_empty()).then_some(true),
             main_root,

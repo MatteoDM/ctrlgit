@@ -457,6 +457,7 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             changes: None,
             locked,
             operation: None,
+            held_branch: None,
         });
     }
 

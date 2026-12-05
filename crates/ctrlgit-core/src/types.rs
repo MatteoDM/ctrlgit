@@ -209,6 +209,47 @@ pub struct Worktree {
     /// whose operation is `RepoState::operation`).
     #[serde(default)]
     pub operation: Option<String>,
+    /// The local branch a rebase or a bisect in progress there holds while its HEAD is detached
+    /// (the current one's too): git counts it as checked out there.
+    #[serde(default)]
+    pub held_branch: Option<HeldBranch>,
+}
+
+/// A local branch a rebase or a bisect in progress in a worktree holds. `git worktree list`
+/// says that worktree is detached, but git counts the branch as checked out there
+/// (`die_if_checked_out`): it refuses to check it out in another worktree, to move it (`git
+/// branch -f`, a fetch into it), to rename it and to delete it until the operation ends ("branch
+/// refs/heads/a is being rebased at …"). Checked with git 2.56.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldBranch {
+    /// Its short name, `a` for `refs/heads/a`.
+    pub name: String,
+    pub by: HeldBy,
+}
+
+/// What holds a [`HeldBranch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeldBy {
+    Rebase,
+    Bisect,
+}
+
+impl HeldBy {
+    /// What the branch is being, as the notes say it: "being rebased", "being bisected".
+    pub fn being(self) -> &'static str {
+        match self {
+            HeldBy::Rebase => "being rebased",
+            HeldBy::Bisect => "being bisected",
+        }
+    }
+
+    /// The operation, as the notes name it: "rebase", "bisect".
+    pub fn operation(self) -> &'static str {
+        match self {
+            HeldBy::Rebase => "rebase",
+            HeldBy::Bisect => "bisect",
+        }
+    }
 }
 
 /// A submodule whose commits, recorded by the commits a push sends, are on none of its

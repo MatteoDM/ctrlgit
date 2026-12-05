@@ -267,10 +267,8 @@ pub fn onto_rebase_plan(root: &str, branch: &str, onto: &str) -> AppResult<OntoP
             "Finish or abort the operation in progress first.".to_string(),
         ));
     }
-    if let Some(folder) = checked_out_elsewhere(root, branch)? {
-        return Err(AppError::Refused(format!(
-            "'{branch}' is checked out in the worktree at '{folder}': rebase it there."
-        )));
+    if let Some(why) = checked_out_elsewhere(root, branch)? {
+        return Err(AppError::Refused(why));
     }
     let tip = branch_tip(root, onto)?
         .ok_or_else(|| AppError::Refused(format!("'{onto}' does not exist.")))?;
@@ -414,8 +412,9 @@ fn empty_commits(root: &str, hashes: &[&str]) -> AppResult<std::collections::Has
     Ok(empty)
 }
 
-/// The folder of the other worktree where `branch` is checked out, if it is: git refuses to check
-/// it out here, and so to rebase it.
+/// Why `branch` can't be rebased here when it is checked out in another worktree, or held there
+/// by a rebase or a bisect (HEAD detached there: `%(worktreepath)` leaves it out): git refuses
+/// to check it out here, and so to rebase it.
 fn checked_out_elsewhere(root: &str, branch: &str) -> AppResult<Option<String>> {
     let output = git_exec(
         root,
@@ -434,7 +433,22 @@ fn checked_out_elsewhere(root: &str, branch: &str) -> AppResult<Option<String>> 
     else {
         return Err(AppError::Refused(format!("'{branch}' does not exist.")));
     };
-    Ok((head != "*" && !folder.trim().is_empty()).then(|| folder.trim().to_string()))
+    if head != "*" && !folder.trim().is_empty() {
+        return Ok(Some(format!(
+            "'{branch}' is checked out in the worktree at '{}': rebase it there.",
+            folder.trim()
+        )));
+    }
+    Ok(crate::repo::held_branches(root)
+        .remove(&wanted)
+        .filter(|(_, _, here)| !here)
+        .map(|(folder, by, _)| {
+            format!(
+                "'{branch}' is {} in the worktree at '{folder}': finish the {} there to rebase it.",
+                by.being(),
+                by.operation()
+            )
+        }))
 }
 
 /// Why a plan of `branch` onto `tip` no longer fits, if it does not: an operation started since,
@@ -1297,11 +1311,13 @@ fn fast_forwardable(steps: &[PlanStep], stacked: &HashMap<String, Vec<String>>) 
 
 /// The local branches pointing at commits of `steps`, commit → `refs/heads/…`: those an
 /// interactive rebase moves with their commits. Not the branch checked out, nor one checked
-/// out in another worktree, which git refuses to move (`--update-refs` leaves them out too).
+/// out in another worktree or held there by a rebase or a bisect, which git refuses to move
+/// (`--update-refs` leaves them out too).
 fn stacked_branch_refs(root: &str, steps: &[PlanStep]) -> AppResult<HashMap<String, Vec<String>>> {
     let planned: std::collections::HashSet<&str> =
         steps.iter().map(|step| step.hash.as_str()).collect();
     let mut stacked: HashMap<String, Vec<String>> = HashMap::new();
+    let mut held = None;
     let output = git_exec(
         root,
         &[
@@ -1316,6 +1332,13 @@ fn stacked_branch_refs(root: &str, steps: &[PlanStep]) -> AppResult<HashMap<Stri
             continue;
         };
         if head == "*" || !worktree.is_empty() || !planned.contains(hash) {
+            continue;
+        }
+        // Listed only once a branch is a candidate: most plans have none.
+        if held
+            .get_or_insert_with(|| crate::repo::held_branches(root))
+            .contains_key(reference)
+        {
             continue;
         }
         stacked

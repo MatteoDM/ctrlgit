@@ -1,12 +1,13 @@
 //! Branches and their upstream: set and unset without a push (`git branch --set-upstream-to`,
-//! `--unset-upstream`), the clean-up of merged and gone branches, and a branch merged or
-//! fast-forwarded to with a tag of its name beside it.
+//! `--unset-upstream`), the clean-up of merged and gone branches, a branch merged or
+//! fast-forwarded to with a tag of its name beside it, and a remote branch checked out or reset
+//! to with a local branch of its name beside it.
 
 mod common;
 
 use ctrlgit_core::ops::{
-    branch_cleanup, checkout, delete_branches, fast_forward, fast_forward_branch, merge,
-    set_upstream, unset_upstream,
+    branch_cleanup, checkout, delete_branches, fast_forward, fast_forward_branch,
+    local_name_of_remote_branch, merge, reset_branch_to_remote, set_upstream, unset_upstream,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -391,4 +392,104 @@ fn checking_out_a_remote_branch_reads_the_local_branch_not_a_tag_of_its_name() {
     );
     assert_eq!(rev("refs/heads/feature"), tip);
     assert_eq!(git(&me, &["branch", "--show-current"]).trim(), "feature");
+}
+
+/// A local branch `origin/feature` beside the remote branch `origin/feature` (`git branch
+/// origin/feature`): git takes the local one for `origin/feature` ("refname 'origin/feature' is
+/// ambiguous") and `git checkout -b feature --track origin/feature` fails. The menus name the
+/// remote branch in full then, `refs/remotes/origin/feature`, and checking it out creates or
+/// fast-forwards `feature` from the remote branch; before, it detached HEAD at it, and the
+/// counts and the fast-forward read the local branch.
+#[test]
+fn checking_out_a_remote_branch_named_in_full_takes_it_not_a_local_branch_of_its_name() {
+    let area = Area::new("checkout_local_named_like_remote");
+    let me = area.me();
+    let root = area.root();
+    let rev = |name: &str| git(&me, &["rev-parse", name]).trim().to_string();
+    git(&me, &["switch", "-q", "-c", "feature"]);
+    let first = area.commit("f.txt", "feature one");
+    let tip = area.commit("g.txt", "feature two");
+    git(&me, &["push", "-q", "-u", "origin", "feature"]);
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["branch", "-q", "-D", "feature"]);
+    git(&me, &["branch", "origin/feature", "main"]);
+    assert_eq!(
+        local_name_of_remote_branch("refs/remotes/origin/feature"),
+        "feature"
+    );
+
+    let said = checkout(&root, "refs/remotes/origin/feature").expect("check out the remote");
+    assert_eq!(said, "Checked out 'feature' tracking 'origin/feature'");
+    assert_eq!(git(&me, &["branch", "--show-current"]).trim(), "feature");
+    assert_eq!(rev("refs/heads/feature"), tip);
+    assert_eq!(
+        git(
+            &me,
+            &["rev-parse", "--symbolic-full-name", "feature@{upstream}"]
+        )
+        .trim(),
+        "refs/remotes/origin/feature"
+    );
+
+    // `feature` behind the remote branch: fast-forwarded to it, not to the local branch.
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["branch", "-f", "feature", &first]);
+    let said = checkout(&root, "refs/remotes/origin/feature").expect("check out again");
+    assert_eq!(
+        said,
+        "Checked out 'feature' and fast-forwarded it to 'origin/feature'"
+    );
+    assert_eq!(rev("refs/heads/feature"), tip);
+
+    // The short name is the local branch, as for git.
+    let said = checkout(&root, "origin/feature").expect("check out the local branch");
+    assert_eq!(said, "Checked out 'origin/feature'");
+    assert_eq!(
+        git(&me, &["branch", "--show-current"]).trim(),
+        "origin/feature"
+    );
+}
+
+/// *Reset Local to Here* on remote branch `origin/feature` with a local branch `origin/feature`
+/// beside it: `feature` goes to the remote branch, not to the local branch, which `git reset
+/// --keep origin/feature` would take. *Set Upstream…* to it too.
+#[test]
+fn resetting_a_branch_to_its_remote_branch_takes_it_not_a_local_branch_of_its_name() {
+    let area = Area::new("reset_local_named_like_remote");
+    let me = area.me();
+    let root = area.root();
+    let rev = |name: &str| git(&me, &["rev-parse", name]).trim().to_string();
+    let main = rev("main");
+    git(&me, &["switch", "-q", "-c", "feature"]);
+    let first = area.commit("f.txt", "feature one");
+    let tip = area.commit("g.txt", "feature two");
+    git(&me, &["push", "-q", "-u", "origin", "feature"]);
+    git(&me, &["reset", "-q", "--hard", &first]);
+    area.commit("h.txt", "only here");
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["branch", "origin/feature", &main]);
+
+    let said = reset_branch_to_remote(&root, "origin/feature").expect("reset feature");
+    assert_eq!(
+        said,
+        "Reset 'feature' to 'origin/feature', dropping 1 commit(s) only 'feature' had (Undo brings them back)"
+    );
+    assert_eq!(rev("refs/heads/feature"), tip);
+    assert_eq!(rev("refs/heads/origin/feature"), main);
+
+    // *Set Upstream…* of another branch to the remote branch: git refused the short name.
+    git(&me, &["branch", "other", &main]);
+    set_upstream(&root, "other", "origin/feature").expect("set the upstream");
+    assert_eq!(
+        area.upstream_of("other").as_deref(),
+        Some("remotes/origin/feature")
+    );
+
+    // Named in full, the same; with no `feature`, it is checked out from the remote branch.
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["branch", "-q", "-D", "feature"]);
+    let said =
+        reset_branch_to_remote(&root, "refs/remotes/origin/feature").expect("check out feature");
+    assert_eq!(said, "Checked out 'feature' tracking 'origin/feature'");
+    assert_eq!(rev("refs/heads/feature"), tip);
 }
