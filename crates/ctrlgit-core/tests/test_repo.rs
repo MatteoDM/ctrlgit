@@ -2,7 +2,6 @@ mod common;
 
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::repo::assemble_repo_state;
-use std::process::Command;
 
 fn run_git(root: &std::path::Path, args: &[&str]) {
     let output = common::git()
@@ -486,12 +485,7 @@ fn test_tag_annotated_and_signed_crud() {
     let key_file = dir.join("ssh_key");
     let key_path = key_file.to_str().unwrap();
     let key_pub = format!("{key_path}.pub");
-    let ssh_keygen = std::process::Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
-        .status();
-    if let Ok(status) = ssh_keygen
-        && status.success()
-    {
+    if common::make_ssh_key(&key_file) {
         run_git(&["config", "gpg.format", "ssh"]);
         run_git(&["config", "user.signingkey", &key_pub]);
         let allowed_signers = dir.join("allowed_signers");
@@ -592,12 +586,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     let key_file = dir.join("ssh_key");
     let key_path = key_file.to_str().unwrap();
     let key_pub = format!("{key_path}.pub");
-    let ssh_keygen = std::process::Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
-        .status();
-    if let Ok(status) = ssh_keygen
-        && status.success()
-    {
+    if common::make_ssh_key(&key_file) {
         run_git(&["config", "gpg.format", "ssh"]);
         run_git(&["config", "user.signingkey", &key_pub]);
         let allowed_signers = dir.join("allowed_signers");
@@ -1558,13 +1547,7 @@ fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
     }
 
     let key = repo.0.join("key");
-    let Ok(status) = Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-q", "-f", key.to_str().unwrap()])
-        .status()
-    else {
-        return;
-    };
-    if !status.success() {
+    if !common::make_ssh_key(&key) {
         return;
     }
     let public = std::fs::read_to_string(repo.0.join("key.pub")).unwrap();

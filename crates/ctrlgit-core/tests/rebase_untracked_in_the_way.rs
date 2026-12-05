@@ -648,26 +648,11 @@ fn a_deletion_the_base_already_has_is_left_out_as_git_leaves_it_out() {
 fn signed_commits_shown_with_their_signature_are_read_all_the_same() {
     // `log.showSignature` puts gpg's words before each commit's first status: the deletion of
     // a commit whose only change it is must still be seen.
-    let has_keygen = std::process::Command::new("ssh-keygen")
-        .arg("-?")
-        .output()
-        .is_ok();
-    if !has_keygen {
-        eprintln!("no ssh-keygen: skipped");
-        return;
-    }
     let repo = Repo::new();
     let key = repo.0.join(".git").join("test_key");
-    let made = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
-        .arg(&key)
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    if !common::make_ssh_key(&key) {
+        return;
+    }
     let public = fs::read_to_string(key.with_extension("pub")).unwrap();
     let allowed = repo.0.join(".git").join("allowed_signers");
     fs::write(&allowed, format!("ctrlgit-test@example.invalid {public}")).unwrap();
