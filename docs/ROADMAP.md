@@ -348,15 +348,6 @@ Sicurezza e flusso:
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
-- [ ] **Rebase interattivo di un ramo su un altro** (chiesto da Matteo il 05/12/2026): trascinando
-  un ramo su un altro, il menu offre *Rebase 'a' onto 'b'* ma non la versione interattiva; lo stesso
-  il menu del ramo (*Rebase 'current' onto 'x'*) e la palette. Il rebase interattivo c'è solo da un
-  commit del grafo (*Interactive rebase from here…*, sul ramo corrente). GitKraken lo offre nel menu
-  del trascinamento (*Interactive Rebase 'a' onto 'b'*; Fork da verificare): `git rebase -i <b>` con l'editor interattivo di CtrlGit e i commit da `merge-base` a HEAD; da
-  aggiungere al menu del trascinamento, al menu del ramo e alla palette (`feature-completeness`),
-  con la stessa messa da parte dei file non tracciati del rebase (`ops/set_aside.rs`). Si può fare
-  su Linux.
-
 ### Bassa priorità
 
 - [ ] **Fiducia oltre il controllo all'apertura** (tolto il 30/11/2026 dal piano

@@ -28,6 +28,8 @@ pub enum BranchAction {
     FastForwardCurrent(String),
     /// Rebase the checked-out branch onto the branch.
     RebaseCurrentOnto(String),
+    /// Rebase the checked-out branch onto the branch in the interactive rebase editor.
+    InteractiveRebaseCurrentOnto(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
     /// Add a worktree checking out the branch, or a new branch from it.
@@ -87,6 +89,11 @@ pub enum DropAction {
         branch: String,
         onto: String,
     },
+    /// `git rebase -i <onto>` with `branch` checked out, planned in the rebase editor.
+    InteractiveRebase {
+        branch: String,
+        onto: String,
+    },
     Push {
         local: String,
         remote: String,
@@ -119,6 +126,9 @@ impl DropAction {
             }
             DropAction::Rebase { branch, onto } => {
                 format!("\u{E026} Rebase '{branch}' onto '{onto}'")
+            }
+            DropAction::InteractiveRebase { branch, onto } => {
+                format!("\u{E026} Interactive Rebase '{branch}' onto '{onto}'…")
             }
             DropAction::Push {
                 local,
@@ -157,6 +167,7 @@ impl DropAction {
             DropAction::FastForward { .. } => return None,
             DropAction::Merge { into, .. } => into,
             DropAction::Rebase { branch, .. } => branch,
+            DropAction::InteractiveRebase { branch, .. } => branch,
             DropAction::Push { .. } => return None,
             DropAction::Compare { .. } => return None,
             DropAction::CheckoutRemote { .. } => return None,
@@ -659,6 +670,18 @@ pub fn remote_branch_menu(
                     BranchAction::RebaseCurrentOnto(name.to_string()),
                 );
             }
+        }
+        // The current branch's commits the remote branch lacks, rewritten onto it: its own
+        // since the remote branch too.
+        if head != hash && ancestry(head, hash) != Some(true) {
+            item(
+                ui,
+                format!("\u{E026} Interactive Rebase '{current}' onto '{name}'…").into(),
+                "git rebase -i",
+                BranchAction::InteractiveRebaseCurrentOnto(name.to_string()),
+            );
+        }
+        if !contained {
             preview_action = preview_conflicts_item(ui, name);
         }
         if head != hash {
@@ -739,6 +762,54 @@ fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&
             .iter()
             .find(|b| b.name == payload.name)
             .map(|b| b.hash.as_str())
+    }
+}
+
+/// The folder of the other worktree where local branch `branch` is checked out, if it is: git
+/// refuses to check it out here, and so to rebase it. From the loaded state, no git.
+pub fn checked_out_elsewhere<'a>(repo: &'a RepoState, branch: &str) -> Option<&'a str> {
+    repo.worktrees
+        .iter()
+        .find(|worktree| !worktree.current && worktree.branch.as_deref() == Some(branch))
+        .map(|worktree| worktree.path.as_str())
+}
+
+/// Why `branch` cannot be rebased interactively from this window, as the menus say it in place
+/// of the entry: it is checked out in another worktree.
+pub fn interactive_rebase_note(repo: &RepoState, branch: &str) -> Option<String> {
+    checked_out_elsewhere(repo, branch).map(|folder| {
+        format!("'{branch}' is checked out in the worktree at '{folder}': rebase it there.")
+    })
+}
+
+/// Adds `note` to what the drop menu says, after what it already says.
+fn add_note(menu: &mut BranchDropMenu, note: String) {
+    menu.note = Some(match menu.note.take() {
+        Some(earlier) => format!("{earlier}\n{note}"),
+        None => note,
+    });
+}
+
+/// Offers *Interactive Rebase 'branch' onto 'onto'…* when `branch` has commits `onto` lacks
+/// (`contained`: whether `branch` is contained in `onto`, from the loaded history; unknown offers
+/// it, and the plan says when there is nothing to rebase), or says why not when it is checked
+/// out in another worktree.
+fn offer_interactive_rebase(
+    menu: &mut BranchDropMenu,
+    repo: &RepoState,
+    branch: &str,
+    onto: &str,
+    contained: Option<bool>,
+) {
+    if contained == Some(true) {
+        return;
+    }
+    match interactive_rebase_note(repo, branch) {
+        Some(note) => add_note(menu, note),
+        None => menu.actions.push(DropAction::InteractiveRebase {
+            branch: branch.to_string(),
+            onto: onto.to_string(),
+        }),
     }
 }
 
@@ -852,6 +923,7 @@ pub fn drop_menu_for(
             branch: s.clone(),
             onto: t.clone(),
         });
+        offer_interactive_rebase(&mut menu, repo, &s, &t, source_merged);
         menu.actions.push(DropAction::Merge {
             source: t.clone(),
             into: s.clone(),
@@ -859,7 +931,10 @@ pub fn drop_menu_for(
 
         // 2. Remote operations: Push, Push -u, Force Push
         if source_hash == target_hash {
-            menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+            add_note(
+                &mut menu,
+                format!("'{s}' and '{t}' point at the same commit."),
+            );
             menu.actions.push(DropAction::Push {
                 local: s.clone(),
                 remote: remote_name.clone(),
@@ -883,9 +958,10 @@ pub fn drop_menu_for(
                 force: false,
             });
         } else if source_merged == Some(true) {
-            menu.note = Some(format!(
-                "'{t}' is ahead of '{s}'. Overwrite with force push?"
-            ));
+            add_note(
+                &mut menu,
+                format!("'{t}' is ahead of '{s}'. Overwrite with force push?"),
+            );
             menu.actions.push(DropAction::Push {
                 local: s.clone(),
                 remote: remote_name.clone(),
@@ -894,7 +970,7 @@ pub fn drop_menu_for(
                 force: true,
             });
         } else {
-            menu.note = Some(format!("'{s}' and '{t}' have diverged."));
+            add_note(&mut menu, format!("'{s}' and '{t}' have diverged."));
             menu.actions.push(DropAction::Push {
                 local: s.clone(),
                 remote: remote_name.clone(),
@@ -942,20 +1018,24 @@ pub fn drop_menu_for(
             branch: t.clone(),
             onto: s.clone(),
         });
+        offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
         menu.actions.push(DropAction::Merge {
             source: s.clone(),
             into: t.clone(),
         });
 
         if source_hash == target_hash {
-            menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+            add_note(
+                &mut menu,
+                format!("'{s}' and '{t}' point at the same commit."),
+            );
         } else if target_behind != Some(false) {
             menu.actions.push(DropAction::FastForward {
                 branch: t.clone(),
                 to: s.clone(),
             });
         } else if source_merged == Some(true) {
-            menu.note = Some(format!("'{t}' already contains '{s}'."));
+            add_note(&mut menu, format!("'{t}' already contains '{s}'."));
         }
 
         // 2. Remote push back if target local was ahead
@@ -982,7 +1062,10 @@ pub fn drop_menu_for(
     // Sub-case C: Remote branch dropped onto Remote branch
     if source.remote && target_is_remote {
         if source_hash == target_hash {
-            menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+            add_note(
+                &mut menu,
+                format!("'{s}' and '{t}' point at the same commit."),
+            );
         }
         menu.actions.push(DropAction::Compare {
             base: t.clone(),
@@ -995,7 +1078,10 @@ pub fn drop_menu_for(
 
     // Sub-case D: Local branch dropped onto Local branch (original behavior)
     if source_hash == target_hash {
-        menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+        add_note(
+            &mut menu,
+            format!("'{s}' and '{t}' point at the same commit."),
+        );
         return menu;
     }
 
@@ -1006,7 +1092,9 @@ pub fn drop_menu_for(
         });
     }
     if source_merged == Some(true) {
-        menu.note = Some(format!("'{t}' already contains '{s}'."));
+        add_note(&mut menu, format!("'{t}' already contains '{s}'."));
+        // Its own commits since then can still be rewritten.
+        offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
         return menu;
     }
     menu.actions.push(DropAction::Merge {
@@ -1023,6 +1111,8 @@ pub fn drop_menu_for(
             onto: t.clone(),
         });
     }
+    offer_interactive_rebase(&mut menu, repo, &t, &s, target_behind);
+    offer_interactive_rebase(&mut menu, repo, &s, &t, source_merged);
     menu
 }
 
@@ -1368,6 +1458,11 @@ pub fn local_branch_menu(
                     BranchAction::FastForwardCurrent(name.clone()),
                 );
             }
+            // The current branch's commits the branch lacks, rewritten onto it: offered when
+            // there are some, its own since the branch included.
+            let interactive = current_behind != Some(true) && head != branch.hash;
+            let interactive_label =
+                format!("\u{E026} Interactive Rebase '{current}' onto '{name}'…");
             if merged != Some(true) {
                 item(
                     ui,
@@ -1381,6 +1476,13 @@ pub fn local_branch_menu(
                         BranchAction::RebaseCurrentOnto(name.clone()),
                     );
                 }
+                if interactive {
+                    item(
+                        ui,
+                        interactive_label.into(),
+                        BranchAction::InteractiveRebaseCurrentOnto(name.clone()),
+                    );
+                }
                 preview_action = preview_conflicts_item(ui, name);
             } else {
                 ui.label(
@@ -1388,6 +1490,13 @@ pub fn local_branch_menu(
                         .font(font_small())
                         .color(text_dim()),
                 );
+                if interactive {
+                    item(
+                        ui,
+                        interactive_label.into(),
+                        BranchAction::InteractiveRebaseCurrentOnto(name.clone()),
+                    );
+                }
             }
             item(
                 ui,
@@ -2073,7 +2182,8 @@ mod tests {
     #[test]
     fn drop_menu_offers_only_applicable_actions() {
         let repo = repo();
-        // main is behind feature: fast-forward, merge and the other rebase are offered.
+        // main is behind feature: fast-forward, merge, and feature's own commits rewritten
+        // onto main in the interactive rebase (a plain rebase would do nothing).
         let menu = drop_menu_for(
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
@@ -2092,6 +2202,10 @@ mod tests {
                     source: "feature".into(),
                     into: "main".into()
                 },
+                DropAction::InteractiveRebase {
+                    branch: "feature".into(),
+                    onto: "main".into()
+                },
             ]
         );
         // Diverged branches: no fast-forward, merge and both rebases.
@@ -2108,8 +2222,22 @@ mod tests {
                 .iter()
                 .any(|a| matches!(a, DropAction::FastForward { .. }))
         );
-        assert_eq!(menu.actions.len(), 3);
-        // Already merged: nothing to merge or rebase, and the menu says why.
+        assert_eq!(menu.actions.len(), 5);
+        assert_eq!(
+            menu.actions[3..],
+            [
+                DropAction::InteractiveRebase {
+                    branch: "main".into(),
+                    onto: "other".into()
+                },
+                DropAction::InteractiveRebase {
+                    branch: "other".into(),
+                    onto: "main".into()
+                },
+            ]
+        );
+        // Already merged: nothing to merge or rebase, and the menu says why; main's own
+        // commits can still be rewritten onto it.
         let menu = drop_menu_for(
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
@@ -2117,8 +2245,80 @@ mod tests {
             "main",
             Pos2::ZERO,
         );
-        assert!(menu.actions.is_empty());
+        assert_eq!(
+            menu.actions,
+            [DropAction::InteractiveRebase {
+                branch: "main".into(),
+                onto: "old".into()
+            }]
+        );
         assert!(menu.note.unwrap().contains("already contains"));
+    }
+
+    #[test]
+    fn a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why() {
+        let mut repo = repo();
+        repo.worktrees = vec![ctrlgit_core::types::Worktree {
+            path: "/work/other-worktree".into(),
+            hash: "d".into(),
+            branch: Some("other".into()),
+            current: false,
+            main: false,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: None,
+        }];
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("other"),
+            "main",
+            Pos2::ZERO,
+        );
+        assert!(
+            !menu.actions.contains(&DropAction::InteractiveRebase {
+                branch: "other".into(),
+                onto: "main".into()
+            }),
+            "{:?}",
+            menu.actions
+        );
+        assert!(menu.actions.contains(&DropAction::InteractiveRebase {
+            branch: "main".into(),
+            onto: "other".into()
+        }));
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'other' is checked out in the worktree at '/work/other-worktree': rebase it there."
+            )
+        );
+        // Dropped on a remote branch it has diverged from: both notes are said (counter-review
+        // of 2026-12-05, 5).
+        repo.remotes = vec!["origin".into()];
+        repo.remote_branches = vec![ctrlgit_core::types::NamedRef {
+            name: "origin/main".into(),
+            hash: "b".into(),
+        }];
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("other"),
+            "origin/main",
+            Pos2::ZERO,
+        );
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::InteractiveRebase { .. }))
+        );
+        let note = menu.note.unwrap_or_default();
+        assert!(
+            note.contains("have diverged") && note.contains("rebase it there"),
+            "{note}"
+        );
     }
 
     #[test]

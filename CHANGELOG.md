@@ -12,6 +12,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Interactive Rebase 'a' onto 'b'…**: `git rebase -i b` with `a` checked out, planned in the
+  interactive rebase editor. It is in the menu of a branch dropped on another one (next to
+  *Rebase 'a' onto 'b'*), in a branch's menu (*Interactive Rebase 'current' onto 'x'…*, local
+  and remote branches) and in the command palette (*Git: Interactive Rebase Current Branch
+  onto…*). The editor lists the commits `b` lacks, oldest at the bottom, as git's todo lists
+  them (those whose change `b` already has left out, empty commits kept, a merge of `b` into
+  `a` left out); a branch not checked out is checked out when the rebase starts, as git does. It
+  is offered also when `b` is behind `a`, to rewrite `a`'s own commits. What cannot run is said
+  before the editor opens: nothing to rebase, a merge bringing commits `b` lacks, a branch
+  checked out in another worktree (said in the menu in place of the entry), an operation in
+  progress. A plan is refused, with nothing checked out or changed, when `b` or `a` moved or an
+  operation started while the editor was open.
+
 ### Changed
 - **On Windows, CtrlGit draws with DirectX 12 instead of Vulkan**, on every GPU (OpenGL if the GPU
   has no DirectX 12 driver). The `WGPU_BACKEND` environment variable still picks another one

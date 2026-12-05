@@ -2016,3 +2016,152 @@ fn e2e_escape_closes_the_console_not_the_rebase_editor_under_it() {
         }
     );
 }
+
+/// `fixture_repo` with `topic` from `main`'s "second" (commits "topic one" and "topic two") and
+/// `main` moved on ("main work"): diverged. Checked out: `main`, with its unstaged edit.
+fn diverged_topic(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    for name in ["topic one", "topic two"] {
+        let file = format!("{}.txt", name.replace(' ', "-"));
+        fs::write(repo.join(&file), format!("{name}\n")).expect("write a topic file");
+        git(&repo, &["add", "--", &file]);
+        git(&repo, &["commit", "-qm", name]);
+    }
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("main.txt"), "main\n").expect("write main.txt");
+    git(&repo, &["add", "--", "main.txt"]);
+    git(&repo, &["commit", "-qm", "main work"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    repo
+}
+
+/// *Interactive Rebase 'topic' onto 'main'…* of the drop menu, `topic` not checked out: the
+/// editor opens with topic's commits main lacks and says it checks `topic` out first; Start
+/// checks it out and rewrites it onto main as planned, the change of the working tree kept.
+#[test]
+fn e2e_a_branch_dropped_on_another_is_rebased_interactively_onto_it() {
+    run_isolated!(
+        "e2e_a_branch_dropped_on_another_is_rebased_interactively_onto_it",
+        |area| {
+            let repo = diverged_topic(area);
+            let main = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+            let mut d = Driver::open(&repo);
+
+            d.drag_label_onto("Local branch topic", "Branch label main");
+            assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
+            assert!(d.has("\u{E026} Interactive Rebase 'main' onto 'topic'…"));
+            d.click_label("\u{E026} Interactive Rebase 'topic' onto 'main'…");
+            d.target("Start Rebase").expect("the editor is shown");
+            assert!(
+                d.has("Checks out 'topic' first."),
+                "{:?}",
+                d.visible_labels()
+            );
+            let editor = d.app.rebase_editor.as_mut().expect("the editor");
+            assert_eq!(
+                editor
+                    .rows
+                    .iter()
+                    .map(|row| row.commit.subject().to_string())
+                    .collect::<Vec<_>>(),
+                ["topic two", "topic one"],
+                "newest first"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "main",
+                "nothing checked out before Start"
+            );
+            editor.set_action(0, ctrlgit_core::interactive_rebase::RebaseAction::Squash);
+            d.settle();
+            d.click_label("Start Rebase");
+            d.run_until("the rebase", |app| {
+                app.rebase_editor.is_none() && jobs_and_their_refresh_done(app)
+            });
+            let status = status_text(&d.app);
+            assert!(status.contains("Interactive rebase completed"), "{status}");
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "topic"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["merge-base", "main", "topic"]).trim(),
+                main
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%B", "main..topic"]).trim(),
+                "topic one\n\ntopic two",
+                "squashed, both messages kept"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read dir/b.txt"),
+                "bee changed\n",
+                "the change of the working tree is kept"
+            );
+        }
+    );
+}
+
+/// *Git: Interactive Rebase Current Branch onto…* of the palette: the branch picked next, the
+/// editor warning that pushed commits will need a force push, and the rebase onto it; a branch
+/// that already has every commit is said in the status, with no editor.
+#[test]
+fn e2e_the_palette_rebases_the_current_branch_interactively_onto_a_branch() {
+    run_isolated!(
+        "e2e_the_palette_rebases_the_current_branch_interactively_onto_a_branch",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            let repo = diverged_topic(area);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "topic"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            // topic is on a remote already.
+            git(&repo, &["update-ref", "refs/remotes/origin/topic", "topic"]);
+            let main = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+            let mut d = Driver::open(&repo);
+
+            d.app
+                .execute_palette_command(PaletteCommand::InteractiveRebaseCurrentOnto);
+            d.settle();
+            d.type_text("main");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.target("Start Rebase").expect("the editor is shown");
+            assert!(
+                d.has("Some of these commits are already on a remote: the branch will need a force push."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Checks out 'topic' first."));
+            d.click_label("Start Rebase");
+            d.run_until("the rebase", |app| {
+                app.rebase_editor.is_none() && jobs_and_their_refresh_done(app)
+            });
+            assert_eq!(
+                git_stdout(&repo, &["merge-base", "main", "topic"]).trim(),
+                main
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "--reverse", "--format=%s", "main..topic"]).trim(),
+                "topic one\ntopic two"
+            );
+
+            // A branch holding all of topic's commits: nothing to rebase, said before any editor.
+            git(&repo, &["branch", "ahead", "topic"]);
+            d.app.refresh_state();
+            d.settle_until_still();
+            d.app
+                .execute_palette_command(PaletteCommand::InteractiveRebaseCurrentOnto);
+            d.settle();
+            d.type_text("ahead");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the plan's answer", |app| {
+                status_text(app).contains("Nothing to rebase")
+            });
+            assert!(d.app.rebase_editor.is_none());
+        }
+    );
+}

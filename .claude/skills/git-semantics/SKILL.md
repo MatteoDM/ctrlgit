@@ -471,7 +471,20 @@ lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`.
 open while the branch can move: a plan whose commits are no longer exactly `base..HEAD` is refused
 (`plan_out_of_date`), since git drops what the todo leaves out. Tests:
 `a_rebase_plan_made_before_the_branch_changed_is_refused`,
-`e2e_a_plan_made_before_the_branch_changed_is_not_applied`.
+`e2e_a_plan_made_before_the_branch_changed_is_not_applied`. *Interactive Rebase 'a' onto 'b'*
+is `git rebase -i <b's commit>` with `a` checked out (`RebaseTarget::Onto`, `b` the branch even
+when a tag has its name): the plan is what git's todo lists (`onto_commits`): `--cherry-mark
+--right-only --no-merges b...a`, a commit `b` already has skipped as git skips it but an empty
+one kept (all empty commits share a patch id; git keeps them), a merge that brings only what `b`
+has (`b` merged into `a`) left out as git and GitKraken leave it, one bringing commits `b` lacks
+refused (flattened, a hand-resolved merge is lost); the force-push warning looks at the oldest
+commit taken off `a`, listed or not; `a` checked out in another
+worktree refused as git refuses it (and not offered by the menus, which say why), `a` not
+checked out checked out at Start, as `git rebase -i b a`, only after the plan is checked; a `b`
+moved or gone since the plan, `a` changed, or an operation started refuses it with nothing
+checked out or changed
+(`onto_plan_out_of_date`). Tests: `tests/interactive_rebase_onto.rs`,
+`e2e_a_branch_dropped_on_another_is_rebased_interactively_onto_it`.
 
 **Untracked files a rebase tracks only on its way.** The rebase stays `git rebase` (its commits,
 hooks, stops and signing are git's). Before it starts, `ops::with_files_set_aside` moves into
