@@ -144,6 +144,73 @@ fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
 }
 
 #[test]
+fn e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar() {
+    run_isolated!(
+        "e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar",
+        |area| {
+            // A list git could not read said "(No worktrees)" with no reason (roadmap, "Lista
+            // dei worktree che non si legge"). A `locked` that is a folder fails every read.
+            let repo = fixture_repo(area);
+            let side = repo.parent().unwrap().join("side-tree");
+            git(
+                &repo,
+                &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+            );
+            let locked = repo.join(".git/worktrees/side-tree/locked");
+            fs::create_dir(&locked).expect("make `locked` unreadable");
+            let mut d = Driver::open(&repo);
+            d.run_until("the failed read to reach the state", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees_error.is_some())
+            });
+            d.settle();
+            let row = crate::sidebar::WORKTREES_UNREADABLE;
+            assert!(d.has(row), "{:?}", d.visible_labels());
+            assert!(!d.has("  (No worktrees)"));
+
+            // git's own words, in the row's tooltip.
+            let at = d.target(row).unwrap();
+            hover(&mut d, at);
+            // egui shows a tooltip once the pointer rests for half a second.
+            for _ in 0..45 {
+                d.step(Vec::new());
+            }
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|t| t.text.contains("`git worktree list` failed:")
+                        && t.text.contains("failed to read")
+                        && t.text.contains("locked")),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // The palette says why it can't offer a removal, not that there is nothing to remove.
+            assert_eq!(
+                PaletteCommand::RemoveWorktree.unavailable(&d.app.palette_context()),
+                Some("Can't read the worktree list: see the WORKTREES section of the sidebar")
+            );
+
+            // Fixed, a refresh lists them again.
+            fs::remove_dir(&locked).expect("make `locked` readable");
+            d.key(Key::F5, Modifiers::NONE);
+            d.run_until("the worktrees to be listed again", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees_error.is_none() && r.worktrees.len() == 2)
+            });
+            d.settle();
+            assert!(!d.has(row));
+            assert_eq!(
+                PaletteCommand::RemoveWorktree.unavailable(&d.app.palette_context()),
+                None
+            );
+        },
+    );
+}
+
+#[test]
 fn e2e_force_removing_a_worktree_asks_first() {
     run_isolated!("e2e_force_removing_a_worktree_asks_first", |area| {
         // `git worktree remove --force` deletes what is not committed there; it ran at the first

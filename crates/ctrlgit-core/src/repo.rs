@@ -605,7 +605,7 @@ fn assemble_repo_state_with_status(
         branch,
         (parsed_refs, rewritten_here),
         stashes,
-        worktrees,
+        (worktrees, worktrees_error),
         (remotes, remote_details),
         (status_out, working),
         (identity, hooks),
@@ -653,21 +653,28 @@ fn assemble_repo_state_with_status(
             parse_stashes(&stash_out)
         });
         let t_worktrees = checks.spawn(s, || {
-            let worktree_out = worktree_listing(|| {
+            let listing = worktree_listing(|| {
                 read_or_git(
                     root,
                     inproc_state::worktree_output,
                     &["worktree", "list", "--porcelain"],
                 )
-            })
-            .unwrap_or_default();
+            });
+            // A list that cannot be read is not an empty one: the sidebar says why.
+            let (worktree_out, error) = match listing {
+                Ok(out) => (out, None),
+                Err(error) => {
+                    log::warn!("`git worktree list` failed: {error}");
+                    (String::new(), Some(git_message(error)))
+                }
+            };
             let mut worktrees = parse_worktrees(&worktree_out, root);
             mark_current_worktree_by_real_path(&mut worktrees, root);
             for worktree in worktrees.iter_mut().filter(|w| !w.current && !w.prunable) {
                 worktree.operation =
                     crate::git::gitdir::detect_operation(Path::new(&worktree.path));
             }
-            worktrees
+            (worktrees, error)
         });
         let t_remotes = checks.spawn(s, || {
             let remote_v_out = read_or_git(root, inproc_state::remote_v_output, &["remote", "-v"])
@@ -949,6 +956,7 @@ fn assemble_repo_state_with_status(
         tags: parsed_refs.tags,
         stashes,
         worktrees,
+        worktrees_error,
         submodules,
         remotes,
         remote_details,
@@ -1776,6 +1784,14 @@ pub(crate) fn worktree_listing(mut read: impl FnMut() -> AppResult<String>) -> A
         std::thread::sleep(std::time::Duration::from_millis(50));
         read()
     })
+}
+
+/// What git said, without the "Git error: " a git failure is shown with elsewhere.
+fn git_message(error: AppError) -> String {
+    match error {
+        AppError::GitError(message) => message,
+        other => other.to_string(),
+    }
 }
 
 /// What a command printed; `None` where the command fails (`rev-parse --verify` of an unborn

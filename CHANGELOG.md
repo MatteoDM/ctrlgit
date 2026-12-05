@@ -41,6 +41,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   again after such a failure. Undo and Redo of a drop, which leave a branch checked out in
   another worktree where it is, no longer read that list at all: the same race can neither stop
   them nor make them move that branch under the other worktree.
+- **The sidebar says when the worktree list can't be read, instead of "(No worktrees)".** When
+  `git worktree list` fails every time (an unreadable `locked` file in `.git/worktrees/…`, for
+  instance), the WORKTREES section now shows *Can't read the worktree list*,
+  with git's error in its tooltip, and no count; the next refresh (`F5`) reads it again.
 - **A reword stopped by a `prepare-commit-msg` hook keeps the new message in the panel.** When
   the repository was read again while the rebase was running, at the moment git had picked the
   commit but not yet given it its new message, the operation panel could show the commit's old

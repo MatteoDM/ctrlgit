@@ -1609,3 +1609,56 @@ fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
         "an unknown key does not verify"
     );
 }
+
+/// A worktree list git cannot read reaches the caller as git's error, not as an empty list: the
+/// sidebar said "(No worktrees)" without the reason (roadmap, "Lista dei worktree che non si
+/// legge"). A `locked` that is a folder fails every read, as an unreadable file does.
+#[test]
+fn a_worktree_list_git_cannot_read_comes_with_its_error() {
+    let repo = Scratch::new("worktree_list_error");
+    repo.commit("a.txt", "a\n", "base");
+    // Next to the repository, removed even when an assertion fails.
+    struct RemovedOnDrop(std::path::PathBuf);
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let side = RemovedOnDrop(repo.0.with_file_name(format!(
+        "{}-side",
+        repo.0.file_name().unwrap().to_str().unwrap()
+    )));
+    let side = &side.0;
+    run_git(
+        &repo.0,
+        &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+    );
+    let state = || {
+        assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
+            .expect("assemble repository state")
+    };
+    let read = state();
+    assert_eq!(read.worktrees.len(), 2);
+    assert_eq!(read.worktrees_error, None);
+
+    let locked = repo
+        .0
+        .join(".git/worktrees")
+        .join(side.file_name().unwrap());
+    let locked = locked.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let broken = state();
+    std::fs::remove_dir(&locked).unwrap();
+    assert!(broken.worktrees.is_empty());
+    let error = broken
+        .worktrees_error
+        .expect("git's error reaches the caller");
+    assert!(error.contains("failed to read"), "{error}");
+    assert!(error.contains("locked"), "{error}");
+    assert!(!error.starts_with("Git error"), "git's own words: {error}");
+
+    // Readable again, the next refresh lists them and the error is gone.
+    let again = state();
+    assert_eq!(again.worktrees.len(), 2);
+    assert_eq!(again.worktrees_error, None);
+}
