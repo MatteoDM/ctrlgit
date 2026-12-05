@@ -5,18 +5,11 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra nella
-sezione giusta, in ordine di utilità. Aggiornata al 2026-12-05 (il rebase interattivo di un ramo
-su un altro, la lista dei worktree che non si legge, i seguiti prima della fase 1a: le viste in una
-finestra stretta, i nomi ambigui rimasti, i rami tenuti da `--update-refs`; prima, al 2026-12-04: i limiti rimasti del
-rebase che mette da parte i file non tracciati, `f08603bd`; prima, al 2026-12-02: la chiusura della review
-2026-12-01b; prima, al 2026-12-01: la chiusura della review 2026-12-01 e del piano della
-ristrutturazione; prima, al 2026-11-30: la chiusura dei due piani ancora aperti; prima, al
-2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e
-la ristrutturazione; le verifiche della review 2026-11-16 mai fatte, rimaste solo nella sua sezione
-13; i punti rimasti aperti della review 2026-11-18, con la sua fase 13; i punti aperti della
-contro-revisione dei sottomoduli del 24/11; la chiusura della review 2026-11-25, fase 12 del suo
-piano: i punti aperti delle fasi 1–10, la sua sezione 11, le voci della sua sezione 4 ancora aperte
-e la passata Windows mai fatta).
+sezione giusta, in ordine di utilità. Aggiornata al 2026-12-05 con la pulizia della roadmap: ogni
+voce controllata contro il codice e git, con una contro-revisione; le voci tolte (con la prova),
+unite e spostate, e la lista unica per la sessione Windows, sono in
+[`reviews/PULIZIA_ROADMAP_2026-12-05.md`](reviews/PULIZIA_ROADMAP_2026-12-05.md).
+Gli aggiornamenti di prima sono nella storia di git di questo file.
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -33,7 +26,9 @@ esplorativi in [`reviews/CODE_REVIEW_2026-12-01_tests/`](reviews/CODE_REVIEW_202
 si chiude [`reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) (passi 2
 e 4 della ristrutturazione). Ciò che resta di tutti e due: la voce della ristrutturazione in *Alta priorità*,
 *Punti aperti della review 2026-12-01* in *Bassa priorità* e la voce Windows e macOS della sezione 2. Nessun
-piano aperto.
+piano aperto allora; ora c'è
+[`reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md)
+(dal 04/12/2026).
 
 Review chiusa il 27/11/2026: [`reviews/CODE_REVIEW_2026-11-26.md`](reviews/CODE_REVIEW_2026-11-26.md),
 fasi 1–8 e 5b del piano fatte (con i passi 1 e 3 della ristrutturazione); i suoi test esplorativi sono in
@@ -45,8 +40,16 @@ citano danno il punto (C1, M25, D14…) o la fase; i test che falliscono ancora 
 sono in [`reviews/CODE_REVIEW_2026-11-25_tests/`](reviews/CODE_REVIEW_2026-11-25_tests/README.md).
 
 Piano chiuso il 21/11/2026: sedici voci piccole delle sezioni 1 e 4 (più i testi con spazi in mezzo) in
-[`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md). Restano qui
-il test instabile `inproc_setting` (punto 14, causa non trovata) e un test del punto 13 non riprodotto.
+[`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md). Resta qui
+il test instabile `inproc_setting` (punto 14, causa non trovata); il test del punto 13 non riprodotto è
+chiuso con la pulizia del 05/12/2026.
+
+Piani chiusi il 17/11/2026:
+[`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md)
+(Bitbucket nelle PR e nella CI, creare la PR nell'app, status in process sui repository enormi: nel
+`CHANGELOG.md`) e [`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md) (22 punti di
+interfaccia segnalati da Matteo, in sette fasi). Quello che hanno lasciato aperto è nelle voci che li
+citano.
 
 ## 1. Funzionalità
 
@@ -69,7 +72,7 @@ Tra parentesi, i client che ce l'hanno.
   dialogo si chiudono al cambio di repository. Quattro passi, ognuno un piano a fasi, tutti fatti;
   i loro *Resta* della working tree e dei dialoghi sono nel piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md) (proposto il
-  04/12/2026):
+  04/12/2026; **stato al 05/12/2026: fasi 1a e 1b fatte, 1c in corso**):
   1. **Un solo modulo per ciò che cancella o riscrive la working tree** (`clean`, `restore -- .`,
      `checkout -- .`, `stash push -u`, *Put Back*, *Undo Stash Apply*, `deinit`, il Cestino): riceve
      cosa si vuole scartare, calcola cosa andrebbe perso e tiene, in un posto, repository annidati,
@@ -178,66 +181,39 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-Le tre voci di questa sezione (Bitbucket nelle PR e nella CI, creare la PR nell'app, status in
-process sui repository enormi) sono fatte con il piano
-[`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md) e stanno
-nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella sezione 2.
-
-Piano chiuso il 17/11/2026: 22 punti di interfaccia segnalati da Matteo (sidebar Repositories, edit mode, switch,
-strumenti esterni, PR e AI configurabili, posizione e selezione del grafo, copia in Compare, anteprima Markdown con
-Mermaid, icone dei file), tutti fatti in sette fasi, in
-[`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md). Quello che ha lasciato aperto:
-- [ ] **Prova dal vivo su Windows e macOS** delle sette fasi: lì sono passati solo clippy e i test di Linux (scala
-  dello schermo 125%/150% per l'edit mode e le icone; antivirus per il rilevamento degli strumenti esterni).
-- [ ] **Un test instabile sotto carico**, che da solo passa: `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name`
-  (fase 2). Non riprodotto nella fase 3 del piano delle correzioni piccole (48 su 48 sotto
-  carico, 21/11/2026): la causa probabile, il `gh` vero che scriveva nella cartella del test
-  dopo la fine, è corretta da B20 della review 2026-11-18 (fase 11), come per
-  `e2e_ci_statuses_survive_a_first_visit_to_another_repository`.
-- [ ] **Anteprima Markdown**: un file di diversi MB compare dopo circa 430 ms (5 MB, letto in background): mostrare
-  subito l'inizio e colorare i blocchi di codice solo quando entrano in vista; `Ctrl+A` nell'anteprima; la voce in
-  Compare; le immagini remote a richiesta (oggi mai scaricate). Solo se servono davvero.
-- [ ] **Mermaid**: i tipi oltre i 10 inclusi (mindmap, C4, sankey…) restano codice; merman pesa circa 25 MB nel
-  binario release.
-- [ ] **Icone dei file**: il salto a un file in Compare è passato da 4,2–4,6 a 4,7 ms nel benchmark, forse rumore:
-  da rimisurare.
-
-### Media priorità
-
-Force push dopo una riscrittura (24/11/2026): fatte la prima fase (dialogo *Replace the Remote
-Branch*, *Push Rejected* con i commit e gli autori, Force Push nella palette e nel menu
-*Repository*; i 16 scenari validati da Matteo sono nell'artifact "Force push in CtrlGit") e la
-seconda (bottone *Force Push ↑N* della toolbar, *Integrate and Replace*, *Commit and Push* dopo
-l'amend di un commit pushato, il limite dei commit "mai avuti"). Il merge dell'utente annullato con
-un reset resta in *Push Rejected*: la contro-revisione ha mostrato che "i suoi commit sono ancora
-su un altro ramo remoto" non basta (un `git pull` con merge mette nello stesso posto i commit
-pushati su questo stesso ramo; il ramo remoto può essere stato cancellato sul server). Resta:
-- [ ] Provare la seconda fase su Windows (nella finestra vera su Linux è provata il 24/11/2026:
-  Force Push ↑1, Integrate and Replace con e senza conflitto, amend con Commit and Push); il
-  bottone della toolbar non segue un `pushRemote` diverso dall'upstream (fork) né un refspec di
-  push: lì resta *Push* e il rifiuto si spiega come prima (review 2026-11-25, sezione 4: ancora
-  così, per scelta e senza rischio; la conferma di *Force Push…* nel fork è corretta a parte, M3).
-
-Finestre strette e font grandi (24/11/2026): i dialoghi con nomi lunghi, i colori del tema e tutte
-le pagine delle Impostazioni stanno nella finestra minima (800 px, zoom 100%) a ogni dimensione del
-font, con i test `e2e_wide_dialogs_keep_their_title_bar_over_their_content`,
-`e2e_custom_theme_hex_fields_show_their_whole_value` e
-`e2e_every_settings_page_fits_the_narrowest_window`. Resta, trovato dalle contro-revisioni:
-- [ ] **Finestra minima con lo zoom sopra il 100%**: a 120% (606 punti) e font 22 la card
-  dell'account GitHub in *Cloud & Forge Integrations* esce a destra; a 150% (485 punti) accanto
-  alle categorie restano circa 220 punti e quasi ogni pagina esce. Servirebbe stringere o
-  nascondere la colonna delle categorie sotto una certa larghezza.
-- [ ] **Barra del titolo e barra di stato strette**: a 727 punti e font 22 il menu *Repository*
-  è tagliato; a 606 punti lo "100%" dello zoom nella barra di stato.
-- [ ] **Sovrapposizioni con le icone**: il controllo dei test confronta solo testo con testo; la
-  versione nel piede delle Impostazioni coperta dal bottone della cartella e il nome di una scheda
-  tema sotto i pallini sono stati visti solo negli screenshot.
-
-Repository enormi (dal piano Bitbucket, PR e repository enormi):
-- [x] **Client fsmonitor in process**: chiuso il 21/11/2026. La fase 5 della revisione vista git
-  (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3) ha misurato su Windows che il monitor non
-  accelera `git status` (lo fa `core.fscache`): parlare con il suo daemon non servirebbe. Quello
-  che rallenta il refresh è la lettura in-process: il seguito è la voce qui sotto.
+- [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
+  `--allow-empty`; riprodotta il 05/12/2026 con un test core): il `checkout -- .` di
+  `run_guarded` (`ops/working_tree_guard.rs`, dopo il `reset`) fallisce con "pathspec '.' did not
+  match any file(s) known to git" e il discard si ferma prima del `clean`: il file in stage è stato
+  tolto dall'indice ma resta su disco, i non tracciati restano, e il messaggio è l'errore di git.
+  Fatto vuol dire: con l'indice vuoto dopo il `reset` niente `checkout`, il discard arriva in fondo,
+  e un test core lo prova (trovata dalla contro-revisione dell'unione della fase 7 con la passata
+  Windows, 26/11/2026; così anche prima).
+- [ ] **Il discard di una cartella lascia in stage un file *Assume Unchanged* con una modifica in
+  stage** (review 2026-11-26, fase 2; riprodotta il 05/12/2026 con un test core):
+  `discard_files(["dir"])` risponde `Ok`, il file e il suo segno restano (giusto), ma `git diff
+  --cached` lo elenca ancora, e il messaggio non lo dice. *Discard all changes* lo fa giusto
+  (`577b0d76`: la modifica in stage va, file e segno restano), la cartella no: la sua `restore`
+  esclude il file (`:(exclude,literal)dir/assumed.cfg`) e il segno non si rimette dopo un `reset`.
+  Fatto: la cartella come *Discard all*, con un test core della cartella.
+- [ ] ***Delete* e *Deinitialize* di un sottomodulo con dentro una cartella dal `.git` rotto o un
+  repository bare** (sospetto della pulizia del 05/12/2026, dalla verifica Windows 2026-12-02,
+  10): `work_deinit_deletes` (`ops/submodule.rs:1341`) conta il lavoro da `changed`, `untracked` e
+  `kept_repositories`, non i repository rotti e bare che la stessa lettura trova; con *Force* se ne
+  andrebbero senza essere nominati e senza passare dal Cestino. Prima riprodurre con un test core;
+  vale per tutti i sistemi.
+- [ ] **La domanda di fiducia: righe senza limite e valori con a capo** (verifica Windows
+  2026-12-02, 1; era nella sezione 2): `prompt_modal.rs` disegna una riga per comando, senza limite
+  né virtualizzazione (con `help.autocorrect` ogni alias è una riga), e `shown_trust_command` taglia
+  a 1 000 caratteri ma non sostituisce gli a capo: un valore della config può sembrare due righe
+  della domanda. Fatto: a capo resi visibili (`⏎` o `\n`), le righe oltre un numero raccolte in
+  "… e altre N", un test.
+- [ ] **Il 404 di un repository privato senza token** (trovato dalla pulizia del 05/12/2026,
+  non riprodotto): `list_failure` (`forge.rs`) suggerisce `gh auth login` (o `glab`) solo con un
+  401 o un 403, ma GitHub e GitLab rispondono 404 a un repository privato senza token. Nel caso più
+  comune (repository privato, nessun token, CLI non autenticata) l'intestazione delle pull request
+  dice "Endpoint not found (HTTP 404)… verify the server domain". Fatto: senza token un 404 dà il
+  suggerimento della CLI, con un test contro un server finto.
 - [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
   sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su
@@ -247,23 +223,110 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   revisione (passata sul PC aziendale), chiusa il 21/11/2026 senza passata: non ha più un posto
   dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
   binario di prova, da ricreare come dice la fase 7).
-- [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
-  il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`). Restano: provare il
-  walker di gix per un ordine nativo «figli prima dei genitori» (apertura sul kernel con e senza commit-graph
-  sotto circa mezzo secondo), cercare chi lancia i `git log --no-walk %G?` (516 in una corsa di 700 000 righe) e
-  il percorso con git, dove ogni pagina è `git log --skip=N` (566 ms a N = 1 000 000).
 
-Pull request e CI (dallo stesso piano):
-- [ ] PR da un fork su Azure DevOps (serve `forkSource` con l'id del repository); oggi rimanda a
-  *Open on Web*. Template di Azure per branch con `/` nel nome (`release/1.0`).
-- [ ] Fork della testa su un altro host o servizio come `head_repo`; scelta esplicita del remoto
-  di destinazione nella finestra *Create Pull Request*.
-- [ ] Gli scope di un token GitHub classico detti prima dell'invio (header `X-OAuth-Scopes`, che
-  `curl_request` non restituisce: `%header{}` di curl 7.84+).
-- [ ] Un remoto Bitbucket Data Center via SSH senza account: l'API si cerca su `https://host`
-  senza porta né path, che dall'URL SSH non si sanno.
-- [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
-  scelta da fare per tutti i servizi insieme.
+### Media priorità
+
+- [ ] **`Ctrl+Z`, `Ctrl+H` e `Ctrl+,` agiscono dietro un dialogo** (review 2026-11-26, B25):
+  `handle_shortcuts` (`app/shortcuts.rs`) li ferma solo quando si scrive in un campo, non quando un
+  dialogo è sopra (`something_on_top`), come fa già `Ctrl+P`. Un `Ctrl+Z` con una domanda aperta
+  lancia l'Undo, che riscrive la storia. Fatto: aspettano il dialogo, un test e2e.
+- [ ] **`GIT_NO_LAZY_FETCH` non impostato** (review 2026-12-01b, fase 1): in un partial clone una
+  lettura di CtrlGit può avviare un fetch dal remote promisor (rete, attesa, credenziali) su
+  un'azione che dovrebbe solo leggere. Fatto: la variabile nell'ambiente dei processi git di
+  lettura (`git/exec.rs`), con i fetch voluti che la tolgono, e un test.
+- [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
+  `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
+  submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
+  300 submoduli e 200 000 modifiche sono circa 60 milioni di confronti per tick. Da misurare;
+  correzione proposta: un `HashSet<&str>` dei percorsi. Review 2026-11-25 (sezione 4): ancora
+  aperta e non misurata; si aggiunge `submodule_digest`, che scorre tutte le modifiche per ogni
+  submodulo.
+- [ ] **Finestra stretta e zoom alto** (unione del 05/12/2026 di quattro voci, più B11 della
+  review 2026-12-01b, sullo stesso scenario e sullo stesso `layout_problems()`): i dialoghi con nomi
+  lunghi, i colori del tema e
+  tutte le pagine delle Impostazioni stanno nella finestra minima (800 px, zoom 100%) a ogni
+  dimensione del font (24/11/2026: `e2e_wide_dialogs_keep_their_title_bar_over_their_content`,
+  `e2e_custom_theme_hex_fields_show_their_whole_value`, `e2e_every_settings_page_fits_the_narrowest_window`),
+  e il grafo tiene il suo posto (05/12/2026, `panel_widths`). Restano:
+  - **Le viste principali** (05/12/2026). Un portatile full HD con la
+    scala di Windows al 150 % dà 1280 × 820 punti, che con lo zoom di CtrlGit al massimo
+    (`UI_ZOOM_MAX = 1.8` × `UI_ZOOM_BASE = 1.1`) diventano circa 646 × 414. Il grafo ora tiene
+    `panel_widths::MIDDLE_MIN` (220 punti, quelli che le larghezze predefinite gli lasciano a 800)
+    finché i due pannelli possono stringersi, fino a 140 e 200 (220 per l'elenco di Compare); prima
+    la barra laterale e il pannello di destra alle larghezze predefinite non gli lasciavano niente
+    (visto nella finestra vera). Con 320 il pannello di destra di una finestra da 800 perdeva i
+    titoli delle sezioni ("Unstaged Files (1)" diventava "(1)"). L'editor del rebase interattivo
+    regge fino a circa 130 punti (una finestra di 470). Restano, da `layout_problems()` sul
+    repository dei nomi lunghi:
+    - a 711 × 400 e 711 × 600 (misurati prima dei pannelli che si stringono): l'etichetta *Compare*
+      in alto a destra tagliata dal bordo invece di essere accorciata; *Conflict 1: 1 line* tagliato
+      nei due riquadri laterali del pannello dei conflitti e del merge tool (larghi circa 64 punti);
+      a 711 × 400 la riga del comando lento della console (*12345ms*) che non entra;
+    - a 646 × 414 (con il centro a 220): il menu *Repository* della barra in alto tagliato invece
+      di accorciato;
+    - a 470 (i due pannelli al minimo): la scheda *Changes* della barra in alto tagliata, e la
+      casella *Push* sotto il messaggio di commit schiacciata in una o due lettere per riga nel
+      pannello di destra a 200 punti (anche B11 della review 2026-12-01b,
+      `inspector/mod.rs`).
+
+    `e2e_layout_survives_very_long_names` controlla 646 e 470 solo per l'editor del rebase (i suoi
+    testi, e i suoi testi sopra quelli dei pannelli): va esteso alle altre viste quando reggono.
+  - **Le Impostazioni con lo zoom sopra il 100%**: a 120% (606 punti) e font 22 la card
+    dell'account GitHub in *Cloud & Forge Integrations* esce a destra; a 150% (485 punti) accanto
+    alle categorie restano circa 220 punti e quasi ogni pagina esce. Servirebbe stringere o
+    nascondere la colonna delle categorie sotto una certa larghezza.
+    Il test `e2e_every_settings_page_fits_the_narrowest_window` prova solo `800 / UI_ZOOM_BASE`.
+  - **Barra del titolo e barra di stato**: a 727 punti e font 22 il menu *Repository*
+    è tagliato (lo stesso dei 646 × 414 qui sopra); a 606 punti lo "100%" dello zoom nella barra
+    di stato (lo spazio è allargato da `3943008c`, ma
+    `fd_status_bar_zoom_percent_fits_its_slot_at_every_font_size` non prova 800 px al 120%).
+  - `// WIP` della riga delle modifiche nel grafo (trovato il 21/11/2026 provando le schede che
+    non entrano): a 1100 px con lo zoom al 150% è tagliato al bordo invece di finire con "…"
+    (`graph/canvas.rs`: solo il resto passa da `paint_elided`).
+- [ ] **La vista di un file della working tree legge per intero un file enorme sul thread
+  dell'interfaccia** (review 2026-11-26, B25): `load_editor_file` chiama `get_file_bytes` senza
+  limite (`u64::MAX`). Fatto: lettura su un thread, con un limite e il messaggio come per le altre
+  viste.
+- [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
+  CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
+  Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
+  processi: named pipe o socket).
+- [ ] **Windows: *Discard* con il Cestino, ciò che resta** (era nella sezione 2: è codice;
+  [verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), sezioni 5 e 9): corretti il
+  02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
+  del tempo nella domanda e *Cancel* dopo il Cestino; poi la domanda di *Discard*, *Discard all* e
+  *Discard all changes* che lo dice prima del clic. Restano: il restore, *Undo Stash Apply* e i
+  dialoghi dei sottomoduli lo dicono solo alla conferma; un'azione che chiama il Cestino più volte è
+  controllata pezzo per pezzo; un volume montato in una cartella e il criterio *RecycleBinSize*; la
+  stima per restore e *Undo Stash Apply*. Il Cestino resta lento (10–25 ms a file): dopo il rilascio,
+  valutare di salvare in git il contenuto scartato (un `hash-object` per tutti) con una lista
+  *Recently Discarded*.
+- [ ] **Lo stesso repository con percorsi scritti in modo diverso** (unione del 05/12/2026): i
+  confronti sono sul testo (`same_path` in `app/large_repo.rs`, l'uguaglianza delle stringhe in
+  `repo_tabs.rs`). Su Windows lo
+  stesso repository da `C:\…` e da `\\localhost\C$\…` dà due schede, e un remote locale scritto in
+  un'altra forma assoluta dello stesso posto (unità mappata `Z:\repo` con URL `\\server\share\repo\x`,
+  nomi brevi 8.3) non combacia (verifica Windows 2026-12-02, 4.1; se costa poco,
+  `GetFinalPathNameByHandle`). Più piccolo:
+  - percorsi con `/` e `\` mescolati in `open_repo_tabs` (trovato il 21/11/2026, con una config
+    scritta a mano): scegliere la scheda ne apre una seconda per lo stesso repository. L'app non
+    scrive mai percorsi così; confrontarli normalizzati costerebbe poco.
+
+Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
+- [ ] **Il rifiuto di un hook impostato nelle impostazioni non è riconosciuto come tale**
+  (`hooks.rs`, `active_hooks`): si legge solo la cartella degli hook, quindi un `pre-commit` o un
+  `pre-push` dato da `hook.<nome>.command` (Git 2.54 e dopo) che rifiuta non ha la nota con
+  *Commit/Push without hooks* né il retry; resta il messaggio di git. Con Git 2.54, 2.55 e 2.56.
+  Spegnerli funziona (anche con 2.54, corretto nella fase 7); manca solo riconoscerli: servono i
+  nomi e gli eventi dalla config che `trust` già legge all'apertura.
+- [ ] ***Discard all changes* e i file in stage di un repository rotto** (contro-revisione della
+  fase 7, 26/11/2026): con i file di una cartella dal `.git` rotto in stage (`git add -A`), il
+  `reset` li toglie dall'indice e il `clean` tiene la cartella con il suo `.git` (corretto), ma
+  quel togliere non conta come scartato (la lista di `reset` non lo dice): il messaggio può dire
+  "Nothing was discarded". Contarlo chiederebbe l'indice di prima letto per intero. Lo stesso
+  per ogni discard (review 2026-11-26, fase 2): un unstage fatto da un discard non conta come
+  "scartato". (Dal 27/11,
+  fase 2 della review del 26/11, quei file non vanno più nel Cestino.)
 
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
@@ -274,12 +337,6 @@ corretti in `e0bbb40`):
   branch, un branch trascinato) e che aggiunge o sposta un sottomodulo lo fa sfuggire al
   controllo. Già così prima della fase 3 del piano dopo la review 2026-11-25 (trovato dalla sua
   contro-revisione); ora vale anche ai livelli sotto.
-- [ ] **Il controllo prima del push in un clone shallow del padre** (`ops/submodule_push.rs`,
-  `pushed_gitlinks_cli`): il ripiego con git scatta anche in un clone shallow, e un suo errore fa
-  partire il push senza controllo (review 2026-11-25, sezione 4, M25; Dedotto). La riga di comando
-  troppo lunga di quel ripiego, di `parse::declared_submodules` e di *Stage all* con le esclusioni
-  è corretta dal 26/11/2026 (passata Windows; *Stage all* e Stage di una cartella all'unione con la
-  fase 7, i pathspec su standard input oltre il limite).
 - [ ] **Restati dalle correzioni del 02/12/2026** (restore di file marcati, domande di git dopo
   *Cancel*; dalle due contro-revisioni): una risposta data nell'istante in cui il client askpass se
   ne va può restare nel canale e liberata senza essere cancellata dalla memoria (finestra di pochi
@@ -287,25 +344,15 @@ corretti in `e0bbb40`):
   *Cancel* la barra di stato mostra *Closed File in Use…* o *Checkout cancelled…*, quello arrivato
   per ultimo; con le letture in processo spente `ops::marked_paths` legge `git ls-files -v` di tutto
   l'indice per un file solo (sul thread della domanda).
-- [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
-  `--allow-empty`): il `checkout -- .` di `discard_changes_in` fallisce con "pathspec '.' did not
-  match any file(s) known to git" e il discard si ferma prima del `clean`, senza cancellare i file
-  non tracciati (riprodotto dalla stessa contro-revisione; così anche prima).
 - [ ] **Più di qualche centinaio di repository rotti sotto un solo percorso** (`ops/index.rs`,
   `clean_batches`): ogni `git clean` porta solo gli `-e` dei repository rotti che i suoi percorsi
-  raggiungono (unione della fase 7 con la passata Windows, 26/11/2026), ma un solo percorso, o
-  *Discard all* su `.`, con circa 800 repository rotti supera ancora la riga di comando di Windows
-  (os error 206) dopo che `restore`/`reset` hanno già lavorato. Da misurare anche il costo di
+  raggiungono (unione della fase 7 con la passata Windows, 26/11/2026). Un solo percorso, o
+  *Discard all* su `.`, con circa 800 repository rotti non parte più a metà: dal 27/11/2026
+  (`97780cdc`, `refuse_a_clean_too_long`) è rifiutato prima di ogni comando. Resta che quel discard
+  è impossibile: servirebbe un `clean` per sottocartelle invece degli `-e`. Da misurare anche il costo di
   `kept_repositories` (`ops/working_tree_guard.rs`) su Windows con l'antivirus: un `read_dir` per
   ogni cartella non tracciata e non ignorata a ogni discard che pulisce (contro-revisione
   dell'unione; dal 27/11 le cartelle ignorate non si visitano più).
-- [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
-  `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
-  submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
-  300 submoduli e 200 000 modifiche sono circa 60 milioni di confronti per tick. Da misurare;
-  correzione proposta: un `HashSet<&str>` dei percorsi. Review 2026-11-25 (sezione 4): ancora
-  aperta e non misurata; si aggiunge `submodule_digest`, che scorre tutte le modifiche per ogni
-  submodulo.
 - [ ] **Repository embedded: quel che resta dopo la fase 2 del piano del 26/11/2026** (gravità
   bassa). Un embedded (gitlink senza `.gitmodules`) a un altro commit ora è in lista come in `git
   status`, e ogni discard dice che resta lì e quale commit estrarvi (fatto il 26/11/2026). Resta,
@@ -320,19 +367,7 @@ corretti in `e0bbb40`):
   git non apre, è in lista; con decine di embedded ogni tick apre ciascuno (config e HEAD), come
   fa `git status`. (`discard_files` di un embedded in stage ora dice giusto: review 2026-11-26,
   sezione 4.)
-Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
-- [ ] **Il rifiuto di un hook impostato nelle impostazioni non è riconosciuto come tale**
-  (`hooks.rs`, `active_hooks`): si legge solo la cartella degli hook, quindi un `pre-commit` o un
-  `pre-push` dato da `hook.<nome>.command` (Git 2.54 e dopo) che rifiuta non ha la nota con
-  *Commit/Push without hooks* né il retry; resta il messaggio di git. Con Git 2.54, 2.55 e 2.56.
-  Spegnerli funziona (anche con 2.54, corretto nella fase 7); manca solo riconoscerli: servono i
-  nomi e gli eventi dalla config che `trust` già legge all'apertura.
-- [ ] ***Discard all changes* e i file in stage di un repository rotto** (contro-revisione della
-  fase 7, 26/11/2026): con i file di una cartella dal `.git` rotto in stage (`git add -A`), il
-  `reset` li toglie dall'indice e il `clean` tiene la cartella con il suo `.git` (corretto), ma
-  quel togliere non conta come scartato (la lista di `reset` non lo dice): il messaggio può dire
-  "Nothing was discarded". Contarlo chiederebbe l'indice di prima letto per intero. (Dal 27/11,
-  fase 2 della review del 26/11, quei file non vanno più nel Cestino.)
+
 Sicurezza e flusso:
 - [ ] **Il menu di un conflitto e la palette offrono *Open in <tool>* anche per un link in
   conflitto** (Basso; contro-revisione della fase 1 del piano dopo la review 2026-11-25): il
@@ -345,42 +380,31 @@ Sicurezza e flusso:
   guarda i blob: con `working-tree-encoding=UTF-16` (marcatori con NUL, già così prima) o un file
   sotto il limite che con `core.autocrlf` lo supera su disco, un file con marcatori si aggiunge
   senza avviso.
-- [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
-  CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
-  Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
-  processi: named pipe o socket).
+
+Repository enormi (dal piano Bitbucket, PR e repository enormi):
+- [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
+  il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`). Restano: provare il
+  walker di gix per un ordine nativo «figli prima dei genitori» (apertura sul kernel con e senza commit-graph
+  sotto circa mezzo secondo); decidere se chiedere le firme di più schermate in un solo `git log --no-walk %G?`
+  (oggi uno per schermata con un commit firmato: 516 in una corsa di 700 000 righe; `graph/canvas.rs` mette in
+  `signatures_wanted` le righe in vista, `app/messages.rs` le chiede a blocchi di 128); e il percorso
+  con git, dove ogni pagina è `git log --skip=N` (566 ms a N = 1 000 000).
+
+Pull request e CI (dallo stesso piano):
+- [ ] PR da un fork su Azure DevOps (serve `forkSource` con l'id del repository); oggi rimanda a
+  *Open on Web*. Template di Azure per branch con `/` nel nome (`release/1.0`).
+- [ ] Fork della testa su un altro host o servizio come `head_repo` (`head_repo_for` confronta solo
+  il path). La lista delle basi ha già tutti i remoti del servizio (`upstream`, poi quello della
+  testa, poi `origin`): un selettore del remoto di destinazione a parte serve solo se Matteo lo vuole.
+- [ ] Gli scope di un token GitHub classico detti prima dell'invio (header `X-OAuth-Scopes`, che
+  `curl_request` non restituisce: `%header{}` di curl 7.84+).
+- [ ] Un remoto Bitbucket Data Center via SSH senza account: dall'URL SSH (porta 7999) l'indirizzo
+  web del server non si sa, e oggi l'API si cerca su `https://host`. Fatto: senza account, l'app
+  chiede l'indirizzo web del server (un server senza token in *Cloud & Forge Integrations*).
+- [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
+  scelta da fare per tutti i servizi insieme.
+
 ### Bassa priorità
-
-- [ ] **Le viste principali in una finestra stretta** (05/12/2026). Un portatile full HD con la
-  scala di Windows al 150 % dà 1280 × 820 punti, che con lo zoom di CtrlGit al massimo
-  (`UI_ZOOM_MAX = 1.8` × `UI_ZOOM_BASE = 1.1`) diventano circa 646 × 414. Il grafo ora tiene
-  `panel_widths::MIDDLE_MIN` (220 punti, quelli che le larghezze predefinite gli lasciano a 800)
-  finché i due pannelli possono stringersi, fino a 140 e 200 (220 per l'elenco di Compare); prima
-  la barra laterale e il pannello di destra alle larghezze predefinite non gli lasciavano niente
-  (visto nella finestra vera). Con 320 il pannello di destra di una finestra da 800 perdeva i
-  titoli delle sezioni ("Unstaged Files (1)" diventava "(1)"). L'editor del rebase interattivo
-  regge fino a circa 130 punti (una finestra di 470). Restano, da `layout_problems()` sul
-  repository dei nomi lunghi:
-  - a 711 × 400 e 711 × 600 (misurati prima dei pannelli che si stringono): l'etichetta *Compare*
-    in alto a destra tagliata dal bordo invece di essere accorciata; *Conflict 1: 1 line* tagliato
-    nei due riquadri laterali del pannello dei conflitti e del merge tool (larghi circa 64 punti);
-    a 711 × 400 la riga del comando lento della console (*12345ms*) che non entra;
-  - a 646 × 414 (con il centro a 220): il menu *Repository* della barra in alto tagliato invece
-    di accorciato;
-  - a 470 (i due pannelli al minimo): la scheda *Changes* della barra in alto tagliata, e la
-    casella *Push* sotto il messaggio di commit schiacciata in una o due lettere per riga nel
-    pannello di destra a 200 punti.
-
-  `e2e_layout_survives_very_long_names` controlla 646 e 470 solo per l'editor del rebase (i suoi
-  testi, e i suoi testi sopra quelli dei pannelli): va esteso alle altre viste quando reggono.
-
-- [ ] **Nomi ambigui rimasti fuori** (05/12/2026). Corretti i rami remoti accanto a un ramo locale
-  con lo stesso nome (menu, trascinamento, palette, Compare, *Add Worktree*, *Reset Local to Here*,
-  *Set Upstream…*) e i tag nel confronto. Restano:
-  - *Take File from Branch…* di un ramo locale `b` con un tag `b` prende il file del tag: la lista
-    è quella di *Switch to branch*, dove `refs/heads/b` staccherebbe HEAD;
-  - *Range-Diff*: `new` (un ramo locale) accanto a un tag con il suo nome, e la base che sceglie
-    da sé (`range_diff_base`, per esempio `origin/main`) accanto a un ramo locale `origin/main`.
 
 - [ ] **Rami tenuti da un rebase con `--update-refs` in un altro worktree** (05/12/2026, provato con
   git 2.56). Oltre al ramo in rebase o in bisect, che CtrlGit ora tratta come checked out là
@@ -395,6 +419,14 @@ Sicurezza e flusso:
   (`gitdir::held_branches` legge la Git directory); e `Worktree::held_branch` tiene un solo ramo
   per worktree, dove git ne conta due (il rebase di `a` iniziato durante un bisect partito da `b`).
 
+- [ ] **Nomi ambigui rimasti fuori** (05/12/2026). Corretti i rami remoti accanto a un ramo locale
+  con lo stesso nome (menu, trascinamento, palette, Compare, *Add Worktree*, *Reset Local to Here*,
+  *Set Upstream…*) e i tag nel confronto. Restano:
+  - *Take File from Branch…* di un ramo locale `b` con un tag `b` prende il file del tag: la lista
+    è quella di *Switch to branch*, dove `refs/heads/b` staccherebbe HEAD;
+  - *Range-Diff*: `new` (un ramo locale) accanto a un tag con il suo nome, e la base che sceglie
+    da sé (`range_diff_base`, per esempio `origin/main`) accanto a un ramo locale `origin/main`.
+
 - [ ] **Un ramo locale chiamato `LOCAL` o come un remoto, come bersaglio del trascinamento**
   (contro-revisione del 05/12/2026, c'era già prima): `drop_menu_offers` lo prende per l'intestazione
   LOCAL o per il gruppo del remoto (`origin`), perché il bersaglio non distingue una sezione da un
@@ -404,10 +436,11 @@ Sicurezza e flusso:
   [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md), che nella sezione
   *Tolto dal piano* tiene i dettagli tecnici trovati provando con Git 2.56): annullare a ogni processo
   git le chiavi che eseguono comandi per un repository non fidato esplicitamente, contro una config
-  cambiata dopo l'apertura; gix senza filtri e gli hook comparsi dopo per lo stesso caso; lo stash
-  dell'utente con i non tracciati e pull/rebase con autostash che chiedono, nominando cosa
-  perderebbero, solo quando qualcosa andrebbe perso; `--end-of-options` con un tipo e un controllo
-  che legge i sorgenti. Bassa perché nessun concorrente lo fa (VS Code e JetBrains spengono git
+  cambiata dopo l'apertura; gix senza filtri e gli hook comparsi dopo per lo stesso caso; (lo stash
+  dell'utente con i non tracciati e pull/rebase con autostash che chiedono è la fase 4 del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md));
+  `--end-of-options` con un tipo e un controllo che legge i sorgenti. Bassa perché nessun
+  concorrente lo fa (VS Code e JetBrains spengono git
   finché il progetto non è fidato; Fork, Tower, Sublime Merge, GitKraken non controllano la config)
   e le CVE note di questo tipo riguardano l'apertura, che CtrlGit già controlla.
 
@@ -415,7 +448,9 @@ Sicurezza e flusso:
   la fase 4 del [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) prende solo le classi 2, 7,
   10, 11). Ognuna ha il suo filtro con lo stesso nome in `KNOWN` di
   `crates/ctrlgit-core/tests/discard_invariants_generated.rs`, e il suo caso minimo nel piano,
-  *Fase 3: com'è andata*; il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
+  *Fase 3: com'è andata*. Le classi 5, 6 e 8 sono la fase 5 del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md); 3 e 9 aspettano le sue
+  domande 7 e 8. Il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
   CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_KNOWN=fail` (comando in `docs/DEVELOPMENT.md`):
   - 3, `checkout-writes-over-an-ignored-file-the-target-has` (`0x5b7317ce61feb`): il checkout
     (anche dopo l'autostash) scrive sopra un file ignorato dell'utente dove il ramo ha un file. Fa
@@ -425,14 +460,6 @@ Sicurezza e flusso:
     l'errore di git. Ristretta il 01/12/2026 (review 2026-12-01, fase 3, M1): il restore di un
     file *Skip Worktree* che git rifiuterebbe è rifiutato prima di toccare il Cestino; il filtro vale
     solo per il discard verso `HEAD` di una cartella data intera, che solo l'API fa;
-  - 5, `the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches`
-    (`0x860b7016dedda19f`): l'autostash non rifiuta un file *Skip Worktree* cambiato che il ramo
-    cambia, e finisce in un errore invece di "fatto in parte";
-  - 6, `an-assumed-file-with-a-staged-change-given-twice-is-kept-and-lost` (`0x5ce97caccce26332`,
-    solo API): un file *Assume Unchanged* con una modifica in stage, dato con la sua riga e con la
-    cartella, è detto tenuto e perso, e va;
-  - 8, `everything-stayed-said-as-the-other-changes-discarded` (`0x812aaa4377cc131`): un discard in
-    cui tutto resta dice *Discarded the other changes* invece di *Nothing was discarded*;
   - 9, `an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row` (`0xdef67a5356d58fd`): a Cestino
     acceso un file ignorato dove git rimette una cartella va nel Cestino, nominato dalla conferma ma
     in nessuna riga. Fa quello che fa git (e il disegno di R1/R2); la decisione di Matteo è
@@ -440,11 +467,13 @@ Sicurezza e flusso:
 - [ ] **Punti aperti della review 2026-12-01** (sezione 12 di
   [`CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md), dai rapporti delle fasi; le due
   domande sui sottomoduli, decise e corrette il 02/12/2026, sono in `GIT_SEMANTICS_AUDIT.md`, 51):
-  - fiducia (fase 1): la domanda compare ora anche su repository normali, com'è giusto, ma va vista
-    nell'uso: un `help.autocorrect` globale che esegue il suggerimento con alias locali; un
-    `core.hooksPath` globale relativo (`.githooks`, `.husky`) dove il repository traccia hook; Git
-    directory rimaste sotto `.git/modules/` o repository incorporati con hook propri. Un sottomodulo
-    o un annidato con il `.git` rotto ora fa fallire le letture invece di leggere il repository sopra;
+  - fiducia (fase 1), da osservare nell'uso (comportamenti voluti, review 2026-12-01b): se la domanda
+    su un `help.autocorrect` globale che esegue il suggerimento con alias locali, su un
+    `core.hooksPath` globale relativo (`.githooks`, `.husky`) dove il repository traccia hook, sulle
+    Git directory rimaste sotto `.git/modules/` o sui repository incorporati con hook propri dà
+    fastidio, aprire una voce precisa. Un sottomodulo o un annidato con il `.git` rotto ora fa
+    fallire le letture invece di
+    leggere il repository sopra;
   - sottomoduli (fase 2): con il Cestino spento un file salvato
     nella cartella di un sottomodulo non estratto dopo la lettura di *Delete This Submodule…* va senza
     essere nominato (come per un sottomodulo estratto); non misurato: a Cestino spento il dialogo di
@@ -477,12 +506,11 @@ Sicurezza e flusso:
     grafo e modifiche a schermo, solo *Failed to refresh repository* (B8); nel merge tool, a 1280 px,
     il nome del file nell'intestazione diventa "…" (B9, `inspector/conflict_merge/render.rs:337`), e
     le note delle risposte dell'AI aperte, o uno strumento stretto, spingono l'Output sotto la
-    finestra (B10, `render.rs:179`); con l'inspector largo circa 210 px l'etichetta *Push* va a capo a
-    ogni lettera (B11, `inspector/mod.rs:2682`);
+    finestra (B10, `render.rs:179`); B11, *Push* a una lettera per riga, è nella voce *Finestra
+    stretta e zoom alto*;
   - apertura e fiducia (fase 1): una seconda cartella il cui `.git` file (`gitdir:`) nomina un Git
     folder già fidato per sempre ne eredita la fiducia, senza controllo: da decidere se controllarla
-    o chiedere; l'app non imposta `GIT_NO_LAZY_FETCH`, quindi in un partial clone una lettura può
-    avviare un fetch dal remote promisor; `Esc` sulla domanda all'avvio ora è *Don't Open*, che toglie
+    o chiedere; `Esc` sulla domanda all'avvio ora è *Don't Open*, che toglie
     per sempre scheda e ultimo repository: un `Esc` di riflesso li perde (scelta della review, M3 e
     B5, da vedere nell'uso);
   - sottomoduli (fase 2): con `submodule.recurse=true` dell'utente un normale `git checkout` riscrive
@@ -533,10 +561,9 @@ Sicurezza e flusso:
     intero solo nel tooltip.
   - restati dalle correzioni di quelle prove (stesso giorno; una cartella che non è un repository
     non si apre più come un repository vuoto, e *File > Open* e il trascinamento su un `.git` link
-    verso il nulla fanno la domanda di fiducia, review 2026-12-01b): `git config` legge ancora un
-    repository bare nella cartella stessa (modello di commit, proxy degli avatar: niente di
-    eseguito, la guida lo dice); `ctrlgit repo/.git/worktrees/wt` apre il working tree principale e
-    non il worktree `wt` (il file `gitdir` di quella cartella lo dice); un `.git` link a un Git
+    verso il nulla fanno la domanda di fiducia, review 2026-12-01b): `ctrlgit repo/.git/worktrees/wt` apre
+    il working tree principale e non il worktree `wt` (il file `gitdir` di quella cartella lo dice);
+    un `.git` link a un Git
     folder separato, dato all'avvio, è detto "bare";
   - un file *Assume Unchanged* con una modifica in stage e già cancellato dal disco, dopo *Discard
     all changes*, è marcato di nuovo e resta mancante, nascosto da `git status` (il segno nasconde
@@ -544,11 +571,11 @@ Sicurezza e flusso:
     senza modifica in stage, ma la domanda non lo nomina; da decidere.
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
-  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*):
-  - un file *assume-unchanged* con una modifica in stage resta in stage dopo il discard della sua
-    cartella, e il messaggio non lo dice; un unstage fatto da un discard non conta come "scartato"
-    (fase 2);
-  - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3);
+  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; il file *Assume Unchanged*
+  in stage dopo il discard di una cartella è in *Alta priorità*, l'unstage non contato nella voce
+  *Discard all changes e i file in stage di un repository rotto*, B25 in *Media priorità*):
+  - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3; scelta:
+    "not read is not safe", `trust.rs`; da decidere se saltarlo come fa git);
   - in una selezione multipla un repository embedded non si riconosce come tale (solo dal diff
     della riga sola); `read_once_then` distingue le letture per nome, non per argomenti; con *Quit
     when finished* l'app esce con il dialogo messo da parte di nuovo a schermo; un file scelto con
@@ -559,12 +586,10 @@ Sicurezza e flusso:
     caratteri, quello della barra di stato segue `core.abbrev`; *Finish* con lo stash in conflitto
     resta un errore e non aggiorna i sottomoduli dopo il checkout (fase 5);
   - con *Also delete its clone* e il Cestino spento, la storia di un annidato con il `.git`
-    cartella, spostata nel clone da `absorbgitdirs`, va con il clone (fase 5b);
+    cartella, spostata nel clone da `absorbgitdirs`, va con il clone (fase 5b; fa così git: da
+    decidere se dirlo nella conferma);
   - un *Restore* fermato dopo il Cestino dice "took the files to discard" (il testo è quello dei
-    discard; verifica su Windows di `5a11300`);
-  - la vista di un file della working tree legge per intero un file enorme sul thread
-    dell'interfaccia (`load_editor_file`, `get_file_bytes` senza limite); `Ctrl+Z`, `Ctrl+H` e
-    `Ctrl+,` non si fermano dietro un dialogo (B25, preesistenti).
+    discard, `Guard::finish`; verifica su Windows di `5a11300`).
 
 - [ ] **Il difftool con molti file su Windows**: mette tutti i percorsi scelti su una riga sola,
   senza lotti (passata Windows del 26/11/2026).
@@ -576,34 +601,15 @@ Sicurezza e flusso:
   "Everything up-to-date", che CtrlGit mostra in coda all'errore così com'è; nessuno stato resta a
   metà. Con `http.postBuffer` piccolo (invio a pezzi) git invece resta in attesa finché si preme
   *Cancel*. Si potrebbe togliere quella riga da un push fallito.
-- [ ] Il menu di un repository annidato non fidato (i suoi comandi girerebbero a una lettura)
-  mostra *Add as Submodule…* e *Stage as Embedded Repository…* grigi solo dopo la lettura del suo
-  pannello (il clic destro la avvia); il clic prima della risposta rifiuta comunque con il motivo.
-  La fase 5 del piano dopo la review (26/11/2026) ha tolto il caso "senza commit" (dal refresh,
-  scelta di Matteo); la fiducia resta dalla lettura del pannello: leggerla al refresh vorrebbe un
-  `git config --list` per annidato.
-- [ ] Punto minore della contro-revisione del 24/11/2026 (sottomoduli), ricontrollato dalla review
-  2026-11-25 (sezione 4): `read_submodules` rilegge il `.git` e la `config` di ogni submodulo
-  inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
-  sottomoduli: una cache per data e dimensione del file. Lasciato dalla fase 5 del piano dopo la
-  review (punto opzionale, 26/11/2026): nessun percorso per frame, costo solo a digest cambiato.
-- [ ] Menu dei rami (review 2026-11-25, fase 7, B22): le voci ora sono troncate con "…" invece
-  che andare a capo, anche le note. (Esc durante la lettura di un file di un commit, `Alt+←` nelle
-  Impostazioni di un sottomodulo e il suggerimento "D / Delete Drop" dell'editor del rebase,
-  nella stessa voce alla chiusura, corretti il 26/11/2026.)
+- [ ] Menu dei rami (review 2026-11-25, fase 7, B22): `popup::within_window` tronca con "…" tutto il
+  menu, note comprese. Fatto: le note vanno a capo, si troncano solo le voci.
 - [ ] Corsivo nell'anteprima Markdown (passata Windows del 24/11/2026): l'inclinazione sintetica di
   egui fa sembrare la parola in corsivo attaccata alla successiva ("*throwaway* repo"). Servirebbe
   un font corsivo vero.
-- [ ] Layout a scala 150% (review 2026-11-16, W2): con lo zoom dell'app al 150% e la finestra
-  larga 800 px i pannelli si sovrappongono (inspector tagliato sui due lati) e in *Settings* il
-  testo a destra è tagliato. Provato solo con lo zoom dell'app, non con la scala di Windows.
-- [ ] `// WIP` della riga delle modifiche nel grafo (trovato il 21/11/2026 provando le schede che
-  non entrano): a 1100 px con lo zoom al 150% è tagliato al bordo invece di finire con "…".
-- [ ] Percorsi con `/` e `\` mescolati in `open_repo_tabs` (trovato lo stesso giorno, con una config
-  scritta a mano): scegliere la scheda ne apre una seconda per lo stesso repository. L'app non
-  scrive mai percorsi così; confrontarli normalizzati costerebbe poco.
 - [ ] *Conflict Preview* sotto la dimensione minima (review 2026-11-16, W21): a 400×300
-  (ottenibile solo con `MoveWindow`) esce in alto e in basso, pulsanti compresi.
+  (ottenibile solo con `MoveWindow`) esce in alto e in basso, pulsanti compresi. Dal 26/11/2026
+  (`3943008c`) il corpo sta in `dialog_body` con i pulsanti fissi in fondo: resta da provarlo a
+  quella misura (sessione Windows).
 - [ ] Rami impilati detti prima del rebase (review 2026-11-16, B20): oggi la barra di stato
   nomina i rami spostati da `--update-refs` dopo il rebase. Dirlo prima chiede di leggere i rami
   sui commit da riapplicare (un processo git in più a ogni rebase), sul thread del rebase.
@@ -614,20 +620,15 @@ Sicurezza e flusso:
 - [ ] Prestazioni (review 2026-11-18, sezione 9): una riga di tabella larga dell'anteprima
   impagina tutte le sue celle al primo frame in cui entra in vista (salto a un titolo 2,1 ms di
   mediana su 60 tabelle da 24 colonne, contro 0,7): impaginare solo le colonne vicine alla vista.
-  L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita; l'`interact` delle
-  diff incorporate in Compare costa 0,03–0,05 ms a frame (da guardare solo se Compare cresce).
-  Review 2026-11-25 (M29, fase 7): il frame vuoto costa ancora 3–4 µs più di `9cf1b61`, quasi
-  tutti dello zoom nella barra di stato (+7,5 µs, spostato lì da `0911f61`); toglierlo sarebbe un
-  cambiamento visibile, non fatto.
-- [ ] Dopo un `MoveWindow` con un'altezza enorme (1,6 milioni di px, per errore in una prova) la
-  finestra non disegna più, anche ridimensionata, e il processo risponde (review 2026-11-18, fase
-  12). Nessun panic: il limite della superficie di A10 regge. Non riprodotto con dimensioni
-  realistiche.
+  L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita (l'`interact` di
+  Compare e il frame vuoto di M29 sono nei limiti noti).
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
 - [ ] Dividere un commit in più commit (GitKraken, lazygit): oggi solo a mano, con *Edit*
   nell'editor del rebase.
 - [ ] Controllo ortografico del messaggio di commit.
-- [ ] Interfaccia in altre lingue (italiano per primo); tema ad alto contrasto.
+- [ ] Interfaccia in altre lingue (italiano per primo).
+- [ ] Tema ad alto contrasto: un preset in `theme.rs` che passi le verifiche di contrasto WCAG già
+  scritte (`theme.rs`, test del contrasto).
 - [ ] Pageant su Windows; app OAuth di CtrlGit con device flow per GitHub e GitLab (rimandati
   per scelta: oggi l'accesso dal browser passa da Git Credential Manager).
 - [ ] **AI, da ripensare per ultima** (decisione di Matteo, 15/11/2026): spiegare un commit e
@@ -637,6 +638,16 @@ Sicurezza e flusso:
   poco bella da usare. Nessuna funzione AI nuova finché non è deciso. Gli interruttori (AI accesa o
   spenta, per funzione) e l'avviso prima di ogni invio sono nel piano UI del 17/11/2026, punto 15:
   sono solo il controllo, la revisione resta qui.
+- [ ] **Anteprima Markdown** (piano UI del 17/11/2026): un file di diversi MB compare dopo circa
+  430 ms (5 MB, letto in background): mostrare subito l'inizio e colorare i blocchi di codice solo
+  quando entrano in vista; `Ctrl+A` nell'anteprima; la voce in
+  Compare; le immagini remote a richiesta (oggi mai scaricate). Solo se servono davvero.
+- [ ] **Mermaid** (piano UI del 17/11/2026): i tipi oltre i 10 inclusi (mindmap, C4, sankey…)
+  restano codice. Fatto: provarli in merman, misurare quanto cresce il binario release (merman pesa
+  già circa 25 MB) e decidere con Matteo.
+- [ ] **Icone dei file** (piano UI del 17/11/2026): il salto a un file in Compare era passato da
+  4,2–4,6 a 4,7 ms contro `152ea0f`, forse rumore. Fatto: `bench_compare_navigation` con
+  `ctrlgit.ui.materialFileIcons` acceso e spento, stesso binario; chiusa se la differenza è rumore.
 
 Esclusi per scelta (15/11/2026, Matteo): **comandi personalizzati** (i task di VS Code
 vorrebbero l'ambiente di VS Code, un'altra dipendenza esterna per poco guadagno); **più
@@ -650,32 +661,17 @@ Quello che i test automatici non vedono e che non si è potuto provare: servono 
 sistemi che mancavano. I passi dettagliati sono in
 [`reviews/VERIFICHE_MANUALI.md`](reviews/VERIFICHE_MANUALI.md).
 
-- [ ] **Windows e macOS: la ristrutturazione e le review 2026-12-01 e 2026-12-01b** (sezione 11
-  delle review [2026-12-01](reviews/CODE_REVIEW_2026-12-01.md) e
-  [2026-12-01b](reviews/CODE_REVIEW_2026-12-01b.md) e *Da provare su Windows* del
-  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)). Windows fatto il 02/12/2026
-  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md): suite, fiducia, generatore, apertura con le
-  forme dei percorsi, named pipe come `include.path`, discard e restore dei sottomoduli e dei file
-  marcati); restano:
-  - Windows, aperto: lo stesso repository da `C:\…` e da `\\localhost\C$\…` dà due schede, e un remote
-    locale scritto in un'altra forma assoluta dello stesso posto (unità mappata `Z:\repo` con URL
-    `\\server\share\repo\x`, nomi brevi 8.3) non combacia: il confronto è sul testo; se costa poco,
-    `GetFinalPathNameByHandle` (verifica, 4.1);
-  - Windows, non provato: il kill del lanciatore `git.exe` dopo 10 s del controllo di fiducia; un
-    repository SHA-256 enorme con il ripiego `git ls-files` oltre i 10 s;
-  - Windows, non provati: il conteggio *N file(s), M of them in repositories that stay* e il pulsante
-    spento del discard dei soli file di un repository tenuto; *Delete* e *Deinitialize* non contano né
-    nominano le cartelle con un `.git` rotto che portano via (verifica, 10);
-  - Windows, con un antivirus aziendale: il costo della sonda del `.git` prima di ogni processo git e
-    della camminata su disco all'avvio; la domanda dei discard misurata con Defender, 0,25–1,5 s
-    (Linux 20–70 ms; verifica, 6);
-  - Windows, nella finestra vera, non provati: *Combine* della barra del merge tool, 1920 px, il
-    restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
-  - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
-    con le scorciatoie di macOS).
+Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella sezione 6 di
+[`reviews/PULIZIA_ROADMAP_2026-12-05.md`](reviews/PULIZIA_ROADMAP_2026-12-05.md).
+
+### Windows
+
 - [ ] **Rebase con i file non tracciati messi da parte: Windows e macOS dopo l'ultima tornata**
-  (`f08603bd`, 04/12/2026). Su Windows, prima delle correzioni finali (`60f6dc5`), sono passati i
-  test core (13/13) e UI (3/3), i rename che cambiano solo le maiuscole, un file in sola lettura e
+  (`f08603bd`, 04/12/2026). **Da riprovare su HEAD**: il rebase che mette da parte è cambiato dopo queste
+  prove (`c388d01d` in `set_aside.rs`; `be154f88` e `a22b61c1` nel rebase e nei suoi test,
+  05/12/2026). Su Windows, prima delle correzioni finali
+  (`60f6dc5`), sono passati i test core (13/13) e UI (3/3), i rename che cambiano solo le maiuscole,
+  un file in sola lettura e
   20 000 file (git 17,0 s, che li cancella; CtrlGit 39,3 s, che li tiene; Defender spento). Dopo
   l'ultima tornata (`e0b92a8`, 04/12/2026): core 28/28 (due test saltati, file system senza
   maiuscole), UI 4/4; rimozione (con e senza `--force`) e prune di un worktree che tiene file messi
@@ -700,18 +696,136 @@ sistemi che mancavano. I passi dettagliati sono in
     riconosciuto e non essere messo da parte; git allora si ferma, o cancella il file se è ignorato
     (il caso principale: `build/`, `node_modules/`); il `TMPDIR` dietro un symlink nel confronto dei
     percorsi dei worktree.
-- [ ] **Windows: *Discard* con il Cestino, ciò che resta** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md),
-  sezioni 5 e 9): corretti il 02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
-  del tempo nella domanda e *Cancel* dopo il Cestino; poi la domanda di *Discard*, *Discard all* e
-  *Discard all changes* che lo dice prima del clic. Restano: il restore, *Undo Stash Apply* e i
-  dialoghi dei sottomoduli lo dicono solo alla conferma; un'azione che chiama il Cestino più volte è
-  controllata pezzo per pezzo; un volume montato in una cartella e il criterio *RecycleBinSize*; la
-  stima per restore e *Undo Stash Apply*. Il Cestino resta lento (10–25 ms a file): dopo il rilascio,
-  valutare di salvare in git il contenuto scartato (un `hash-object` per tutti) con una lista
-  *Recently Discarded*.
-- [ ] **Trust, la domanda** ([verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), 1):
-  righe senza limite di numero (con `help.autocorrect` ogni alias è una riga) e valori con a capo non
-  sostituiti.
+- [ ] **Windows con l'antivirus aziendale** (unione del 05/12/2026: una sessione sulla macchina
+  aziendale, con tutte le misure qui sotto, gli stessi bench prima sul PC con Defender):
+  - review 2026-11-18, W6, W12: scrivere un comando nel campo dell'editor di *Settings → External
+    Tools* non ferma la UI (ricerca su un thread), e
+    riaprire *Settings* rifà le sonde; refresh completo e status su un repository grande con un file
+    aperto nell'editor, tempi contro `a5881d7` (`first_page_kept` della fase 8, un controllo del
+    file su disco per refresh della fase 4). Sul PC di sviluppo, senza quell'antivirus, la UI non si
+    ferma. Anche le righe di comando lunghe e i costi per processo della review 2026-11-25 (M25,
+    sezione 11), ragionati e non misurati lì.
+  - dalla voce della ristrutturazione e delle review 2026-12-01/01b: il costo della sonda del `.git`
+    prima di ogni processo git e della camminata su disco all'avvio (prima un benchmark apposta, S su
+    Linux); la domanda dei discard misurata con Defender, 0,25–1,5 s (Linux 20–70 ms; verifica, 6);
+  - *Undo Stash Apply* misurato con l'antivirus (le letture dei file; fase 4 del piano dopo la review
+    2026-11-25);
+  - il costo dei processi git in più di *Discard all* e della visita dei repository rotti (review
+    2026-11-26, B2, e il modulo della fase 2): misurato il 27/11/2026 su Windows 11 a `97d3a49`
+    (`bench_discard`, 20 000 file, Cestino sostitutivo sullo stesso disco): 25,5 s e 10 processi git
+    (Linux circa 4,2 s), di cui `checkout -- .` 8,4 s, le 20 001 rinomine 6,4 s, `git diff` 2,0 s e
+    circa 7–8 s di letture del disco di CtrlGit tra un comando e l'altro; di nuovo il 02/12/2026 a
+    `63410c4`: 26,9–28,1 s, `checkout -- .` 10,1 s, `git diff` 2,4 s, 13,3 s fuori da git
+    ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 6). Ridurre i 13 s fuori da git è lavoro
+    di prestazioni da fare dopo la misura;
+  - la tabella di `REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, per la voce dello stato in
+    processo in *Alta priorità*.
+- [ ] **Windows e macOS: la ristrutturazione e le review 2026-12-01 e 2026-12-01b** (sezione 11
+  delle review [2026-12-01](reviews/CODE_REVIEW_2026-12-01.md) e
+  [2026-12-01b](reviews/CODE_REVIEW_2026-12-01b.md) e *Da provare su Windows* del
+  [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)). Windows fatto il 02/12/2026
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md): suite, fiducia, generatore, apertura con le
+  forme dei percorsi, named pipe come `include.path`, discard e restore dei sottomoduli e dei file
+  marcati); restano:
+  - Windows, non provato: il kill del lanciatore `git.exe` dopo 10 s del controllo di fiducia (la
+    named pipe come `include.path` non blocca: serve un `include.path` su una condivisione UNC che non
+    risponde); un
+    repository SHA-256 enorme con il ripiego `git ls-files` oltre i 10 s (passa per la stessa
+    funzione: una prova sola può bastare);
+  - Windows, non provati: il conteggio *N file(s), M of them in repositories that stay* e il pulsante
+    spento del discard dei soli file di un repository tenuto (verifica, 10; *Delete* e
+    *Deinitialize* con le cartelle dal `.git` rotto sono in *Alta priorità*: un sospetto di tutti i sistemi);
+  - Windows, nella finestra vera, non provati: *Combine* della barra del merge tool, 1920 px, il
+    restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
+  - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
+    con le scorciatoie di macOS).
+- [ ] **Windows, passata della review 2026-11-25** (i passi in
+  `reviews/CODE_REVIEW_2026-11-25.md`, sezione 13): fatta il 26/11/2026 su Windows 11 via SSH (W1,
+  W2, W3 per il push e *Discard all*, W5 headless con `ctrlgit.exe` vero come `GIT_ASK_YESNO`, W6,
+  W8; corretti `contained` con maiuscole, nomi 8.3, `subst` e percorsi con `:`, e i comandi oltre
+  la riga di comando del controllo prima del push; W4 e W5 il 02/12/2026, nella
+  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md)). Restano: W7 un
+  clic del tasto indietro di un mouse vero fa un passo solo, a mano su un desktop vero; *Stage all*
+  con circa 600 sottomoduli nascosti (corretto all'unione, da riprovare su Windows; è la stessa
+  prova delle esclusioni su standard input della voce della review 2026-11-26); il pannello e il
+  menu dei sottomoduli e dei repository annidati (fase 8 di quel piano) su Windows, da riprovare su
+  HEAD (molto cambiati dopo: `953e8bc4`, `0607c3f0`, `856a6ee4`, `8efba700`, `c8131794`). *Undo
+  Stash Apply* con l'antivirus è nella voce dell'antivirus (la passata ha aggiunto solo test di
+  correttezza con giunzioni e link).
+- [ ] **Windows e macOS, le correzioni della review 2026-11-26** (sezione 11; il costo di *Discard
+  all* con l'antivirus è nella voce dell'antivirus): le esclusioni passate su standard input, e
+  una cartella del percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows
+  il link è ancora
+  seguito); su macOS il confronto dei nomi dei link senza maiuscole e in NFC (B16, provato solo con
+  i test e clippy). Sospetti della contro-revisione della fase 6, non verificati: kernel overlayfs
+  4.12–4.18 (dev e inode diversi, file rifiutati), lease NFS e Samba con `O_NONBLOCK`.
+- [ ] **Prova dal vivo su Windows e macOS delle sette fasi del piano UI del 17/11/2026**
+  ([`PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md)): lì sono passati solo clippy e i test
+  di Linux. Fatte il 02/12/2026 le icone e la prima schermata al 125% e al 150%
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2). Restano su Windows l'edit mode al
+  125/150% (Ctrl+F, scroll, matita nel diff) e *Open in Diff Tool* con il merge tool esterno (gli
+  strumenti esterni con l'antivirus sono nella voce dell'antivirus); su macOS tutto.
+- [ ] **Force push dopo una riscrittura, la seconda fase su Windows** (bottone *Force Push ↑N*,
+  *Integrate and Replace* con e senza conflitto, amend con *Commit and Push*; nella finestra vera su
+  Linux provata il 24/11/2026). Anche su un ramo con il nome di un tag (`f41b1e4b`, 05/12/2026).
+- [ ] **Windows, aggiornamento dell'installer** (review 2026-11-16, W10 e W18, B8): togliendo il
+  task *explorermenu* (*Open in CtrlGit*) in un aggiornamento le voci di Explorer spariscono. Su
+  una macchina o una VM di prova, non sull'installazione vera di Matteo.
+- [ ] **Windows, *Stop for This Repository*** della manutenzione in background (review
+  2026-11-16, W15): con l'Utilità di pianificazione, `maintenance.auto` tolto e l'attività di
+  quel repository non più eseguita. Registra attività di sistema: chiedere a Matteo prima.
+- [ ] **Windows, scala dello schermo al 125% e al 150%** (review 2026-11-18, W14, W15): icone di
+  file e cartelle nitide e allineate, l'avvio e la prima schermata provati il 02/12/2026
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2). Restano l'anteprima nitida dopo un passo
+  di zoom e *Create Pull Request* alla finestra minima con un rifiuto lungo del server (M28).
+- [ ] **Windows, `Esc` in un dialogo modale sopra *Settings*** nella finestra vera (review
+  2026-11-18, W15, M37): chiude solo il dialogo. Il test e2e passa su Windows. Si prova senza toccare il
+  portachiavi con *Create Branch* aperto dalla palette sopra *Settings*, come fa
+  `adv_esc_in_a_dialog_over_settings_leaves_settings_open`; i dialoghi sono passati da
+  `open_dialog.rs` (`c8131794`, 05/12/2026): da provare su HEAD.
+- [ ] **Windows, Gestione credenziali** (review 2026-11-18, W16): *Create Pull Request* e la
+  sezione PULL REQUESTS rispondono, anche con il portachiavi lento o bloccato. Serve un account
+  di prova, o prima la voce *Portachiavi nelle prove dell'app* (sezione 4).
+- [ ] **Windows, `diff.guitool` con `--gui`** su WinMerge o Beyond Compare (review 2026-11-18,
+  W7): gli argomenti sono coperti dai test, gli strumenti non erano installati.
+- [ ] **Windows, `Shift` + rotella** su una tabella larga dell'anteprima, con un mouse vero
+  (review 2026-11-18, W14, M16): con lo `Shift` iniettato da computer-use non si muoveva nulla;
+  la rotella orizzontale fa scorrere la tabella.
+- [ ] **Windows, trascinare una cartella da Explorer con un dialogo aperto** (review 2026-11-16,
+  W7): niente cambio di repository, un messaggio nella barra di stato. Il computer-use ha
+  Explorer senza trascinamento: va provato a mano.
+- [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): le varianti
+  dell'animazione d'avvio una per una (ora cinque, `splash/variants.rs`; si vedono su Linux) (due
+  viste: non nella fase 7 del piano dopo la review); un
+  SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora limitato da
+  `bounded_size`: serve una GPU vera). Gli altri sono stati provati nella fase 7 del piano dopo la
+  review (26/11/2026). Le CLI e i servizi veri sono nella sezione *Account e servizi veri* qui
+  sotto. Su macOS nulla di
+  quella review è stato provato a run time (solo clippy): vale la sezione *macOS* qui sotto.
+
+- [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
+  (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
+  l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase
+  ricordata (review 2026-11-16, W4, M2).
+
+### macOS
+
+- [ ] **macOS** (CtrlGit.app aperta dal Dock): trova git-lfs e `node` di Homebrew per gli hook;
+  `echo $LANG` nel terminale integrato non è vuoto; selettore di cartelle, portachiavi,
+  scorciatoie con `Cmd`.
+- [ ] **macOS, *Discard* nel Cestino** (review 2026-11-16, W19, M16): nessun dialogo
+  Automazione, anche con migliaia di file.
+- [ ] **macOS, cartelle sull'icona del Dock e *Apri con*** (filone D, voce 5): con
+  `CFBundleDocumentTypes` per `public.folder` (ruolo Viewer, rango Alternate) CtrlGit deve
+  comparire per le cartelle senza diventare l'app predefinita del Finder. Da provare su un Mac
+  vero: che compaia, e cosa succede all'apertura. winit 0.30 non passa l'Apple Event che nomina la
+  cartella (servirebbe un `NSApplicationDelegate` con `application:openURLs:`), quindi l'app si
+  apre senza; AppKit potrebbe anche mostrare "impossibile aprire documenti di questo tipo". Poi, come
+  codice da scrivere su un Mac (winit 0.30.13 non lo fa): aprirla davvero (delegate,
+  `application:openURLs:`) e il *Servizio del Finder* (`NSServices`).
+
+### Account e servizi veri
+
 - [ ] **Test Connection con un token valido** su GitHub, GitLab e Azure DevOps (soprattutto
   Azure: `_apis/connectionData` senza versione), anche su un Azure DevOps Server.
 - [ ] **PR e MR di progetti privati** su GitLab e Azure DevOps: elenco, filtri, checkout.
@@ -730,98 +844,16 @@ sistemi che mancavano. I passi dettagliati sono in
   Azure presi dalla documentazione.
 - [ ] **GitHub con organizzazioni**: il token di Git Credential Manager (`repo gist workflow`,
   senza `read:org`) potrebbe non vederle tutte.
-- [ ] **macOS** (CtrlGit.app aperta dal Dock): trova git-lfs e `node` di Homebrew per gli hook;
-  `echo $LANG` nel terminale integrato non è vuoto; selettore di cartelle, portachiavi,
-  scorciatoie con `Cmd`.
-- [ ] **macOS, cartelle sull'icona del Dock e *Apri con*** (filone D, voce 5): con
-  `CFBundleDocumentTypes` per `public.folder` (ruolo Viewer, rango Alternate) CtrlGit deve
-  comparire per le cartelle senza diventare l'app predefinita del Finder. Da provare su un Mac
-  vero: che compaia, e cosa succede all'apertura. winit 0.30 non passa l'Apple Event che nomina la
-  cartella (servirebbe un `NSApplicationDelegate` con `application:openURLs:`), quindi l'app si
-  apre senza; AppKit potrebbe anche mostrare "impossibile aprire documenti di questo tipo". Poi:
-  aprirla davvero (delegate) e il *Servizio del Finder* (`NSServices`), entrambi codice
-  Objective-C da provare su un Mac.
+- [ ] **`gh` installato e non autenticato su un host** (review 2026-11-18, M29): l'intestazione
+  delle pull request suggerisce `gh auth login` solo senza token e con un 401/403, e mostra
+  l'errore REST da solo altrimenti; lo stesso con `glab` vero. (Il 404 senza token, che salta il
+  suggerimento, è in *Alta priorità*.)
+
+### Linux
+
 - [ ] **Linux, *Apri con → CtrlGit*** (filone D, voce 5): `MimeType=inode/directory` nel
   `.desktop`; da provare su omarchy e su un GNOME che CtrlGit compaia e che i file manager restino
   i predefiniti per le cartelle.
-- [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
-  (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
-  l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase
-  ricordata (review 2026-11-16, W4, M2).
-- [ ] **Windows, trascinare una cartella da Explorer con un dialogo aperto** (review 2026-11-16,
-  W7): niente cambio di repository, un messaggio nella barra di stato. Il computer-use ha
-  Explorer senza trascinamento: va provato a mano.
-- [ ] **Windows, aggiornamento dell'installer** (review 2026-11-16, W10 e W18, B8): togliendo il
-  task *explorermenu* (*Open in CtrlGit*) in un aggiornamento le voci di Explorer spariscono. Su
-  una macchina o una VM di prova, non sull'installazione vera di Matteo.
-- [ ] **Windows, *Stop for This Repository*** della manutenzione in background (review
-  2026-11-16, W15): con l'Utilità di pianificazione, `maintenance.auto` tolto e l'attività di
-  quel repository non più eseguita. Registra attività di sistema: chiedere a Matteo prima.
-- [ ] **macOS, *Discard* nel Cestino** (review 2026-11-16, W19, M16): nessun dialogo
-  Automazione, anche con migliaia di file.
-- [ ] **Windows con l'antivirus aziendale** (review 2026-11-18, W6, W12): scrivere un comando nel
-  campo dell'editor di *Settings → External Tools* non ferma la UI (ricerca su un thread), e
-  riaprire *Settings* rifà le sonde; refresh completo e status su un repository grande con un file
-  aperto nell'editor, tempi contro `a5881d7` (`first_page_kept` della fase 8, un controllo del
-  file su disco per refresh della fase 4). Sul PC di sviluppo, senza quell'antivirus, la UI non si
-  ferma. Anche le righe di comando lunghe e i costi per processo della review 2026-11-25 (M25,
-  sezione 11), ragionati e non misurati lì.
-- [ ] **Windows, scala dello schermo al 125% e al 150%** (review 2026-11-18, W14, W15): icone di
-  file e cartelle nitide e allineate, l'avvio e la prima schermata provati il 02/12/2026
-  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2). Restano l'anteprima nitida dopo un passo
-  di zoom e *Create Pull Request* alla finestra minima con un rifiuto lungo del server (M28).
-- [ ] **Windows, `Shift` + rotella** su una tabella larga dell'anteprima, con un mouse vero
-  (review 2026-11-18, W14, M16): con lo `Shift` iniettato da computer-use non si muoveva nulla;
-  la rotella orizzontale fa scorrere la tabella.
-- [ ] **Windows, `Esc` in un dialogo modale sopra *Settings*** nella finestra vera (review
-  2026-11-18, W15, M37): chiude solo il dialogo. Il test e2e passa su Windows; i dialoghi modali
-  di *Settings* che si possono aprire senza rischi toccano il portachiavi vero.
-- [ ] **Windows, Gestione credenziali** (review 2026-11-18, W16): *Create Pull Request* e la
-  sezione PULL REQUESTS rispondono, anche con il portachiavi lento o bloccato. Serve un account
-  di prova: `CTRLGIT_CONFIG_DIR` non isola il portachiavi.
-- [ ] **Windows, `diff.guitool` con `--gui`** su WinMerge o Beyond Compare (review 2026-11-18,
-  W7): gli argomenti sono coperti dai test, gli strumenti non erano installati.
-- [ ] **`gh` installato e non autenticato su un host** (review 2026-11-18, M29): l'intestazione
-  delle pull request suggerisce `gh auth login` solo senza token e con un 401/403, e mostra
-  l'errore REST da solo altrimenti; lo stesso con `glab` vero.
-- [ ] **Storia a pagine, casi non provati** (review 2026-11-18, sezione 11): `Reachable` e
-  `Ancestry` contro `git merge-base --is-ancestor` su storie lette a pagine; cloni shallow o con
-  graft con il lookahead (ogni pagina legge 2 000–10 000 commit in più via `git log`); il
-  trascinamento della barra di scorrimento del grafo; reword e rebase di un commit fuori dal
-  branch di HEAD (B16) rifiutati in modo pulito.
-- [ ] **Altri casi non provati** (review 2026-11-18, sezione 11): una bomba di decodifica vera
-  nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.
-- [ ] **Windows, passata della review 2026-11-25** (i passi in
-  `reviews/CODE_REVIEW_2026-11-25.md`, sezione 13): fatta il 26/11/2026 su Windows 11 via SSH (W1,
-  W2, W3 per il push e *Discard all*, W5 headless con `ctrlgit.exe` vero come `GIT_ASK_YESNO`, W6,
-  W8; corretti `contained` con maiuscole, nomi 8.3, `subst` e percorsi con `:`, e i comandi oltre
-  la riga di comando del controllo prima del push; W4 e W5 il 02/12/2026, nella
-  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md)). Restano: W7 un
-  clic del tasto indietro di un mouse vero fa un passo solo, a mano su un desktop vero; *Stage all*
-  con circa 600 sottomoduli nascosti (corretto all'unione, da riprovare su Windows); il pannello e
-  il menu dei sottomoduli e dei repository annidati (fase 8 di quel piano) su Windows; *Undo Stash
-  Apply* misurato con l'antivirus (le letture dei file; fase 4 di quel piano: la passata ha aggiunto
-  solo test di correttezza con giunzioni e link).
-- [ ] **Casi non provati della review 2026-11-25** (sezioni 6 e 11): le quattro varianti
-  dell'animazione d'avvio una per una (due viste: non nella fase 7 del piano dopo la review); un
-  SVG che dichiara un'altezza enorme su una GPU vera in release (M16, ora limitato da
-  `bounded_size`: serve una GPU vera). Gli altri sono stati provati nella fase 7 del piano dopo la
-  review (26/11/2026). Le CLI e i servizi veri restano quelli delle voci sopra. Su macOS nulla di
-  quella review è stato provato a run time (solo clippy): vale la voce *macOS* sopra.
-
-- [ ] **Windows e macOS, le correzioni della review 2026-11-26** (sezione 11): su Windows con
-  l'antivirus il costo dei processi git in più di *Discard all* e della visita dei repository
-  rotti (B2, e il modulo della fase 2). Misurato il 27/11/2026 su Windows 11 a `97d3a49`
-  (`bench_discard`, 20 000 file, Cestino sostitutivo sullo stesso disco): 25,5 s e 10 processi git
-  (Linux circa 4,2 s), di cui `checkout -- .` 8,4 s, le 20 001 rinomine 6,4 s, `git diff` 2,0 s e
-  circa 7–8 s di letture del disco di CtrlGit tra un comando e l'altro, da misurare e ridurre (di
-  nuovo il 02/12/2026 a `63410c4`: 26,9–28,1 s, `checkout -- .` 10,1 s, `git diff` 2,4 s, 13,3 s fuori
-  da git; `bench_discard` ora stampa ogni comando:
-  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 6); le esclusioni passate su standard input, e una cartella del
-  percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows il link è ancora
-  seguito); su macOS il confronto dei nomi dei link senza maiuscole e in NFC (B16, provato solo con
-  i test e clippy). Sospetti della contro-revisione della fase 6, non verificati: kernel overlayfs
-  4.12–4.18 (dev e inode diversi, file rifiutati), lease NFS e Samba con `O_NONBLOCK`.
 
 ## 3. Limiti noti
 
@@ -856,9 +888,10 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - **Costi per frame della sidebar e dell'albero dei file**: con 9.399 ref la sidebar visita
   ancora tutte le righe aperte (1,8 ms); con 50.001 file l'albero confronta la lista a ogni
   frame (0,7 ms). La versione completa tocca sezioni, cartelle e drag and drop.
-- **Letture al clic sul thread UI**: `file_at_revision`, `commit_message`, i piani di
-  cherry-pick e rebase, il reflog, `reword_impact`; il controllo di fiducia all'apertura di un
-  repository.
+- **Letture al clic sul thread UI**: solo le sonde del file system della fiducia all'apertura di un
+  repository (`trust_key`, `check_key`: nessun processo git). `file_at_revision`, `commit_message`, i
+  piani di cherry-pick e rebase, il reflog, `reword_impact` e il controllo di fiducia girano su un
+  thread (`app/click_reads.rs`, da `71fecc86` dell'08/11/2026 e `aedb684d` del 13/11/2026).
 - **Annulla su Windows**: forzato (`taskkill /F`), può lasciare un lock che l'app poi propone di
   togliere.
 - **Diff per righe**: CtrlGit usa l'algoritmo di git (`diff.algorithm`), non quello di VS Code.
@@ -909,14 +942,67 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   già estratto in un altro worktree (lo rifiuta git) e, aperto da un worktree collegato, propone la
   cartella accanto a quello invece che accanto al principale; il grafo non mostra i badge dei
   worktree.
+- **Force push dalla toolbar e un `pushRemote` diverso** (review 2026-11-25, sezione 4): il bottone
+  della toolbar non segue un `pushRemote` diverso dall'upstream (fork) né un refspec di push: lì
+  resta *Push* e il rifiuto si spiega come prima. Per scelta e senza rischio; la conferma di *Force
+  Push…* nel fork è corretta a parte (M3).
+- **Force push e un merge annullato con un reset** (24/11/2026): resta in *Push Rejected*. La
+  contro-revisione ha mostrato che "i suoi commit sono ancora su un altro ramo remoto" non basta: un
+  `git pull` con merge mette nello stesso posto i commit pushati su questo stesso ramo, e il ramo
+  remoto può essere stato cancellato sul server. (Le due fasi del force push sono fatte: dialogo
+  *Replace the Remote Branch*, *Push Rejected* con i commit e gli autori, *Force Push ↑N*, *Integrate
+  and Replace*, *Commit and Push* dopo l'amend; i 16 scenari validati da Matteo sono nell'artifact
+  "Force push in CtrlGit".)
+- **Il menu di un repository annidato non fidato** (i suoi comandi girerebbero a una lettura)
+  mostra *Add as Submodule…* e *Stage as Embedded Repository…* grigi solo dopo la lettura del suo
+  pannello (il clic destro la avvia); il clic prima della risposta rifiuta comunque con il motivo.
+  La fase 5 del piano dopo la review (26/11/2026) ha tolto il caso "senza commit" (dal refresh,
+  scelta di Matteo); la fiducia resta dalla lettura del pannello: leggerla al refresh vorrebbe un
+  `git config --list` per annidato.
+- **`read_submodules` senza cache** (contro-revisione del 24/11/2026 sui sottomoduli, ricontrollato
+  dalla review 2026-11-25, sezione 4): rilegge il `.git` e la `config` di ogni submodulo
+  inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
+  sottomoduli: una cache per data e dimensione del file. Lasciato dalla fase 5 del piano dopo la
+  review (punto opzionale, 26/11/2026): nessun percorso per frame, costo solo a digest cambiato.
+- **Una finestra alta 1,6 milioni di px**: dopo un `MoveWindow` con
+  quell'altezza (per errore in una prova) la finestra non disegna più, anche ridimensionata, e il
+  processo risponde (review 2026-11-18, fase
+  12). Nessun panic: il limite della superficie di A10 regge. Non riprodotto con dimensioni
+  realistiche.
+- **Costi per frame accettati** (review 2026-11-18, sezione 9; review 2026-11-25, M29): l'`interact`
+  delle diff incorporate in Compare costa 0,03–0,05 ms a frame (da guardare solo se Compare
+  cresce); il frame vuoto costa 3–4 µs più di `9cf1b61`, quasi tutti dello zoom nella barra di
+  stato (+7,5 µs, spostato lì da `0911f61`): toglierlo sarebbe un cambiamento visibile.
 
 ## 4. Test e infrastruttura
 
-- [ ] **Il flag globale `inproc` spento dai test**: in `nested_repositories` la corsa (un test
-  spegneva le letture in process mentre un altro leggeva in process; su Windows falliva a ogni
-  suite) è chiusa da un lucchetto (`IN_PROCESS_SWITCH`, 27/11/2026). Lo stesso interruttore è
-  spento anche in `commit_template.rs`, `discard_protections.rs`, `history_pages.rs`: da
-  controllare se un altro test dello stesso binario legge in process mentre è spento.
+Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si fanno in locale
+(skill `release`, *Release without Actions*) e non si producono gli installer macOS.
+
+- [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): `CTRLGIT_CONFIG_DIR` non isola
+  il portachiavi, su nessun sistema: il servizio è sempre `CtrlGit` (`credential_cache.rs`), e
+  `use_keychain_service_for_tests` l'app non la chiama mai. Fatto: con `CTRLGIT_CONFIG_DIR` un
+  servizio ricavato dalla cartella. Sblocca le prove di *Gestione credenziali* e di `Esc` sopra
+  *Settings* (sezione 2) senza toccare le credenziali vere.
+- [ ] **Sovrapposizioni con le icone nei test** (era in *Media priorità*): il controllo dei test
+  (`layout_problems`) confronta solo testo con testo, e `IconHit` ha solo il centro; la
+  versione nel piede delle Impostazioni coperta dal bottone della cartella e il nome di una scheda
+  tema sotto i pallini (tutti e due corretti) sono stati visti solo negli screenshot.
+- [ ] **Storia a pagine, casi non provati** (review 2026-11-18, sezione 11; era nella sezione 2: sono
+  test da scrivere su Linux): `Reachable` e `Ancestry`
+  contro `git merge-base --is-ancestor` su storie lette a pagine; cloni shallow o con
+  graft con il lookahead (ogni pagina legge 2 000–10 000 commit in più via `git log`); il
+  trascinamento della barra di scorrimento del grafo; reword e rebase di un commit fuori dal
+  branch di HEAD (B16) rifiutati in modo pulito.
+- [ ] **Altri casi non provati** (review 2026-11-18, sezione 11; era nella sezione 2: test da scrivere
+  su Linux, la bomba in un container con un limite di memoria): una bomba di decodifica vera
+  nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.
+- [ ] **Il flag globale `inproc` spento dai test senza lucchetto**: `nested_repositories`
+  (`IN_PROCESS_SWITCH`, 27/11/2026), `discard_protections.rs`, `history_pages.rs`,
+  `working_tree_preview.rs` e `submodule_orphan_entry.rs` hanno il loro lucchetto; `test_hooks.rs`
+  e `test_conflict_ops.rs` lo spengono ancora in un test senza lucchetto mentre gli altri girano, e
+  `commit_template.rs` lo lascia spento dopo il suo test (gli altri due test del binario girano con
+  git). Fatto: un helper unico in `tests/common`, con lucchetto e rimessa a `true`.
 - [ ] **L'hook `rustfmt.sh` e le righe CRLF su Windows** (`.claude/hooks/rustfmt.sh`): sceglie
   `newline_style` guardando solo il file scritto, così un file nuovo in LF che contiene
   `mod common;` fa riscrivere a rustfmt anche `tests/common/mod.rs` in LF (contenuto uguale, ma con
@@ -924,16 +1010,18 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - [ ] **Due modi di spezzare la riga di comando**: `ops::index::command_line_batches` e
   `git::exec::command_line_runs` (passata Windows) hanno lo stesso limite e stime diverse per
   argomento (+16 e +3): unificarli.
-- [ ] **GitHub Actions ferme per la fatturazione.** Finché lo sono: le release si fanno in locale
-  (Windows e Linux in Docker), e clippy per Linux va lanciato in Docker `rust:1-trixie` prima di
-  ogni release.
-- [ ] **Installer macOS**: senza Actions non vengono prodotti, e il binario `ctrlgit` resta fuori
-  da clippy per macOS (`mimalloc` vuole un compilatore C per macOS).
+- [ ] **Clippy per Linux prima di una release fatta da Windows**: finché Actions è ferma, va lanciato
+  in Docker `rust:1-trixie`. Fatto: il passo scritto nella skill `release`, sezione *Release without
+  Actions*.
+- [ ] **Il binario `ctrlgit` fuori da clippy per macOS** (`mimalloc` vuole un compilatore C per
+  macOS): `mimalloc` solo fuori da macOS, o un compilatore C nel toolchain incrociato; poi il
+  binario nella `verify`. È anche il primo passo per una build macOS da provare (sezione 2).
 - [ ] **Firma del codice**: installer Windows e app macOS non firmati (SmartScreen e Gatekeeper
   avvisano al primo avvio).
 - [ ] **`chrono` non più mantenuto** (RUSTSEC-2026-0543, 22/11/2026): nessuna versione corretta,
-  ignorato in `deny.toml` con il motivo. Passare a `jiff` (29 righe in 14 file: date dei
-  commit, reflog, blame, bisect, grafo, Bitbucket) e togliere l'eccezione.
+  ignorato in `deny.toml` con il motivo. Passare a `jiff`, già nell'albero delle dipendenze
+  con `gix-date` (37 riferimenti in 14 file: date dei commit, reflog, blame, bisect, grafo,
+  Bitbucket) e togliere l'eccezione.
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
   passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; non riprodotto nella
   fase 3 del piano delle correzioni piccole (60 giri del binario sotto carico, 21/11/2026) e
@@ -942,29 +1030,13 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   `["for-each-ref"] ran in process`, e tutti i fallback dicono "the repository's configuration
   changed while it was opened". Pista: una lettura in-process partita con le letture spente, o il
   config del repository riscritto da un test vicino mentre è aperto. Passato nella suite nativa
-  Linux del 21/11/2026 (omarchy).
-- [ ] **Test instabile `e2e_settings_say_when_the_keychain_cannot_keep_a_token`** (review
-  2026-11-25, fasi 1, 3 e 6): fallisce per il timeout di 30 s del portachiavi finto, anche su
-  `a8da834` (1 volta su 5 da solo, di più sotto carico); verde nelle suite a carico basso. Di
-  nuovo il 26/11/2026 nella suite dopo l'unione della prima ondata del piano dopo la review (5 su
-  5 da solo). I due test dell'AI che fallivano sotto carico sono corretti lo stesso giorno (un
-  endpoint finto che tiene la richiesta, `held_ai_endpoint`: 80 su 80 sotto carico, prima 16).
-- [ ] **Test instabile `e2e_no_hook_warning_without_a_hook_or_at_a_conflict`**: una volta nella
-  suite completa del 26/11/2026 (dopo la correzione dei symlink, `07a9e34`, a macchina scarica),
-  "timed out waiting for the next conflict" dopo il clic su *Continue Rebase*; non riprodotto in
-  386 giri del solo test sotto carico, anche con la suite UI in parallelo. Pista: il clic su
-  *Continue Rebase* perso mentre il pannello si ridisegna; il test ora aspetta il pannello fermo
-  prima del clic, come
-  `e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`, che
-  cliccava una riga mentre la lista si rileggeva (corretto lo stesso giorno, 100 giri su 100 sotto
-  carico). Da chiudere se non si rivede.
-- [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
-  diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
-- [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): su Windows
-  `CTRLGIT_CONFIG_DIR` non isola il portachiavi (Gestione credenziali).
+  Linux del 21/11/2026 (omarchy), nessun avvistamento dopo. Da chiudere se non si rivede entro le
+  prossime tre suite complete.
 - [ ] **`exercise_window` alla finestra minima** (review 2026-11-18, fase 11): `Driver::window`
   conta come "dentro" un dialogo anche i controlli della finestra principale che copre; per
   provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit (review
   2026-11-25, sezione 4 e fase 7: ancora così, a 727×545 clicca la finestra principale; il
   `Driver` legge ora "disabilitato" da AccessKit, `Driver::enabled`).
-- [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto.
+- [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto (14/11/2026,
+  senza misura). Fatto: misurarla con `cargo llvm-cov` (comando in `docs/DEVELOPMENT.md`) e portare
+  `forge.rs` sopra una soglia decisa con test contro un server finto.
