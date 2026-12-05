@@ -1,7 +1,8 @@
 //! Interactive rebases planned in the UI: replaying selected commits on top of HEAD with a new
 //! order, messages, squashes, fixups, stops to edit, commands and drops (an interactive
-//! cherry-pick), or rewriting the current
-//! branch from a base the same way. Both run as one `git rebase -i` with a todo list written by
+//! cherry-pick), rewriting the current
+//! branch from a base the same way, or replaying a branch onto another one (`git rebase -i
+//! <onto>`). Each runs as one `git rebase -i` with a todo list written by
 //! CtrlGit, so a conflict stops the rebase like any other and is resolved, continued or aborted
 //! from the operation banner.
 
@@ -83,6 +84,14 @@ pub enum RebaseTarget {
     OntoHead,
     /// The current branch rewritten from `base` (exclusive), or from its root commit.
     Branch { base: Option<String> },
+    /// `branch`, checked out, replayed onto another branch, `git rebase -i <onto>`: its commits
+    /// `onto` lacks ([`onto_rebase_plan`]) on top of `tip`, the commit `onto` (a local or remote
+    /// branch, named for the messages) pointed at when the plan was read.
+    Onto {
+        branch: String,
+        onto: String,
+        tip: String,
+    },
 }
 
 /// A commit listed in the interactive rebase editor.
@@ -104,6 +113,8 @@ impl PlanCommit {
 
 const RECORD: char = '\u{1e}';
 const PLAN_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%B%x1e";
+/// [`PLAN_FORMAT`] after the `--cherry-mark` mark of each commit (`=` for one already applied).
+const MARKED_PLAN_FORMAT: &str = "--format=%m%x00%H%x00%P%x00%an%x00%ae%x00%at%x00%B%x1e";
 
 /// Reads commits printed with `PLAN_FORMAT`, refusing merge commits: they cannot be picked or
 /// replayed from a flat todo list.
@@ -228,6 +239,263 @@ pub fn branch_rebase_plan(
         &["log", "--reverse", "--topo-order", PLAN_FORMAT, &range],
     )?;
     Ok((base, parse_plan_commits(&output)?))
+}
+
+/// The plan of an interactive rebase of a branch onto another one ([`onto_rebase_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OntoPlan {
+    /// The commit the other branch points at: where the commits go.
+    pub tip: String,
+    /// The commits of the branch the other one lacks, oldest first, as `git rebase -i <onto>`
+    /// lists them.
+    pub commits: Vec<PlanCommit>,
+    /// The oldest commit the rebase takes off the branch, listed or not (one whose change the
+    /// other branch has, a merge of it): whether it is on a remote says a force push is to come.
+    pub oldest: String,
+}
+
+/// The commits `git rebase -i <onto>` would list for `branch`, oldest first, read without checking
+/// `branch` out (git checks it out first, `git rebase -i <onto> <branch>`): see
+/// [`onto_commits`]. Refused, as git refuses it, when `branch` is checked out in another
+/// worktree; refused before the editor opens with nothing to replay, a merge bringing commits
+/// `onto` lacks, or an operation in progress. A handful of git commands, whatever the branch.
+pub fn onto_rebase_plan(root: &str, branch: &str, onto: &str) -> AppResult<OntoPlan> {
+    crate::ops::not_an_option(branch, "branch")?;
+    crate::ops::not_an_option(onto, "reference")?;
+    if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
+        return Err(AppError::Refused(
+            "Finish or abort the operation in progress first.".to_string(),
+        ));
+    }
+    if let Some(folder) = checked_out_elsewhere(root, branch)? {
+        return Err(AppError::Refused(format!(
+            "'{branch}' is checked out in the worktree at '{folder}': rebase it there."
+        )));
+    }
+    let tip = branch_tip(root, onto)?
+        .ok_or_else(|| AppError::Refused(format!("'{onto}' does not exist.")))?;
+    let (commits, oldest) = onto_commits(root, &tip, branch, onto)?;
+    let Some(oldest) = oldest.filter(|_| !commits.is_empty()) else {
+        return Err(AppError::Refused(format!(
+            "Nothing to rebase: '{onto}' already has every commit of '{branch}'."
+        )));
+    };
+    Ok(OntoPlan {
+        tip,
+        commits,
+        oldest,
+    })
+}
+
+/// The commit branch `name` points at: the local branch of that name, else the remote branch,
+/// as the menus name them (a tag of the same name, which `rev-parse` would take first, is not
+/// it), else whatever `name` is. `None` when there is none.
+fn branch_tip(root: &str, name: &str) -> AppResult<Option<String>> {
+    let local = format!("refs/heads/{name}");
+    let remote = format!("refs/remotes/{name}");
+    let refs = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)",
+            &local,
+            &remote,
+        ],
+    )?;
+    let find = |wanted: &str| {
+        refs.lines()
+            .filter_map(|line| line.split_once('\0'))
+            .find(|(reference, _)| *reference == wanted)
+            .map(|(_, hash)| hash.trim().to_string())
+    };
+    if let Some(hash) = find(&local).or_else(|| find(&remote)) {
+        return Ok(Some(hash));
+    }
+    Ok(git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{name}^{{commit}}"),
+        ],
+    )
+    .ok()
+    .map(|hash| hash.trim().to_string())
+    .filter(|hash| !hash.is_empty()))
+}
+
+/// The commits of `branch` that `git rebase -i <tip>` lists, oldest first, as git's sequencer
+/// makes its todo: those `tip` lacks, without merges (git flattens them), less those whose change
+/// `tip` already has (`--cherry-mark`, "skipped previously applied commit") unless they are empty,
+/// which git keeps whatever their patch id. A merge bringing commits `tip` lacks is refused:
+/// flattened, they would be replayed on the branch, and a merge resolved by hand lost. One that
+/// only brings what `tip` has (`onto` merged into the branch) loses nothing and is left out, as
+/// GitKraken and Fork leave it. With the oldest commit the rebase takes off the branch.
+fn onto_commits(
+    root: &str,
+    tip: &str,
+    branch: &str,
+    onto: &str,
+) -> AppResult<(Vec<PlanCommit>, Option<String>)> {
+    let only_here = format!("{tip}..refs/heads/{branch}");
+    let lacking = git_exec(
+        root,
+        &["rev-list", "--topo-order", "--parents", &only_here, "--"],
+    )?;
+    let lacking: Vec<Vec<&str>> = lacking
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|hashes| !hashes.is_empty())
+        .collect();
+    let lacked: std::collections::HashSet<&str> = lacking.iter().map(|hashes| hashes[0]).collect();
+    if let Some(merge) = lacking
+        .iter()
+        .find(|hashes| hashes.len() > 2 && hashes[2..].iter().any(|p| lacked.contains(p)))
+    {
+        return Err(AppError::Refused(format!(
+            "Commit {} is a merge bringing commits '{onto}' lacks: an interactive rebase would flatten it. Merge '{onto}' instead, or rebase from a commit after the merge.",
+            short(merge[0])
+        )));
+    }
+    let oldest = lacking.last().map(|hashes| hashes[0].to_string());
+    let symmetric = format!("{tip}...refs/heads/{branch}");
+    let output = git_exec(
+        root,
+        &[
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--cherry-mark",
+            "--right-only",
+            "--no-merges",
+            MARKED_PLAN_FORMAT,
+            &symmetric,
+            "--",
+        ],
+    )?;
+    let mut marks = Vec::new();
+    let mut records = String::new();
+    for record in output.split(RECORD) {
+        let record = record.trim_start_matches('\n');
+        if record.is_empty() {
+            continue;
+        }
+        let (mark, rest) = record.split_once('\0').unwrap_or(("", record));
+        marks.push(mark == "=");
+        records.push_str(rest);
+        records.push(RECORD);
+    }
+    let commits = parse_plan_commits(&records)?;
+    let applied: Vec<&str> = commits
+        .iter()
+        .zip(&marks)
+        .filter(|(_, applied)| **applied)
+        .map(|(commit, _)| commit.hash.as_str())
+        .collect();
+    let empty = empty_commits(root, &applied)?;
+    let commits = commits
+        .into_iter()
+        .zip(marks)
+        .filter(|(commit, applied)| !applied || empty.contains(&commit.hash))
+        .map(|(commit, _)| commit)
+        .collect();
+    Ok((commits, oldest))
+}
+
+/// The commits of `hashes` that change nothing (the tree of their parent): git keeps those in a
+/// rebase, whatever their patch id says. One git command, none without commits.
+fn empty_commits(root: &str, hashes: &[&str]) -> AppResult<std::collections::HashSet<String>> {
+    let mut empty = std::collections::HashSet::new();
+    if hashes.is_empty() {
+        return Ok(empty);
+    }
+    let mut args = vec![
+        "log",
+        "--no-walk=unsorted",
+        "--format=%x01%H",
+        "--shortstat",
+        "--ignore-submodules=none",
+        "--no-ext-diff",
+        "--no-textconv",
+    ];
+    args.extend(hashes.iter().copied());
+    args.push("--");
+    for block in git_exec(root, &args)?.split('\u{1}') {
+        let mut lines = block.lines();
+        let Some(hash) = lines.next().map(str::trim).filter(|h| !h.is_empty()) else {
+            continue;
+        };
+        if !lines.any(|line| line.contains("changed")) {
+            empty.insert(hash.to_string());
+        }
+    }
+    Ok(empty)
+}
+
+/// The folder of the other worktree where `branch` is checked out, if it is: git refuses to check
+/// it out here, and so to rebase it.
+fn checked_out_elsewhere(root: &str, branch: &str) -> AppResult<Option<String>> {
+    let output = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(HEAD)%00%(worktreepath)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    let wanted = format!("refs/heads/{branch}");
+    let Some((head, folder)) = output
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .find(|(reference, _)| *reference == wanted)
+        .and_then(|(_, rest)| rest.split_once('\0'))
+    else {
+        return Err(AppError::Refused(format!("'{branch}' does not exist.")));
+    };
+    Ok((head != "*" && !folder.trim().is_empty()).then(|| folder.trim().to_string()))
+}
+
+/// Why a plan of `branch` onto `tip` no longer fits, if it does not: an operation started since,
+/// `onto` moved (a fetch, a commit) or gone, or the commits to replay are no longer exactly the
+/// plan's. Read from `branch`'s ref, so it holds before `branch` is checked out too.
+pub fn onto_plan_out_of_date(
+    root: &str,
+    target: &RebaseTarget,
+    steps: &[PlanStep],
+) -> AppResult<Option<String>> {
+    let RebaseTarget::Onto { branch, onto, tip } = target else {
+        return Ok(None);
+    };
+    crate::ops::not_an_option(onto, "reference")?;
+    crate::ops::not_an_option(branch, "branch")?;
+    if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
+        return Ok(Some(
+            "Finish or abort the operation in progress first.".to_string(),
+        ));
+    }
+    match branch_tip(root, onto)? {
+        None => {
+            return Ok(Some(format!(
+                "'{onto}' no longer exists. Open the editor again."
+            )));
+        }
+        Some(now) if now != *tip => {
+            return Ok(Some(format!(
+                "'{onto}' moved since this plan was made. Open the editor again."
+            )));
+        }
+        Some(_) => {}
+    }
+    let (commits, _) = match onto_commits(root, tip, branch, onto) {
+        Ok(read) => read,
+        Err(AppError::Refused(why)) => return Ok(Some(why)),
+        Err(error) => return Err(error),
+    };
+    Ok(commits_out_of_plan(
+        commits.into_iter().map(|commit| commit.hash),
+        steps,
+    ))
 }
 
 fn current_branch(root: &str) -> AppResult<String> {
@@ -776,11 +1044,22 @@ fn plan_out_of_date(
         Some(base) => format!("{base}..HEAD"),
         None => "HEAD".to_string(),
     };
-    let on_branch: std::collections::HashSet<String> = git_exec(root, &["rev-list", &range])?
-        .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect();
+    let on_branch = git_exec(root, &["rev-list", &range])?;
+    Ok(commits_out_of_plan(
+        on_branch
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty()),
+        steps,
+    ))
+}
+
+/// Why `steps` are no longer exactly the commits `to_replay`, if they are not.
+fn commits_out_of_plan(
+    to_replay: impl Iterator<Item = String>,
+    steps: &[PlanStep],
+) -> Option<String> {
+    let on_branch: std::collections::HashSet<String> = to_replay.collect();
     let planned: std::collections::HashSet<&str> =
         steps.iter().map(|step| step.hash.as_str()).collect();
     let unplanned = on_branch
@@ -791,7 +1070,7 @@ fn plan_out_of_date(
         .iter()
         .filter(|hash| !on_branch.contains(**hash))
         .count();
-    Ok(match (unplanned, gone) {
+    match (unplanned, gone) {
         (0, 0) => None,
         (0, _) => Some(
             "The branch changed since this plan was made: some of its commits are no longer on the branch. Open the editor again."
@@ -800,7 +1079,7 @@ fn plan_out_of_date(
         (count, _) => Some(format!(
             "The branch changed since this plan was made: {count} commit(s) on it are not in the plan and would be dropped. Open the editor again."
         )),
-    })
+    }
 }
 
 /// Runs `steps` as one interactive rebase. Uncommitted changes are stashed meanwhile. When a
@@ -835,11 +1114,23 @@ fn run_interactive_rebase_as(
         RebaseTarget::OntoHead => args.push("HEAD"),
         RebaseTarget::Branch { base: Some(base) } => args.push(base),
         RebaseTarget::Branch { base: None } => args.push("--root"),
+        // The commit planned on, which `onto` is checked to still point at.
+        RebaseTarget::Onto { tip, .. } => args.push(tip),
     }
     if let RebaseTarget::Branch { base } = target {
         current_branch(root)?;
         if let Some(problem) = plan_out_of_date(root, base.as_deref(), steps)? {
             return Err(AppError::GitError(problem));
+        }
+    }
+    if let RebaseTarget::Onto { branch, .. } = target {
+        if current_branch(root).ok().as_deref() != Some(branch.as_str()) {
+            return Err(AppError::Refused(format!(
+                "Nothing was rebased: '{branch}' is no longer checked out. Check it out and rebase again."
+            )));
+        }
+        if let Some(problem) = onto_plan_out_of_date(root, target, steps)? {
+            return Err(AppError::Refused(problem));
         }
     }
 
@@ -848,7 +1139,9 @@ fn run_interactive_rebase_as(
     // HEAD from elsewhere.
     let stacked_branches = match target {
         RebaseTarget::OntoHead => crate::ops::StackedBranches::StayAsConfigured,
-        RebaseTarget::Branch { .. } => crate::ops::StackedBranches::read(root),
+        RebaseTarget::Branch { .. } | RebaseTarget::Onto { .. } => {
+            crate::ops::StackedBranches::read(root)
+        }
     };
     let (stacked, before) = if stacked_branches.moves() {
         (
@@ -894,6 +1187,7 @@ fn run_interactive_rebase_as(
     let replay = crate::ops::Replay {
         base: match target {
             RebaseTarget::Branch { base: Some(base) } => Some(base.clone()),
+            RebaseTarget::Onto { tip, .. } => Some(tip.clone()),
             _ => None,
         },
         revisions: steps

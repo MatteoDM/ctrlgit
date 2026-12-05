@@ -30,6 +30,7 @@ pub enum PickKind {
     SwitchBranch,
     MergeIntoCurrent,
     RebaseCurrentOnto,
+    InteractiveRebaseCurrentOnto,
     DeleteBranch,
     OpenRecent,
     /// A recent repository opened in the current tab, in place of the one shown.
@@ -225,6 +226,7 @@ pub enum PaletteCommand {
     DeleteBranch,
     MergeIntoCurrent,
     RebaseCurrentOnto,
+    InteractiveRebaseCurrentOnto,
     SetUpstream,
     UnsetUpstream,
     CleanUpBranches,
@@ -418,6 +420,7 @@ impl PaletteCommand {
         PaletteCommand::DeleteBranch,
         PaletteCommand::MergeIntoCurrent,
         PaletteCommand::RebaseCurrentOnto,
+        PaletteCommand::InteractiveRebaseCurrentOnto,
         PaletteCommand::SetUpstream,
         PaletteCommand::UnsetUpstream,
         PaletteCommand::CleanUpBranches,
@@ -631,6 +634,9 @@ impl PaletteCommand {
             PaletteCommand::DeleteBranch => "Git: Delete Branch…",
             PaletteCommand::MergeIntoCurrent => "Git: Merge Branch into Current…",
             PaletteCommand::RebaseCurrentOnto => "Git: Rebase Current Branch onto…",
+            PaletteCommand::InteractiveRebaseCurrentOnto => {
+                "Git: Interactive Rebase Current Branch onto…"
+            }
             PaletteCommand::SetUpstream => "Git: Set Upstream of Current Branch (no push)…",
             PaletteCommand::UnsetUpstream => "Git: Unset Upstream of Current Branch",
             PaletteCommand::CleanUpBranches => "Git: Clean Up Merged and Gone Branches…",
@@ -956,14 +962,24 @@ impl PaletteCommand {
             {
                 Some("No stashes")
             }
-            AmendLastCommit | SwitchBranch | MergeIntoCurrent | RebaseCurrentOnto
-            | DeleteBranch | CreateTag | BisectStart | CreateBranch | AddWorktree
+            AmendLastCommit
+            | SwitchBranch
+            | MergeIntoCurrent
+            | RebaseCurrentOnto
+            | InteractiveRebaseCurrentOnto
+            | DeleteBranch
+            | CreateTag
+            | BisectStart
+            | CreateBranch
+            | AddWorktree
             | ExportArchive
                 if !c.has_commits =>
             {
                 Some(NO_COMMITS)
             }
-            MergeIntoCurrent | RebaseCurrentOnto if !c.on_branch => Some(DETACHED),
+            MergeIntoCurrent | RebaseCurrentOnto | InteractiveRebaseCurrentOnto if !c.on_branch => {
+                Some(DETACHED)
+            }
             SetUpstream if !c.has_remotes => Some(NO_REMOTE),
             SetUpstream | UnsetUpstream if !c.on_branch => Some(DETACHED),
             SetUpstream if !c.has_remote_branches => {
@@ -1029,7 +1045,9 @@ impl PaletteCommand {
             {
                 Some("No rebase, cherry-pick or revert stopped at a commit")
             }
-            MergeIntoCurrent | RebaseCurrentOnto | SwitchBranch if in_operation => {
+            MergeIntoCurrent | RebaseCurrentOnto | InteractiveRebaseCurrentOnto | SwitchBranch
+                if in_operation =>
+            {
                 Some("Finish or abort the operation in progress first")
             }
             RerereRun if !c.has_conflicts => Some("No conflicts to resolve"),
@@ -1187,7 +1205,7 @@ impl PaletteCommand {
             }
             RetryWithoutHooks => Codicon::Refresh,
             OpenHooksFolder => Codicon::FolderOpen,
-            RebaseCurrentOnto => Codicon::GitCommit,
+            RebaseCurrentOnto | InteractiveRebaseCurrentOnto => Codicon::GitCommit,
             SetUpstream | UnsetUpstream => Codicon::Cloud,
             CleanUpBranches => Codicon::Trash,
             PreviewConflicts => Codicon::GitMerge,

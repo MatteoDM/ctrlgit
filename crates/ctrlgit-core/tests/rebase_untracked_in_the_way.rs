@@ -1129,3 +1129,41 @@ fn what_a_file_manager_leaves_in_the_set_aside_folder_holds_nothing_up() {
     worktree_remove(repo.root(), wt.root(), true).expect("nothing of the user's is left aside");
     assert!(!aside.exists());
 }
+
+#[test]
+fn an_interactive_rebase_onto_another_branch_sets_them_aside_too() {
+    use ctrlgit_core::interactive_rebase::{
+        PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, onto_rebase_plan,
+        run_interactive_rebase,
+    };
+    let repo = Repo::formerly_tracked_folder(false);
+    let plan = onto_rebase_plan(repo.root(), "feature", "main").expect("plan");
+    let steps: Vec<PlanStep> = plan
+        .commits
+        .iter()
+        .map(|commit| PlanStep {
+            hash: commit.hash.clone(),
+            action: RebaseAction::Pick,
+            message: None,
+            exec: None,
+        })
+        .collect();
+    let target = RebaseTarget::Onto {
+        branch: "feature".into(),
+        onto: "main".into(),
+        tip: plan.tip.clone(),
+    };
+    let outcome =
+        run_interactive_rebase(repo.root(), &target, &steps).expect("the rebase gets through");
+    assert!(
+        matches!(outcome, RebaseOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        repo.subjects("main..feature"),
+        ["A: add gen", "B", "C: ignore gen", "D"]
+    );
+    assert!(!repo.tracked().contains("gen/"));
+    assert!(repo.tracked().contains("m.txt"));
+    assert_build_output_kept(&repo);
+}

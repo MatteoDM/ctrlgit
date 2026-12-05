@@ -3527,6 +3527,62 @@ impl CtrlGitApp {
         self.open_branch_rebase_editor_ext(hashes, reword, false);
     }
 
+    /// Opens the interactive rebase editor for `branch` onto `onto` (a local or remote branch),
+    /// `git rebase -i <onto>`: its commits `onto` lacks, read on a thread. `branch` need not be
+    /// checked out: Start checks it out first, as git does. The drop menu, the branch menu and
+    /// the palette come here; what cannot be rebased (nothing to replay, a merge among the
+    /// commits, `branch` checked out in another worktree) is said in the status instead.
+    pub(crate) fn open_onto_rebase_editor(&mut self, branch: String, onto: String) {
+        let checkout = self
+            .repo_state
+            .as_ref()
+            .is_none_or(|repo| repo.branch.as_deref() != Some(branch.as_str()));
+        let (planned, onto_planned) = (branch.clone(), onto.clone());
+        self.read_then(
+            "rebase plan",
+            move |root| {
+                let plan = ctrlgit_core::interactive_rebase::onto_rebase_plan(
+                    root,
+                    &planned,
+                    &onto_planned,
+                )?;
+                // Any commit taken off the branch on a remote, listed or not (one whose change
+                // the other branch has): the branch will need a force push.
+                let published =
+                    reword_impact(root, &plan.oldest).is_ok_and(|impact| impact.published);
+                Ok::<_, ctrlgit_core::AppError>((plan, published))
+            },
+            move |app, plan| {
+                let (plan, published) = match plan {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        app.set_status(format!("Cannot rebase '{branch}' onto '{onto}': {error}"));
+                        return;
+                    }
+                };
+                app.active_tab = AppTab::Graph;
+                let mut editor = RebaseEditorState::new(
+                    RebaseEditorKind::Onto {
+                        branch,
+                        onto,
+                        tip: plan.tip,
+                        published,
+                        checkout,
+                    },
+                    plan.commits,
+                    &HashSet::new(),
+                );
+                editor.hooks = app.repo_state.as_ref().map(|repo| {
+                    (
+                        repo.hooks.clone(),
+                        ctrlgit_core::hooks::HookedOperation::RebaseStart,
+                    )
+                });
+                app.rebase_editor = Some(editor);
+            },
+        );
+    }
+
     /// Where an interactive cherry-pick goes: the branch checked out, or HEAD's short id.
     fn cherry_pick_onto(&self) -> String {
         let repo = self.repo_state.as_ref();
@@ -3553,6 +3609,26 @@ impl CtrlGitApp {
             self.set_status(message);
             return;
         }
+        // A plan read with the branch checked out runs only while it still is: Start checks out
+        // only the branch the editor said it would.
+        let current = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone());
+        if let Some(RebaseEditorKind::Onto {
+            branch,
+            checkout: false,
+            ..
+        }) = self.rebase_editor.as_ref().map(|editor| &editor.kind)
+            && current.as_deref() != Some(branch.as_str())
+        {
+            let message = format!(
+                "Nothing was rebased: '{branch}' is no longer checked out. Check it out and rebase again."
+            );
+            self.rebase_editor = None;
+            self.set_status(message);
+            return;
+        }
         let Some(editor) = self.rebase_editor.take() else {
             return;
         };
@@ -3560,9 +3636,33 @@ impl CtrlGitApp {
         let steps = editor.steps();
         let label = match editor.kind {
             RebaseEditorKind::CherryPick { .. } => "Interactive cherry-pick",
-            RebaseEditorKind::Branch { .. } => "Interactive rebase",
+            RebaseEditorKind::Branch { .. } | RebaseEditorKind::Onto { .. } => "Interactive rebase",
         };
-        self.queue_retryable_job(label, move |root| match run_interactive_rebase(root, &target, &steps) {
+        // The branch to check out first, when it was not checked out as the plan was read.
+        let check_out = match &editor.kind {
+            RebaseEditorKind::Onto {
+                branch,
+                checkout: true,
+                ..
+            } => Some(branch.clone()),
+            _ => None,
+        };
+        self.queue_retryable_job(label, move |root| {
+            if let Some(branch) = check_out.as_deref() {
+                // Nothing is checked out for a plan that no longer fits.
+                match ctrlgit_core::interactive_rebase::onto_plan_out_of_date(root, &target, &steps) {
+                    Ok(None) => {}
+                    Ok(Some(problem)) => return Err(format!("{label} failed: {problem}")),
+                    Err(error) => return Err(failed(&format!("{label} failed"), error)),
+                }
+                let checked_out = ctrlgit_core::ops::checked_out(root);
+                if checked_out.branch.as_deref() != Some(branch) {
+                    actions::check_out_first(root, branch, "rebase")?;
+                    // The rebase acts on the branch just checked out.
+                    hooks::acts_on_what_is_checked_out_now(root);
+                }
+            }
+            match run_interactive_rebase(root, &target, &steps) {
             Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
                 "{label} completed.{}",
                 branch_tools::stacked_note(&moved)
@@ -3571,6 +3671,7 @@ impl CtrlGitApp {
                 "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
             )),
             Err(error) => Err(failed(&format!("{label} failed"), error)),
+            }
         });
     }
 

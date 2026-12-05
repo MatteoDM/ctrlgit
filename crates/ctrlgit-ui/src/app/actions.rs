@@ -620,6 +620,16 @@ impl CtrlGitApp {
                         .map_err(super::branch_tools::rebase_failed)
                 });
             }
+            BranchAction::InteractiveRebaseCurrentOnto(name) => {
+                match self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.branch.clone())
+                {
+                    Some(current) => self.open_onto_rebase_editor(current, name),
+                    None => self.set_status("Check out a branch to rebase it."),
+                }
+            }
             BranchAction::CreateBranchPrompt(at) => {
                 self.prompt_modal = Some(PromptModal::CreateBranch {
                     at,
@@ -755,6 +765,9 @@ impl CtrlGitApp {
                         })
                         .map_err(super::branch_tools::rebase_failed)
                 });
+            }
+            DropAction::InteractiveRebase { branch, onto } => {
+                self.open_onto_rebase_editor(branch, onto);
             }
             DropAction::Push {
                 local,
@@ -1062,6 +1075,9 @@ impl CtrlGitApp {
             PickKind::RebaseCurrentOnto => {
                 self.handle_branch_action(ctx, BranchAction::RebaseCurrentOnto(value))
             }
+            PickKind::InteractiveRebaseCurrentOnto => {
+                self.handle_branch_action(ctx, BranchAction::InteractiveRebaseCurrentOnto(value))
+            }
             PickKind::DeleteBranch => self.delete_local_branch(value),
             PickKind::OpenRecent => self.open_repository(value),
             PickKind::OpenRecentHere => self.open_repository_here(value),
@@ -1142,6 +1158,15 @@ impl CtrlGitApp {
                 let title = format!("Rebase '{}' onto", self.current_branch_name());
                 self.command_palette
                     .open_pick(PickKind::RebaseCurrentOnto, title, items);
+            }
+            PaletteCommand::InteractiveRebaseCurrentOnto => {
+                let items = self.branch_pick_items(true, true);
+                let title = format!("Interactive rebase '{}' onto", self.current_branch_name());
+                self.command_palette.open_pick(
+                    PickKind::InteractiveRebaseCurrentOnto,
+                    title,
+                    items,
+                );
             }
             PaletteCommand::DeleteBranch => {
                 let items = self.branch_pick_items(true, false);
@@ -1919,7 +1944,7 @@ impl CtrlGitApp {
 /// hook alone failed is done (git switched first): what follows it still runs. One done in part
 /// otherwise (files left behind) stops there, said as it is with `what` not started: it would
 /// carry what was left as changes.
-fn check_out_first(root: &str, name: &str, what: &str) -> Result<(), String> {
+pub(super) fn check_out_first(root: &str, name: &str, what: &str) -> Result<(), String> {
     match checkout(root, name) {
         Ok(_) => Ok(()),
         Err(error) => {

@@ -33,6 +33,18 @@ pub enum RebaseEditorKind {
         /// Some rewritten commit is already on a remote branch.
         published: bool,
     },
+    /// `branch`'s commits that `onto` (a local or remote branch) lacks replayed onto `tip`, the
+    /// commit `onto` pointed at when the plan was read: `git rebase -i <onto>`.
+    Onto {
+        branch: String,
+        onto: String,
+        tip: String,
+        /// Some rewritten commit is already on a remote branch.
+        published: bool,
+        /// `branch` was not checked out when the plan was read: Start checks it out first, as
+        /// `git rebase -i <onto> <branch>` does.
+        checkout: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +141,13 @@ impl RebaseEditorState {
         match &self.kind {
             RebaseEditorKind::CherryPick { .. } => RebaseTarget::OntoHead,
             RebaseEditorKind::Branch { base, .. } => RebaseTarget::Branch { base: base.clone() },
+            RebaseEditorKind::Onto {
+                branch, onto, tip, ..
+            } => RebaseTarget::Onto {
+                branch: branch.clone(),
+                onto: onto.clone(),
+                tip: tip.clone(),
+            },
         }
     }
 
@@ -356,14 +375,14 @@ impl RebaseEditorState {
     fn title(&self) -> &'static str {
         match self.kind {
             RebaseEditorKind::CherryPick { .. } => "Interactive Cherry-Pick",
-            RebaseEditorKind::Branch { .. } => "Interactive Rebase",
+            RebaseEditorKind::Branch { .. } | RebaseEditorKind::Onto { .. } => "Interactive Rebase",
         }
     }
 
     fn start_label(&self) -> &'static str {
         match self.kind {
             RebaseEditorKind::CherryPick { .. } => "Start Cherry-Pick",
-            RebaseEditorKind::Branch { .. } => "Start Rebase",
+            RebaseEditorKind::Branch { .. } | RebaseEditorKind::Onto { .. } => "Start Rebase",
         }
     }
 }
@@ -378,14 +397,34 @@ fn action_color(action: RebaseAction) -> Color32 {
     }
 }
 
-fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
+/// A branch's or commit's name in the header, on one line: it goes to the next row when the
+/// rest of this one is too short for it, and a name longer than the header (`band_width`) is
+/// shortened with "…", shown whole on hover.
+fn chip(ui: &mut egui::Ui, text: &str, color: Color32, band_width: f32) {
+    // The frame's padding around the name.
+    const PADDING: f32 = 14.0;
+    let needed = crate::fit::text_width(ui, text, font_body()) + PADDING;
+    // What is left of this row (`available_width` is the whole row's in a wrapping layout).
+    let left = ui.available_size_before_wrap().x;
+    if needed > left && left < band_width * 0.6 {
+        ui.end_row();
+    }
+    let room = (ui.available_size_before_wrap().x.min(band_width) - PADDING).max(24.0);
+    let shown = crate::fit::shortened(ui, text, font_body(), room);
+    let response = egui::Frame::new()
         .fill(color.linear_multiply(0.25))
         .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
         .inner_margin(egui::Margin::symmetric(6, 1))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).font(font_body()).color(text_bright()));
-        });
+            ui.add(
+                egui::Label::new(RichText::new(&shown).font(font_body()).color(text_bright()))
+                    .extend(),
+            );
+        })
+        .response;
+    if shown != text {
+        response.on_hover_text(text);
+    }
 }
 
 fn outlined_button(
@@ -427,6 +466,7 @@ pub fn render_rebase_editor(
     // Header: what is replayed onto what.
     chrome_band(ui, |ui| {
         ui.set_width(ui.available_width());
+        let band_width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(state.title())
@@ -445,19 +485,40 @@ pub fn render_rebase_editor(
                         ))
                         .color(text_secondary()),
                     );
-                    chip(ui, onto, info());
+                    chip(ui, onto, info(), band_width);
                 }
                 RebaseEditorKind::Branch {
                     branch, base_label, ..
                 } => {
                     ui.label(RichText::new("Rebasing").color(text_secondary()));
-                    chip(ui, branch, info());
+                    chip(ui, branch, info(), band_width);
                     ui.label(RichText::new("onto").color(text_secondary()));
-                    chip(ui, base_label, purple());
+                    chip(ui, base_label, purple(), band_width);
+                }
+                RebaseEditorKind::Onto { branch, onto, .. } => {
+                    ui.label(RichText::new("Rebasing").color(text_secondary()));
+                    chip(ui, branch, info(), band_width);
+                    ui.label(RichText::new("onto").color(text_secondary()));
+                    chip(ui, onto, purple(), band_width);
                 }
             }
         });
+        if let RebaseEditorKind::Onto {
+            branch,
+            checkout: true,
+            ..
+        } = &state.kind
+        {
+            ui.label(
+                RichText::new(format!("Checks out '{branch}' first."))
+                    .font(font_small())
+                    .color(text_secondary()),
+            );
+        }
         if let RebaseEditorKind::Branch {
+            published: true, ..
+        }
+        | RebaseEditorKind::Onto {
             published: true, ..
         } = state.kind
         {

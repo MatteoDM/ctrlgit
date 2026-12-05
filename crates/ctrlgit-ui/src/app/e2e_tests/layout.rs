@@ -206,6 +206,38 @@ fn e2e_layout_survives_very_long_names() {
                 }
             };
             check(&d, "graph", &mut problems);
+            // *Interactive Rebase 'a' onto 'b'…*: both names in the editor's header, and the
+            // branch it checks out first. Not at 860 points, where the sidebar and the inspector
+            // leave the editor 250 and its rows overlap whatever the names.
+            if size.x >= 1000.0 {
+                // No git: the console's rows are counted further on.
+                let commits = vec![ctrlgit_core::interactive_rebase::PlanCommit {
+                    hash: git_stdout(&repo, &["rev-parse", LONG_BRANCH])
+                        .trim()
+                        .to_string(),
+                    author: "Thibault, Vincent Alexandre Maximilian".to_string(),
+                    email: "vincent.alexandre.maximilian.thibault@an-example-company.invalid"
+                        .to_string(),
+                    date: 0,
+                    message: "Fix sin/cos FuSa diagnostic".to_string(),
+                }];
+                d.app.rebase_editor = Some(crate::rebase_editor::RebaseEditorState::new(
+                    crate::rebase_editor::RebaseEditorKind::Onto {
+                        branch: LONG_BRANCH.to_string(),
+                        onto: format!("origin/{LONG_RELEASE}"),
+                        tip: String::new(),
+                        published: true,
+                        checkout: true,
+                    },
+                    commits,
+                    &HashSet::new(),
+                ));
+                d.app.active_tab = AppTab::Graph;
+                d.settle();
+                check(&d, "interactive rebase onto a branch", &mut problems);
+                d.app.rebase_editor = None;
+                d.settle();
+            }
             // The status bar keeps room for the current branch next to a long repository path.
             let branch_shown = d.texts.iter().any(|t| {
                 // The status bar grows with the interface font.
