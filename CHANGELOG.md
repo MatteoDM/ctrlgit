@@ -41,6 +41,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   again after such a failure. Undo of a drop, which leaves a branch checked out in another
   worktree where it is, is refused when the worktrees still cannot be listed: it no longer moves
   that branch under the other worktree.
+- **A reword stopped by a `prepare-commit-msg` hook keeps the new message in the panel.** When
+  the repository was read again while the rebase was running, at the moment git had picked the
+  commit but not yet given it its new message, the operation panel could show the commit's old
+  message (or none) once the hook stopped the rebase, and keep it: *Continue* then committed the
+  old message instead of the one typed. The panel now takes the message git prepared whenever it
+  changes, and still keeps what you type while it stays the same.
 
 ## [0.28.0] - 2026-12-03
 

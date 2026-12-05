@@ -125,6 +125,12 @@ fn repo_on_service(
     )
     .expect("edit a.txt");
     let mut d = Driver::open(&me);
+    // The first background fetch is put off: it starts three seconds after the open, which on
+    // a loaded machine falls between the texts taken before a dialog opens and the check of the
+    // dialog's own. The toolbar then says `Background fetch…` with its Cancel under the window,
+    // new texts that `overlay_problems` took for the window's, drawn over its `From` and
+    // `feature` (the Windows suite under load). Covered by the window, no user sees them.
+    d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
     d.app.config.forge_ci_status = false;
     d.app
         .config
@@ -147,11 +153,13 @@ fn repo_on_service(
 /// while the dialog's own texts are checked.
 fn wait_for_the_pull_request_list(d: &mut Driver) {
     // And the refresh done: on a loaded machine its answer can land after the list, move the
-    // graph, and make the texts already there look new to `overlay_problems`.
+    // graph, and make the texts already there look new to `overlay_problems`. So can the end of
+    // a background fetch that started while the repository opened, before it was put off.
     d.run_until("the pull request list and the refresh", |app| {
         app.sidebar_state.pull_requests_loaded
             && !app.sidebar_state.pull_requests_loading
             && !app.is_refreshing
+            && !app.auto_fetch_running
     });
     d.settle_until_still();
 }
