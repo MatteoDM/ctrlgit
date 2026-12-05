@@ -5,8 +5,9 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra nella
-sezione giusta, in ordine di utilità. Aggiornata al 2026-12-04 (i limiti rimasti del rebase che
-mette da parte i file non tracciati, `f08603bd`; prima, al 2026-12-02: la chiusura della review
+sezione giusta, in ordine di utilità. Aggiornata al 2026-12-05 (il rebase interattivo di un ramo
+su un altro, la lista dei worktree che non si legge; prima, al 2026-12-04: i limiti rimasti del
+rebase che mette da parte i file non tracciati, `f08603bd`; prima, al 2026-12-02: la chiusura della review
 2026-12-01b; prima, al 2026-12-01: la chiusura della review 2026-12-01 e del piano della
 ristrutturazione; prima, al 2026-11-30: la chiusura dei due piani ancora aperti; prima, al
 2026-11-27: la chiusura della review 2026-11-26: i punti aperti delle sue fasi, la sua sezione 11 e
@@ -347,6 +348,14 @@ Sicurezza e flusso:
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
+- [ ] **Rebase interattivo di un ramo su un altro** (chiesto da Matteo il 05/12/2026): trascinando
+  un ramo su un altro, il menu offre *Rebase 'a' onto 'b'* ma non la versione interattiva; lo stesso
+  il menu del ramo (*Rebase 'current' onto 'x'*) e la palette. Il rebase interattivo c'è solo da un
+  commit del grafo (*Interactive rebase from here…*, sul ramo corrente). GitKraken lo offre nel menu
+  del trascinamento (*Interactive Rebase 'a' onto 'b'*; Fork da verificare): `git rebase -i <b>` con l'editor interattivo di CtrlGit e i commit da `merge-base` a HEAD; da
+  aggiungere al menu del trascinamento, al menu del ramo e alla palette (`feature-completeness`),
+  con la stessa messa da parte dei file non tracciati del rebase (`ops/set_aside.rs`). Si può fare
+  su Linux.
 
 ### Bassa priorità
 
@@ -854,6 +863,8 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   corsa con un unlock è letta una seconda volta, e Undo/Redo di un drop non usano più la lista
   (`%(worktreepath)`). Quando la lettura fallisce per sempre (un `locked` illeggibile, una cartella
   di amministrazione rotta) la barra laterale dice "(No worktrees)" senza il perché, come prima.
+  Da fare (si può fare su Linux): dire nella barra laterale che la lista non si legge, con l'errore
+  di git, invece di "(No worktrees)".
 
 ## 4. Test e infrastruttura
 
