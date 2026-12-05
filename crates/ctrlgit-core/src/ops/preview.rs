@@ -95,8 +95,15 @@ pub struct RebaseStop {
 }
 
 /// [`MergePreview`] of merging `theirs` into `ours`: one `git merge-tree --write-tree`.
+///
+/// Each is the branch of that name, as [`merge`](super::merge) takes it: a tag of the same name
+/// is not it.
 pub fn preview_merge(root: &str, ours: &str, theirs: &str) -> AppResult<MergePreview> {
-    let (_, conflicts) = merge_tree(root, None, ours, theirs)?;
+    not_an_option(ours, "revision")?;
+    not_an_option(theirs, "revision")?;
+    let ours = super::branch::branch_revision(root, ours);
+    let theirs = super::branch::branch_revision(root, theirs);
+    let (_, conflicts) = merge_tree(root, None, &ours, &theirs)?;
     Ok(MergePreview { conflicts })
 }
 

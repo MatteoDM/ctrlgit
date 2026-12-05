@@ -77,10 +77,13 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     }
 
     let branch_name = local_name_of_remote_branch(ref_name);
-    if !reference_exists(root, &format!("refs/heads/{branch_name}")) {
+    let local = format!("refs/heads/{branch_name}");
+    // The remote branch, not a tag of its name, which git would take first.
+    let remote = branch_revision(root, ref_name);
+    if !reference_exists(root, &local) {
         match checkout_step(
             root,
-            &["checkout", "-b", branch_name, "--track", ref_name],
+            &["checkout", "-b", branch_name, "--track", &remote],
             &[],
             switched_to(branch_name),
             "branch's",
@@ -94,7 +97,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         // A remote-tracking ref whose remote is not configured cannot be tracked.
         checkout_step(
             root,
-            &["checkout", "-b", branch_name, ref_name],
+            &["checkout", "-b", branch_name, &remote],
             &[],
             switched_to(branch_name),
             "branch's",
@@ -111,7 +114,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             "rev-list",
             "--left-right",
             "--count",
-            &format!("{branch_name}...{ref_name}"),
+            &format!("{local}...{remote}"),
         ],
     )?;
     let mut counts = counts
@@ -163,7 +166,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate, or reset it to '{ref_name}'"
         ));
     }
-    match git_exec(root, &["merge", "--ff-only", ref_name]) {
+    match git_exec(root, &["merge", "--ff-only", &remote]) {
         Ok(_) => Ok(format!(
             "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"
         )),
@@ -230,16 +233,24 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
     })
 }
 
+/// Fast-forwards the branch checked out to `target`: `git merge --ff-only`.
+///
+/// `target` is the branch of that name, local, else remote ([`branch_revision`]), as the menus
+/// name it: a tag of the same name, which git would take, is not it. A name no branch has (a
+/// commit, a tag, `refs/tags/<name>`) is passed as it is.
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
     not_an_option(target, "reference")?;
-    git_exec(root, &["merge", "--ff-only", target])?;
+    git_exec(
+        root,
+        &["merge", "--ff-only", &branch_revision(root, target)],
+    )?;
     Ok(())
 }
 
-/// Fast-forwards local `branch` to `to` (a branch, remote branch or commit) without checking it
-/// out. The checked-out branch goes through `merge --ff-only`; any other branch is moved with a
-/// fetch from the repository itself, which refuses non-fast-forward updates and branches checked
-/// out in another worktree.
+/// Fast-forwards local `branch` to `to` (a branch, remote branch or commit, named as
+/// [`fast_forward`] takes it) without checking it out. The checked-out branch goes through
+/// `merge --ff-only`; any other branch is moved with a fetch from the repository itself, which
+/// refuses non-fast-forward updates and branches checked out in another worktree.
 pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> {
     not_an_option(branch, "branch")?;
     not_an_option(to, "reference")?;
@@ -249,7 +260,11 @@ pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> 
     }
     let target = git_exec(
         root,
-        &["rev-parse", "--verify", &format!("{to}^{{commit}}")],
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", branch_revision(root, to)),
+        ],
     )?;
     let target = target.trim();
     let old = git_exec(

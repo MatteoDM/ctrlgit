@@ -3,9 +3,14 @@
 
 use super::*;
 
+/// Merges `ref_name` into the branch checked out.
+///
+/// `ref_name` is the branch of that name, local, else remote ([`branch_revision`]), as the menus
+/// name it: a tag of the same name, which `git merge <name>` would take, is not it. A name no
+/// branch has (a commit, a tag, `refs/tags/<name>`) is passed as it is.
 pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(ref_name, "reference")?;
-    git_exec(root, &["merge", ref_name])?;
+    git_exec(root, &["merge", &branch_revision(root, ref_name)])?;
     Ok(())
 }
 
