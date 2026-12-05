@@ -505,3 +505,7 @@ Non è fatto nella 1c.
   --workspace --all-targets -D warnings` pulito; `fmt --check` pulito; clippy per
   `x86_64-pc-windows-msvc` e `aarch64-apple-darwin` (toolchain di `~/.cache/ctrlgit-cross`)
   puliti. La suite nativa su Windows non è stata fatta: il nodo Windows è in preparazione.
+  Matteo (05/12/2026): non serve prima della 2b; i due punti da provare sono nella sezione 2 della
+  roadmap (*Windows*), per la passata della fase 6 o prima, se il nodo arriva.
+- **Il repository di mezzo resta rifiutato** (Matteo, 05/12/2026): CtrlGit fa meno di git, che lo
+  cancella con la sua storia; nella 2b nessun *Reset Anyway*.
