@@ -214,7 +214,7 @@ fn e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bi
             let labels = d.visible_labels();
             assert!(
                 labels.iter().any(|label| label.contains(&format!(
-                    "Thrown away, as no commit holds them (2 files): They go to the {bin} first"
+                    "Thrown away, as no commit holds them (2 files). They go to the {bin} first"
                 )) && label.contains("\n    dir/b.txt")
                     && label.contains("\n    new.txt")),
                 "{labels:?}"
@@ -330,12 +330,19 @@ fn e2e_hard_reset_confirmation_is_off_for_a_repository_in_its_way() {
                 refusal.starts_with("Nothing was reset: 'nested/' is a Git repository"),
                 "{refusal}"
             );
+            // The question says what stops the reset; "Nothing was reset" is for after one.
+            let labels = d.visible_labels();
             assert!(
-                d.visible_labels()
+                labels.iter().any(|label| label.starts_with(
+                    "The reset can't run: 'nested/' is a Git repository in the reset's way"
+                )),
+                "{labels:?}"
+            );
+            assert!(
+                !labels
                     .iter()
-                    .any(|label| label.contains("'nested/' is a Git repository in the reset's way")),
-                "{:?}",
-                d.visible_labels()
+                    .any(|label| label.contains("Nothing was reset")),
+                "{labels:?}"
             );
             assert_eq!(d.enabled("Hard reset"), Some(false));
             d.click_label("Hard reset");

@@ -607,3 +607,8 @@ Non è fatto nella 1c.
   --check` pulito; clippy per `x86_64-pc-windows-msvc` e `aarch64-apple-darwin` (toolchain di
   `~/.cache/ctrlgit-cross`) puliti. La suite su Windows non è stata fatta: `scripts/win.sh` non
   è su `main` (è sul ramo `claude/linux-windows-nodes`).
+- **Due frasi della conferma** (Matteo, 05/12/2026, dagli screenshot): nella domanda il rifiuto
+  del guard non comincia più con "Nothing was reset:", che suonava come un'operazione fallita
+  prima di ogni clic, ma con "The reset can't run:"; dopo un rifiuto vero (barra di stato,
+  conferma spenta, "changed since the question") resta "Nothing was reset: …". E "(3 files): They
+  go to the Trash…" diventa due frasi: "(3 files). They go to the Trash…".

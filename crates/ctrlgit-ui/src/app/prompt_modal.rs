@@ -235,6 +235,9 @@ fn kept_rows(preview: &ctrlgit_core::ops::WorkingTreePreview, action: &Destructi
     }
 }
 
+/// How the guard's refusal of a Hard Reset starts, as said after the reset was refused.
+const NOTHING_WAS_RESET: &str = "Nothing was reset: ";
+
 /// How many of the files a Hard Reset throws away its question names, one per line; the rest
 /// are counted.
 const HARD_RESET_NAMED: usize = 8;
@@ -246,8 +249,13 @@ const HARD_RESET_NAMED: usize = 8;
 /// Skip Worktree, what stands where the commit writes a file) and the submodules, which keep
 /// their work (the restructuring's residues, phase 2b).
 fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<String> {
-    if preview.refusal.is_some() {
-        return preview.note_besides(&[]);
+    // The guard's refusal starts as it is said after a reset refused ("Nothing was reset: …");
+    // while the question is open nothing was tried yet, so it is said as what stops the reset.
+    if let Some(refusal) = &preview.refusal {
+        return Some(match refusal.strip_prefix(NOTHING_WAS_RESET) {
+            Some(why) => format!("The reset can't run: {why}"),
+            None => refusal.clone(),
+        });
     }
     let bin = ctrlgit_core::trash::bin_name();
     let lost = &preview.lost;
@@ -275,7 +283,7 @@ fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<St
         } else {
             format!("{it_goes} to the {bin} first as {it_is} now, where you can restore {it}.")
         };
-        let mut said = format!("Thrown away, as no commit holds {it} ({count}): {fate}");
+        let mut said = format!("Thrown away, as no commit holds {it} ({count}). {fate}");
         for name in lost.iter().take(HARD_RESET_NAMED) {
             said.push_str("\n    ");
             said.push_str(name);
@@ -5661,7 +5669,7 @@ mod trust_question_tests {
         let note = hard_reset_note(&to_bin).expect("a note");
         assert!(
             note.starts_with(&format!(
-                "Thrown away, as no commit holds them (10 files): They go to the {bin} first"
+                "Thrown away, as no commit holds them (10 files). They go to the {bin} first"
             )) && note.contains("\n    f00.txt")
                 && note.contains("\n    f07.txt")
                 && !note.contains("f08.txt")
@@ -5691,6 +5699,17 @@ mod trust_question_tests {
         assert!(
             note.starts_with("Nothing uncommitted is thrown away"),
             "{note}"
+        );
+        // A refusal is said as what stops the reset, not as a reset that failed.
+        let refused = WorkingTreePreview::refused("Nothing was reset: 'x/' is in its way.");
+        assert_eq!(
+            hard_reset_note(&refused).as_deref(),
+            Some("The reset can't run: 'x/' is in its way.")
+        );
+        let by_the_bin = WorkingTreePreview::refused("This can't run with the bin.");
+        assert_eq!(
+            hard_reset_note(&by_the_bin).as_deref(),
+            Some("This can't run with the bin.")
         );
 
         let action = DestructiveAction::HardReset {
