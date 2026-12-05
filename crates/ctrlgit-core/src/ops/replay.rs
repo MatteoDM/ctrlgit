@@ -243,11 +243,71 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
     }
 }
 
+/// `git reset --<mode> <hash>` for the modes that keep the working tree: `soft`, `mixed` and
+/// `keep` (which refuses rather than lose a change). A Hard Reset throws files away and goes
+/// through the working tree's guard: [`hard_reset`], refused here.
 pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
-    let mode_flag = format!("--{}", mode);
-    git_exec(root, &["reset", &mode_flag, hash])?;
+    let flag = match mode {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        "keep" => "--keep",
+        "hard" => {
+            return Err(AppError::General(
+                "A Hard Reset goes through the working tree's guard (ops::hard_reset), which \
+                 reads what it throws away and moves it to the bin first."
+                    .to_string(),
+            ));
+        }
+        other => {
+            return Err(AppError::General(format!(
+                "'{other}' is not a mode of git reset CtrlGit runs."
+            )));
+        }
+    };
+    git_exec(root, &["reset", flag, hash])?;
     Ok(())
+}
+
+/// The current branch (or a detached `HEAD`) moved to `hash` with the index and the working tree
+/// made its: `git -c submodule.recurse=false reset --hard <hash>`, through the working tree's
+/// guard (`working_tree_guard::plan_hard_reset`). What goes that no commit holds (the staged and
+/// unstaged changes, the files staged as new or with `git add -N`, the files in conflict, a
+/// local change of a file marked *Assume Unchanged* git writes over, the untracked and ignored
+/// files where the commit has a file or that stand where it writes one) goes to the bin first
+/// with *Move discarded files to the bin* on. Refused, with nothing touched and the reason said
+/// ([`AppError::Refused`], "Nothing was reset: …"): a repository in a folder the reset deletes or
+/// writes into, sound or with a broken `.git` (the bin does not take repositories), and a file
+/// marked *Skip Worktree* or *Assume Unchanged* with local changes that the commit changes (git
+/// refuses it). The work inside submodules stays.
+pub fn hard_reset(root: &str, hash: &str) -> AppResult<Discarded> {
+    hard_reset_as(root, hash, None)
+}
+
+/// [`hard_reset`] after a question that showed `shown` (the read of
+/// [`WorkingTreeAction::HardReset`]): refused with nothing changed when it would now lose what
+/// `shown` did not name (*changed since the question*); to the bin when `shown` said so. With
+/// the confirmation turned off, `shown` is an empty preview: the reset runs only when it loses
+/// nothing.
+pub fn hard_reset_asked(
+    root: &str,
+    hash: &str,
+    shown: &WorkingTreePreview,
+) -> AppResult<Discarded> {
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        hard_reset_as(root, hash, Some(shown))
+    })
+}
+
+fn hard_reset_as(
+    root: &str,
+    hash: &str,
+    shown: Option<&WorkingTreePreview>,
+) -> AppResult<Discarded> {
+    let plan = super::working_tree_guard::plan_hard_reset(root, hash)?;
+    let aside = plan.aside();
+    let binned = plan.run(shown)?;
+    Ok(Discarded { binned, aside })
 }
 
 pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {

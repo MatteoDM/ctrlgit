@@ -1619,7 +1619,7 @@ fn some_quoted(paths: &[String]) -> String {
 }
 
 /// Runs a confirmed destructive action and returns the status message to show. A discard of
-/// files or a Restore that failed is an error: what a discard expected is not checked
+/// files, a Restore or a Hard Reset that failed is an error: what a discard expected is not checked
 /// (`action_check`), and a refusal is said even when another repository is shown by then; the
 /// other actions say how they went in the message.
 pub(super) fn run_destructive(
@@ -1657,10 +1657,18 @@ pub(super) fn run_destructive(
             Ok(done) => format!("Discarded all working tree changes{}", done.in_the_bin()),
             Err(e) => return Err(discard_error("Discard all failed", e)),
         },
-        DestructiveAction::HardReset { hash } => match reset(repo_root, hash, "hard") {
-            Ok(()) => format!("Reset (hard) to {}", &hash[..7.min(hash.len())]),
-            Err(e) => format!("Reset failed: {}", e),
-        },
+        // Through the working tree's guard: what goes to the bin first, a repository in the way
+        // or a marked file refused before anything is touched, as a discard's refusal.
+        DestructiveAction::HardReset { hash } => {
+            match ctrlgit_core::ops::hard_reset(repo_root, hash) {
+                Ok(done) => format!(
+                    "Reset (hard) to {}{}",
+                    &hash[..7.min(hash.len())],
+                    done.in_the_bin()
+                ),
+                Err(e) => return Err(discard_error("Reset failed", e)),
+            }
+        }
         DestructiveAction::DiscardSelectedPatch { file, patch } => {
             match discard_selected_patch(repo_root, patch) {
                 Ok(()) => format!("Discarded selected changes in {}", file.path),

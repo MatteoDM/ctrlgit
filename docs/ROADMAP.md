@@ -803,6 +803,17 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
   sotto. Su macOS nulla di
   quella review è stato provato a run time (solo clippy): vale la sezione *macOS* qui sotto.
 
+- [ ] **Hard Reset nel guard (fase 2a di `reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`,
+  `38d7471f`)**: provato solo su Linux (suite completa) e con clippy per Windows. Da provare:
+  - la suite core `tests/hard_reset.rs` e il generatore (11 casi di default, l'undicesimo è un
+    Hard Reset); in particolare
+    `a_touched_marked_file_the_commit_changes_is_refused_before_the_bin_takes_anything`, che
+    conta sul rifiuto di git per i tempi di un file *Skip Worktree* solo risalvato: Git for
+    Windows confronta lo stat in un altro modo (niente inode, `core.trustctime`), e il test
+    potrebbe fallire perché git non rifiuta (al più un test da sistemare: il reset non perderebbe
+    niente);
+  - nella finestra vera, il Cestino di Windows con una cartella messa da parte intera (una
+    cartella dove il commit ha un file): i test usano sempre il Cestino finto.
 - [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
   (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
   l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase

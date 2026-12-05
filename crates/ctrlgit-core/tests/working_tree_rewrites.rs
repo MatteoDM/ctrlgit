@@ -4,8 +4,9 @@
 //! section 12, step 1 of the restructuring). This test reads the sources of `ctrlgit-core` and
 //! fails when one of those commands is written anywhere else, so that a new action can't skip
 //! the guard: `clean`, `restore`, `checkout … -- <paths>`, `stash push`, `submodule deinit`,
-//! `submodule update --checkout` as the arguments of a git command line (an array literal), and
-//! a call of `trash::move_to_trash`. `clippy.toml`'s `disallowed-methods` can't see the strings handed to
+//! `submodule update --checkout`, `reset --hard` (written so, or with its mode made by the code:
+//! `format!("--{mode}")`) as the arguments of a git command line (an array literal), and a call
+//! of `trash::move_to_trash`. `clippy.toml`'s `disallowed-methods` can't see the strings handed to
 //! `git_exec`, hence a test.
 //!
 //! The exceptions are listed with their reasons ([`EXCEPTIONS`]): each names its file, a piece
@@ -142,6 +143,7 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
         "\"stash\"",
         "\"deinit\"",
         "\"--checkout\"",
+        "\"reset\"",
     ] {
         for (at, _) in text.match_indices(word) {
             let Some(array) = enclosing_array(&text, at) else {
@@ -167,6 +169,7 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
                                     .is_some_and(|call| !before[call..].contains(';'))
                             })
                 }
+                "\"reset\"" => resets_the_working_tree(array, before),
                 _ => true,
             };
             if rewrites {
@@ -183,6 +186,78 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
     found.sort();
     found.dedup();
     found
+}
+
+/// Whether the `reset` of `array` (a git command line, `before` the text of the file up to it)
+/// throws away the working tree: `--hard` written in it, or a mode it does not write (an argument
+/// that is not a string, none of the modes that keep the files) where the function it is in
+/// makes an option with `format!("--…")` or `["--", …].concat()` (the `reset(root, hash, mode)`
+/// that composed `--{mode}`). `git bisect reset` is no reset of the files. A `"--hard"` written
+/// anywhere else (a constant, a `push` onto the arguments) is found by
+/// [`hard_written_outside_the_guard`]; a mode made in another function and handed in is not seen.
+fn resets_the_working_tree(array: &str, before: &str) -> bool {
+    if before
+        .trim_end()
+        .trim_end_matches(',')
+        .trim_end()
+        .ends_with("\"bisect\"")
+    {
+        return false;
+    }
+    if array.contains("\"--hard\"") {
+        return true;
+    }
+    let keeps = ["\"--soft\"", "\"--mixed\"", "\"--keep\"", "\"--merge\""];
+    if keeps.iter().any(|mode| array.contains(mode)) {
+        return false;
+    }
+    let computed = array
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .any(|argument| !argument.is_empty() && !argument.starts_with('"'));
+    computed && {
+        let function = function_before(before);
+        function.contains("format!(\"--") || function.contains("[\"--\",")
+    }
+}
+
+/// The text of `before` from the start of the last function it opens (a line, comments aside,
+/// that starts with `fn` or a visibility and `fn`): a `fn ` in a comment does not cut it short.
+fn function_before(before: &str) -> &str {
+    let mut at = before.len();
+    for line in before.split('\n').rev() {
+        at -= line.len();
+        let code = line.trim_start();
+        let opens = [
+            "fn ",
+            "pub fn ",
+            "pub(crate) fn ",
+            "pub(super) fn ",
+            "async fn ",
+        ]
+        .iter()
+        .any(|start| code.starts_with(start));
+        if opens {
+            return &before[at..];
+        }
+        at = at.saturating_sub(1);
+    }
+    before
+}
+
+/// The lines of `code` (one file's) that write `"--hard"`, comments aside: outside the guard
+/// only a `reset --hard` would, through a constant or arguments built up (`push`) that the scan
+/// of command lines does not see.
+fn hard_written_outside_the_guard(code: &[(usize, &str)]) -> Vec<(usize, String)> {
+    code.iter()
+        .filter(|(_, line)| {
+            let line = line.trim_start();
+            !line.starts_with("//") && line.contains("\"--hard\"")
+        })
+        .map(|(number, line)| (*number, line.trim().to_string()))
+        .collect()
 }
 
 #[test]
@@ -204,7 +279,13 @@ fn only_the_guard_throws_away_or_rewrites_the_working_tree() {
             continue;
         }
         let source = std::fs::read_to_string(file).expect("read a source file");
-        let found = rewrites(&code_lines(&source));
+        let code = code_lines(&source);
+        let mut found = rewrites(&code);
+        if name != GUARD {
+            found.extend(hard_written_outside_the_guard(&code));
+            found.sort();
+            found.dedup();
+        }
         if name == GUARD {
             in_guard = found.len();
             continue;
@@ -282,6 +363,64 @@ fn the_scan_tells_a_rewrite_from_other_uses_of_the_same_words() {
     assert_eq!(found(r#"git_exec(root, &["stash", "pop", stash])?;"#), 0);
     assert_eq!(found(r#"("filter", true, "clean" | "smudge") => true,"#), 0);
     assert_eq!(found(r#"let tool = "checkout".to_string();"#), 0);
+    // `reset --hard`, written so or with its mode made by the code; not the modes that keep the
+    // files, nor `bisect reset`.
+    assert_eq!(found(r#"git_exec(root, &["reset", "--hard", hash])?;"#), 1);
+    assert_eq!(
+        found(
+            "pub fn reset(root: &str, hash: &str, mode: &str) {\n    let mode_flag = \
+             format!(\"--{}\", mode);\n    git_exec(root, &[\"reset\", &mode_flag, hash])?;\n}"
+        ),
+        1
+    );
+    let hard = |code: &str| hard_written_outside_the_guard(&code_lines(code)).len();
+    assert_eq!(
+        hard(
+            "fn r(hard: bool) {\n    let flag = if hard { \"--hard\" } else { \"--soft\" };\n    \
+             git_exec(root, &[\"reset\", flag, hash])?;\n}"
+        ),
+        1
+    );
+    assert_eq!(
+        hard("const HARD: &str = \"--hard\";\nfn r() { git_exec(root, &[\"reset\", HARD, h]) }"),
+        1
+    );
+    assert_eq!(
+        hard("let mut args = vec![\"reset\"];\nif hard { args.push(\"--hard\"); }"),
+        1
+    );
+    assert_eq!(hard("// git reset --hard \"--hard\" is the guard's"), 0);
+    assert_eq!(
+        found(
+            "fn r(mode: &str) {\n    let flag = [\"--\", mode].concat();\n    \
+             git_exec(root, &[\"reset\", &flag, hash])?;\n}"
+        ),
+        1
+    );
+    assert_eq!(
+        found(
+            "fn r(mode: &str) {\n    let flag = format!(\"--{mode}\");\n    // see fn x\n    \
+             git_exec(root, &[\"reset\", &flag, hash])?;\n}"
+        ),
+        1
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["-c", "a=b", "reset", "--hard", "-q", &id])?;"#),
+        1
+    );
+    assert_eq!(found(r#"git_exec(root, &["reset", "--keep", base])?;"#), 0);
+    assert_eq!(found(r#"git_exec(root, &["reset", "-q", "HEAD"])?;"#), 0);
+    assert_eq!(
+        found(r#"git_exec_paths(root, &["reset", "HEAD"], &paths)"#),
+        0
+    );
+    assert_eq!(found(r#"git_exec(root, &["bisect", "reset"])?;"#), 0);
+    assert_eq!(
+        found(
+            "fn r(mode: &str) {\n    let flag = match mode { \"soft\" => \"--soft\", _ => \"--mixed\" };\n    git_exec(root, &[\"reset\", flag, hash])?;\n}"
+        ),
+        0
+    );
     assert_eq!(
         found(
             "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() { git(&[\"clean\", \"-fd\"]); }\n}"

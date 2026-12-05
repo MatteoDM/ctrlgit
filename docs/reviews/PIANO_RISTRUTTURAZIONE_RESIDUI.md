@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -104,7 +104,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | 1a | **Un'apertura sola per i dialoghi.** Un costruttore (`OpenDialog`) che prende la radice in cui il dialogo si apre; le 66 aperture passano da lì (un dialogo che si sostituisce da sé compreso); un test che legge i sorgenti vieta `prompt_modal = Some` fuori da quel punto. Nessun comportamento visibile cambia. | fatta: `open_dialog(root, modal)` in `app/open_dialog.rs`, unico punto in cui nasce un dialogo, con la radice presa dove l'azione parte; 68 aperture dirette convertite, più il dialogo che passa la mano a un altro e le 19 chiamate di `offer_modal`/`show_dialog_over`, che ora prendono la radice anche loro; `tests/dialog_openings.rs` vieta ogni altra scrittura di un dialogo. |
 | 1b | **Le finestre con un repository in un registro.** *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse Checkout*, il menu del trascinamento, i popup… dietro un tratto o un registro comune che `close_what_is_about_the_repository_left` scorre, invece dell'elenco a mano. | fatta: il registro in `app/repo_windows.rs` (un tratto `RepoWindow` per le finestre con una radice: la radice e cosa dire alla chiusura) nomina **ogni campo** di `CtrlGitApp` in un pattern senza `..`, come fanno `SettingsState` e `LargeRepo`: un campo nuovo non compila finché non è messo fra ciò che il cambio chiude o fra il resto, con il perché; due domande delle Impostazioni dimenticate (*Turn On for This Repository…* del file system monitor, *Force Unlock…* di un lock LFS) ora si chiudono. |
 | 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | fatta: le risposte dei dialoghi girano in una funzione sola, `run_dialog` in `app/dialog_runs.rs`, che riceve la radice data a `open_dialog` e la passa a ogni azione (23 risposte, 28 azioni con i sei pulsanti di *Edit Submodule*); i lavori, le letture e i dialoghi che aprono partono da quella (`queue_local_job_in`, `read_then_in`, `open_dialog(root, …)`…); `tests/dialog_actions_root.rs` segue le chiamate da `run_dialog` e vieta `self.repo_root` letto per agire. Nessuna azione agiva sul repository sbagliato. Domanda 6, risposta di Matteo: no, il dialogo chiuso dal cambio resta chiuso e la barra di stato lo dice; la parte opzionale non si fa. |
-| 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | da fare |
+| 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | fatta: `Guard::plan_a_hard_reset` legge l'insieme (provato di nuovo con Git 2.56, con quattro cose che il piano non diceva: sotto) e `HardResetPlan` lo esegue con `check_asked`, `bin_planned`, `finish`; `ops::hard_reset` e `ops::hard_reset_asked`, `WorkingTreeAction::HardReset`; perso è il lavoro che nessun commit tiene; un repository di mezzo (anche uno in cui git scriverebbe i file del commit) e un file marcato con modifiche che il commit cambia fanno rifiutare prima; `-c submodule.recurse=false`; `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard` e il modo fatto con `format!("--…")` (visto fallire), eccezioni 4 (6 righe), invariate; grafo e reflog passano da `run_destructive` con la conferma di oggi e l'errore come i discard; 19 test core, un e2e, `HardReset` nel generatore. |
 | 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | da fare |
 | 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | da fare |
 | 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | da fare |
@@ -385,3 +385,127 @@ Non è fatto nella 1c.
 - **Le righe scelte nella sidebar** si azzerano al cambio di repository (decisione di Matteo del
   05/12/2026): non fatto qui, è un punto aperto da fare dopo la 1c.
 
+
+### Decisioni prese per la fase 2a (05/12/2026)
+
+- **Forma.** `Guard::plan_a_hard_reset(commit)` in `ops/working_tree_guard.rs`, accanto a
+  `plan_discarding` e `plan_a_restore`: legge e non cambia niente. `HardResetPlan`
+  (`plan_hard_reset`, `preview`, `run`) usa gli strumenti di sempre: `check_asked`, poi
+  `bin_planned`, poi `git -c submodule.recurse=false reset --hard -q <id>`, il tutto dentro
+  `finish`. API: `ops::hard_reset(root, hash)` e `ops::hard_reset_asked(root, hash, shown)` (in
+  `ops/replay.rs`, accanto a `reset`, con `with_the_bin_as_asked` come gli altri `*_asked`);
+  `WorkingTreeAction::HardReset { commit }` per l'anteprima. Generalizzato, non copiato:
+  `gitlinks_of` è ora un filtro di `modes_in` (il modo di ogni percorso in una revisione, un `git
+  ls-tree`), che il reset usa per sapere se il commit ha un file dove qualcosa è di mezzo. Il
+  commit è letto una volta per chiamata (`rev-parse <commit>^{commit}`) e il reset va a
+  quell'id; fra la domanda e il clic vale perché grafo e reflog passano un hash intero.
+- **Cosa conta come perso: il lavoro che nessun commit tiene**, non tutto ciò che differisce dal
+  commit. Un file con il contenuto di `HEAD` che il reset cancella o riscrive non va nel Cestino:
+  `ORIG_HEAD` tiene il commit (e il reflog, quando c'è). Prima del primo commit (un ramo orfano)
+  è il commit di destinazione a tenere un file con il suo contenuto: si confronta con quello. Altrimenti un reset di cento commit indietro metterebbe
+  nel Cestino migliaia di file committati. Il generatore lo tiene: ogni file cambiato è nominato
+  perso, o aveva il contenuto di `HEAD`. Un file non tracciato con lo stesso contenuto che il
+  commit scrive è nominato e messo nel Cestino lo stesso (un di più, come `lost` permette).
+- **L'insieme, rifatto con Git 2.56** (ogni caso a mano, poi un test): buttate le modifiche in
+  stage e non in stage; cancellati i file nuovi in stage, quelli con `add -N`, quelli che `HEAD` ha
+  e il commit no; il file in conflitto riscritto (e il merge finito, `MERGE_HEAD` tolto); scritti
+  sopra i non tracciati e gli ignorati dove il commit ha un file; una cartella dove il commit ha un
+  file cancellata con tutto ciò che tiene (anche una cartella tracciata con dentro non tracciati e
+  ignorati, un repository sano, uno con il `.git` rotto, il checkout di un sottomodulo, un
+  repository annidato registrato come gitlink con la sua storia); un file non tracciato dove il
+  commit ha una cartella o un sottomodulo cancellato; restano i non tracciati fuori dai piedi, una
+  cartella dove il commit ha un gitlink, un sottomodulo che il commit non ha (git avvisa
+  "unable to rmdir"), una cartella al posto di un file che il commit non ha ("unable to unlink");
+  con `submodule.recurse=true` le modifiche dentro i sottomoduli buttate, con `-c
+  submodule.recurse=false` tenute.
+- **Quattro cose che il piano non diceva**, provate con Git 2.56:
+  1. ***Assume Unchanged* non è sempre scritto sopra.** Con modifiche locali git le scrive sopra
+     solo quando il commit ha la versione dell'indice; se il commit la cambia o non l'ha, git
+     rifiuta tutto il reset ("Entry 'f' not uptodate. Cannot merge."), come per *Skip Worktree*.
+     Rifiutato prima, con *Skip Worktree*, nella stessa frase. Nel primo caso le modifiche vanno
+     nel Cestino.
+  2. **git guarda i tempi del file, non il contenuto.** Un file marcato (l'uno o l'altro) che il
+     commit cambia, solo risalvato uguale, fa rifiutare il reset lo stesso; una cartella al suo
+     posto anche. CtrlGit non legge lo stat come git: quando un file marcato che il commit cambia è
+     su disco con il contenuto dell'indice, prima del Cestino gira il controllo di git stesso, `git
+     read-tree -n --reset -u <id>` (non cambia niente; prende `index.lock` per un attimo), e un suo
+     rifiuto diventa il rifiuto del guard, con il messaggio di git. Un processo in più solo in quel
+     caso.
+  3. **Un repository annidato in cui il commit ha dei file** (non al suo posto: dentro): git ci
+     scrive i file del commit sopra i suoi file tracciati. È anche questo un "repository di mezzo":
+     rifiutato. La regola: una cartella con un `.git` (o un repository bare) sopra un percorso dove
+     il commit differisce dall'indice o che l'indice aggiunge; ci rientra un file di un repository
+     rotto messo in stage con `add -A`, che git cancellerebbe. Non un file che il reset rimette
+     com'è nell'indice: un `.git` fatto in una cartella tracciata non blocca un reset a `HEAD`.
+  4. **Nello sparse checkout git riapplica i pattern**: un file fuori dai pattern trovato su disco
+     è cancellato e rimarcato *Skip Worktree*, con le sue modifiche, che l'anteprima nomina e il
+     Cestino prende. È ciò che fa il checkout; l'invariante `tracked-file-hidden` del generatore
+     non vale per l'Hard Reset, come non vale per l'autostash.
+- **Con il Cestino spento** ciò che va è perso come con git, e l'anteprima lo nomina (`aside`
+  vuoto: niente va nel Cestino); i repository e i file marcati sono rifiutati lo stesso.
+- **Ingressi.** Grafo e reflog passavano già da `request_destructive(HardReset)`: cambia solo il
+  ramo di `run_destructive`, che chiama `ops::hard_reset` e restituisce l'errore come i discard
+  (`discard_error`: "Reset failed: Nothing was reset: …", in rosso, prima era un messaggio di
+  stato normale); la riuscita dice *(in the Trash)* quando il Cestino ha preso qualcosa. La
+  conferma resta a testo fisso e `guarded_action` non la lega al guard. Con `confirm_hard_reset`
+  spento l'app chiama ancora `hard_reset`, senza la rilettura: il rifiuto senza domanda
+  (`hard_reset_asked` con un'anteprima vuota, già nel core e provato) è della 2b.
+- **Il divieto.** `"reset"` è una parola nuova di `tests/working_tree_rewrites.rs`: è una
+  riscrittura quando l'array ha `"--hard"`, oppure quando non ha un modo che tiene i file
+  (`--soft`, `--mixed`, `--keep`, `--merge`), ha un argomento che non è una stringa e la funzione
+  in cui sta scrive `"--hard"` o fa un'opzione con `format!("--`; `bisect reset` no. **Visto
+  fallire**: la `reset` di prima (`format!("--{}", mode)`) e un `["reset", "--hard", hash]`
+  scritto in `replay.rs` danno due righe fuori dal guard. `ops::reset` ora traduce `soft`,
+  `mixed`, `keep` in letterali e rifiuta `hard` (e un modo che non conosce). Limite: un modo fatto
+  altrove e passato dentro non si vede. **Eccezioni del divieto: 4 (6 righe), invariate**: il
+  reset `--hard` non era un'eccezione (il divieto non lo vedeva) ed entra direttamente nel guard.
+- **Limiti che restano.** Nello sparse checkout un file non tracciato fuori dai pattern dove il
+  commit ha un file va nel Cestino, mentre git lo lascerebbe (diventa un file tracciato con
+  modifiche): niente si perde, ma CtrlGit fa più di git; i pattern non si leggono. Un contenuto
+  solo in stage, senza il file su disco (`git add f; rm f`), va perso come con git senza essere
+  nominato: il Cestino non ha niente da prendere, come nei discard. Un modo del reset fatto in
+  un'altra funzione e passato dentro sfugge al divieto.
+- **Contro-revisione** (un subagent con il diff, prove con Git 2.56). Trovato e corretto, ognuno
+  con un test che lo tiene:
+  1. *perdita*: una cartella dove il commit ha un file di primo livello che comincia con `:`
+     (`:x`) era cancellata senza nome, perché `ls-tree` leggeva `:x` come magia dei pathspec;
+     ora `--literal-pathspecs` (anche in `gitlinks_of`, che usa la stessa lettura);
+  2. un link simbolico marcato, non cambiato, che il commit cambia faceva rifiutare il reset
+     (`differing_from_index` conta un link come cambiato): ora decide il controllo di git;
+  3. su un ramo orfano tutti i file dell'indice andavano nel Cestino: ora si confronta con il
+     commit di destinazione;
+  4. un `.git` fatto in una cartella tracciata bloccava anche un reset a `HEAD`: ora solo se il
+     reset ci scrive file del commit o ne cancella dell'indice;
+  5. il divieto non vedeva `"--hard"` in una costante, in un `push` sugli argomenti, in
+     `["--", mode].concat()`, né una funzione con un `fn ` in un commento: ora ogni `"--hard"`
+     fuori dal guard fa fallire il test, e la funzione si trova dalla sua prima riga;
+  6. un rifiuto di `read-tree -n` per un'altra causa (un `index.lock`) era detto come quello dei
+     file marcati: ora è detto com'è;
+  7. tre frasi di guida, skill e piano dicevano più del codice (il reflog, le cartelle in cui si
+     cancellano file, il ramo fra domanda e clic): corrette.
+  Il limite dello sparse checkout e del contenuto solo in stage sono sopra.
+- **Generatore.** `ActionSpec::HardReset { rev }` (verso `HEAD`, `HEAD~1` o `target`) in un caso
+  su dieci, estratto con numeri suoi (`RESET_DRAW`, scelto perché nessun seme del piano e della
+  roadmap né i tre fissati cambi azione: `PINNED` invariato; `CTRLGIT_INVARIANT_RESET=off` ridà
+  le azioni di prima). Il giro di Windows passa da 10 a 11 casi: l'undicesimo del seme di default
+  è un Hard Reset. Invarianti come gli altri, con tre adattamenti: un file cambiato può non essere
+  nominato solo se aveva il contenuto di `HEAD`; i ref restano uguali tranne il ramo di `HEAD`,
+  che va al commit; `tracked-file-hidden` non vale (sopra, punto 4). Ambito e righe (`scope`,
+  `listed`): nessuno, il reset prende tutto l'albero. Prima volta: un caso solo, il punto 4.
+  **Numeri**: 100 casi di default, 6 Hard Reset (4 fatti, 2 rifiutati), 11,4 s; con
+  `CTRLGIT_INVARIANT_CASES=5000`, due volte (prima e dopo le correzioni della contro-revisione),
+  606 s: 509 Hard Reset, 397 fatti e 112 rifiutati, nessuna violazione fuori da `KNOWN` (le
+  classi note: 1, 2, 18, 6, 10 violazioni, come prima).
+- **Prestazioni** (kernel Linux, 97 371 file, build release, 3 file cambiati e uno nuovo in
+  stage): la lettura di un reset di 2000 commit indietro (40 462 percorsi diversi) 330 ms, verso
+  `HEAD` 57 ms; l'anteprima di *Discard All* sullo stesso albero 145 ms. Un processo `git diff`
+  che legge l'albero, due che leggono solo l'indice, uno `stat` per percorso diverso dal commit;
+  niente per frame.
+- **Verify** (05/12/2026, Linux): suite completa 2860 passati, 0 falliti, 35 ignorati; `clippy
+  --workspace --all-targets -D warnings` pulito; `fmt --check` pulito; clippy per
+  `x86_64-pc-windows-msvc` e `aarch64-apple-darwin` (toolchain di `~/.cache/ctrlgit-cross`)
+  puliti. La suite nativa su Windows non è stata fatta: il nodo Windows è in preparazione.
+  Matteo (05/12/2026): non serve prima della 2b; i due punti da provare sono nella sezione 2 della
+  roadmap (*Windows*), per la passata della fase 6 o prima, se il nodo arriva.
+- **Il repository di mezzo resta rifiutato** (Matteo, 05/12/2026): CtrlGit fa meno di git, che lo
+  cancella con la sua storia; nella 2b nessun *Reset Anyway*.
