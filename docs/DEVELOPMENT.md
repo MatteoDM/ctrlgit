@@ -232,6 +232,11 @@ release workflow (next section).
    `Cargo.toml`, rename `[Unreleased]` in `CHANGELOG.md` to the version, push a `vX.Y.Z` tag. The workflow builds,
    installs and checks every package, then attaches them to a GitHub release.
 
+The maintainer's own setup has two machines: a Linux node where development happens, and a Windows node driven from
+it over SSH by [`scripts/win.sh`](../scripts/win.sh), which syncs the working tree without GitHub and runs the
+Windows tests, real-window screenshots and the Windows and Linux release packages there (`scripts/win.sh help`).
+It is tied to that setup (the SSH host and the Windows paths are fixed in the script).
+
 ---
 
 ## 5. Troubleshooting

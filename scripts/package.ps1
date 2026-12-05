@@ -2,10 +2,14 @@
 # portable zip and the Inno Setup installer (packaging/windows/ctrlgit.iss). Linux and macOS use
 # scripts/package.sh.
 #
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 [-OutDir <folder>]
+# -OutDir: where the two files go (default dist; scripts/win.sh package --dry-run passes dist\dry-run).
+# Older files of the same version there are deleted first, so a failed run leaves none behind.
 # Needs Inno Setup 6 (https://jrsoftware.org/isinfo.php), installed for all users or per user,
 # and cargo-about (`cargo install --locked --features cli cargo-about`) for the third-party
 # license notices.
+
+param([string] $OutDir = 'dist')
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -24,8 +28,9 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found: install it from https://jrsoftware.org/isinfo.php" }
 
-New-Item -ItemType Directory -Force dist, target\package | Out-Null
+New-Item -ItemType Directory -Force $OutDir, target\package | Out-Null
 $name = "ctrlgit-v$version-windows-x86_64"
+Remove-Item (Join-Path $OutDir "$name*") -ErrorAction SilentlyContinue
 $exe = (Resolve-Path 'target\release\ctrlgit.exe').Path
 
 # The notices of the crates built into the binary (as scripts/third_party_licenses.sh does).
@@ -38,9 +43,9 @@ cargo about generate --frozen --fail --workspace -c packaging/about.toml -o $not
 if ($LASTEXITCODE -ne 0) { throw "cargo about failed with exit code $LASTEXITCODE (cargo install --locked --features cli cargo-about)" }
 
 # Portable build: unzip anywhere and run, nothing installed.
-Compress-Archive -Path $exe, README.md, LICENSE, $notices -DestinationPath "dist\$name-portable.zip" -Force
+Compress-Archive -Path $exe, README.md, LICENSE, $notices -DestinationPath (Join-Path $OutDir "$name-portable.zip") -Force
 
-& $iscc /Qp "/DAppVersion=$version" "/DSourceExe=$exe" "/DOutputDir=$((Resolve-Path dist).Path)" packaging\windows\ctrlgit.iss
+& $iscc /Qp "/DAppVersion=$version" "/DSourceExe=$exe" "/DOutputDir=$((Resolve-Path $OutDir).Path)" packaging\windows\ctrlgit.iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-Get-ChildItem "dist\$name*" | ForEach-Object { Write-Host "Wrote $($_.FullName)" }
+Get-ChildItem (Join-Path $OutDir "$name*") | ForEach-Object { Write-Host "Wrote $($_.FullName)" }

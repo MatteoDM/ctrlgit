@@ -15,7 +15,7 @@ cargo build --release -p ctrlgit && ./target/release/ctrlgit /path/to/repository
 - The single positional argument is the repository; without it the app opens the last repository,
   else the repository the current directory is in, else the first screen (no git runs there). Paths are canonicalized at startup.
 - It is a GUI process that keeps running: start it in the background (Bash `run_in_background`)
-  and stop it when done. On Linux it needs a Wayland or X11 session (`WAYLAND_DISPLAY`/`DISPLAY`).
+  and stop it when done. On Linux it needs a Wayland or X11 session (`WAYLAND_DISPLAY`/`DISPLAY`); on the Linux node, the virtual screen below.
 - First-time Linux builds need the system packages listed in `README.md` (CI installs
   `pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev
   libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev`).
@@ -43,10 +43,7 @@ reads and writes `~/.config/ctrlgit/config.json` (macOS `~/Library/Application S
 Windows `%APPDATA%\ctrlgit\`). If a run may have used the real config anyway, check its
 `lastOpenedRepo`, `recentRepos` and `repoGroups` for scratch paths.
 
-On Windows, computer-use's `open_application` starts a new instance (the installed CtrlGit, or a
-new debug one) without that variable: start the test build only from the shell, and bring its
-window forward by clicking it. Stop a stray instance by PID after checking its path, never by
-name.
+Stop a stray instance by PID after checking its path (`target/debug`), never by name: Matteo has CtrlGit installed.
 
 ## Observe
 
@@ -57,51 +54,47 @@ name.
   to narrow it).
 - **Panics**: the panic hook writes message + backtrace to stderr and to `ctrlgit_crash.log` in the OS temp dir (`/tmp` on Linux, `%TEMP%` on Windows)
   (`std::env::temp_dir()`, see `apps/ctrlgit/src/main.rs`). Release builds on Windows have no console, so this file is the only place a panic shows up. Use `RUST_BACKTRACE=1` for a full trace.
-- **Screenshots**: on Linux/Hyprland use computer-use or `grim`; the window title is `CtrlGit`. On
-  the Windows test machine, see the next section.
+- **Screenshots**: on the Linux node, the virtual screen below; on Windows, `win.sh shot` (below). The window
+  title is `CtrlGit`.
 
-## Windows test machine: the real window from session 0
+## Linux node: the virtual screen
 
-On the Windows test machine Claude Code runs under the SSH server (`server.exe`), so every process
-it starts lives in **session 0**, which has no desktop. CtrlGit cannot open a window there with any
-backend, and this is not a CtrlGit bug: DirectX 12 panics creating the swapchain (`0x887A0022`),
-Vulkan segfaults in the Intel UHD 630 driver, OpenGL finds no adapter. A `cargo run` from Claude
-therefore always fails on this machine; use a headless e2e test, or the script below.
-
-The **computer-use tools are bound to Matteo's Linux PC** (`hostPlatform: linux`), not to this
-machine: never use them to look at or click this Windows desktop.
-
-[`scripts/windows-real-window.ps1`](../../../scripts/windows-real-window.ps1) reaches the logged-on
-desktop (session 1, the machine logs on automatically) through two temporary scheduled tasks with an
-interactive logon (what `schtasks /it` does): one starts the test build with `CTRLGIT_CONFIG_DIR` in
-a scratch folder, the other plays a steps file (clicks, keys, text) and saves DPI-aware
-`CopyFromScreen` screenshots. At the end it stops the test app by PID (only a build under
-`target\`, started by this run, never the installed CtrlGit), releases any file it held and deletes
-both tasks. It refuses the real settings folder and an `-Exe` outside `target\`.
-
-**Matteo runs it, not Claude.** The auto-mode classifier refuses creating scheduled tasks from
-Claude (even with Matteo's confirmation in the chat), and the permission rule that would allow it is
-his to add. So: build, prepare the throwaway repository and the steps file in the scratchpad, then
-give Matteo the one command in its own `bash` block (the app shows a Run button), with absolute
-paths:
+Claude's session on the Linux node has no display (`WAYLAND_DISPLAY`/`DISPLAY` empty; the Hyprland that runs belongs
+to the login screen). Use the Xvfb virtual screen `:99` (1600x1000x24; start it with
+`Xvfb :99 -screen 0 1600x1000x24 &` if `pgrep -x Xvfb` finds none):
 
 ```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-real-window.ps1 -Repo "<scratchpad>\demo-repo" -Steps "<scratchpad>\steps.txt" -Out "<scratchpad>\real-window"
+DISPLAY=:99 WAYLAND_DISPLAY= CTRLGIT_CONFIG_DIR=<scratchpad>/cfg target/debug/ctrlgit <throwaway repo>   # background
+DISPLAY=:99 import -window root <scratchpad>/shot.png                                                  # screenshot
 ```
 
-Only if Matteo has added a permission rule for it himself may Claude run that command. It takes about
-a minute plus the steps' sleeps, prints the screenshots, the driver log and any panic, and exits 1 if
-anything failed.
+wgpu falls back to software rendering there (DRI3 warnings are harmless). There is no `xdotool`: drive clicks and keys
+with a small Python `ctypes` script on `libXtst.so.6` (`XTestFakeMotionEvent`/`XTestFakeButtonEvent`/
+`XTestFakeKeyEvent`, after `XSetInputFocus` on the app's top-level window, since Xvfb has no window manager).
+Computer-use is bound to Matteo's laptop, not to this node: never use it to look at the app.
 
-- `-Exe`: the default is `target\debug\ctrlgit.exe` next to the script. In a worktree with no
-  build of its own, pass the main checkout's (`C:\Users\headless\Projects\ctrlgit\target\debug\ctrlgit.exe`)
-  after checking it was built from the code under test, or build the worktree first.
-- `-HoldOpen "<file>;<file>"`: keeps those files open without sharing write or delete for the whole
-  run, as an editor or Excel does, for the "file in use" paths of rebase, checkout and discard.
-- `-ConfigDir`: by default `<Out>\cfg`, emptied at each run (a first start, maximized window); pass a
-  folder to keep settings between runs.
+## Windows node: the real window through the desk agent
 
-The steps file (the format is in the script's header) is one step per line:
+Processes started over SSH live in **session 0**, which has no desktop: CtrlGit cannot open a window there with any
+backend (DirectX 12 panics creating the swapchain, `0x887A0022`; Vulkan segfaults in the Intel UHD 630 driver;
+OpenGL finds no adapter). This is not a CtrlGit bug. The real window runs in the logged-on desktop (session 1)
+through the **desk agent** (`scripts/windows-desk-agent.ps1`), a persistent process there that the scheduled task
+"CtrlGit desk agent" starts at the logon of `headless`. From the Linux node:
+
+```bash
+scripts/win.sh shot <scratchpad>/steps.txt                       # demo repository from scripts/demo-repo.sh
+scripts/win.sh shot <scratchpad>/steps.txt --repo <scratchpad>/repo --hold a.txt
+```
+
+It syncs and builds `target\debug\ctrlgit.exe` on Windows (`--release` for the release build, `--no-build` to reuse
+the last one), packs the throwaway repository (the default is `scripts/demo-repo.sh`; `--repo` takes one built here),
+queues the job and waits. The agent starts that build with `CTRLGIT_CONFIG_DIR` in the job folder (a first start,
+never `%APPDATA%\ctrlgit`), plays the steps, stops the app by PID (only a build under `target\`) and marks the job
+done. The shots and logs come back to `target/win-shots/<id>/`: open the PNGs with the Read tool. `--hold <file>`
+keeps a file of the repository open without sharing write or delete, as an editor or Excel does, for the "file in
+use" paths of rebase, checkout and discard.
+
+The steps file is one step per line (the format is in the header of `scripts/windows-real-window.ps1`):
 
 ```text
 # open the palette and run Rebase Current Branch onto... main
@@ -121,25 +114,39 @@ sleep 15000
 shot after-rebase
 ```
 
-- `activate` waits (up to 60 s) for the test window and brings it to the front; start with it, then
-  sleep a few seconds for the first frame. `keys` takes `SendKeys` syntax (`^` Ctrl, `+` Shift,
-  `%` Alt, `{ENTER}`); `type` sends text literally.
-- Leave **15 s after an action that runs git** when the machine is loaded (a build or the test suite
-  running): the antivirus slows every git process, and a shot taken too early shows the busy state.
-- Prefer the command palette and shortcuts to clicks: they do not depend on the layout. For a click,
-  take a first run with only `activate` and `shot`, read the coordinates off that screenshot
-  (`drive.log` prints the window rectangle) and keep `-ConfigDir` so the layout stays the same.
-- One driver run plays the whole file. If you ever change the script to start a task twice, wait until
-  the task is no longer `Running` first: Windows silently ignores a start of a running task.
+- `activate` waits (up to 60 s) for the test window and brings it to the front; start with it, then sleep a few
+  seconds for the first frame. `keys` takes `SendKeys` syntax (`^` Ctrl, `+` Shift, `%` Alt, `{ENTER}`); `type` sends
+  text literally.
+- Leave **15 s after an action that runs git** when the machine is loaded: the antivirus slows every git process, and
+  a shot taken too early shows the busy state.
+- Prefer the command palette and shortcuts to clicks: they do not depend on the layout. For a click, take a first run
+  with only `activate` and `shot`, and read the coordinates off that screenshot (`drive.log` prints the window
+  rectangle).
+- **Reading the results**: the PNGs are the whole desktop (1920x1080, the dummy DisplayPort plug), in step order.
+  Status-bar messages are at the bottom left of the window, toasts at the bottom right; Windows notifications may
+  cover the bottom-right corner. `drive.log` says what each step did, `app.log` is the app's stdout (the `[git]`
+  trace of every command the steps caused), `app.err.log` its stderr (a panic and its backtrace). If no window
+  appears, read `app.err.log` first.
 
-**Reading the results**: open the PNGs in `<Out>\shots\` with the Read tool (`NN-name.png`, in step
-order; the whole desktop, 1920x1080 on this machine). A console window (the task's PowerShell)
-may show behind the app: ignore it. Status-bar messages are at the bottom left of
-the window, toasts at the bottom right; Windows notifications may cover the bottom-right corner.
-`<Out>\drive.log` says what each step did (and `ERROR ...` with a hint when the screen is locked),
-`<Out>\app.log` is the app's stdout (the `[git]` trace of every command the steps caused), and
-`<Out>\app.err.log` its stderr (a panic and its backtrace). If no window appears, look at
-`app.err.log` first, then `ctrlgit_crash.log` in `%TEMP%`.
+**When `win.sh shot` says the agent is not running or the screen is not usable**, it prints what it found (who is
+logged on, whether the session is locked, the agent's processes, the task's state and its log). The fixes:
+
+- *Task not created*: Matteo runs, once (it registers the task for the logon of `headless` and starts it):
+  ```bash
+  ssh win 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\headless\Projects\ctrlgit\scripts\windows-desk-agent.ps1 -Install'
+  ```
+  Claude never creates or changes scheduled tasks; `-Uninstall` removes it.
+- *Nobody logged on*: the node logs on `headless` automatically at boot (autologon, `AutoAdminLogon=1`); a reboot
+  brings the desktop and the agent back.
+- *Screen locked or console taken*: nobody should RDP into the node: RDP takes the console session and locks it when
+  it disconnects. `tscon 1 /dest:console` from an elevated prompt on the node gives the session back to the console.
+  The agent keeps the display awake while it runs; the screen saver must not ask for a password.
+- When a sync changes its script the agent starts its task again; if it is not running at all, `win.sh shot` starts
+  the task. Its log is `target\desk\agent.log` in the Windows checkout. A timeout, Ctrl+C or `win.sh stop` cancels
+  the job: the app and its child processes are closed.
+
+`scripts/windows-real-window.ps1` is the older one-shot way, from a shell on Windows itself: it creates two temporary
+scheduled tasks per run, so Claude cannot run it. Use `win.sh shot`.
 
 ## Prefer a headless test when possible
 

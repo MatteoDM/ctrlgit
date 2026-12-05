@@ -23,6 +23,17 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - A `PostToolUse` hook formats every `.rs` file Claude writes (`.claude/hooks/rustfmt.sh`); `cargo fmt --all --check`
   is still part of `verify`.
 
+## Machines
+
+- **The Linux node** (`omarchy`, user `headless`, `/home/headless/Work/ctrlgit`) is where Claude
+  works: edits, builds, the Linux suite, the app on a virtual screen (`run-app` skill), commits.
+- **The Windows node** (`headlesswin11`, SSH host `win` from the Linux node; its address is in `~/.ssh/config`) runs the Windows suite,
+  clippy, packages and the Linux packages (Docker Desktop) on command, through `scripts/win.sh` (`windows-node`
+  skill), with no Claude session needed there; Matteo copies nothing between machines. Its only checkout,
+  `C:\Users\headless\Projects\ctrlgit`, belongs to `win.sh`: each sync overwrites it with this node's working tree.
+- **Matteo's laptop** only runs the Claude app: at most he pulls and runs CtrlGit there. Never build or run anything
+  on it.
+
 ## Rules
 
 - Every change is judged on very large repositories and on a Windows machine whose antivirus makes each git process
@@ -45,12 +56,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - **Never run the app against Matteo's real settings.** Set `CTRLGIT_CONFIG_DIR` to a scratch folder for any manual
   run (on Windows `APPDATA`/`XDG_CONFIG_HOME` do not isolate it), use a throwaway repository (`run-app` skill), and
   stop a stray instance by PID after checking its path is `target\debug`, never by name: Matteo has CtrlGit installed.
-- **Line endings.** The Windows checkout is CRLF (`core.autocrlf=true`). Git Bash's `sed -i` silently turns a file into
-  LF and a `\r` in its pattern never matches: edit with the Edit tool, or a Python script that reads and writes bytes
-  (or uses `newline=""`) and asserts each replacement matched.
-- **Worktrees** (`.claude/worktrees/*`): build with `CARGO_TARGET_DIR=D:/Local_projects/ctrlgit/target` to reuse
-  the main checkout's dependencies. The Bash tool refuses compound commands that mention `git` there (even inside
-  `ctrlgit`): split them, or put them in a script file.
-- Do not run the test suite while a Docker build is running: timing-sensitive tests fail.
-- The native Linux suite runs on the SSH host `omarchy` (a session started with the `omarchy_headless` preset); it gets
-  code only from GitHub, so commit and push first. Docker `rust:1-trixie` is a fallback with known flaky index tests.
+- **Line endings.** The Windows checkout is CRLF (`core.autocrlf=true`); this node's is LF. Never edit files in the
+  Windows checkout (the next sync discards it): change them here and `win.sh sync`. On Windows, Git Bash's `sed -i` silently turns a file into
+  LF and a `\r` in its pattern never matches.
+- **Worktrees** (`.claude/worktrees/*`): don't point `CARGO_TARGET_DIR` at the main checkout's `target`: cargo then
+  type-checks or runs the other checkout's crates, and another session's build holds the lock. Reflink-copy
+  `target/debug/{deps,build,.fingerprint}` into `~/.cache/ctrlgit-wt/<name>/target/debug` (seconds on btrfs), run
+  `cargo clean -p ctrlgit-core -p ctrlgit-ui -p ctrlgit` there and build with that `CARGO_TARGET_DIR`. The Bash tool
+  refuses compound commands that mention `git` there (even inside `ctrlgit`): split them, or put them in a script
+  file. `win.sh` works from a worktree too: it syncs that worktree's files.
+- Do not run the test suite while a Docker build is running: timing-sensitive tests fail. `win.sh test` refuses to
+  start while a container or a `docker build` runs on the Windows node.
+- `win.sh` runs one job at a time across every checkout of this node; a second one waits. Its full output is in
+  `target/win-logs/`. A closed SSH connection does not stop a job on Windows: stop one with `win.sh stop`.
