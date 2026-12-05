@@ -299,6 +299,35 @@ pub fn hard_reset_asked(
     })
 }
 
+/// [`hard_reset_asked`] with nothing asked, as the app runs it with the Hard Reset confirmation
+/// turned off: an empty preview, so the reset runs only when it throws nothing away. Refused
+/// otherwise, with nothing touched, naming what would go and how to go on (Matteo, 2026-12-05:
+/// the setting turns off the question, not the guard). One read, as the asked reset's.
+pub fn hard_reset_unasked(root: &str, hash: &str) -> AppResult<Discarded> {
+    let plan = super::working_tree_guard::plan_hard_reset(root, hash)?;
+    let read = plan.preview();
+    // What is on disk, and what only the staging area holds (a file staged, then deleted).
+    let mut would_go: Vec<String> = read.lost;
+    would_go.extend(read.lost_staged);
+    would_go.sort();
+    would_go.dedup();
+    if !would_go.is_empty() {
+        let names: Vec<&String> = would_go.iter().collect();
+        let it = if names.len() == 1 { "it" } else { "them" };
+        return Err(AppError::Refused(format!(
+            "Nothing was reset: it would throw away {}, which no commit holds, and the Hard \
+             Reset confirmation is off, so nothing was asked. Commit {it}, or stash {it} with \
+             the untracked files included, first; or turn the confirmation on (Settings → \
+             Confirmations → Hard reset, the palette's Preferences: Confirmations) to see what \
+             goes and be asked.",
+            super::working_tree_guard::quoted_names(&names)
+        )));
+    }
+    let aside = plan.aside();
+    let binned = plan.run(Some(&WorkingTreePreview::default()))?;
+    Ok(Discarded { binned, aside })
+}
+
 fn hard_reset_as(
     root: &str,
     hash: &str,

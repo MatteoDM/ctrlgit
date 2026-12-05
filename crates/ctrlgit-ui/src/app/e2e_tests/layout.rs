@@ -244,8 +244,8 @@ fn show_interactive_rebase(d: &mut Driver, repo: &Path) {
 }
 
 /// No text drawn over other text, nor squeezed one character per row, with very long names, at
-/// several window sizes: graph, commit card, working changes, sidebar, Compare, the conflicts
-/// panel, the merge tool and the interactive rebase editor (also in a laptop's window at the
+/// several window sizes: graph, commit card, working changes, sidebar, Compare, the Hard Reset's
+/// question, the conflicts panel, the merge tool and the interactive rebase editor (also in a laptop's window at the
 /// largest zoom, and narrower).
 #[test]
 fn e2e_layout_survives_very_long_names() {
@@ -399,6 +399,35 @@ fn e2e_layout_survives_very_long_names() {
             check(&d, "console", &mut problems);
             d.key(Key::J, Modifiers::CTRL);
             d.settle();
+            // *Hard Reset*: its question names the deep file the reset throws away, one per line.
+            // After the console: its read adds git commands to the console's list.
+            {
+                d.settle_until_still();
+                let before = d.texts.clone();
+                let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+                d.app
+                    .request_destructive(DestructiveAction::HardReset { hash: head });
+                d.settle();
+                d.settle_until_still();
+                if !d
+                    .visible_labels()
+                    .iter()
+                    .any(|label| label.contains(&format!("\n    {LONG_PATH}")))
+                {
+                    problems.push(format!(
+                        "[{}x{}] the Hard Reset's question does not name the long path",
+                        size.x, size.y
+                    ));
+                }
+                for problem in d.overlay_problems(&before) {
+                    problems.push(format!(
+                        "[{}x{} font {ui_font} hard reset] {problem}",
+                        size.x, size.y
+                    ));
+                }
+                d.click_label("Cancel");
+                d.settle();
+            }
         }
         // A laptop at 1280 × 820 points (full HD, Windows' scale at 150 %) at CtrlGit's largest
         // zoom (1.8 × `UI_ZOOM_BASE`): about 646 × 414 points, where the side panels narrow to

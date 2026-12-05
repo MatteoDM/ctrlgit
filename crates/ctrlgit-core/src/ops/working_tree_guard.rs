@@ -207,6 +207,9 @@ pub(crate) struct Guard<'r> {
     /// Of `lost`, the files whose deletion is staged but that are still in the folder, which a
     /// restore to `HEAD` writes over ([`WorkingTreePreview::written_over`]).
     written_over: Vec<String>,
+    /// What only the staging area holds, with no file on disk, that the action throws away
+    /// ([`WorkingTreePreview::lost_staged`]); a Hard Reset's only.
+    lost_staged: Vec<String>,
     /// The files marked *Assume Unchanged* with a staged change under a folder restored to
     /// `HEAD`: a `git reset` rewrites their index entries and drops the mark, which
     /// [`Guard::mark_assumed_again`] puts back.
@@ -239,6 +242,7 @@ impl<'r> Guard<'r> {
             lost: BTreeSet::new(),
             to_bin: Vec::new(),
             written_over: Vec::new(),
+            lost_staged: Vec::new(),
             assumed_staged: Vec::new(),
             also_kept: Vec::new(),
             whole_listing: None,
@@ -817,6 +821,7 @@ impl<'r> Guard<'r> {
             to_trash: self.to_bin.clone(),
             aside: self.aside.clone(),
             written_over: self.written_over.clone(),
+            lost_staged: self.lost_staged.clone(),
             kept,
             refusal: None,
             refused_by_the_bin: false,
@@ -4176,24 +4181,45 @@ impl Guard<'_> {
         // of the index with its content is no work to lose (counter-review of phase 2a).
         let base = if has_head { "HEAD" } else { commit };
         let head = worktree_diff(root, Some(base), &everything, false)?;
-        let added: Vec<String> = nul_separated(&git_exec(
+        // What the index has that `base` does not: `A` a file staged as new (or with `git add
+        // -N`), any other status but a deletion a staged version. One read for both.
+        let staged = git_exec(
             root,
             &[
                 "diff",
                 "--cached",
-                "--name-only",
+                "--name-status",
                 "-z",
                 "--no-renames",
                 "--ignore-submodules=all",
-                "--diff-filter=A",
                 "--ita-visible-in-index",
                 base,
             ],
-        )?);
+        )?;
+        let mut added: Vec<String> = Vec::new();
+        let mut staged_versions: Vec<String> = Vec::new();
+        let mut fields = staged.split('\0');
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if status.starts_with('A') {
+                added.push(path.to_string());
+            }
+            if !status.starts_with('D') && !status.starts_with('U') && !path.is_empty() {
+                staged_versions.push(path.to_string());
+            }
+        }
         let mut lost: BTreeSet<String> = BTreeSet::new();
         lost.extend(head.changed.iter().chain(&head.unmerged).cloned());
         lost.extend(added.iter().cloned());
         lost.retain(|path| a_file_on_disk(path));
+        // A version only the index holds, its file gone from the disk (`git add f; rm f`): the
+        // reset throws it away and the bin has nothing to take. Named apart, so the question and
+        // the reset without a question see it (counter-review of phase 2b). A path in the way of
+        // nothing on disk: no `stat` more than one per such file.
+        let mut lost_staged: Vec<String> = staged_versions
+            .into_iter()
+            .filter(|path| meta(path).is_none())
+            .collect();
+        lost_staged.sort();
 
         // The files marked Assume Unchanged or Skip Worktree, which no diff shows as changed on
         // disk (git takes them for the index's).
@@ -4437,6 +4463,7 @@ impl Guard<'_> {
             self.aside = aside;
         }
         self.written_over = written_over;
+        self.lost_staged = lost_staged;
         self.looked = true;
         Ok(marked_written)
     }

@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -105,7 +105,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | 1b | **Le finestre con un repository in un registro.** *Create Pull Request*, *Search Code*, *Range-Diff*, *Sparse Checkout*, il menu del trascinamento, i popup… dietro un tratto o un registro comune che `close_what_is_about_the_repository_left` scorre, invece dell'elenco a mano. | fatta: il registro in `app/repo_windows.rs` (un tratto `RepoWindow` per le finestre con una radice: la radice e cosa dire alla chiusura) nomina **ogni campo** di `CtrlGitApp` in un pattern senza `..`, come fanno `SettingsState` e `LargeRepo`: un campo nuovo non compila finché non è messo fra ciò che il cambio chiude o fra il resto, con il perché; due domande delle Impostazioni dimenticate (*Turn On for This Repository…* del file system monitor, *Force Unlock…* di un lock LFS) ora si chiudono. |
 | 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | fatta: le risposte dei dialoghi girano in una funzione sola, `run_dialog` in `app/dialog_runs.rs`, che riceve la radice data a `open_dialog` e la passa a ogni azione (23 risposte, 28 azioni con i sei pulsanti di *Edit Submodule*); i lavori, le letture e i dialoghi che aprono partono da quella (`queue_local_job_in`, `read_then_in`, `open_dialog(root, …)`…); `tests/dialog_actions_root.rs` segue le chiamate da `run_dialog` e vieta `self.repo_root` letto per agire. Nessuna azione agiva sul repository sbagliato. Domanda 6, risposta di Matteo: no, il dialogo chiuso dal cambio resta chiuso e la barra di stato lo dice; la parte opzionale non si fa. |
 | 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | fatta: `Guard::plan_a_hard_reset` legge l'insieme (provato di nuovo con Git 2.56, con quattro cose che il piano non diceva: sotto) e `HardResetPlan` lo esegue con `check_asked`, `bin_planned`, `finish`; `ops::hard_reset` e `ops::hard_reset_asked`, `WorkingTreeAction::HardReset`; perso è il lavoro che nessun commit tiene; un repository di mezzo (anche uno in cui git scriverebbe i file del commit) e un file marcato con modifiche che il commit cambia fanno rifiutare prima; `-c submodule.recurse=false`; `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard` e il modo fatto con `format!("--…")` (visto fallire), eccezioni 4 (6 righe), invariate; grafo e reflog passano da `run_destructive` con la conferma di oggi e l'errore come i discard; 19 test core, un e2e, `HardReset` nel generatore. |
-| 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | da fare |
+| 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | fatta: `guarded_action` dà `WorkingTreeAction::HardReset`, e la conferma dei due ingressi (grafo e reflog; nella palette l'Hard Reset non c'è) si apre con il testo e si completa con la lettura su un thread, come quella dei discard: nomina i file che vanno (otto, uno per riga, poi quanti altri), se vanno nel Cestino o sono persi a Cestino spento, ciò che resta e perché, oppure il rifiuto; *Hard reset* si accende alla lettura e resta spento su un rifiuto. La risposta chiama `hard_reset_asked` con l'anteprima mostrata, nel repository del dialogo; a conferma spenta `hard_reset_unasked` (l'anteprima vuota) rifiuta se qualcosa andrebbe perso, e la barra di stato nomina i file e dice come andare avanti; l'errore passa da `failed()`. Il testo dice che *Undo* rimette i commit e non le modifiche. Dalla contro-revisione: una versione solo in stage con il file cancellato è ora letta (`lost_staged`), nominata e rifiutata a conferma spenta. Due test core, un test unitario, cinque e2e nuovi, un passo nei nomi lunghi. |
 | 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | da fare |
 | 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | da fare |
 | 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | da fare |
@@ -509,3 +509,101 @@ Non è fatto nella 1c.
   roadmap (*Windows*), per la passata della fase 6 o prima, se il nodo arriva.
 - **Il repository di mezzo resta rifiutato** (Matteo, 05/12/2026): CtrlGit fa meno di git, che lo
   cancella con la sua storia; nella 2b nessun *Reset Anyway*.
+
+### Decisioni prese per la fase 2b (05/12/2026)
+
+- **Il ramo di partenza.** Il worktree della 2b era stato tagliato dal ramo dell'altra sessione
+  (`claude/linux-windows-nodes`, `315ad587`), senza la 2a: il ramo è stato rimesso su `main`
+  (`c2ecf083`) prima di cominciare, senza perdere niente (nessun commit suo).
+- **Forma.** Nessun dialogo nuovo: la conferma dell'Hard Reset è la `DestructiveConfirm` dei
+  discard, con la stessa lettura su un thread (`ask_destructive`, `read_then`, `GuardRead`).
+  `guarded_action` dà `WorkingTreeAction::HardReset { commit }`; `GuardPreview::new` scrive la
+  nota del reset sul thread (`hard_reset_note`), non a ogni frame. Le parole della conferma che
+  cambiano fra discard e reset (lo spinner, i due tooltip del pulsante spento, l'errore della
+  lettura) sono in `guard_words`. Il dialogo è largo come quelli che elencano file (560 punti).
+- **Cosa dice.** Subito: "Hard reset the current branch to <id>? …: uncommitted changes are
+  thrown away, and the commits after it leave the branch. Undo puts those commits back, not the
+  changes thrown away." e dove vanno (il Cestino, o persi per sempre a Cestino spento). Dopo la
+  lettura: i file persi, i primi otto uno per riga e poi quanti altri (un reset di cento commit
+  indietro può buttare molto più di ciò che sta nella finestra), con dove vanno; oppure che niente
+  di non committato va perso (e allora la domanda non promette più il Cestino); poi ciò che resta
+  e perché (`note_besides`: *Skip Worktree*, ciò che sta dove il commit scrive i suoi file) e i
+  sottomoduli che restano al loro commit con il loro lavoro; oppure il rifiuto del guard, con il
+  pulsante spento.
+- **La risposta** è `DialogRun::Destructive(action, read.ready())` come per i discard: gira in
+  `run_dialog` con la radice del dialogo e chiama `hard_reset_asked` con l'anteprima mostrata.
+- **Con la conferma spenta: `ops::hard_reset_unasked`**, nuovo nel core accanto a
+  `hard_reset_asked`. È lo stesso controllo dell'anteprima vuota (`plan.run(Some(&vuota))`), ma
+  con un messaggio suo: `hard_reset_asked` con un'anteprima vuota direbbe "the working tree
+  changed since the question", falso quando nessuna domanda c'è stata. Il messaggio nomina i
+  file e dice come andare avanti: "Nothing was reset: it would throw away 'a.txt', which no commit
+  holds, and the Hard Reset confirmation is off, so nothing was asked. Commit or stash it first,
+  or turn the confirmation on (Settings → Confirmations → Hard reset, …)". Una lettura sola. La
+  descrizione dell'impostazione lo dice prima che succeda (`feature-completeness`, regola 4).
+- **L'errore** passa da `discard_error`, che per tutto ciò che non è `PartlyDone` ora chiama
+  `failed()`: il testo non cambia, i rifiuti del guard passano da un punto solo.
+- **Ingressi.** Solo il grafo e il reflog: l'Hard Reset non ha voci nella palette né altri menu
+  (*Reset local branch to remote* è un'altra azione, con l'autostash). Nessuna voce nuova nella
+  palette: il reset va a un commit scelto con il mouse, e verso `HEAD` è *Discard All*, che c'è.
+- **Test.** Core: `the_unasked_hard_reset_refuses_to_throw_work_away_and_says_how_to_go_on`.
+  e2e (`rewrite.rs`): `e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bin`
+  (pulsante spento mentre legge, i file nominati, *Undo* nel testo, `exercise_window`, *Cancel*
+  non tocca niente, confermato i file nel Cestino finto), `…_is_off_for_a_repository_in_its_way`,
+  `e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`,
+  `e2e_hard_reset_refuses_what_changed_since_its_question`; l'e2e della 2a che cliccava *Hard
+  reset* su un reset rifiutato è assorbito da questi (ora il pulsante è spento). In
+  `e2e_layout_survives_very_long_names` un passo con il file dal percorso lungo nominato, messo
+  dopo quello della console: la lettura aggiunge comandi alla console e spingeva fuori vista la
+  riga che quel passo cerca (visto fallire).
+- **Contro-revisione** (un subagent con il diff, prove con git). Niente di grave; corretto:
+  1. *perdita senza nome*: una versione solo in stage con il file cancellato dal disco (`git add
+     f; rm f`) era buttata senza essere nominata (il limite noto della 2a): la domanda diceva
+     "Nothing uncommitted is thrown away" e, a conferma spenta, il reset partiva senza chiedere.
+     Ora il guard la legge con lo stesso `git diff --cached` di prima (`--name-status` al posto
+     di `--diff-filter=A`: nessun processo in più) e la mette in `WorkingTreePreview::lost_staged`;
+     la nota la nomina, persa comunque (il Cestino non ha niente da prendere), `hard_reset_unasked`
+     la rifiuta e `check_still` la conta (una nuova dopo la domanda ferma il reset). Test core
+     `a_staged_version_with_no_file_on_disk_is_named_and_not_lost_unasked`. Per i discard il
+     limite resta com'è;
+  2. la guida diceva che la domanda resta sul suo repository se si cambia repository: il cambio la
+     chiude e niente parte; corretto;
+  3. CHANGELOG e skill dicevano "ogni file" dove la nota ne nomina otto e quanti altri: corretti;
+  4. a Cestino spento la domanda e la nota dicevano "lost for good" due volte, o "lost for good"
+     accanto a "nothing uncommitted is thrown away": letta l'anteprima, la domanda non dice più
+     dove vanno i file (lo dice la nota), anche su un rifiuto;
+  5. la nota del Cestino lento di Windows diceva "the discard waits": ora dice l'azione;
+  6. "Commit or stash it first": uno stash senza `-u` lascia i non tracciati che stanno dove il
+     commit scrive, e il reset resterebbe rifiutato: ora "stash it with the untracked files
+     included";
+  7. `ask_destructive` copiava due volte tutte le righe della lista per un reset che non le usa:
+     non più;
+  8. un test unitario della nota e della domanda (Cestino spento, versioni solo in stage, niente
+     da perdere, la frase del Cestino tolta dopo la lettura).
+  9. un e2e dal reflog (`e2e_hard_reset_from_the_reflog_asks_the_same_question`);
+  10. il rifiuto del Cestino che non terrebbe i file diceva "Nothing can be discarded" anche per
+     il reset: ora "This can't run with the Trash: it would not keep the files it throws away".
+  Lasciati, come nit: il passo dei nomi lunghi guarda le sovrapposizioni del dialogo
+  (`overlay_problems`), come gli altri dialoghi di quel test, e solo alle tre misure della
+  finestra normale; il primo passo dell'e2e mette il dialogo "in lettura" a mano, come l'e2e dei
+  discard, per tenerlo in quello stato.
+- **Limite che resta.** Quando un file ha una versione in stage e un'altra su disco, il Cestino
+  prende quella su disco; quella in stage va persa come con git. La domanda dice "as they are
+  now".
+- **Prestazioni.** Nessun processo git in più per la lettura (lo stesso numero di prima:
+  `a_hard_reset_runs_a_handful_of_git_commands` invariato), uno `stat` per versione in stage
+  senza file; la nota è scritta una volta sul thread; per frame solo il disegno delle stringhe.
+- **Prova nella finestra vera** (Xvfb, build debug del worktree, `CTRLGIT_CONFIG_DIR` e il
+  Cestino, `XDG_DATA_HOME`, in una cartella di prova, due repository usa e getta): dal menu del
+  grafo *Hard (discard all changes)* verso `base` con una modifica, un file nuovo in stage e una
+  modifica in `src/`: la domanda nomina i tre file e dice che vanno nel Cestino (non il file che
+  `HEAD` ha e `base` no); confermato, il ramo è a `base` e i tre file sono nel Cestino. Verso il
+  commit che ha un file `vendor` dove ora c'è un repository: la domanda dice il rifiuto e
+  *Hard reset* resta spento; cliccato, niente parte (nessun `reset --hard` nel registro dei
+  comandi, il repository intatto). La lettura è troppo veloce per fotografare *Checking…*: la
+  tiene l'e2e.
+- **Verify** (05/12/2026, Linux, dopo le correzioni 1–8 della contro-revisione; dopo la 9 e la 10
+  i test dell'Hard Reset, del Cestino e dell'anteprima, core e UI): suite completa 2866
+  passati, 0 falliti, 35 ignorati; `clippy --workspace --all-targets -D warnings` pulito; `fmt
+  --check` pulito; clippy per `x86_64-pc-windows-msvc` e `aarch64-apple-darwin` (toolchain di
+  `~/.cache/ctrlgit-cross`) puliti. La suite su Windows non è stata fatta: `scripts/win.sh` non
+  è su `main` (è sul ramo `claude/linux-windows-nodes`).
