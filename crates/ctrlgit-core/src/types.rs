@@ -663,6 +663,15 @@ pub struct RepoState {
     pub remote_only_tags: Vec<RemoteTag>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
+    /// What git said when `git worktree list` failed twice (an unreadable `locked` in
+    /// `.git/worktrees/<name>`): `worktrees` is then empty because it could not be read, not
+    /// because there are none, and the sidebar says so. Read with the state, by the same refresh.
+    #[serde(
+        rename = "worktreesError",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub worktrees_error: Option<String>,
     pub submodules: Vec<Submodule>,
     pub remotes: Vec<String>,
     #[serde(rename = "remoteDetails", default)]

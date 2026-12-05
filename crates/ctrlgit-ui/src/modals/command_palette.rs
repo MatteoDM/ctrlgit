@@ -106,6 +106,9 @@ pub struct PaletteContext {
     pub drifting_submodules: bool,
     /// A linked worktree other than the one open, which can be removed.
     pub removable_worktrees: bool,
+    /// `git worktree list` failed (`RepoState::worktrees_error`): whether there are worktrees
+    /// to remove is not known.
+    pub worktrees_unreadable: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
     /// The rebase in progress is a drop of commits from the graph: the commands say "Drop".
@@ -1129,6 +1132,9 @@ impl PaletteCommand {
             SyncSubmoduleUrl if !c.drifting_submodules => {
                 Some("Git uses the URL .gitmodules gives for every submodule")
             }
+            RemoveWorktree if c.worktrees_unreadable => {
+                Some("Can't read the worktree list: see the WORKTREES section of the sidebar")
+            }
             RemoveWorktree if !c.removable_worktrees => {
                 Some("No linked worktree other than the one open")
             }
@@ -2044,6 +2050,7 @@ mod tests {
             nested_repositories: true,
             drifting_submodules: true,
             removable_worktrees: true,
+            worktrees_unreadable: false,
             operation: Some("rebase".to_string()),
             dropping: false,
             has_conflicts: false,

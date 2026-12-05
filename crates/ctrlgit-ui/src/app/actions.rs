@@ -845,6 +845,7 @@ impl CtrlGitApp {
                     .iter()
                     .any(|w| !w.main && !w.current && !w.prunable)
             }),
+            worktrees_unreadable: repo.is_some_and(|r| r.worktrees_error.is_some()),
             operation: repo.and_then(|r| r.operation.clone()),
             dropping: self.drop_in_progress(),
             has_conflicts: repo

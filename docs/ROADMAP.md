@@ -853,9 +853,12 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - **Lista dei worktree che non si legge** (`7874384`, 04/12/2026, contro-revisione 05/12/2026): la
   corsa con un unlock è letta una seconda volta, e Undo/Redo di un drop non usano più la lista
   (`%(worktreepath)`). Quando la lettura fallisce per sempre (un `locked` illeggibile, una cartella
-  di amministrazione rotta) la barra laterale dice "(No worktrees)" senza il perché, come prima.
-  Da fare (si può fare su Linux): dire nella barra laterale che la lista non si legge, con l'errore
-  di git, invece di "(No worktrees)".
+  di amministrazione rotta) la barra laterale dice *Can't read the worktree list*, con l'errore di
+  git nel tooltip, invece di "(No worktrees)", e la palette lo dà come ragione per *Remove
+  Worktree* (05/12/2026). Resta: finché la lista non si legge, *Add Worktree* non avvisa di un ramo
+  già estratto in un altro worktree (lo rifiuta git) e, aperto da un worktree collegato, propone la
+  cartella accanto a quello invece che accanto al principale; il grafo non mostra i badge dei
+  worktree.
 
 ## 4. Test e infrastruttura
 

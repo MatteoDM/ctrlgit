@@ -9,6 +9,17 @@ use ctrlgit_core::types::RepoState;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 
+/// The WORKTREES row when `git worktree list` fails (`RepoState::worktrees_error`).
+pub(crate) const WORKTREES_UNREADABLE: &str = "  \u{E4E0} Can't read the worktree list";
+
+/// The tooltip of that row: git's own words, and that the next refresh reads the list again.
+pub(crate) fn worktrees_unreadable_tooltip(error: &str) -> String {
+    format!(
+        "`git worktree list` failed:\n{error}\n\nFix the cause and refresh ({}) to read the list again.",
+        crate::keys::Shortcut::Refresh.label()
+    )
+}
+
 mod branch_tree;
 pub mod keys;
 
@@ -3819,7 +3830,9 @@ Right-click for options",
             }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Tree, "WORKTREES", Some(repo.worktrees.len()), &[HeaderButton::add("Add worktree...")], None);
+                // A list git could not read has no count: it is not empty.
+                let count = repo.worktrees_error.is_none().then_some(repo.worktrees.len());
+                let header = render_collapsing_section_header(ui, Codicon::Tree, "WORKTREES", count, &[HeaderButton::add("Add worktree...")], None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
             });
@@ -3827,7 +3840,13 @@ Right-click for options",
                 worktrees_header.toggle();
             }
             let (arrow, _, body_opt) = worktrees_header.body(|ui| {
-                if repo.worktrees.is_empty() {
+                if let Some(error) = &repo.worktrees_error {
+                    // Read again by the next refresh; what git said is in the tooltip.
+                    ui.label(egui::RichText::new(WORKTREES_UNREADABLE).font(font_small()).color(warning()))
+                        .on_hover_ui(|ui| {
+                            ui.label(worktrees_unreadable_tooltip(error));
+                        });
+                } else if repo.worktrees.is_empty() {
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(text_dim()));
                 }
                 for wt in &repo.worktrees {
