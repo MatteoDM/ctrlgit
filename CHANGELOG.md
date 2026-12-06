@@ -176,6 +176,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   The discard answered *Discarded* but left that staged change in place (`git diff --cached`
   still listed the file). It now does what *Discard all changes* does: the staged change goes,
   and the file keeps its local changes and its mark.
+- ***Deinitialize Submodule…* and *Delete This Submodule…* name a broken repository inside the
+  submodule.** A folder in the submodule whose `.git` git cannot open (a half-copied clone) is
+  shown by no list, and `git submodule deinit` deleted it with the submodule's folder, its history
+  included, while the dialog said nothing was lost and the bin did not take it. Both dialogs now
+  name it, with a bare repository in the submodule, as they name a repository of its own in it,
+  and with *Move discarded files to the Recycle Bin* on it goes to the bin first.
 
 ## [0.28.0] - 2026-12-03
 

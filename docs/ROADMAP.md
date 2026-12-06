@@ -181,12 +181,6 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-- [ ] ***Delete* e *Deinitialize* di un sottomodulo con dentro una cartella dal `.git` rotto o un
-  repository bare** (sospetto della pulizia del 05/12/2026, dalla verifica Windows 2026-12-02,
-  10): `work_deinit_deletes` (`ops/submodule.rs:1341`) conta il lavoro da `changed`, `untracked` e
-  `kept_repositories`, non i repository rotti e bare che la stessa lettura trova; con *Force* se ne
-  andrebbero senza essere nominati e senza passare dal Cestino. Prima riprodurre con un test core;
-  vale per tutti i sistemi.
 - [ ] **La domanda di fiducia: righe senza limite e valori con a capo** (verifica Windows
   2026-12-02, 1; era nella sezione 2): `prompt_modal.rs` disegna una riga per comando, senza limite
   né virtualizzazione (con `help.autocorrect` ogni alias è una riga), e `shown_trust_command` taglia
@@ -215,6 +209,14 @@ Tra parentesi, i client che ce l'hanno.
   `handle_shortcuts` (`app/shortcuts.rs`) li ferma solo quando si scrive in un campo, non quando un
   dialogo è sopra (`something_on_top`), come fa già `Ctrl+P`. Un `Ctrl+Z` con una domanda aperta
   lancia l'Undo, che riscrive la storia. Fatto: aspettano il dialogo, un test e2e.
+- [ ] ***Delete* e *Deinitialize* di un sottomodulo con un `.git` rotto in una cartella tracciata**
+  (contro-revisione del 06/12/2026, resto della voce corretta quel giorno): la lettura cerca i
+  repository rotti e bare solo nelle cartelle non tracciate del sottomodulo, come i discard
+  (`kept_repositories`). Una cartella i cui file sono in stage o tracciati nel sottomodulo (un clone
+  copiato a metà e aggiunto con `git add -A`) ha il suo `.git` cancellato da `deinit` senza essere
+  nominato né messo nel Cestino (ci vanno solo i suoi file elencati). Il discard copre il caso con
+  `keep_repositories_holding` sui file dell'indice; qui costerebbe una visita delle cartelle di
+  tutti i file del sottomodulo all'apertura del dialogo: da misurare su un sottomodulo grande.
 - [ ] **`GIT_NO_LAZY_FETCH` non impostato** (review 2026-12-01b, fase 1): in un partial clone una
   lettura di CtrlGit può avviare un fetch dal remote promisor (rete, attesa, credenziali) su
   un'azione che dovrebbe solo leggere. Fatto: la variabile nell'ambiente dei processi git di
@@ -718,7 +720,8 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
     funzione: una prova sola può bastare);
   - Windows, non provati: il conteggio *N file(s), M of them in repositories that stay* e il pulsante
     spento del discard dei soli file di un repository tenuto (verifica, 10; *Delete* e
-    *Deinitialize* con le cartelle dal `.git` rotto sono in *Alta priorità*: un sospetto di tutti i sistemi);
+    *Deinitialize* con le cartelle dal `.git` rotto: riprodotto e corretto il 06/12/2026, su tutti i
+    sistemi);
   - Windows, nella finestra vera, non provati: *Combine* della barra del merge tool, 1920 px, il
     restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
   - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni

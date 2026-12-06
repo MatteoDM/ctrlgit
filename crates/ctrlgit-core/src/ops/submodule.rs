@@ -1378,6 +1378,11 @@ fn work_deinit_deletes(root: &str, path: &str, force: bool) -> AppResult<Option<
                     .into_iter()
                     .map(|file| format!("{prefix}{file}")),
             );
+            work.extend(
+                repositories_no_list_shows(&repo_root)?
+                    .into_iter()
+                    .map(|folder| format!("{prefix}{folder}")),
+            );
             if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH
                 && repo.join(".gitmodules").exists()
             {
@@ -1517,19 +1522,25 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
     };
     // Every repository checked out in it, its nested submodules with nothing listed too: what
     // no list shows is in any of them.
-    let mut pending = vec![(sub, 0)];
-    while let Some((repo, depth)) = pending.pop() {
+    let mut pending = vec![(sub, String::new(), 0)];
+    let mut unlisted_repositories = Vec::new();
+    while let Some((repo, prefix, depth)) = pending.pop() {
         let repo_root = repo.to_string_lossy().into_owned();
         let (ignored, assumed) = super::working_tree_guard::deleted_unlisted(&repo_root)?;
         lost.ignored += ignored;
         lost.assumed += assumed;
+        unlisted_repositories.extend(
+            repositories_no_list_shows(&repo_root)?
+                .into_iter()
+                .map(|folder| format!("{prefix}{folder}")),
+        );
         if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH && repo.join(".gitmodules").exists() {
             for (path, _) in
                 crate::git::parse::declared_submodules(&repo_root, false).unwrap_or_default()
             {
                 let nested = repo.join(&path);
                 if nested.join(".git").exists() {
-                    pending.push((nested, depth + 1));
+                    pending.push((nested, format!("{prefix}{path}/"), depth + 1));
                 } else {
                     lost.nested_not_checked_out +=
                         not_checked_out_contents(&repo_root, &path).len();
@@ -1537,7 +1548,38 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
             }
         }
     }
+    // A repository git does not open goes whole, named as its folder: its files git lists (those
+    // of a bare one) are named and counted with it, not one by one.
+    if !unlisted_repositories.is_empty() {
+        let inside = |file: &String| {
+            unlisted_repositories
+                .iter()
+                .any(|folder| file.starts_with(folder.as_str()) && file != folder)
+        };
+        let files_inside = found.untracked.iter().filter(|file| inside(file)).count();
+        lost.untracked = lost.untracked - files_inside + unlisted_repositories.len();
+        lost.named.retain(|file| !inside(file));
+        lost.named.extend(unlisted_repositories);
+        lost.named.sort_unstable();
+        lost.named.dedup();
+    }
     Ok(lost)
+}
+
+/// The folders of the repository at `repo_root` (a submodule, or one nested in it, checked out)
+/// that `git submodule deinit` deletes with the submodule's folder although they are
+/// repositories no status lists as one: a folder whose `.git` git does not open (a half-copied
+/// clone: git skips the `.git` and lists nothing else of it) and a bare repository (listed file
+/// by file), in its untracked folders, as the other discards find them to keep them
+/// ([`super::working_tree_guard::kept_repositories`]). Paths from `repo_root`, ending in `/`.
+/// One `git ls-files` and a walk of the untracked folders.
+fn repositories_no_list_shows(repo_root: &str) -> AppResult<Vec<String>> {
+    Ok(
+        super::working_tree_guard::kept_repositories(repo_root, &[".".to_string()])?
+            .into_iter()
+            .map(|kept| kept.path)
+            .collect(),
+    )
 }
 
 /// Puts the submodule at `path` back as the parent records it, doing what `shown`, the preview
