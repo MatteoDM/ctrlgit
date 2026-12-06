@@ -2561,6 +2561,109 @@ fn e2e_the_palette_rebases_the_current_branch_interactively_onto_a_branch() {
     );
 }
 
+/// The release review of 2026-12-06, I2: *Interactive Rebase 'a' onto 'b'…* with `a3` squashed
+/// into `a2`, which conflicts with `b`: resolved in the panel and continued, the squashed commit
+/// was named `# This is a combination of 2 commits.` (the panel's *Continue Rebase* ran `git -c
+/// commit.cleanup=scissors rebase --continue`, which held for the squash too). Its message is the
+/// one `git rebase --continue` by hand gives; changed in the panel, the stopped step's.
+#[test]
+fn e2e_a_conflict_before_a_squash_continued_from_the_panel_gives_gits_message() {
+    run_isolated!(
+        "e2e_a_conflict_before_a_squash_continued_from_the_panel_gives_gits_message",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            for (name, summary, expected) in [
+                ("as_prepared", None, "a2: change l2\n\na3: add a3"),
+                (
+                    "changed",
+                    Some("a2, reworded"),
+                    "a2, reworded\n\na3: add a3",
+                ),
+            ] {
+                let repo = area.join(name);
+                fs::create_dir_all(&repo).expect("create repository");
+                git(&repo, &["init", "-q", "-b", "main"]);
+                git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+                git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+                git(&repo, &["config", "core.autocrlf", "false"]);
+                fs::write(repo.join("f.txt"), "l1\nl2\nl3\n").unwrap();
+                git(&repo, &["add", "-A"]);
+                git(&repo, &["commit", "-qm", "init"]);
+                git(&repo, &["switch", "-q", "-c", "b"]);
+                fs::write(repo.join("f.txt"), "l1\nB2\nl3\n").unwrap();
+                git(&repo, &["commit", "-qam", "b: change l2"]);
+                git(&repo, &["switch", "-q", "-c", "a", "main"]);
+                fs::write(repo.join("f.txt"), "l1\nA2\nl3\n").unwrap();
+                git(&repo, &["commit", "-qam", "a2: change l2"]);
+                fs::write(repo.join("a3.txt"), "a3\n").unwrap();
+                git(&repo, &["add", "a3.txt"]);
+                git(&repo, &["commit", "-qm", "a3: add a3"]);
+                // A change for the driver to wait for, which the rebase leaves alone.
+                fs::write(repo.join("notes.txt"), "mine\n").unwrap();
+                let repo = canonical_path(&repo).expect("canonicalize");
+                let mut d = Driver::open(&repo);
+
+                d.app
+                    .execute_palette_command(PaletteCommand::InteractiveRebaseCurrentOnto);
+                d.settle();
+                d.type_text("b");
+                d.settle();
+                d.key(Key::Enter, Modifiers::NONE);
+                d.target("Start Rebase").expect("the editor is shown");
+                let editor = d.app.rebase_editor.as_mut().expect("the editor");
+                assert_eq!(
+                    editor
+                        .rows
+                        .iter()
+                        .map(|row| row.commit.subject().to_string())
+                        .collect::<Vec<_>>(),
+                    ["a3: add a3", "a2: change l2"],
+                    "newest first"
+                );
+                editor.set_action(0, ctrlgit_core::interactive_rebase::RebaseAction::Squash);
+                d.settle();
+                d.click_label("Start Rebase");
+                d.run_until("the rebase to stop on the conflict", |app| {
+                    app.rebase_editor.is_none()
+                        && jobs_and_their_refresh_done(app)
+                        && app.repo_state.as_ref().is_some_and(|r| {
+                            r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+                        })
+                });
+                d.settle();
+                assert_eq!(d.app.inspector_state.operation_summary, "a2: change l2");
+
+                d.click_label("C f.txt");
+                d.click_label("Take all of B");
+                d.click_label("Save and mark resolved");
+                d.run_until("the conflict to be resolved", |app| {
+                    app.repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+                        && !app.is_refreshing
+                });
+                if let Some(summary) = summary {
+                    d.app.inspector_state.operation_summary = summary.into();
+                }
+                d.click_label("Continue Rebase");
+                d.run_until("the rebase to finish", |app| {
+                    !app.git_action_running()
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|r| r.operation.is_none())
+                });
+                assert_eq!(
+                    git_stdout(&repo, &["log", "--format=%B", "b..a"]).trim(),
+                    expected,
+                    "{name}"
+                );
+                assert_eq!(git_stdout(&repo, &["branch", "--show-current"]).trim(), "a");
+            }
+        }
+    );
+}
+
 /// Review 2026-11-26, B25: with a dialog open (and no text field in it with the keys), Ctrl+Z,
 /// Ctrl+Y and Ctrl+Shift+Z do not undo or redo, Ctrl+H does not open the Reflog, Ctrl+, does not
 /// open Settings and Ctrl+F does not open the graph's search: they wait for the dialog, as Ctrl+P
