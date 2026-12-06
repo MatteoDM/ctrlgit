@@ -188,6 +188,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   character in a value, or in the repository's folder name, is now shown as its escape (`\n`,
   `\u{7}`). The list also shows every command first and then the first 50 aliases and how many
   more, instead of drawing thousands of lines for a repository with thousands of aliases.
+- **The pull requests of a private repository say to sign in to `gh` or `glab` when no token is
+  set.** GitHub and GitLab answer *Not Found* (HTTP 404), not *Unauthorized*, to a request
+  without a token for a private repository, and the PULL REQUESTS section then said only
+  *Endpoint not found (HTTP 404)… verify the server domain*. With no token in CtrlGit and the CLI
+  not signed in, a 404 now says to run `gh auth login` (or `glab auth login`), as a 401 did.
 
 ## [0.28.0] - 2026-12-03
 

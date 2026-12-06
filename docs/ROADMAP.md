@@ -181,12 +181,6 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-- [ ] **Il 404 di un repository privato senza token** (trovato dalla pulizia del 05/12/2026,
-  non riprodotto): `list_failure` (`forge.rs`) suggerisce `gh auth login` (o `glab`) solo con un
-  401 o un 403, ma GitHub e GitLab rispondono 404 a un repository privato senza token. Nel caso più
-  comune (repository privato, nessun token, CLI non autenticata) l'intestazione delle pull request
-  dice "Endpoint not found (HTTP 404)… verify the server domain". Fatto: senza token un 404 dà il
-  suggerimento della CLI, con un test contro un server finto.
 - [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
   sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su

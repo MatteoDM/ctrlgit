@@ -1642,12 +1642,14 @@ impl From<String> for RestFailure {
 
 /// What the PULL REQUESTS section says when the CLI (`cli`, its error, if it ran) and then the
 /// REST API both failed. The CLI's sign-in matters only when CtrlGit has no token for the server
-/// and the server refused to answer without one (401, 403): then its error comes first, with
-/// its `gh auth login`. Otherwise the server's own answer alone, since signing in to the CLI
-/// would change nothing (review 2026-11-18, M29: "gh auth login" with a token, or on a 500).
+/// and the server refused to answer without one (401, 403, or 404, which GitHub and GitLab answer
+/// for a private repository asked about without a token: roadmap cleanup of 2026-12-05, R784):
+/// then its error comes first, with its `gh auth login`. Otherwise the server's own answer alone,
+/// since signing in to the CLI would change nothing (review 2026-11-18, M29: "gh auth login"
+/// with a token, or on a 500).
 fn list_failure(cli: Option<String>, has_token: bool, rest: RestFailure) -> String {
     match cli {
-        Some(cli) if !has_token && matches!(rest.status, 401 | 403) => {
+        Some(cli) if !has_token && matches!(rest.status, 401 | 403 | 404) => {
             let first_line = cli.lines().next().unwrap_or(&cli);
             format!("{first_line} ({})", rest.message)
         }
@@ -4168,6 +4170,39 @@ mod rest_tests {
             list_failure(None, false, refused(401)),
             "GitHub: Authentication failed (HTTP 401)"
         );
+    }
+
+    /// Roadmap cleanup of 2026-12-05 (R784): GitHub and GitLab answer 404, not 401, to a request
+    /// without a token for a private repository. With no token in CtrlGit and the CLI not signed
+    /// in, the list says to sign in to the CLI, as for a 401; with a token, the server's answer
+    /// alone (signing in to the CLI changes nothing).
+    #[test]
+    fn a_404_without_a_token_names_the_cli_sign_in() {
+        // `404 Not Found`, as GitHub and GitLab answer a request without a token for a private
+        // repository: one answer per request below.
+        let not_found = || answer(404, r#"{"message":"Not Found"}"#);
+        let fake = Server::answering(vec![not_found(), not_found(), not_found()]);
+        let server = fake.base.as_str();
+        let gh = || Some("To get started with GitHub CLI, please run:  gh auth login".to_string());
+        let glab = || Some("glab: not logged in. Run glab auth login".to_string());
+
+        let rest = fetch_github_prs_via_rest(server, "acme/private", "open", None)
+            .expect_err("the server answers 404");
+        assert_eq!(rest.status, 404, "{}", rest.message);
+        let said = list_failure(gh(), false, rest);
+        assert!(said.starts_with("To get started with GitHub CLI"), "{said}");
+        assert!(said.contains("HTTP 404"), "{said}");
+
+        let rest = fetch_gitlab_mrs_via_rest(server, "acme/private", "open", None)
+            .expect_err("the server answers 404");
+        assert_eq!(rest.status, 404, "{}", rest.message);
+        let said = list_failure(glab(), false, rest);
+        assert!(said.contains("glab auth login"), "{said}");
+
+        let rest = fetch_github_prs_via_rest(server, "acme/private", "open", Some("t".into()))
+            .expect_err("the server answers 404");
+        let said = list_failure(gh(), true, rest);
+        assert!(!said.contains("gh auth"), "a token was sent: {said}");
     }
 
     #[test]
