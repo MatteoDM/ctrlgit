@@ -524,6 +524,15 @@ Pull request e CI (dallo stesso piano):
   file (`abc>`). **Fatto quando** `open()` porta il cursore in fondo e un e2e lo prova dopo
   *Interactive Rebase Current Branch onto…*. **S.**
 
+- [ ] **Palette: tolto il `>` dopo `Ctrl+Shift+P`, i file cercati sono una lista vecchia o vuota**
+  (Matteo, 06/12/2026; visto leggendo il codice, non provato nella finestra). Senza `>` la palette
+  cerca i file (`modals/command_palette.rs:1600`), ma la lista la rilegge solo `open()` in
+  `PaletteMode::Files` (`:1412`): aperta con `Ctrl+Shift+P`, cerca quella dell'ultimo `Ctrl+P`, che
+  può essere di un altro momento, e in un repository dove `Ctrl+P` non è mai stato premuto dice
+  *No matching results* invece di *Loading files…*. **Fatto quando** il passaggio da comandi a file
+  nella stessa apertura legge la lista come `Ctrl+P` (sul thread, una volta per apertura) e un e2e
+  lo prova: `Ctrl+Shift+P`, `Backspace` sul `>`, il nome di un file trovato. **S.**
+
 - [ ] **Un ramo locale chiamato `LOCAL` o come un remoto, come bersaglio del trascinamento**
   (contro-revisione del 05/12/2026, c'era già prima): `drop_menu_offers` lo prende per l'intestazione
   LOCAL o per il gruppo del remoto (`origin`), perché il bersaglio non distingue una sezione da un
