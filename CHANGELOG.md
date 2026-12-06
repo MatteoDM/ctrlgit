@@ -182,6 +182,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   included, while the dialog said nothing was lost and the bin did not take it. Both dialogs now
   name it, with a bare repository in the submodule, as they name a repository of its own in it,
   and with *Move discarded files to the Recycle Bin* on it goes to the bin first.
+- **A value with a line break can no longer pass for another line of *Trust This Repository?*.**
+  The question drew a value of the repository's settings as it is, so a command with a line break
+  in it showed its second half as one more line of the list. A line break or another control
+  character in a value, or in the repository's folder name, is now shown as its escape (`\n`,
+  `\u{7}`). The list also shows every command first and then the first 50 aliases and how many
+  more, instead of drawing thousands of lines for a repository with thousands of aliases.
 
 ## [0.28.0] - 2026-12-03
 

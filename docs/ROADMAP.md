@@ -181,12 +181,6 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-- [ ] **La domanda di fiducia: righe senza limite e valori con a capo** (verifica Windows
-  2026-12-02, 1; era nella sezione 2): `prompt_modal.rs` disegna una riga per comando, senza limite
-  né virtualizzazione (con `help.autocorrect` ogni alias è una riga), e `shown_trust_command` taglia
-  a 1 000 caratteri ma non sostituisce gli a capo: un valore della config può sembrare due righe
-  della domanda. Fatto: a capo resi visibili (`⏎` o `\n`), le righe oltre un numero raccolte in
-  "… e altre N", un test.
 - [ ] **Il 404 di un repository privato senza token** (trovato dalla pulizia del 05/12/2026,
   non riprodotto): `list_failure` (`forge.rs`) suggerisce `gh auth login` (o `glab`) solo con un
   401 o un 403, ma GitHub e GitLab rispondono 404 a un repository privato senza token. Nel caso più

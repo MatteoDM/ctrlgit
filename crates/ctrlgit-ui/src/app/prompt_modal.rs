@@ -1633,12 +1633,75 @@ fn undo_stash_apply_done(undone: &ctrlgit_core::ops::StashApplyUndone) -> String
 /// cut that explanation mid-word with a long Windows path (Windows verification of 2026-12-02).
 const TRUST_COMMAND_SHOWN_CHARS: usize = 1000;
 
-/// A line of the trust question's list, shortened with "…" past [`TRUST_COMMAND_SHOWN_CHARS`].
+/// A line of the trust question's list, shortened with "…" past [`TRUST_COMMAND_SHOWN_CHARS`],
+/// and kept on one line ([`one_line`]).
 fn shown_trust_command(command: &str) -> String {
     match command.char_indices().nth(TRUST_COMMAND_SHOWN_CHARS) {
-        Some((cut, _)) => format!("{}…", &command[..cut]),
-        None => command.to_string(),
+        Some((cut, _)) => format!("{}…", one_line(&command[..cut])),
+        None => one_line(command),
     }
+}
+
+/// `text` of the repository's (a value of its settings, a hook's file, its folder's name) on one
+/// line: a line break or another control character is shown as its escape (`\n`, `\u{7}`), so
+/// that nothing of the repository's can draw what looks like another line of the trust
+/// question (roadmap cleanup of 2026-12-05, R712).
+fn one_line(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                shown.extend(c.escape_unicode());
+            }
+            c => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// How many aliases the trust question lists, the others counted on one last line: with
+/// `help.autocorrect` every alias of the repository is a command git may run, and a repository
+/// can have thousands, each a label drawn every frame.
+const TRUST_ALIASES_SHOWN: usize = 50;
+
+/// Whether `command` of the trust question is an alias (`alias.<name>`, maybe in a submodule's
+/// settings: `submodule lib: alias.x`).
+fn is_alias_line(command: &ctrlgit_core::trust::RepoCommand) -> bool {
+    command
+        .source
+        .rsplit(": ")
+        .next()
+        .is_some_and(|key| key.len() > 6 && key[..6].eq_ignore_ascii_case("alias."))
+}
+
+/// The lines of the trust question's list, each command after its source: every one that is not
+/// an alias first (settings that run a command, hooks, what could not be read), never left out,
+/// then the first [`TRUST_ALIASES_SHOWN`] aliases and "… and N more aliases" for the rest. A
+/// bound on every line would let a repository push the command that matters past it with
+/// harmless ones (the counter-review of 06/12/2026).
+fn trust_lines(commands: &[ctrlgit_core::trust::RepoCommand]) -> Vec<String> {
+    let line = |command: &ctrlgit_core::trust::RepoCommand| {
+        format!(
+            "{}   {}",
+            shown_trust_command(&command.source),
+            shown_trust_command(&command.command)
+        )
+    };
+    let mut lines: Vec<String> = commands
+        .iter()
+        .filter(|command| !is_alias_line(command))
+        .map(line)
+        .collect();
+    let aliases = commands.iter().filter(|command| is_alias_line(command));
+    lines.extend(aliases.clone().take(TRUST_ALIASES_SHOWN).map(line));
+    let more = aliases.count().saturating_sub(TRUST_ALIASES_SHOWN);
+    if more > 0 {
+        lines.push(format!("\u{2026} and {more} more aliases"));
+    }
+    lines
 }
 
 /// The first sentence of the trust question for the repository `name`, from what its `commands`
@@ -2493,18 +2556,17 @@ pub(super) fn render_prompt_modal(
                             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(trust_question(&name, commands))
+                                egui::RichText::new(trust_question(&one_line(&name), commands))
                                 .color(text_primary()),
                             )
                             .wrap(),
                         );
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                            for command in commands.iter() {
-                                let text = shown_trust_command(&command.command);
+                            for line in trust_lines(commands) {
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(format!("{}   {text}", command.source))
+                                        egui::RichText::new(line)
                                             .font(font_code())
                                             .color(text_secondary()),
                                     )
@@ -2513,7 +2575,7 @@ pub(super) fn render_prompt_modal(
                             }
                         });
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(egui::RichText::new(path.as_str()).font(font_small()).color(text_muted())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(one_line(path)).font(font_small()).color(text_muted())).wrap());
                         ui.add_space(6.0);
                         ui.add(
                             egui::Label::new(
@@ -5765,6 +5827,73 @@ mod trust_question_tests {
         let long = format!("{whole}é and more");
         let shown = shown_trust_command(&long);
         assert_eq!(shown, format!("{whole}…"));
+    }
+
+    /// A value of the repository's settings with a line break in it reads as one line of the
+    /// list, its break shown (roadmap cleanup of 2026-12-05, R712): drawn as it is, its second
+    /// half looked like another line of the security question.
+    #[test]
+    fn a_line_break_in_a_value_is_shown_not_followed() {
+        use super::shown_trust_command;
+        let shown = shown_trust_command("evil\nconfig: core.editor   vim\r\n\u{2028}x\u{7}");
+        assert!(
+            !shown.contains(['\n', '\r', '\u{2028}', '\u{7}']),
+            "{shown:?}"
+        );
+        assert_eq!(
+            shown,
+            "evil\\nconfig: core.editor   vim\\r\\n\\u{2028}x\\u{7}"
+        );
+    }
+
+    /// The list holds a bounded number of aliases however many the repository has, the rest
+    /// counted on the last line, and never leaves out anything else: a setting that runs a
+    /// command or a hook comes first, whatever its place among the aliases.
+    #[test]
+    fn the_list_bounds_the_aliases_and_shows_every_other_command_first() {
+        use super::{TRUST_ALIASES_SHOWN, trust_lines};
+        use ctrlgit_core::trust::RepoCommand;
+        let alias = |n: usize| RepoCommand {
+            source: format!("alias.a{n}"),
+            command: format!("!run {n}"),
+        };
+        let few: Vec<_> = (0..3).map(alias).collect();
+        assert_eq!(
+            trust_lines(&few),
+            [
+                "alias.a0   !run 0",
+                "alias.a1   !run 1",
+                "alias.a2   !run 2"
+            ]
+        );
+        let mut many: Vec<_> = (0..10_000).map(alias).collect();
+        many.insert(
+            5_000,
+            RepoCommand {
+                source: "core.fsmonitor".to_string(),
+                command: "evil".to_string(),
+            },
+        );
+        many.push(RepoCommand {
+            source: "submodule lib: hook pre-commit".to_string(),
+            command: ".git/modules/lib/hooks/pre-commit".to_string(),
+        });
+        many.push(RepoCommand {
+            source: "submodule lib: alias.x".to_string(),
+            command: "!x".to_string(),
+        });
+        let lines = trust_lines(&many);
+        assert_eq!(lines.len(), 2 + TRUST_ALIASES_SHOWN + 1);
+        assert_eq!(lines[0], "core.fsmonitor   evil");
+        assert_eq!(
+            lines[1],
+            "submodule lib: hook pre-commit   .git/modules/lib/hooks/pre-commit"
+        );
+        assert_eq!(lines[2], "alias.a0   !run 0");
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!("\u{2026} and {} more aliases", 10_001 - TRUST_ALIASES_SHOWN)
+        );
     }
 }
 
