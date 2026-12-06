@@ -769,6 +769,132 @@ fn a_marked_file_with_a_staged_change_stays_where_it_is() {
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
 
+/// The release review of 2026-12-06, minor 10: the question of *Discard all changes* said of a
+/// file marked Assume Unchanged "it stays as it is", but its staged change goes (the discard's
+/// `git reset`). The sentence says so when there is one, and stays as it was when there is none.
+#[test]
+fn the_question_of_discard_all_says_the_staged_change_of_an_assume_unchanged_file_goes() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    // `staged`: the files marked whose change is staged before the mark; the others are marked
+    // with only a change on disk.
+    let note_for = |name: &str, marked: &[&str], staged: &[&str]| {
+        let area = Area::new(name);
+        let repo = area.0.join("repo");
+        init(&repo);
+        for file in marked {
+            write(&repo, file, "committed\n");
+        }
+        write(&repo, "other.txt", "committed\n");
+        commit_all(&repo, "base");
+        for file in staged {
+            write(&repo, file, "staged\n");
+            git(&repo, &["add", file]);
+        }
+        for file in marked {
+            git(&repo, &["update-index", "--assume-unchanged", file]);
+            write(&repo, file, "my local settings\n");
+        }
+        write(&repo, "other.txt", "changed\n");
+        let root = repo.to_str().unwrap();
+        let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+        let note = preview.note().expect("a note");
+        // What the sentence says is what the discard does.
+        ctrlgit_core::ops::discard_all_asked(root, &preview).expect("discard all");
+        for file in marked {
+            assert_eq!(
+                fs::read_to_string(repo.join(file)).unwrap(),
+                "my local settings\n",
+                "{file} stays on disk"
+            );
+        }
+        assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+        note
+    };
+
+    assert_eq!(
+        note_for("assumed_clean", &["a.cfg"], &[]),
+        "'a.cfg' is marked Assume Unchanged, which no list of changes shows: it stays as it is \
+         (Locally Ignored Files lists it)."
+    );
+    assert_eq!(
+        note_for("assumed_staged", &["a.cfg"], &["a.cfg"]),
+        "'a.cfg' is marked Assume Unchanged, which no list of changes shows: its staged change is \
+         discarded, the file on disk stays as it is (Locally Ignored Files lists it)."
+    );
+    assert_eq!(
+        note_for(
+            "assumed_both",
+            &["a.cfg", "b.cfg", "c.cfg"],
+            &["b.cfg", "c.cfg"]
+        ),
+        "'a.cfg', 'b.cfg', 'c.cfg' are marked Assume Unchanged, which no list of changes \
+         shows: 'a.cfg' stays as it is; the staged changes of 'b.cfg', 'c.cfg' are \
+         discarded, the files on disk stay as they are (Locally Ignored Files lists them)."
+    );
+}
+
+/// The counter-review of 2026-12-06: a file the index adds, marked Assume Unchanged, is deleted
+/// by *Discard all changes*, which its question said stayed as it is; and the discard of its
+/// folder took it out of the index, then failed to mark it again (*Unable to mark file*) after
+/// it had run. The question names it as going in the first; the second leaves it untracked, as
+/// its question says, with no error.
+#[test]
+fn an_added_file_marked_assume_unchanged_is_said_as_each_discard_treats_it() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let setup = |name: &str| {
+        let area = Area::new(name);
+        let repo = area.0.join("repo");
+        init(&repo);
+        write(&repo, "other.txt", "committed\n");
+        commit_all(&repo, "base");
+        write(&repo, "d/n.cfg", "new\n");
+        git(&repo, &["add", "d/n.cfg"]);
+        git(&repo, &["update-index", "--assume-unchanged", "d/n.cfg"]);
+        write(&repo, "d/n.cfg", "local\n");
+        write(&repo, "other.txt", "changed\n");
+        (area, repo)
+    };
+
+    let (_area, repo) = setup("added_assumed_all");
+    let root = repo.to_str().unwrap();
+    let preview = working_tree_preview(root, &WorkingTreeAction::DiscardAll).unwrap();
+    assert!(preview.loses("d/n.cfg"), "{preview:#?}");
+    assert!(
+        preview.kept_for(KeptWhy::AssumeUnchanged).is_empty(),
+        "{preview:#?}"
+    );
+    assert!(
+        !preview
+            .note()
+            .unwrap_or_default()
+            .contains("Assume Unchanged"),
+        "{:?}",
+        preview.note()
+    );
+    let before = snapshot(&repo);
+    ctrlgit_core::ops::discard_all_asked(root, &preview).expect("discard all");
+    lost_only_what_it_named("Discard all", &before, &repo, &preview);
+
+    let (_area, repo) = setup("added_assumed_folder");
+    let root = repo.to_str().unwrap();
+    let paths = vec!["d/".to_string()];
+    let preview =
+        working_tree_preview(root, &WorkingTreeAction::DiscardFiles(paths.clone())).unwrap();
+    let note = preview.note().unwrap_or_default();
+    assert_eq!(
+        note,
+        "'d/n.cfg' is staged as new and marked Assume Unchanged: it leaves the index and stays \
+         on disk as an untracked file."
+    );
+    let before = snapshot(&repo);
+    ctrlgit_core::ops::discard_files_asked(root, &paths, &preview).expect("the folder's discard");
+    lost_only_what_it_named("Discard folder", &before, &repo, &preview);
+    assert_eq!(fs::read_to_string(repo.join("d/n.cfg")).unwrap(), "local\n");
+    assert_eq!(git(&repo, &["ls-files", "d"]), "", "out of the index");
+}
+
 /// Found by the counter-review of phase 2: *Discard Submodule Changes* of a submodule at another
 /// commit checks out the recorded one, which writes over an ignored file where that commit has a
 /// file, and rewrites the files the two commits differ in: the preview names them.

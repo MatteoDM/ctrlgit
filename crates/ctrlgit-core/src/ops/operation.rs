@@ -57,22 +57,24 @@ fn branch_at(root: &str, rev: &str) -> Option<String> {
     })
 }
 
+/// The value of `key` in the repository's configuration, read in process when possible.
+fn config_value(root: &str, key: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::config_string(root, key) {
+            Ok(value) => return value,
+            Err(e) => log::debug!("in-process config --get {key} fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["config", "--get", key]).ok()
+}
+
 /// The string that starts a comment line in a commit message: `core.commentString`, else
 /// `core.commentChar`, else `#`. `auto` (git picks a character the message does not use) is
 /// returned as is.
 fn comment_string(root: &str) -> String {
-    let get = |key: &str| {
-        if crate::git::inproc::enabled() {
-            match crate::git::inproc::config_string(root, key) {
-                Ok(value) => return value,
-                Err(e) => log::debug!("in-process config --get {key} fell back to git: {e}"),
-            }
-        }
-        git_exec(root, &["config", "--get", key]).ok()
-    };
     ["core.commentString", "core.commentChar"]
         .iter()
-        .find_map(|key| get(key))
+        .find_map(|key| config_value(root, key))
         .map(|value| value.trim_end_matches(['\r', '\n']).to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#".to_string())
@@ -84,8 +86,8 @@ fn comment_string(root: &str) -> String {
 /// `## Summary` heading or `#123`, stay. `comment` is [`comment_string`]; with `auto`, the
 /// character in front of `Conflicts:` is taken.
 ///
-/// With `commit.cleanup=scissors` (CtrlGit's own continue, when a message was typed, and so
-/// the next step that stops on a conflict), git puts its cut line above that block: `#
+/// With `commit.cleanup=scissors` (in the configuration, or a continue of CtrlGit's before
+/// 0.29.2 that left the next step stopped on a conflict), git puts its cut line above that block: `#
 /// ------------------------ >8 ------------------------`, everything below which git ignores. It
 /// and what follows go too.
 pub fn without_conflicts_comment(text: &str, comment: &str) -> String {
@@ -541,6 +543,8 @@ fn continue_operation_with(
     if let Some(rebase_dir) = &rebase_dir {
         stop_rescheduled_rebase_step(root, rebase_dir);
     }
+    // The typed message, once written as the message of the rebase step git commits on continue.
+    let mut rebase_message: Option<(PathBuf, &str)> = None;
     if let (Some(message), true) = (
         message.map(str::trim).filter(|message| !message.is_empty()),
         matches!(kind, "rebase" | "cherry-pick" | "revert" | "am"),
@@ -551,6 +555,7 @@ fn continue_operation_with(
         let reword = rebase_dir
             .as_deref()
             .and_then(|dir| crate::interactive_rebase::failed_reword(root, dir));
+        let stopped_step = kind == "rebase" && reword.is_none();
         let file = if let Some((_, reword)) = reword {
             // The reword's new message, as edited in the panel: its amend runs again below.
             reword
@@ -567,6 +572,9 @@ fn continue_operation_with(
         };
         if (kind != "rebase" && kind != "am") || file.is_file() {
             std::fs::write(&file, format!("{message}\n"))?;
+            if stopped_step {
+                rebase_message = Some((file, message));
+            }
         }
     }
     if let Some(rebase_dir) = &rebase_dir {
@@ -605,11 +613,14 @@ fn continue_operation_with(
             };
             let hooks: Vec<&str> = hooks_args.iter().map(String::as_str).collect();
             // The message written above is the one typed in the box, without git's comments:
-            // its lines starting with `#` are kept. A rebase commits it through the editor, so
-            // `scissors` cuts only the template git appends below its `>8` line. A cherry-pick
-            // or revert continued by git commits with `--cleanup=strip` whatever the
-            // configuration says: the stopped commit is committed here, as git does it but with
-            // `whitespace`, and git goes on with the commits left, if any.
+            // its lines starting with `#` are kept. A cherry-pick or revert continued by git
+            // commits with `--cleanup=strip` whatever the configuration says: the stopped commit
+            // is committed here, as git does it but with `whitespace`, and git goes on with the
+            // commits left, if any. A rebase's stopped step is committed here only when the
+            // message has such lines (`commit_stopped_rebase_step`); without them git's `strip`
+            // keeps it as typed. Never `-c commit.cleanup=…` on `rebase --continue`: it holds for
+            // every commit git makes after the stopped step too, and a squash after it kept git's
+            // `# This is a combination of 2 commits.` as its message.
             let typed = message.is_some_and(|message| !message.trim().is_empty());
             // A pick of *Integrate and Replace* resolved to nothing: kept empty, its `-x` line
             // with it, which `--continue` refuses (`git commit --allow-empty`, as git advises).
@@ -638,12 +649,17 @@ fn continue_operation_with(
                     git_exec_env(root, &next, no_editor)
                 })
             } else {
-                let mut args = hooks.clone();
-                if typed {
-                    args.extend(["-c", "commit.cleanup=scissors"]);
-                }
-                args.extend([kind, "--continue"]);
-                git_exec_env(root, &args, no_editor)
+                let stopped = match (&rebase_message, &rebase_dir) {
+                    (Some((file, message)), Some(rebase_dir)) => commit_stopped_rebase_step(
+                        root, rebase_dir, file, message, &hooks, no_editor,
+                    ),
+                    _ => Ok(()),
+                };
+                stopped.and_then(|_| {
+                    let mut args = hooks.clone();
+                    args.extend([kind, "--continue"]);
+                    git_exec_env(root, &args, no_editor)
+                })
             };
             if let Err(ref e) = result
                 && e.to_string().contains("'git am' is in progress")
@@ -725,6 +741,170 @@ fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
     )
     .and_then(|_| std::fs::write(rebase_dir.join("stopped-sha"), format!("{stopped}\n")))
     .and_then(|_| std::fs::write(&todo_path, rest));
+}
+
+/// A rebase stopped on a step whose commit `git rebase --continue` makes (a conflict resolved, or
+/// changes staged at an `edit`), with `message` typed and written to `file` (its `message`): git
+/// commits it through the editor, `--cleanup=strip`, which cuts the lines starting with the
+/// comment string (`## Summary`, `#123`). When the message has such lines, the step is committed
+/// here with git's own command (`git commit -n [--amend] <its signing option> -F <file>
+/// --allow-empty`, the author of its `author-script` and the dates of its options, its reflog
+/// name), `--cleanup=whitespace`
+/// instead of the editor: `--continue` then finds nothing staged and goes on. Left to git:
+/// - a message without such lines, which `strip` keeps as typed (unless `commit.cleanup` is
+///   `verbatim` or `whitespace`, which keep the editor's template below it: committed here);
+/// - a squash or fixup (`current-fixups`): its message is git's combination with its comments,
+///   which `strip` is meant to cut, and git amends the commit of the chain;
+/// - nothing staged (git decides whether the step is dropped or kept), changes not staged (git
+///   refuses, and nothing is committed before it does), an `edit` whose HEAD moved
+///   (git refuses), an `author-script` this does not read.
+fn commit_stopped_rebase_step(
+    root: &str,
+    rebase_dir: &Path,
+    file: &Path,
+    message: &str,
+    hooks: &[&str],
+    no_editor: &[(&str, &str)],
+) -> AppResult<()> {
+    let comment = comment_string(root);
+    // With `auto`, git picks a character no line starts with among these.
+    let is_comment = |line: &str| {
+        if comment == "auto" {
+            line.starts_with(|c: char| "#;@!$%^&|:".contains(c))
+        } else {
+            line.starts_with(comment.as_str())
+        }
+    };
+    // With `commit.cleanup` set to `verbatim` or `whitespace`, git's commit through the editor
+    // keeps the editor's template below the message (`# Please enter the commit message…`).
+    let keeps_template = || {
+        config_value(root, "commit.cleanup").is_some_and(|cleanup| {
+            matches!(
+                cleanup.trim_end_matches(['\r', '\n']),
+                "verbatim" | "whitespace"
+            )
+        })
+    };
+    if !(message.lines().any(is_comment) || keeps_template())
+        || std::fs::read_to_string(rebase_dir.join("current-fixups"))
+            .is_ok_and(|fixups| !fixups.trim().is_empty())
+    {
+        return Ok(());
+    }
+    let Some(mut author) = read_author_script(&rebase_dir.join("author-script")) else {
+        return Ok(());
+    };
+    // `--reset-author-date` (`ignore_date`): git hands the commit an empty date, the time of the
+    // commit; `--committer-date-is-author-date` (`cdate_is_adate`): the author's date as the
+    // committer's too.
+    if rebase_dir.join("ignore_date").exists() {
+        for (key, value) in &mut author {
+            if *key == "GIT_AUTHOR_DATE" {
+                value.clear();
+            }
+        }
+    }
+    if rebase_dir.join("cdate_is_adate").exists()
+        && let Some((_, date)) = author.iter().find(|(key, _)| *key == "GIT_AUTHOR_DATE")
+    {
+        let date = date.clone();
+        author.push(("GIT_COMMITTER_DATE", date));
+    }
+    let amend = match std::fs::read_to_string(rebase_dir.join("amend")) {
+        Ok(amend) => {
+            let head = git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"])?;
+            if head.trim() != amend.trim() {
+                return Ok(());
+            }
+            true
+        }
+        Err(_) => false,
+    };
+    // Nothing staged: git decides. Changes not staged: git refuses to continue, and the step
+    // must not be committed before it does (a second continue would commit it again).
+    if !has_staged_changes(root)
+        || git_exec(root, &["diff", "--quiet", "--ignore-submodules"]).is_err()
+    {
+        return Ok(());
+    }
+    let sign = std::fs::read_to_string(rebase_dir.join("gpg_sign_opt"))
+        .ok()
+        .map(|option| option.trim().to_string())
+        .filter(|option| !option.is_empty())
+        .unwrap_or_else(|| "--no-gpg-sign".to_string());
+    let file = file.to_string_lossy();
+    let mut args = hooks.to_vec();
+    args.extend(["commit", "-n"]);
+    if amend {
+        args.push("--amend");
+    }
+    args.extend([
+        sign.as_str(),
+        "--cleanup=whitespace",
+        "--allow-empty",
+        "-F",
+        file.as_ref(),
+    ]);
+    // As git names the commit it makes on continue: `<its reflog action> (continue)`.
+    let action = no_editor
+        .iter()
+        .find(|(key, _)| *key == "GIT_REFLOG_ACTION")
+        .map_or("rebase", |(_, action)| *action);
+    let reflog = format!("{action} (continue)");
+    let mut env: Vec<(&str, &str)> = no_editor
+        .iter()
+        .copied()
+        .filter(|(key, _)| *key != "GIT_REFLOG_ACTION")
+        .collect();
+    env.push(("GIT_REFLOG_ACTION", &reflog));
+    env.extend(author.iter().map(|(key, value)| (*key, value.as_str())));
+    // A hook that refuses it is told as git's continue tells it, which the hook's note knows
+    // (`hooks::hook_stop`): *Continue without hooks* is offered.
+    git_exec_env(root, &args, &env)
+        .map(|_| ())
+        .map_err(|error| match error {
+            AppError::GitError(text) if !crate::git::exec::is_cancelled(&text) => {
+                AppError::GitError(format!(
+                    "{}\nerror: could not commit staged changes.",
+                    text.trim_end()
+                ))
+            }
+            other => other,
+        })
+}
+
+/// The author a rebase recorded for the step it stopped on (`GIT_AUTHOR_NAME`, `_EMAIL`, `_DATE`),
+/// from its `author-script`, which git writes with the shell's quoting (`'…'`, a quote as `'\''`)
+/// and reads back strictly: `None` unless it holds those three and nothing else.
+fn read_author_script(path: &Path) -> Option<Vec<(&'static str, String)>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut author = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let (key, quoted) = line.split_once('=')?;
+        let key = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"]
+            .into_iter()
+            .find(|known| *known == key)?;
+        if author.iter().any(|(seen, _)| *seen == key) {
+            return None;
+        }
+        let mut value = String::new();
+        let mut in_quotes = false;
+        let mut chars = quoted.chars();
+        while let Some(c) = chars.next() {
+            match (in_quotes, c) {
+                (true, '\'') => in_quotes = false,
+                (true, c) => value.push(c),
+                (false, '\'') => in_quotes = true,
+                (false, '\\') => value.push(chars.next()?),
+                (false, _) => return None,
+            }
+        }
+        if in_quotes {
+            return None;
+        }
+        author.push((key, value));
+    }
+    (author.len() == 3).then_some(author)
 }
 
 /// `kind` as git sees it: a "rebase" whose `rebase-apply` folder was left by `git am` (an

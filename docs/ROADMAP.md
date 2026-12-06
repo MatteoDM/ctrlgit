@@ -13,7 +13,7 @@ Gli aggiornamenti di prima sono nella storia di git di questo file.
 
 Revisione della release del 06/12/2026: [`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md)
 (diff `v0.28.0..3d9f537e`). B1, B2, I1, I3 e i minori 6, 9 e 23 corretti prima della release;
-I2 e 15 dei 27 minori (1–5, 7, 8, 10, 12–15, 22, 24, 25, uniti per tema; il 7 con ciò che resta del 6) sono nelle voci qui sotto che la citano; gli altri
+I2 e il minore 10 corretti il 06/12/2026 dopo la v0.29.1; 14 dei 27 minori (1–5, 7, 8, 12–15, 22, 24, 25, uniti per tema; il 7 con ciò che resta del 6) sono nelle voci qui sotto che la citano; gli altri
 minori (11, 16–21, 26, 27) restano solo nel documento.
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
@@ -216,17 +216,6 @@ Tra parentesi, i client che ce l'hanno.
   dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
   binario di prova, da ricreare come dice la fase 7).
 
-- [ ] **Dopo un conflitto, lo `squash` che segue tiene i commenti di git nel messaggio**
-  (revisione della release del 06/12/2026, I2; c'era già da `fb2d3b13`, rimandata da Matteo alla
-  release dopo quella del 06/12). *Continue Rebase* del pannello passa sempre un messaggio, quindi
-  CtrlGit lancia `git -c commit.cleanup=scissors rebase --continue`, e la `-c` vale anche per gli
-  `squash` dopo il passo fermo: il commit unito si chiama `# This is a combination of 2 commits.`
-  (`ops/operation.rs:613`, `:620-623`). **Fatto quando** per un rebase un messaggio uguale a quello
-  che git ha preparato (tolto il blocco `# Conflicts:`) continua senza la `-c`, uno cambiato
-  dall'utente fa prima il commit del passo fermo (`git commit --cleanup=whitespace -F …`, come il
-  cherry-pick) e poi `rebase --continue` senza la `-c`; un test core e un e2e: un conflitto seguito
-  da uno squash danno il messaggio di `git rebase --continue` (`a2: change l2\n\na3: add a3`). **M.**
-
 ### Media priorità
 
 - [ ] **Hard Reset: ciò che resta del costo del guard** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
@@ -250,14 +239,32 @@ Tra parentesi, i client che ce l'hanno.
   (il messaggio lo dice). **Fatto quando** il reset controlla i file in uso prima del Cestino, come
   già il rebase, e rifiuta senza toccare nulla nominando il file; test Windows. **S–M.**
 
-- [ ] **Due conferme distruttive dicono una cosa falsa** (stessa revisione, minori 10 e 12):
-  - *Discard all changes* dice di un file *Assume Unchanged* "it stays as it is", ma la sua modifica
-    in stage va via (`ops/working_tree_preview.rs:303-306`). **Fatto quando** la frase nomina la
-    modifica in stage che va;
-  - *Deinitialize Submodule…* con `.gitmodules` modificato e non in stage dice che il commit del
-    sottomodulo non è quello registrato e spinge a *Force* (`ops/submodule.rs:389`,
-    `deinit_needs_force` prende ogni errore di `git rm -n`). **Fatto quando** il dialogo dice la
-    ragione vera (`.gitmodules`) e offre *Stage .gitmodules* come *Delete This Submodule…*. **S.**
+- [ ] ***Deinitialize Submodule…* con `.gitmodules` modificato dice una ragione falsa** (stessa revisione,
+  minore 12; il minore 10, la conferma di *Discard all changes* con un file *Assume Unchanged* in stage, è
+  corretto il 06/12/2026 dopo la v0.29.1): con `.gitmodules` modificato e non in stage il dialogo dice che il
+  commit del sottomodulo non è quello registrato e spinge a *Force* (`ops/submodule.rs:389`,
+  `deinit_needs_force` prende ogni errore di `git rm -n`). **Fatto quando** il dialogo dice la ragione vera
+  (`.gitmodules`) e offre *Stage .gitmodules* come *Delete This Submodule…*. **S.**
+
+- [ ] **Con `commit.cleanup=verbatim` o `whitespace` nella configurazione, lo squash del rebase
+  interattivo tiene i commenti di git** (contro-revisione della correzione di I2, 06/12/2026; c'era
+  già): anche senza conflitti, *Start* del rebase interattivo con un commit in *Squash* dà il
+  messaggio `# This is a combination of 2 commits.`, perché git compone il messaggio con i commenti
+  e quella configurazione non li toglie (`GIT_EDITOR=true git rebase -i` a mano fa lo stesso). Uno
+  squash fermo su un conflitto, continuato, tiene anche il template dell'editor. Un `-c
+  commit.cleanup=strip` sul rebase non va: toglie le righe `#` dei messaggi dei pick (`#123`).
+  **Fatto quando** con quelle due configurazioni lo squash dà lo stesso messaggio che con quella di
+  default (per esempio CtrlGit compone lui il messaggio dello squash, come fa per il reword con la
+  riga `exec`), con un test core per ognuna. **S–M.**
+
+- [ ] **A un `edit` del rebase senza nulla in stage, il messaggio cambiato nel pannello va perso
+  senza avviso** (trovato il 06/12/2026 con la correzione di I2; c'era già, ed è ciò che fa `git
+  rebase --continue` a mano): il pannello mostra il messaggio del commit fermo e *Continue Rebase*
+  lo scrive in `rebase-merge/message`, ma git lo usa solo se c'è qualcosa da committare; con l'indice
+  uguale a `HEAD` va avanti e il commit resta con il messaggio vecchio. **Fatto quando** a un `edit`
+  senza modifiche in stage un messaggio cambiato fa `git commit --amend --cleanup=whitespace` prima
+  del continue (o il pannello dice che il messaggio vale solo con modifiche in stage), con un test
+  core. **S.**
 
 - [ ] **Rebase: processi e sonde in più per il set-aside** (stessa revisione, minori 14 e 15): ogni
   rebase lancia 3 git in più (`tracked_on_the_way`) anche senza niente da mettere da parte (740 →
@@ -523,15 +530,6 @@ Pull request e CI (dallo stesso piano):
   (stessa revisione, minore 25; riprodotto due volte): quello che si scrive diventa una ricerca di
   file (`abc>`). **Fatto quando** `open()` porta il cursore in fondo e un e2e lo prova dopo
   *Interactive Rebase Current Branch onto…*. **S.**
-
-- [ ] **Palette: tolto il `>` dopo `Ctrl+Shift+P`, i file cercati sono una lista vecchia o vuota**
-  (Matteo, 06/12/2026; visto leggendo il codice, non provato nella finestra). Senza `>` la palette
-  cerca i file (`modals/command_palette.rs:1600`), ma la lista la rilegge solo `open()` in
-  `PaletteMode::Files` (`:1412`): aperta con `Ctrl+Shift+P`, cerca quella dell'ultimo `Ctrl+P`, che
-  può essere di un altro momento, e in un repository dove `Ctrl+P` non è mai stato premuto dice
-  *No matching results* invece di *Loading files…*. **Fatto quando** il passaggio da comandi a file
-  nella stessa apertura legge la lista come `Ctrl+P` (sul thread, una volta per apertura) e un e2e
-  lo prova: `Ctrl+Shift+P`, `Backspace` sul `>`, il nome di un file trovato. **S.**
 
 - [ ] **Un ramo locale chiamato `LOCAL` o come un remoto, come bersaglio del trascinamento**
   (contro-revisione del 05/12/2026, c'era già prima): `drop_menu_offers` lo prende per l'intestazione

@@ -1364,6 +1364,10 @@ pub struct CommandPaletteModal {
     file_candidates: Option<(String, Vec<usize>)>,
     /// The repository's files being listed on a thread, for `last_repo_root`.
     files_rx: Option<crossbeam_channel::Receiver<(String, Vec<String>)>>,
+    /// The repository the palette was opened on, whose files it lists the first time it
+    /// searches them in that opening (Ctrl+P, or the `>` of Ctrl+Shift+P taken away); empty once
+    /// they are listed, or with no repository.
+    files_unlisted: String,
     /// The row and row count the list was last scrolled for, and its scroll offset and
     /// height last frame: the list draws only the rows in view, so a row the arrow keys moved
     /// out of it is brought back from these.
@@ -1400,29 +1404,20 @@ impl CommandPaletteModal {
             last_query: String::new(),
             file_candidates: None,
             files_rx: None,
+            files_unlisted: String::new(),
             revealed: None,
             list_view: (0.0, 0.0),
         }
     }
 
     pub fn open(&mut self, mode: PaletteMode, repo_root: &str) {
-        // Listed again at every opening, so files added since are found, and on a thread: a
-        // repository of 80 000 files takes 37 ms here, far more under an antivirus. The list of
-        // the last opening is searched meanwhile.
-        if !repo_root.is_empty() && mode == PaletteMode::Files {
-            if self.last_repo_root != repo_root {
-                self.cached_files.clear();
-                self.last_repo_root = repo_root.to_string();
-            }
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let root = repo_root.to_string();
-            let spawned = std::thread::Builder::new()
-                .name("ctrlgit-palette-files".into())
-                .spawn(move || {
-                    let files = ctrlgit_core::ops::get_repo_files(&root).unwrap_or_default();
-                    let _ = tx.send((root, files));
-                });
-            self.files_rx = spawned.is_ok().then_some(rx);
+        self.files_unlisted = if mode == PaletteMode::Pick {
+            String::new()
+        } else {
+            repo_root.to_string()
+        };
+        if mode == PaletteMode::Files {
+            self.list_files();
         }
         self.mode = mode;
         match mode {
@@ -1431,6 +1426,32 @@ impl CommandPaletteModal {
         }
         self.reset_list();
         self.is_open = true;
+    }
+
+    /// Lists the files of the repository the palette was opened on, once per opening: at the
+    /// opening of Ctrl+P, or when the `>` of Ctrl+Shift+P is taken away (the list of the last
+    /// Ctrl+P was searched then, or none in a repository where it never opened: the release
+    /// review's follow-up of 2026-12-06). Listed again at every opening, so files added since are
+    /// found, and on a thread: a repository of 80 000 files takes 37 ms here, far more under an
+    /// antivirus. The list of the last opening is searched meanwhile.
+    fn list_files(&mut self) {
+        let repo_root = std::mem::take(&mut self.files_unlisted);
+        if repo_root.is_empty() {
+            return;
+        }
+        if self.last_repo_root != repo_root {
+            self.cached_files.clear();
+            self.file_candidates = None;
+            self.last_repo_root = repo_root.clone();
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-palette-files".into())
+            .spawn(move || {
+                let files = ctrlgit_core::ops::get_repo_files(&repo_root).unwrap_or_default();
+                let _ = tx.send((repo_root, files));
+            });
+        self.files_rx = spawned.is_ok().then_some(rx);
     }
 
     /// Opens the second step of a command: `title` above the field, `items` to pick from.
@@ -1466,6 +1487,7 @@ impl CommandPaletteModal {
     pub fn close(&mut self) {
         self.is_open = false;
         self.files_rx = None;
+        self.files_unlisted.clear();
         self.query.clear();
         self.last_query.clear();
         self.matching_commands.clear();
@@ -1579,6 +1601,13 @@ impl CommandPaletteModal {
             return None;
         }
 
+        // The `>` of Ctrl+Shift+P taken away: the files are searched, listed as Ctrl+P lists them.
+        if self.mode != PaletteMode::Pick
+            && !self.query.starts_with('>')
+            && !self.files_unlisted.is_empty()
+        {
+            self.list_files();
+        }
         if let Some(rx) = &self.files_rx {
             match rx.try_recv() {
                 Ok((root, files)) => {

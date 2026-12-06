@@ -330,6 +330,62 @@ fn e2e_the_file_palette_lists_files_on_a_thread_at_every_opening() {
     );
 }
 
+/// Ctrl+Shift+P with its `>` taken away searches the files, but only Ctrl+P listed them: the
+/// list of the last Ctrl+P was searched (a file added since was not found), and in a repository
+/// where Ctrl+P never opened the palette said *No matching results*. The files are listed then,
+/// on a thread, once for the opening.
+#[test]
+fn e2e_the_command_palette_without_its_prompt_lists_the_files() {
+    run_isolated!(
+        "e2e_the_command_palette_without_its_prompt_lists_the_files",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let to_files = |d: &mut Driver, name: &str| {
+                super::palette::palette_with(d, "");
+                assert_eq!(d.app.command_palette.query, "> ");
+                d.key(Key::Backspace, Modifiers::NONE);
+                d.key(Key::Backspace, Modifiers::NONE);
+                d.type_text(name);
+                d.settle();
+                assert_eq!(d.app.command_palette.query, name);
+            };
+
+            // Never opened with Ctrl+P.
+            to_files(&mut d, "c.txt");
+            d.run_until("the files", |app| !app.command_palette.files_loading());
+            d.settle();
+            assert_eq!(
+                d.app.command_palette.matching_files,
+                vec!["dir/c.txt".to_string()]
+            );
+            assert!(!d.has("No matching results"), "{:?}", d.visible_labels());
+            // Once for the opening: the prompt back and away again lists nothing more.
+            d.app.command_palette.query = "> stage".into();
+            d.settle();
+            d.app.command_palette.query = "c.txt".into();
+            d.settle();
+            assert!(!d.app.command_palette.files_loading());
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(!d.app.command_palette.is_open);
+
+            // A file added after that opening is found at the next one.
+            fs::write(repo.join("added_later.txt"), "new\n").expect("write file");
+            git(&repo, &["add", "added_later.txt"]);
+            to_files(&mut d, "added_later");
+            d.run_until("the files again", |app| {
+                !app.command_palette.files_loading()
+            });
+            d.settle();
+            assert_eq!(
+                d.app.command_palette.matching_files,
+                vec!["added_later.txt".to_string()]
+            );
+        },
+    );
+}
+
 #[test]
 fn e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph() {
     run_isolated!(

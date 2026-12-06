@@ -43,6 +43,14 @@ pub struct WorkingTreePreview {
     /// unnamed, as before); a file with a third content is also in [`Self::lost`], for what is on
     /// disk. Sorted.
     pub lost_staged: Vec<String>,
+    /// The files marked *Assume Unchanged* with a staged change under a folder going back to
+    /// `HEAD` (*Discard all changes*, a folder's discard): the action takes their staged change
+    /// back to `HEAD`'s version (`git reset`) and leaves the file on disk as it is. Of those, the
+    /// files in [`Self::kept`] ([`KeptWhy::AssumeUnchanged`]) are on disk. Sorted.
+    pub assumed_staged: Vec<String>,
+    /// Of [`Self::assumed_staged`], the files the index adds (`HEAD` has none): they leave the
+    /// index without their mark and stay on disk as untracked files. Sorted.
+    pub assumed_added: Vec<String>,
     /// What the action reaches and leaves as it is, and why, sorted by path.
     pub kept: Vec<KeptPath>,
     /// Why the action would be refused before it touches anything; `lost` and `to_trash` are
@@ -303,15 +311,60 @@ impl WorkingTreePreview {
                 one(&repositories, "stays", "stay"),
             ));
         }
-        let assumed = self.kept_for(KeptWhy::AssumeUnchanged);
-        if !assumed.is_empty() {
+        // Staged as new: out of the index, untracked, its mark gone with its entry.
+        let (added, assumed): (Vec<&str>, Vec<&str>) = self
+            .kept_for(KeptWhy::AssumeUnchanged)
+            .into_iter()
+            .partition(|path| self.assumed_added.iter().any(|added| added == *path));
+        if !added.is_empty() {
             sentences.push(format!(
-                "{} {} marked Assume Unchanged, which no list of changes shows: {} as {} \
+                "{} {} staged as new and marked Assume Unchanged: {} the index and {} on disk as \
+                 {}.",
+                quoted(&added),
+                one(&added, "is", "are"),
+                one(&added, "it leaves", "they leave"),
+                one(&added, "stays", "stay"),
+                one(&added, "an untracked file", "untracked files"),
+            ));
+        }
+        if !assumed.is_empty() {
+            // The file on disk stays; a staged change of it goes back to `HEAD` (the `git reset`
+            // of *Discard all changes*), which the sentence says (release review of 2026-12-06,
+            // minor 10: "it stays as it is" said nothing of it).
+            let (staged, clean): (Vec<&str>, Vec<&str>) = assumed
+                .iter()
+                .partition(|path| self.assumed_staged.iter().any(|staged| staged == *path));
+            let what = match (staged.is_empty(), clean.is_empty()) {
+                (true, _) => format!(
+                    "{} as {}",
+                    one(&assumed, "it stays", "they stay"),
+                    one(&assumed, "it is", "they are"),
+                ),
+                (false, true) => format!(
+                    "{} discarded, the {} on disk {} as {}",
+                    one(&staged, "its staged change is", "their staged changes are"),
+                    one(&staged, "file", "files"),
+                    one(&staged, "stays", "stay"),
+                    one(&staged, "it is", "they are"),
+                ),
+                (false, false) => format!(
+                    "{} {} as {}; the staged {} of {} {} discarded, the {} on disk {} as {}",
+                    quoted(&clean),
+                    one(&clean, "stays", "stay"),
+                    one(&clean, "it is", "they are"),
+                    one(&staged, "change", "changes"),
+                    quoted(&staged),
+                    one(&staged, "is", "are"),
+                    one(&staged, "file", "files"),
+                    one(&staged, "stays", "stay"),
+                    one(&staged, "it is", "they are"),
+                ),
+            };
+            sentences.push(format!(
+                "{} {} marked Assume Unchanged, which no list of changes shows: {what} \
                  (Locally Ignored Files lists {}).",
                 quoted(&assumed),
                 one(&assumed, "is", "are"),
-                one(&assumed, "it stays", "they stay"),
-                one(&assumed, "it is", "they are"),
                 one(&assumed, "it", "them"),
             ));
         }
@@ -400,6 +453,19 @@ impl WorkingTreePreview {
             ));
         }
         (!sentences.is_empty()).then(|| sentences.join(" "))
+    }
+}
+
+impl WorkingTreePreview {
+    /// Takes out of [`Self::kept`] the files marked *Assume Unchanged* that the action deletes all
+    /// the same: one the index adds, which *Discard all changes* deletes with its reset (the
+    /// counter-review of 2026-12-06: its question said "it stays as it is"). [`Self::lost`] names
+    /// them.
+    pub(super) fn without_assumed_that_go(mut self) -> Self {
+        let lost = PathCover::new(&self.lost, false);
+        self.kept
+            .retain(|kept| kept.why != KeptWhy::AssumeUnchanged || !lost.covers(&kept.path));
+        self
     }
 }
 

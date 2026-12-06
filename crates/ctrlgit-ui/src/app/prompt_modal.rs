@@ -131,7 +131,8 @@ pub enum GuardRead {
 /// reading thread rather than on every frame of the dialog.
 #[derive(Debug, Clone)]
 pub struct GuardPreview {
-    pub preview: ctrlgit_core::ops::WorkingTreePreview,
+    /// Boxed: a [`GuardRead`] holds it, and its other variants are a word.
+    pub preview: Box<ctrlgit_core::ops::WorkingTreePreview>,
     pub note: Option<String>,
     /// Of the rows the discard was asked for, those in a repository it keeps (a bare or broken
     /// one, whose files the list shows; a nested one): its question counts them apart (code
@@ -156,7 +157,7 @@ impl GuardPreview {
         if matches!(action, DestructiveAction::HardReset { .. }) {
             let note = hard_reset_note(&preview);
             return Self {
-                preview,
+                preview: Box::new(preview),
                 note,
                 kept_rows: 0,
             };
@@ -187,7 +188,7 @@ impl GuardPreview {
         let note = (!note.is_empty()).then(|| note.join(" "));
         let kept_rows = kept_rows(&preview, action);
         Self {
-            preview,
+            preview: Box::new(preview),
             note,
             kept_rows,
         }
@@ -5736,11 +5737,11 @@ mod trust_question_tests {
         }]);
         let read = |by_the_bin: bool| {
             GuardRead::Read(Ok(GuardPreview {
-                preview: ctrlgit_core::ops::WorkingTreePreview {
+                preview: Box::new(ctrlgit_core::ops::WorkingTreePreview {
                     refusal: Some("refused".into()),
                     refused_by_the_bin: by_the_bin,
                     ..Default::default()
-                },
+                }),
                 note: None,
                 kept_rows: 0,
             }))
@@ -5835,7 +5836,7 @@ mod trust_question_tests {
                     "{before}"
                 );
                 let read = GuardRead::Read(Ok(GuardPreview {
-                    preview: WorkingTreePreview::default(),
+                    preview: Box::default(),
                     note: None,
                     kept_rows: 0,
                 }));

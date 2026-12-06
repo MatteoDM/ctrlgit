@@ -517,3 +517,345 @@ fn an_operation_started_while_the_editor_is_open_refuses_the_plan_before_any_che
     assert!(why.contains("Finish or abort"), "{why}");
     abort_operation(&area.root(), "rebase").expect("abort");
 }
+
+/// The release review of 2026-12-06, I2: `b` changes `l2`; `a` has `a2`, which changes it too
+/// (by another author, at another date), and `a3`, which adds a file. `a` is checked out and
+/// rebased onto `b` with `actions` for its two commits: the rebase stops on `a2`'s conflict
+/// (`Some(true)` for `a2`'s own action when it is not a pick), which is resolved and staged.
+fn stopped_on_a2(actions: [RebaseAction; 2]) -> Area {
+    let area = Area::new();
+    area.commit("f.txt", "l1\nl2\nl3\n", "init");
+    area.git(&["switch", "-q", "-c", "b"]);
+    area.commit("f.txt", "l1\nB2\nl3\n", "b: change l2");
+    area.git(&["switch", "-q", "-c", "a", "main"]);
+    area.write("f.txt", "l1\nA2\nl3\n");
+    area.git(&[
+        "commit",
+        "-qam",
+        "a2: change l2",
+        "--author=Original Author <original@example.invalid>",
+        "--date=2001-02-03T04:05:06Z",
+    ]);
+    area.commit("a3.txt", "a3\n", "a3: add a3");
+    let plan = onto_rebase_plan(&area.root(), "a", "b").expect("plan");
+    let mut steps = picks(&plan);
+    for (step, action) in steps.iter_mut().zip(actions) {
+        step.action = action;
+    }
+    run_interactive_rebase(&area.root(), &target(&plan, "a", "b"), &steps)
+        .expect_err("a2 conflicts with b");
+    area.write("f.txt", "l1\nR2\nl3\n");
+    area.git(&["add", "f.txt"]);
+    area
+}
+
+/// The message the operation panel shows, which its *Continue Rebase* passes back.
+fn panel_message(area: &Area) -> String {
+    ctrlgit_core::ops::operation_detail(&area.root(), "rebase")
+        .and_then(|detail| detail.message)
+        .expect("the message git prepared")
+}
+
+/// I2: *Continue Rebase* passed the panel's message and ran `git -c commit.cleanup=scissors
+/// rebase --continue`; the `-c` held for the squash after the stopped step too, whose commit was
+/// named `# This is a combination of 2 commits.`. The message is now git's own, as a
+/// `git rebase --continue` by hand gives it; one changed in the panel is the stopped step's.
+#[test]
+fn a_conflict_followed_by_a_squash_gives_the_message_git_gives() {
+    let actions = [RebaseAction::Pick, RebaseAction::Squash];
+    let by_hand = stopped_on_a2(actions);
+    let continued = common::git()
+        .args(["rebase", "--continue"])
+        .env("GIT_EDITOR", "true")
+        .current_dir(by_hand.repo())
+        .output()
+        .expect("git rebase --continue");
+    assert!(continued.status.success(), "{continued:?}");
+    let gits = by_hand.git(&["log", "-1", "--format=%B", "a"]);
+    assert_eq!(gits, "a2: change l2\n\na3: add a3");
+
+    let area = stopped_on_a2(actions);
+    let message = panel_message(&area);
+    assert_eq!(message, "a2: change l2");
+    continue_operation(&area.root(), "rebase", Some(&message)).expect("continue");
+    assert_eq!(area.operation(), None);
+    assert_eq!(area.git(&["log", "-1", "--format=%B", "a"]), gits);
+    assert_eq!(area.git(&["rev-list", "--count", "b..a"]), "1");
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%an %at", "a"]),
+        "Original Author 981173106"
+    );
+
+    // Changed in the panel: the stopped step's message, which the squash then follows.
+    let area = stopped_on_a2(actions);
+    continue_operation(&area.root(), "rebase", Some("a2, reworded")).expect("continue");
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%B", "a"]),
+        "a2, reworded\n\na3: add a3"
+    );
+
+    // With a line starting with `#`: the stopped step keeps it (committed with
+    // `--cleanup=whitespace`), and the squash then cuts it as git's own squash does with any
+    // commit's `#` line: its message is git's editor text.
+    let area = stopped_on_a2(actions);
+    continue_operation(&area.root(), "rebase", Some("a2, reworded\n\n#123 fixed"))
+        .expect("continue");
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%B", "a"]),
+        "a2, reworded\n\na3: add a3"
+    );
+}
+
+/// A message with lines starting with `#` (`## Summary`, `#123`) is kept as typed at a stopped
+/// pick, as the messages of the other operations are (GIT_SEMANTICS_AUDIT 16): the step is
+/// committed as git's continue would commit it (its author and date, its reflog name), with
+/// `--cleanup=whitespace`, and the rebase goes on.
+#[test]
+fn lines_starting_with_hash_stay_in_a_stopped_picks_message() {
+    let area = stopped_on_a2([RebaseAction::Pick, RebaseAction::Pick]);
+    let typed = "a2: change l2\n\n## Summary\n#123 fixed";
+    continue_operation(&area.root(), "rebase", Some(typed)).expect("continue");
+    assert_eq!(area.operation(), None);
+    assert_eq!(area.git(&["log", "-1", "--format=%B", "a~1"]), typed);
+    assert_eq!(area.git(&["log", "-1", "--format=%B", "a"]), "a3: add a3");
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%an <%ae> %at", "a~1"]),
+        "Original Author <original@example.invalid> 981173106"
+    );
+    assert_eq!(
+        area.git(&["rev-parse", "a~2"]),
+        area.git(&["rev-parse", "b"])
+    );
+    assert!(
+        area.git(&["reflog", "-3", "--format=%gs"])
+            .contains("rebase (continue): a2: change l2"),
+        "{}",
+        area.git(&["reflog", "-3", "--format=%gs"])
+    );
+}
+
+/// A squash that is itself the step stopped on a conflict: its message is git's combination with
+/// its comments (`# This is a combination of 2 commits.`), which git's continue cuts. Continued
+/// from the panel, it is cut too.
+#[test]
+fn a_squash_stopped_on_a_conflict_continues_without_gits_comments() {
+    let area = Area::new();
+    area.commit("f.txt", "l1\nl2\nl3\n", "init");
+    area.git(&["switch", "-q", "-c", "b"]);
+    area.commit("f.txt", "l1\nB2\nl3\n", "b: change l2");
+    area.git(&["switch", "-q", "-c", "a", "main"]);
+    area.commit("a2.txt", "a2\n", "a2: add a2");
+    area.commit("f.txt", "l1\nA3\nl3\n", "a3: change l2");
+    let plan = onto_rebase_plan(&area.root(), "a", "b").expect("plan");
+    let mut steps = picks(&plan);
+    steps[1].action = RebaseAction::Squash;
+    run_interactive_rebase(&area.root(), &target(&plan, "a", "b"), &steps)
+        .expect_err("a3 conflicts with b");
+    area.write("f.txt", "l1\nR2\nl3\n");
+    area.git(&["add", "f.txt"]);
+    let message = panel_message(&area);
+    assert!(
+        message.starts_with("# This is a combination of 2 commits."),
+        "{message}"
+    );
+    continue_operation(&area.root(), "rebase", Some(&message)).expect("continue");
+    assert_eq!(area.operation(), None);
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%B", "a"]),
+        "a2: add a2\n\na3: change l2"
+    );
+    assert_eq!(area.git(&["rev-list", "--count", "b..a"]), "1");
+}
+
+/// Stopped at an `edit` with a change staged: git's continue amends the commit with the message
+/// file. A message with a line starting with `#` amends it the same way, the line kept.
+#[test]
+fn an_edit_with_a_change_staged_is_amended_with_the_message_as_typed() {
+    let area = Area::new();
+    area.commit("f.txt", "l1\n", "init");
+    area.git(&["switch", "-q", "-c", "b"]);
+    area.commit("b.txt", "b\n", "b: add b");
+    area.git(&["switch", "-q", "-c", "a", "main"]);
+    area.write("a2.txt", "a2\n");
+    area.git(&["add", "a2.txt"]);
+    area.git(&[
+        "commit",
+        "-qm",
+        "a2: add a2",
+        "--author=Original Author <original@example.invalid>",
+        "--date=2001-02-03T04:05:06Z",
+    ]);
+    area.commit("a3.txt", "a3\n", "a3: add a3");
+    let plan = onto_rebase_plan(&area.root(), "a", "b").expect("plan");
+    let mut steps = picks(&plan);
+    steps[0].action = RebaseAction::Edit;
+    run_interactive_rebase(&area.root(), &target(&plan, "a", "b"), &steps)
+        .expect("stopped at the edit");
+    assert_eq!(area.operation().as_deref(), Some("rebase"));
+    area.write("a2.txt", "a2, edited\n");
+    area.git(&["add", "a2.txt"]);
+    let typed = "a2: add a2, edited\n\n#7 kept";
+    continue_operation(&area.root(), "rebase", Some(typed)).expect("continue");
+    assert_eq!(area.operation(), None);
+    assert_eq!(area.git(&["rev-list", "--count", "b..a"]), "2");
+    assert_eq!(area.git(&["log", "-1", "--format=%B", "a~1"]), typed);
+    assert_eq!(area.git(&["show", "a~1:a2.txt"]), "a2, edited");
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%an %at", "a~1"]),
+        "Original Author 981173106"
+    );
+}
+
+/// A conflict resolved to the other branch's content leaves nothing to commit: git's continue
+/// decides (it goes on without the step), with a message typed with `#` lines too.
+#[test]
+fn a_step_resolved_to_nothing_is_left_to_git_with_a_message_typed() {
+    let actions = [RebaseAction::Pick, RebaseAction::Pick];
+    let by_hand = stopped_on_a2(actions);
+    by_hand.write("f.txt", "l1\nB2\nl3\n");
+    by_hand.git(&["add", "f.txt"]);
+    let continued = common::git()
+        .args(["rebase", "--continue"])
+        .env("GIT_EDITOR", "true")
+        .current_dir(by_hand.repo())
+        .output()
+        .expect("git rebase --continue");
+    let gits = (
+        continued.status.success(),
+        by_hand.operation(),
+        by_hand.subjects("b..HEAD"),
+    );
+
+    let area = stopped_on_a2(actions);
+    area.write("f.txt", "l1\nB2\nl3\n");
+    area.git(&["add", "f.txt"]);
+    let continued = continue_operation(&area.root(), "rebase", Some("a2\n\n#1 typed"));
+    assert_eq!(
+        (
+            continued.is_ok(),
+            area.operation(),
+            area.subjects("b..HEAD")
+        ),
+        gits,
+        "{continued:?}"
+    );
+}
+
+/// A rebase started in a terminal with `--committer-date-is-author-date` or
+/// `--reset-author-date`, stopped on a conflict and continued here with a message that has a `#`
+/// line: the step committed here has the dates git's continue gives it.
+#[test]
+fn a_stopped_step_committed_here_keeps_the_dates_the_rebases_options_give() {
+    for option in ["--committer-date-is-author-date", "--reset-author-date"] {
+        let area = stopped_on_a2([RebaseAction::Pick, RebaseAction::Pick]);
+        area.git(&["rebase", "--abort"]);
+        let started = common::git()
+            .args(["rebase", "-i", option, "b"])
+            .env("GIT_SEQUENCE_EDITOR", "true")
+            .current_dir(area.repo())
+            .output()
+            .expect("git rebase -i");
+        assert!(!started.status.success(), "{option}: a2 conflicts");
+        area.write("f.txt", "l1\nR2\nl3\n");
+        area.git(&["add", "f.txt"]);
+        continue_operation(&area.root(), "rebase", Some("a2\n\n#1 kept")).expect("continue");
+        assert_eq!(area.operation(), None, "{option}");
+        assert_eq!(
+            area.git(&["log", "-1", "--format=%B", "a~1"]),
+            "a2\n\n#1 kept"
+        );
+        let dates = area.git(&["log", "-1", "--format=%at %ct", "a~1"]);
+        let (author, committer) = dates.split_once(' ').unwrap();
+        if option == "--committer-date-is-author-date" {
+            assert_eq!((author, committer), ("981173106", "981173106"), "{option}");
+        } else {
+            assert_ne!(
+                author, "981173106",
+                "{option}: the author date is the commit's"
+            );
+        }
+    }
+}
+
+/// The counter-review of 2026-12-06: with `commit.cleanup` set to `verbatim` or `whitespace`,
+/// `git rebase --continue` commits the stopped step through the editor with the editor's
+/// template below the message (`# Please enter the commit message…`), which the `-c
+/// commit.cleanup=scissors` of before cut. The step is committed here then, as typed.
+#[test]
+fn a_stopped_step_gets_no_editor_template_whatever_commit_cleanup_says() {
+    for cleanup in ["verbatim", "whitespace", "strip", "scissors", "default"] {
+        let area = stopped_on_a2([RebaseAction::Pick, RebaseAction::Pick]);
+        area.git(&["config", "commit.cleanup", cleanup]);
+        let message = panel_message(&area);
+        continue_operation(&area.root(), "rebase", Some(&message)).expect("continue");
+        assert_eq!(area.operation(), None, "{cleanup}");
+        assert_eq!(
+            area.git(&["log", "-1", "--format=%B", "a~1"]),
+            "a2: change l2",
+            "{cleanup}"
+        );
+        assert_eq!(
+            area.git(&["log", "-1", "--format=%an", "a~1"]),
+            "Original Author",
+            "{cleanup}"
+        );
+    }
+}
+
+/// The counter-review of 2026-12-06: changes not staged make `git rebase --continue` refuse with
+/// nothing committed; the step committed here first was committed twice by the next continue.
+/// Left to git, it refuses before anything is committed.
+#[test]
+fn a_stopped_step_with_changes_not_staged_is_not_committed_before_git_refuses() {
+    let area = stopped_on_a2([RebaseAction::Pick, RebaseAction::Pick]);
+    let stopped_at = area.git(&["rev-parse", "HEAD"]);
+    area.write("f.txt", "l1\nR2\nl3\nmore\n");
+    continue_operation(&area.root(), "rebase", Some("a2\n\n#1 kept"))
+        .expect_err("git refuses changes not staged");
+    assert_eq!(area.operation().as_deref(), Some("rebase"));
+    assert_eq!(
+        area.git(&["rev-parse", "HEAD"]),
+        stopped_at,
+        "nothing committed"
+    );
+    area.git(&["add", "f.txt"]);
+    continue_operation(&area.root(), "rebase", Some("a2\n\n#1 kept")).expect("continue");
+    assert_eq!(area.operation(), None);
+    assert_eq!(area.git(&["rev-list", "--count", "b..a"]), "2");
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%B", "a~1"]),
+        "a2\n\n#1 kept"
+    );
+}
+
+/// The counter-review of 2026-12-06: a `prepare-commit-msg` hook that refuses the step committed
+/// here is said as git's continue says it (`could not commit staged changes`), which the hook's
+/// note knows, and *Continue without hooks* then finishes the rebase.
+#[cfg(unix)]
+#[test]
+fn a_hook_refusing_a_stopped_step_committed_here_is_said_as_gits_continue_says_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = stopped_on_a2([RebaseAction::Pick, RebaseAction::Pick]);
+    let hook = area.repo().join(".git/hooks/prepare-commit-msg");
+    fs::write(&hook, "#!/bin/sh\necho 'pcm: refusing' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = continue_operation(&area.root(), "rebase", Some("a2\n\n#1 kept"))
+        .expect_err("the hook refuses");
+    let text = error.to_string();
+    assert!(
+        text.contains("pcm: refusing") && text.contains("could not commit staged changes"),
+        "{text}"
+    );
+    assert_eq!(area.operation().as_deref(), Some("rebase"));
+    ctrlgit_core::ops::continue_operation_without_hooks(
+        &area.root(),
+        "rebase",
+        Some("a2\n\n#1 kept"),
+    )
+    .expect("continued without hooks");
+    assert_eq!(area.operation(), None);
+    assert_eq!(
+        area.git(&["log", "-1", "--format=%B", "a~1"]),
+        "a2\n\n#1 kept"
+    );
+}

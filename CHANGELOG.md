@@ -12,6 +12,26 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **A squash after a conflict no longer keeps git's comments in the commit message.** In an
+  interactive rebase stopped on a conflict, with a commit set to *Squash* further down the plan,
+  *Continue Rebase* wrote the combined commit with git's comment lines as its message
+  (`# This is a combination of 2 commits.`, …). The message is now the one `git rebase
+  --continue` gives; a message changed in the panel is the stopped commit's, and the squash
+  combines it as git does. A squash that is itself the commit stopped on a conflict loses git's
+  comment lines too. Lines starting with `#` typed in the panel (`#123`) are still kept in the
+  stopped commit, as in every message typed in CtrlGit.
+- **The question of *Discard all changes* says that the staged change of a file marked *Assume
+  Unchanged* goes.** It said the file "stays as it is"; the file on disk does, but its staged
+  change is discarded with everything else. The question now says both. A file staged as new
+  and marked *Assume Unchanged*, which *Discard all changes* deletes, is no longer said to stay;
+  and the discard of its folder no longer ends with *Unable to mark file* once it has run (the
+  file is left untracked, as its question says).
+- **The command palette finds the repository's files once its `>` is taken away.** Opened with
+  Ctrl+Shift+P, then with the `>` deleted, it searched the file list of the last Ctrl+P, which
+  missed the files added since, or none in a repository where Ctrl+P was never used (*No matching
+  results*). It now lists the files then, as Ctrl+P does.
+
 ## [0.29.1] - 2026-12-06
 
 ### Changed

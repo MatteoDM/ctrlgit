@@ -214,6 +214,9 @@ pub(crate) struct Guard<'r> {
     /// `HEAD`: a `git reset` rewrites their index entries and drops the mark, which
     /// [`Guard::mark_assumed_again`] puts back.
     assumed_staged: Vec<String>,
+    /// Of `assumed_staged`, the files the index adds (`HEAD` has none): the reset takes them out
+    /// of the index, where no mark can go back on.
+    assumed_added: HashSet<String>,
     /// What else the action reaches and leaves, said by its preview: nested repositories the
     /// clean keeps, files marked *Assume Unchanged* or *Skip Worktree*, ignored files,
     /// conflicts, submodules.
@@ -244,6 +247,7 @@ impl<'r> Guard<'r> {
             written_over: Vec::new(),
             lost_staged: Vec::new(),
             assumed_staged: Vec::new(),
+            assumed_added: HashSet::new(),
             also_kept: Vec::new(),
             whole_listing: None,
             folder_files: HashMap::new(),
@@ -602,6 +606,12 @@ impl<'r> Guard<'r> {
                     })
                     .cloned()
                     .collect();
+                self.assumed_added = self
+                    .assumed_staged
+                    .iter()
+                    .filter(|file| added_by_index.contains(*file))
+                    .cloned()
+                    .collect();
             }
             // Of those, the ones marked Skip Worktree alone the diff lists with a staged change:
             // `git restore --source=HEAD` leaves such a file out only while `HEAD`'s version is
@@ -822,10 +832,21 @@ impl<'r> Guard<'r> {
             aside: self.aside.clone(),
             written_over: self.written_over.clone(),
             lost_staged: self.lost_staged.clone(),
+            assumed_staged: {
+                let mut staged = self.assumed_staged.clone();
+                staged.sort();
+                staged
+            },
+            assumed_added: {
+                let mut added: Vec<String> = self.assumed_added.iter().cloned().collect();
+                added.sort();
+                added
+            },
             kept,
             refusal: None,
             refused_by_the_bin: false,
         }
+        .without_assumed_that_go()
     }
 
     /// The action read again ([`Guard::preview`]) against what its confirmation showed
@@ -1356,15 +1377,20 @@ impl<'r> Guard<'r> {
     /// `git reset` of a discard to `HEAD` rewrote their index entries without it
     /// ([`Guard::plan_discarding`]): their row would come back changed, as git then sees it. One
     /// `git update-index` per command line, only when there is such a file.
+    /// A file the index added is out of it after the reset, an untracked file, and keeps no mark
+    /// (`update-index` refused it, *Unable to mark file*, after the discard had run: the
+    /// counter-review of 2026-12-06).
     pub(crate) fn mark_assumed_again(&self) -> AppResult<()> {
-        if self.assumed_staged.is_empty() {
+        let again: Vec<String> = self
+            .assumed_staged
+            .iter()
+            .filter(|file| !self.assumed_added.contains(*file))
+            .cloned()
+            .collect();
+        if again.is_empty() {
             return Ok(());
         }
-        run_or_one_by_one(
-            self.root,
-            &["update-index", "--assume-unchanged"],
-            &self.assumed_staged,
-        )
+        run_or_one_by_one(self.root, &["update-index", "--assume-unchanged"], &again)
     }
 
     /// Takes back the staged change of the files marked *Assume Unchanged* under a folder
