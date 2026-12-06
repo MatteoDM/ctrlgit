@@ -176,7 +176,7 @@ pub(super) fn copy_link_with(
 }
 
 /// The folder name of a worktree for `name` (a branch or a ref): `feature/login` becomes
-/// `feature-login`, one folder rather than two, as VS Code names them.
+/// `feature-login`, one folder rather than two.
 pub fn worktree_folder_name(name: &str) -> String {
     // git allows `<>:"|?*` in branch names, Windows not in file names.
     let folder = name
@@ -204,7 +204,7 @@ pub fn worktree_folder_name(name: &str) -> String {
 /// (`ctrlgit.worktrees.folder`, `${repo}.worktrees` by default, `${repo}` being the main
 /// worktree's folder name) next to the main worktree, or at `template` itself when absolute,
 /// then [`worktree_folder_name`]: `~/src/app` puts `feature/login` in
-/// `~/src/app.worktrees/feature-login`, as VS Code does.
+/// `~/src/app.worktrees/feature-login`.
 pub fn default_worktree_path(main_root: &Path, template: &str, name: &str) -> PathBuf {
     let repo = main_root
         .file_name()

@@ -1,4 +1,4 @@
-//! The **Repository Management** window (Ctrl+Shift+O), as GitKraken has it: *Open* a
+//! The **Repository Management** window (Ctrl+Shift+O): *Open* a
 //! repository on this computer, *Clone* one — from a URL or from the account of a hosting
 //! service ([`super::hosting_browser`]) — and *Init* a new one ([`super::init_repo`]). The clone
 //! runs on a thread the app starts ([`RepoManagementAction::Clone`]), with its progress here and a
@@ -96,7 +96,7 @@ impl Default for CloneRepoModal {
 /// `~/src`) and not CtrlGit's own folder, else the home folder. A launcher starts it in `/`; on
 /// Windows the installer and the Start menu start it in its install folder, which is in the home
 /// folder (`AppData\Local\Programs\CtrlGit`) and goes with an uninstall (counter-review of the
-/// first start, 2026-12-01). GitHub Desktop and Fork start from the home folder too.
+/// first start, 2026-12-01). Other git clients start from the home folder too.
 pub(crate) fn folder_for_new_repositories() -> Option<PathBuf> {
     // Compared as the file system has them: `HOME` may go through a link (macOS's `/var`).
     let canonical = |path: PathBuf| ctrlgit_core::git::discover::canonical_path(&path).ok();

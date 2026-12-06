@@ -531,7 +531,7 @@ impl CtrlGitApp {
         self.set_status(format!("Not opened: {} ({path})", repo_display_name(path)));
     }
 
-    /// Folders dropped on the window open as repositories, as in Fork and GitKraken: the
+    /// Folders dropped on the window open as repositories: the
     /// repository each is in becomes a tab, and the first one is shown (the others open when
     /// their tab is clicked). A file, or a folder in no repository, is named in the status bar.
     /// Runs only on the frame of a drop: the folders are looked at then, never per frame.
@@ -1033,8 +1033,8 @@ pub(super) struct StartupTabs {
 }
 
 /// What opens at startup: the tabs of the last session (with `reopen_tabs_at_startup`) that are
-/// still repositories, and a repository given on the command line added to them and shown, as
-/// Fork and GitKraken open it in a tab of their window. Off, only the given or last repository.
+/// still repositories, and a repository given on the command line added to them and shown
+/// in a tab of the window. Off, only the given or last repository.
 pub(super) fn startup_tabs(
     given: Option<String>,
     config: &CtrlGitConfig,

@@ -1,5 +1,5 @@
-//! Completion from the words of the text being edited, what VS Code does without a language
-//! server (`editor.wordBasedSuggestions`): the file editor and the merge tool's output.
+//! Completion from the words of the text being edited, with no language server: the file
+//! editor and the merge tool's output.
 
 use crate::theme::*;
 use egui::text::{CCursor, CCursorRange};

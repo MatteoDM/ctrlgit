@@ -7,3 +7,4 @@ crates/ctrlgit-core/templates/** -text
 # checkout (a bind mount), where a CRLF line ending breaks bash.
 .claude/hooks/*.sh text eol=lf
 scripts/release_linux.sh text eol=lf
+scripts/third_party_licenses.sh text eol=lf

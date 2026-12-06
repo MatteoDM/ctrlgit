@@ -524,7 +524,7 @@ pub(super) fn render_diff_blame_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Show leading/trailing whitespace differences",
-                    "Off hides changes that are only whitespace at the start or end of lines, as VS Code does (staging single lines then needs it on)",
+                    "Off hides changes that are only whitespace at the start or end of lines (staging single lines then needs it on)",
                     &mut show_trim_whitespace,
                 );
                 changed |= setting_toggle_row(

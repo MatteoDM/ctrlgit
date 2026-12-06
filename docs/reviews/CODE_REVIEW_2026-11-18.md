@@ -356,7 +356,7 @@ alti, 39 medi, 24 bassi, e 8 verifiche da fare su Windows (sezione 13).
 - **Cosa succede**: un file è aperto nell'editor senza modifiche. Un altro programma (un
   formatter, un pull, uno script) lo cambia. La diff dietro mostra il testo nuovo, l'editor quello
   vecchio. L'utente scrive una riga e preme `Ctrl+S`: la modifica dell'altro programma è sparita,
-  senza avviso. Con testo non salvato è lo stesso: *Save* sovrascrive senza chiedere. VS Code
+  senza avviso. Con testo non salvato è lo stesso: *Save* sovrascrive senza chiedere. Client K
   chiede. Il codice è più vecchio di `a5881d7`, ma l'editor è stato rifatto nella fase 2 del
   piano UI e l'anteprima Markdown lo rende evidente (M18).
 - **Riproduzione**: `flowd_a_clean_editor_follows_a_change_made_outside`,

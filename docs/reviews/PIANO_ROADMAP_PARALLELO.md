@@ -68,11 +68,11 @@ scelta (roadmap).
   branch remoto si sceglie nel secondo passo della palette, come *Take File from Branch…*:
   si cerca per nome e la lista è virtualizzata, quindi regge migliaia di branch remoti; quello
   con lo stesso nome viene per primo, l'upstream attuale è segnato *upstream now*. Solo branch
-  remoti (Fork e Tower fanno così; un upstream locale resta possibile con git). *Unset* non
-  chiede conferma: non perde lavoro e si rimette in due clic, come in Fork e Tower.
+  remoti (Client B e Client D fanno così; un upstream locale resta possibile con git). *Unset* non
+  chiede conferma: non perde lavoro e si rimette in due clic, come in Client B e Client D.
 - Filone C, pulizia dei branch (15/11/2026): *Clean Up Branches...* nel menu del titolo della
   sezione LOCAL (che prima non aveva menu) e nella palette. "Uniti" vuol dire uniti nel branch
-  corrente (`git branch --merged`, il significato di git), non in un branch scelto come in Tower.
+  corrente (`git branch --merged`, il significato di git), non in un branch scelto come in Client D.
   `main`, `master`, `develop`, `trunk` e il branch di `origin/HEAD` compaiono non spuntati: da un
   feature branch sono "uniti", ma cancellarli sorprenderebbe. Un branch *GONE* non unito (PR
   chiusa con squash) richiede `-D`: si spunta solo dopo la casella esplicita *Also delete the …
@@ -81,8 +81,8 @@ scelta (roadmap).
 - Filone C, `rebase --update-refs` (15/11/2026): attivo per ogni rebase (menu, trascinamento,
   grafo, palette, editor interattivo) quando `rebase.updateRefs` non è impostato; se è
   impostato decide lui (`false` li lascia fermi). Impostabile in *Settings → Git & Identity*, nel
-  repository o globale, come `core.autocrlf`. Niente casella per singolo rebase: Tower e
-  GitKraken non chiedono ogni volta. Il rebase interattivo scrive da sé le righe `update-ref`
+  repository o globale, come `core.autocrlf`. Niente casella per singolo rebase: Client D e
+  Client A non chiedono ogni volta. Il rebase interattivo scrive da sé le righe `update-ref`
   nella todo, perché la sostituisce a quella di git. Con git < 2.38 si comporta come prima,
   senza avviso (il banner di git vecchio c'è già per < 2.35). Registrato come punto 34 di
   `GIT_SEMANTICS_AUDIT.md`.
@@ -98,7 +98,7 @@ scelta (roadmap).
   nella console di git.
 - **Filone A, `commit.template`** (15/11/2026): il template si legge con l'identità
   (`Identity::commit_template`, nessun processo git in più; il file solo se configurato, fino a
-  64 KB) e riempie il box quando è vuoto, come VS Code: all'apertura, dopo ogni commit riuscito,
+  64 KB) e riempie il box quando è vuoto, come Client K: all'apertura, dopo ogni commit riuscito,
   togliendo *Amend*. Un template non modificato vale come box vuoto e blocca il commit (*Edit the
   template to commit*), perché git rifiuta un messaggio uguale al template. Con
   `core.commentChar=auto` nessuna riga è un commento (git sceglie un carattere che il testo non
@@ -118,7 +118,7 @@ scelta (roadmap).
   Letto una volta all'avvio, scritto da un thread suo (solo la copia più recente) dopo ogni
   commit chiesto, mai nel frame. Il messaggio si salva quando si chiede il commit, prima di git:
   così ci sono anche quelli rifiutati da un hook o annullati. ↑ / ↓ solo nel summary (una riga,
-  dove le frecce non servono ad altro), come VS Code; nella descrizione restano per muoversi tra
+  dove le frecce non servono ad altro), come Client K; nella descrizione restano per muoversi tra
   le righe. Menu con il pulsante orologio accanto ad *Amend* (con *Clear History*) e il comando
   *Git: Use a Previous Commit Message…* con il secondo passo della palette.
 - Filone B, vista first-parent (15/11/2026): `--first-parent` si applica ai punti di partenza
@@ -143,10 +143,10 @@ scelta (roadmap).
   un'etichetta che va a capo, e così il messaggio resta selezionabile e copiabile. `#123`: issue
   o PR su GitHub (un'unica numerazione), issue su GitLab, PR su Bitbucket (i suoi commit di merge
   dicono *pull request #12*), work item su Azure DevOps; `!45` solo GitLab. Regole Jira nel
-  formato di GitLens (prefisso e URL con `<num>`), in *Settings → Cloud & Forge Integrations*,
+  formato di Client H (prefisso e URL con `<num>`), in *Settings → Cloud & Forge Integrations*,
   confrontate senza maiuscole come Jira; una regola vince sul `#` del servizio.
 - **Filone A, `Co-authored-by`** (15/11/2026): il trailer va scritto nella descrizione,
-  visibile e modificabile (non aggiunto di nascosto al commit, come fa GitHub Desktop), così
+  visibile e modificabile (non aggiunto di nascosto al commit, come fa Client F), così
   resta nella cronologia dei messaggi e si toglie a mano; in coda al blocco di trailer se c'è
   (un ultimo paragrafo di righe `Chiave: valore` con almeno una chiave col trattino, come
   `Signed-off-by`), altrimenti in un paragrafo nuovo, mai due volte. Gli autori: un solo `git log
@@ -157,7 +157,7 @@ scelta (roadmap).
   (Co-authored-by)…* nella palette.
 - Filone B, cercare nel codice (15/11/2026): una finestra *Search Code* (risultati a sinistra,
   il file della riga scelta a destra, com'è nel commit), dal menu del commit e dalla palette (il
-  commit selezionato, altrimenti HEAD), come Sublime Merge. `git grep -I -n --column -z` sul
+  commit selezionato, altrimenti HEAD), come Client C. `git grep -I -n --column -z` sul
   commit, testo (`-F`) o espressione regolare estesa (`-E`), maiuscole ignorate se non si chiede
   *Match Case*; le impostazioni `grep.*` dell'utente non cambiano il risultato. Al massimo 20 000
   righe per ricerca (si dice, e si può fermare prima). Ultima ricerca ricordata per repository solo
@@ -200,7 +200,7 @@ scelta (roadmap).
 - Filone D, riaprire le schede all'avvio (15/11/2026): le schede si salvano in
   `ctrlgit.openRepoTabs` a ogni apertura o chiusura (non al frame, non all'uscita: un crash non le
   perde), quella attiva resta `ctrlgit.lastOpenedRepo`. Un repository dato da riga di comando si
-  aggiunge alle schede e diventa quella attiva, come Fork e GitKraken che lo aprono in una scheda
+  aggiunge alle schede e diventa quella attiva, come Client B e Client A che lo aprono in una scheda
   della finestra. Un repository sparito si salta e la barra di stato lo nomina, senza toglierlo
   da *Recent* (un disco di rete può tornare); la lista salvata si ripulisce alla prossima
   scheda aperta o chiusa. Un repository da fidare all'avvio lascia le altre schede al loro posto.
@@ -239,10 +239,10 @@ scelta (roadmap).
   Dolphin); niente `MimeType=inode/directory` nel `.desktop`, che farebbe aprire le cartelle con
   CtrlGit in alcuni desktop. Resta aperto (roadmap): con CtrlGit già aperto si apre una seconda
   finestra.
-- Filone D, Discard nel cestino (15/11/2026): come GitHub Desktop, ogni Discard di file (la ✕,
+- Filone D, Discard nel cestino (15/11/2026): come Client F, ogni Discard di file (la ✕,
   *Discard Changes...*, la selezione, *Discard* della lista Unstaged, *Discard all changes...*)
   sposta prima nel Cestino del sistema i file come sono adesso, poi git li ripristina; il
-  Discard di righe o di un hunk no (GitHub Desktop fa lo stesso). Nel cestino va solo ciò che git
+  Discard di righe o di un hunk no (Client F fa lo stesso). Nel cestino va solo ciò che git
   butterebbe: i file diversi da ciò a cui tornano (`git diff --name-only -z --no-renames
   --ignore-submodules=all --diff-filter=d`, contro `HEAD` o l'indice; prima del primo commit i file
   dell'indice) e i non tracciati che `git clean -fd` cancella (`ls-files --others

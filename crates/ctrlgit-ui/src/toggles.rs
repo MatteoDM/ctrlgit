@@ -1,7 +1,7 @@
 //! The app's two on/off controls, drawn in the theme's colors with the keyboard focus shown:
 //!
 //! - [`Switch`]: a setting that takes effect as soon as it is flipped (the Settings pages, the
-//!   Preferences window), as the switches of iOS and GitKraken's settings;
+//!   Preferences window), as the switches of iOS;
 //! - [`CheckBox`]: an option of what a button will do next (*Amend*, *Sign-off*, *Sign* and
 //!   *Push* in the commit box, *Clone submodules too* in a dialog), an item ticked in a list, a
 //!   column of the graph or an entry of a menu.
@@ -130,7 +130,7 @@ impl Widget for Switch<'_> {
         let t = ui.ctx().animate_bool_responsive(response.id, on);
         let hovered = response.hovered() && enabled;
         // Off, a grey track that reads on the theme's background; on, the accent. The knob is
-        // white in both, filling the track's height, as the switches of iOS and GitKraken.
+        // white in both, filling the track's height, as the switches of iOS.
         let grey = mix(ui.visuals().widgets.inactive.bg_fill, text_muted(), 0.55);
         let off_fill = if hovered {
             mix(grey, text_primary(), 0.15)

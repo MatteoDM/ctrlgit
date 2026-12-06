@@ -1072,7 +1072,7 @@ fn drop_menu_offers(
                     .unwrap_or_else(|| ("origin".to_string(), t.clone()))
             });
 
-        // 1. Integration operations: Rebase & Merge at the very top (GitKraken style)
+        // 1. Integration operations: Rebase & Merge at the very top
         offer_rebase(&mut menu, &s, &t_rev);
         offer_interactive_rebase(&mut menu, &s, &t_rev, source_merged);
         menu.actions.push(DropAction::Merge {
@@ -1802,9 +1802,8 @@ pub const SET_UPSTREAM: &str = "\u{E2E2} Set Upstream...";
 /// The menu entry that stops a local branch tracking its upstream.
 pub const UNSET_UPSTREAM: &str = "\u{E4F6} Unset Upstream";
 
-/// The upstream of `branch`, set or changed without a push, and taken away (Fork, Tower,
-/// GitKraken): *Set Upstream...* when the repository has a remote, *Unset Upstream* when the
-/// branch tracks one.
+/// The upstream of `branch`, set or changed without a push, and taken away: *Set Upstream...*
+/// when the repository has a remote, *Unset Upstream* when the branch tracks one.
 fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
     let mut action = None;
     if !repo.remotes.is_empty() {

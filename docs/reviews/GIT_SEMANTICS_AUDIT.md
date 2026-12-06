@@ -8,8 +8,8 @@ corretti. Le richieste di interfaccia (diff, editor, cronologia dei file) sono i
 `docs/reviews/UX_AUDIT.md`.
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
-**fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
-GitKraken, Fork, Sublime Merge o GitHub Desktop dà per scontata. In una GUI Git sono questi i bug
+**fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a Client K,
+Client A, Client B, Client C o Client F dà per scontata. In una GUI Git sono questi i bug
 che fanno perdere lavoro, perché l'utente si fida del bottone.
 
 Ogni voce contiene:
@@ -52,7 +52,7 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 13 | **Corretto** — `oldest_first` ordina i due commit per posizione nel grafo: base il più vecchio | `two_compared_commits_go_from_the_older_to_the_newer` (`graph/canvas.rs`) |
 | 18 | **Corretto** — `--fixed-strings` nella ricerca della barra (messaggio e autore), nel filtro per autore e in `ops::search_commits` | `searching_commits_matches_the_text_not_a_pattern` (`tests/test_repo.rs`) |
 | 22 | **Corretto** — il manuale dice doppio click sui badge in entrambi i punti | — |
-| 14 | **Corretto** — ogni git avviato da CtrlGit (`git_exec_raw` e il clone con avanzamento) passa da `git::exec::english_messages`: `LC_MESSAGES=C`, `LANGUAGE` tolta, un `LC_ALL` spostato in `LANG` (così `LC_MESSAGES` vale ancora e il resto della locale, set di caratteri di nomi e hook compresi, resta quello dell'utente). Come fa VS Code. Il `LC_ALL=C` del solo push non serve più. Non riproducibile su questa macchina (nessuna locale italiana installata): il test verifica l'ambiente che git e i suoi figli ricevono | `git_speaks_english_to_ctrlgit_in_an_italian_session` (`tests/git_messages_locale.rs`, file a sé perché imposta la locale del processo), `git_messages_are_english_and_the_rest_of_the_locale_stays` (`git/exec.rs`) |
+| 14 | **Corretto** — ogni git avviato da CtrlGit (`git_exec_raw` e il clone con avanzamento) passa da `git::exec::english_messages`: `LC_MESSAGES=C`, `LANGUAGE` tolta, un `LC_ALL` spostato in `LANG` (così `LC_MESSAGES` vale ancora e il resto della locale, set di caratteri di nomi e hook compresi, resta quello dell'utente). Come fa Client K. Il `LC_ALL=C` del solo push non serve più. Non riproducibile su questa macchina (nessuna locale italiana installata): il test verifica l'ambiente che git e i suoi figli ricevono | `git_speaks_english_to_ctrlgit_in_an_italian_session` (`tests/git_messages_locale.rs`, file a sé perché imposta la locale del processo), `git_messages_are_english_and_the_rest_of_the_locale_stays` (`git/exec.rs`) |
 | 15 | **Corretto** — `ops::revert_with_mainline` / `ops::cherry_pick_with_mainline` passano `-m <n>`; senza parent un merge è rifiutato con una frase (non più l'errore di git). Nella UI, se la selezione contiene merge (`ops::merge_commits_among`), *Revert…* e *Cherry-Pick…* aprono **Revert/Cherry-Pick Merge Commit** (`PromptModal::ReplayMerge`): scelta del parent (default 1, *the branch it was merged into*) con commit e branch di ciascuno. *Revert* di commit normali non ha più i puntini (parte subito); *Cherry-Pick…* li tiene (apre l'editor). `--no-commit` non aggiunto | `a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent` (`tests/ops_workflows_e2e.rs`), `e2e_reverting_a_merge_asks_which_parent_to_keep` |
 | 16 | **Corretto** — `--cleanup=whitespace` per commit, amend, reword di HEAD, reword del rebase interattivo e merge commit; al *Continue* con un messaggio scritto nel pannello: rebase con `-c commit.cleanup=scissors` (git passa dall'editor e aggiunge il suo template sotto la riga `>8`), cherry-pick e revert con `git commit --no-edit --cleanup=whitespace` seguito da `--continue` se restano commit, perché `cherry-pick --continue` passa sempre `--cleanup=strip` a `git commit` (verificato con `GIT_TRACE`, git 2.56). Il messaggio mostrato toglie solo il blocco `# Conflicts:` in coda (`ops::without_conflicts_comment`, con `core.commentString`/`core.commentChar`, letto in processo) | `lines_starting_with_hash_stay_in_the_messages_written_in_the_app` (`tests/test_conflict_ops.rs`), `messages_typed_in_the_app_keep_their_lines_starting_with_hash` (con `commit.cleanup=strip`), `only_the_conflicts_block_git_appends_is_cut_from_the_message` (`ops.rs`) |
 | 17 | **Corretto** — un marker è una riga che inizia in colonna 0 con esattamente `conflict-marker-size` (default 7) `<` o `>` seguiti da spazio o fine riga, come li legge `git diff --check` (`mergetool::has_conflict_markers_of_size`, usato anche dopo il merge tool); `=======` e `|||||||` da soli non bastano. La dimensione viene letta con un solo `git check-attr --stdin` e solo per i file con righe sospette. *Mark resolved* / *Mark all resolved* su un file con marker apre **Conflict Markers Remain** con *Mark resolved anyway* (`ops::mark_conflicts_resolved_with_markers`, come `git add`) | `a_heading_underline_or_an_indented_marker_is_not_a_conflict`, `leftover_markers_block_mark_resolved_until_confirmed`, `markers_follow_the_conflict_marker_size_attribute` (`tests/test_conflict_ops.rs`), `markers_are_read_as_git_diff_check_reads_them` (`mergetool.rs`), `e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed` |
@@ -64,7 +64,7 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 26 | **Corretto** — CtrlGit non passa `push.default`: lascia decidere git. Quando `git push` rifiuta con *The upstream branch of your current branch does not match the name of your current branch* (`ops::is_upstream_name_mismatch`, messaggi in inglese dal punto 14) si apre **Where to Push?**: *Push to the upstream, origin/main* (`git push origin HEAD:main`, l'upstream resta) o *Push to origin/feature and make it the upstream*. Con `push.default` `upstream`, `current` o `matching` git non rifiuta e il dialogo non compare | `a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says` (`tests/test_push_ops.rs`), `e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push` |
 | 23 | **Corretto** — askpass completo (`ctrlgit_core::askpass`). L'eseguibile di CtrlGit è `GIT_ASKPASS` e `SSH_ASKPASS` (con `SSH_ASKPASS_REQUIRE=force`) per i comandi avviati dall'utente: avviato da git o ssh con `CTRLGIT_ASKPASS_SOCKET`, `main` esegue `askpass::run_as_askpass` invece della finestra e passa la domanda alla finestra che ha avviato git. Socket privato: su Unix un socket in una cartella nuova `0700` sotto `XDG_RUNTIME_DIR` (o la cartella temporanea), rimossa alla chiusura; su Windows una porta TCP di loopback. In entrambi i casi un token casuale di 256 bit, confrontato in tempo costante. Dialogo (`askpass_dialog.rs`) per utente e password HTTPS, passphrase SSH e chiave di un host sconosciuto (impronta da verificare, *Trust and Connect*; Esc risponde `no`, altrimenti ssh ripeterebbe la domanda), conferme `SSH_ASKPASS_PROMPT=confirm`; i messaggi `none` (tocca la chiave) vanno nella barra di stato. Niente nel log: né domande né risposte nel log dei comandi o di debug, campo mascherato, risposte sovrascritte una volta inviate, cronologia di annullamento di egui tolta alla chiusura. Il fetch in background e la lettura dei tag remoti passano da `git_exec_without_prompts` (`GIT_ASKPASS` vuoto, `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never`, e su Unix `setsid` perché ssh non raggiunga il terminale da cui CtrlGit è partita); così anche ogni git avviato dal thread della UI, che aspetterebbe sé stesso | `an_https_remote_asks_the_user_name_and_password_in_ctrlgit`, `the_background_fetch_and_the_answering_thread_never_ask`, `ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (solo Unix), `only_the_holder_of_the_token_is_answered` (`apps/ctrlgit/tests/askpass.rs`, con il vero eseguibile), `questions_are_read_from_what_git_and_ssh_ask`, `a_declined_ssh_question_is_answered_no_and_a_declined_confirmation_fails` (`askpass.rs`), `e2e_git_and_ssh_questions_are_answered_in_a_dialog` |
 | 27 | **Corretto** — CtrlGit è anche l'ultimo `credential.helper` di ogni git che avvia (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, dopo le voci già presenti; ereditato dai cloni dei submodule, che conservano `GIT_CONFIG_*`). Avviato con `--git-credential <azione>`, `main` esegue `askpass::run_as_credential_helper`, che passa lo scambio alla finestra (`credential_cache::CredentialCache`, solo in memoria): `get` restituisce utente e password salvati per protocollo, host, path (con `useHttpPath`) e utente, come `credential_match` di git; `store` (credenziale accettata dal remoto) li ricorda; `erase` (rifiutata) li dimentica, solo se la password è quella rifiutata. Con `ctrlgit.git.saveCredentials` anche nel portachiavi del sistema (`SystemKeychain`), letto quando la memoria non ha la risposta; un portachiavi irraggiungibile lascia la sola memoria per la sessione. Gli helper dell'utente vengono prima e continuano a rispondere. Gli scambi sono serviti dai thread del server senza dialogo, con un token che permette solo questo (`CTRLGIT_CREDENTIAL_TOKEN`): anche il fetch in background e il thread della UI usano le credenziali della sessione, senza poter chiedere nulla | `a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused`, `submodules_on_the_same_host_ask_the_password_once` (`apps/ctrlgit/tests/askpass.rs`, con `git http-backend` dietro autenticazione Basic: 4 repository, una domanda), `a_stored_credential_answers_the_same_host_until_it_is_refused`, `a_saved_credential_answers_after_a_restart_until_it_is_refused`, `forgetting_removes_every_saved_entry`, `an_unreachable_keychain_leaves_the_session_memory` e vicini (`credential_cache.rs`, con un portachiavi finto), `a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart` (ignorato in CI: col portachiavi vero), `e2e_saving_credentials_in_the_keychain_can_be_turned_off` |
-| 28 | **Corretto** — **Add Worktree** chiede il riferimento da cui fare checkout (branch locale o remoto, tag, commit; *Pick…* li elenca), il branch da creare (`-b`, vuoto = il riferimento stesso: un branch locale è usato com'è, il resto resta detached) e la cartella, che vuota vale `<cartella superiore>/<repo>.worktrees/<branch con / → ->` (`ops::default_worktree_path`, da `ctrlgit.worktrees.folder`), come VS Code. Un branch remoto propone un branch locale con lo stesso nome (tracking per `branch.autoSetupMerge`). Un branch già aperto in un worktree o un nome già preso sono segnalati prima di git. *Initialize and update submodules (recursive)*, attivo se il repository ne ha, esegue `git submodule update --init --recursive` nel nuovo worktree (`ops::worktree_update_submodules`); l'esito è riportato. Anche dal menu di un branch locale o remoto: *Create Worktree...* | `a_worktree_checks_out_a_branch_a_new_branch_or_a_detached_tag`, `a_new_branch_from_a_remote_branch_tracks_it` (`tests/test_worktree_ops.rs`), `the_submodules_of_a_new_worktree_are_cloned` (`tests/worktree_submodules.rs`), `a_new_worktree_goes_next_to_the_repository_by_default` (`ops.rs`), test del form (`modals/add_worktree.rs`), `e2e_a_worktree_is_added_next_to_the_repository_from_a_branch` |
+| 28 | **Corretto** — **Add Worktree** chiede il riferimento da cui fare checkout (branch locale o remoto, tag, commit; *Pick…* li elenca), il branch da creare (`-b`, vuoto = il riferimento stesso: un branch locale è usato com'è, il resto resta detached) e la cartella, che vuota vale `<cartella superiore>/<repo>.worktrees/<branch con / → ->` (`ops::default_worktree_path`, da `ctrlgit.worktrees.folder`), come Client K. Un branch remoto propone un branch locale con lo stesso nome (tracking per `branch.autoSetupMerge`). Un branch già aperto in un worktree o un nome già preso sono segnalati prima di git. *Initialize and update submodules (recursive)*, attivo se il repository ne ha, esegue `git submodule update --init --recursive` nel nuovo worktree (`ops::worktree_update_submodules`); l'esito è riportato. Anche dal menu di un branch locale o remoto: *Create Worktree...* | `a_worktree_checks_out_a_branch_a_new_branch_or_a_detached_tag`, `a_new_branch_from_a_remote_branch_tracks_it` (`tests/test_worktree_ops.rs`), `the_submodules_of_a_new_worktree_are_cloned` (`tests/worktree_submodules.rs`), `a_new_worktree_goes_next_to_the_repository_by_default` (`ops.rs`), test del form (`modals/add_worktree.rs`), `e2e_a_worktree_is_added_next_to_the_repository_from_a_branch` |
 | 30 | **Corretto** — `ai::prepare_conflicts` decide un solo destinatario e costruisce il testo prima della conferma; le CLI girano senza strumenti, su stdin, in una cartella vuota | `the_recipient_is_the_one_named_and_never_another_vendor`, `every_cli_is_started_with_no_tools_and_without_the_prompt_on_its_command_line`, `a_second_request_keeps_the_answers_of_the_first` |
 
 Per i punti 1–7, 9, 14, 16, 17, 18, 20 e 21 il test di regressione è stato verificato due
@@ -212,7 +212,7 @@ nell'output dell'editor dei conflitti, che verifica anche che `MERGE_HEAD` esist
   l'Undo le annulla comunque, senza sapere cosa fossero.
 - **Commit già pubblicato**: nessun avviso.
 
-**Cosa ci si aspetta**: GitKraken e GitHub Desktop annullano solo le azioni che hanno eseguito
+**Cosa ci si aspetta**: Client A e Client F annullano solo le azioni che hanno eseguito
 loro e che sanno invertire (commit → `reset --soft HEAD~1`, checkout → checkout precedente), e
 disabilitano l'Undo durante un'operazione in corso.
 
@@ -302,7 +302,7 @@ bottone "Force with Lease (Safe)" in evidenza. Il caso più comune (un collega h
 risolto con un pull, non con un force. `is_push_rejection` riconosce anche *rejected* in senso
 lato, quindi la finestra compare anche per un branch protetto o un hook `pre-receive` che rifiuta.
 
-**Cosa ci si aspetta**: GitKraken e Fork, a un push rifiutato, propongono prima *Pull* (o *Pull
+**Cosa ci si aspetta**: Client A e Client B, a un push rifiutato, propongono prima *Pull* (o *Pull
 and Push*) e solo come scelta esplicita il force. Un "force with lease" presentato come sicuro
 deve rifiutare se il remoto contiene commit che l'utente non ha integrato.
 
@@ -373,7 +373,7 @@ discard dalla lista *Unstaged* esegue `restore --source=HEAD --staged --worktree
 indice e working tree a `HEAD`: viene buttata via anche la parte già in stage, che spesso è il
 risultato di uno stage riga per riga fatto con cura.
 
-**Cosa ci si aspetta**: in VS Code, GitKraken, Fork e Sublime Merge, *Discard* nella sezione
+**Cosa ci si aspetta**: in Client K, Client A, Client B e Client C, *Discard* nella sezione
 unstaged equivale a `git restore -- <path>` (working tree ripristinato **dall'indice**). Lo stage
 resta com'è.
 
@@ -419,7 +419,7 @@ Trovato nella revisione con gli skill del 2026-11-14, corretto dopo la 0.20.0.
 (`crates/ctrlgit-ui/src/inspector/mod.rs`) chiedeva `DestructiveAction::DiscardAll`, cioè
 `ops::discard_all`: `git reset HEAD`, `git checkout -- .`, `git clean -fd`. La conferma lo diceva
 ("Staged and unstaged edits will be reverted"), ma il bottone sta nella lista di ciò che non è in
-stage, e il punto 4 vale per lui come per la ✕ di una riga: in VS Code *Discard All Changes* del
+stage, e il punto 4 vale per lui come per la ✕ di una riga: in Client K *Discard All Changes* del
 gruppo *Changes* lascia lo stage com'è.
 
 **Correzione**: il bottone chiede `DestructiveAction::DiscardUnstaged` con la lista com'era al
@@ -594,7 +594,7 @@ Inoltre il comportamento cambia secondo da dove parte l'operazione: un rebase fa
 uno fatto da terminale sullo stesso repository producono effetti diversi.
 
 **Cosa ci si aspetta**: gli hook del repository girano come con git. Se si vuole offrire lo
-scavalcamento, come opzione esplicita (GitKraken e Fork hanno "skip hooks" / `--no-verify` come
+scavalcamento, come opzione esplicita (Client A e Client B hanno "skip hooks" / `--no-verify` come
 casella, non come default).
 
 **Correzione proposta**: togliere l'override dal default; aggiungere un'impostazione
@@ -661,7 +661,7 @@ commit (eseguito in background) dia un esito. Se il commit fallisce (hook `commi
 commitlint, `pre-commit` di lint, identità mancante, `gpg` che non firma, niente in stage perché
 uno stage in coda è fallito) il messaggio scritto è perso e non c'è codice che lo ripristini.
 
-**Cosa ci si aspetta**: VS Code, GitKraken e GitHub Desktop svuotano il messaggio solo a commit
+**Cosa ci si aspetta**: Client K, Client A e Client F svuotano il messaggio solo a commit
 riuscito.
 
 **Correzione proposta**: mettere il messaggio nella `JobFollowUp` del commit e svuotare i campi
@@ -842,7 +842,7 @@ normale (`commit -m`) invece le conserva, quindi il comportamento cambia secondo
 Viene anche ignorato `core.commentChar`.
 
 **Cosa ci si aspetta**: un messaggio scritto in un campo di testo della GUI (non nell'editor di
-git con i commenti) viene registrato così com'è, a parte gli spazi: GitHub Desktop e VS Code usano
+git con i commenti) viene registrato così com'è, a parte gli spazi: Client F e Client K usano
 il cleanup `whitespace`.
 
 **Correzione proposta**: `--cleanup=whitespace` per tutti i messaggi scritti dall'utente nella
@@ -959,8 +959,8 @@ commit*). La seconda descrive il comportamento attuale; la prima va corretta.
 
 Senza un credential helper configurato, un remoto HTTPS che chiede utente e password, o una chiave
 SSH con passphrase senza `ssh-agent`, non si possono usare da CtrlGit: git non può chiedere niente
-e fallisce. Tutte le GUI di riferimento forniscono un askpass (VS Code, GitKraken, Fork,
-SourceTree). Proposta: lo stesso eseguibile di CtrlGit come `GIT_ASKPASS` / `SSH_ASKPASS`
+e fallisce. Tutte le GUI di riferimento forniscono un askpass (Client K, Client A, Client B,
+Client G). Proposta: lo stesso eseguibile di CtrlGit come `GIT_ASKPASS` / `SSH_ASKPASS`
 (riconosciuto da un argomento o da una variabile d'ambiente) che apre un dialogo nella finestra
 principale tramite un socket locale; `SSH_ASKPASS_REQUIRE=force` per le operazioni avviate
 dall'utente, mentre il fetch in background continua a non chiedere nulla.
@@ -980,7 +980,7 @@ squash, drop), `crates/ctrlgit-ui/src/rebase_editor.rs`.
 
 `fixup` (squash senza tenere il messaggio, il compagno di `git commit --fixup`) è d'uso
 quotidiano; `edit` serve a fermarsi su un commit per correggerlo o dividerlo; `exec` a provare
-ogni commit (`exec cargo test`). VS Code (con GitLens), GitKraken e Fork li offrono tutti e tre.
+ogni commit (`exec cargo test`). Client K (con Client H), Client A e Client B li offrono tutti e tre.
 
 Dettaglio di git da rispettare: con `edit` `git rebase -i` **esce con 0** e lascia il rebase in
 corso. Il vecchio `run_interactive_rebase` trattava un esito 0 come "finito" e cancellava i file
@@ -1014,7 +1014,7 @@ git push
 ```
 
 CtrlGit mostrava questo errore nella barra di stato, senza un modo di andare avanti dalla GUI.
-VS Code in questo caso chiede dove pubblicare; GitKraken spinge verso l'upstream.
+Client K in questo caso chiede dove pubblicare; Client A spinge verso l'upstream.
 
 **Correzione applicata**: CtrlGit non forza `push.default` (la configurazione dell'utente vince):
 riconosce il rifiuto di git e chiede, con le due strade che git stesso suggerisce.
@@ -1028,8 +1028,8 @@ chiede di nuovo a ogni processo: `git submodule update --init --recursive` clona
 con un git suo, quindi utente e password (o token) venivano chiesti una volta per submodule, e
 di nuovo al fetch, al pull, in un altro repository dello stesso account. Il test
 `submodules_on_the_same_host_ask_the_password_once`, senza la correzione, registra 4 coppie di
-domande per un repository con tre submodule (uno annidato). VS Code tiene le credenziali per la
-durata di una richiesta, GitKraken e GitHub Desktop le salvano.
+domande per un repository con tre submodule (uno annidato). Client K tiene le credenziali per la
+durata di una richiesta, Client A e Client F le salvano.
 
 **Correzione applicata**: CtrlGit è l'ultimo credential helper (`credential_cache.rs`): quello che
 il remoto ha accettato resta in memoria e, con `ctrlgit.git.saveCredentials` (attivo di default),
@@ -1047,7 +1047,7 @@ punto di partenza: `git worktree add -b x <path>` partiva sempre da `HEAD`. Ness
 proposta, e i submodule del nuovo worktree restavano vuoti (un worktree ha i propri cloni dei
 submodule, sotto `.git/worktrees/<nome>/modules`), quindi inutilizzabile per un progetto che ne ha.
 
-**Correzione applicata**: vedi la tabella; il comportamento segue `git.createWorktree` di VS Code
+**Correzione applicata**: vedi la tabella; il comportamento segue `git.createWorktree` di Client K
 (riferimento, poi branch, poi cartella `<repo>.worktrees/<nome>`) con in più il clone ricorsivo
 dei submodule, attivabile nel dialogo.
 
@@ -1155,8 +1155,8 @@ parti lo segnalano bloccarsi fuori da un terminale, e in quel caso interviene il
 
 ### 32. Modalità SSH: quale ssh esegue git
 
-Canonico: git usa `GIT_SSH_COMMAND`, poi `core.sshCommand`, poi `GIT_SSH`, poi `ssh`. GitKraken
-offre "usa l'agent locale" e "usa questa chiave"; VS Code e Fork lasciano fare al sistema. In
+Canonico: git usa `GIT_SSH_COMMAND`, poi `core.sshCommand`, poi `GIT_SSH`, poi `ssh`. Client A
+offre "usa l'agent locale" e "usa questa chiave"; Client K e Client B lasciano fare al sistema. In
 CtrlGit la modalità *Sistema* (default) non imposta nulla, quindi un `core.sshCommand` del
 repository resta valido; *Agent locale* e *Chiave di CtrlGit* impostano `GIT_SSH_COMMAND` per
 ogni git avviato, clone compreso (il clone avvia git per conto suo e chiama `ssh::apply`), e
@@ -1170,7 +1170,7 @@ l'ACL del file).
 
 ### 33. Commit and Push, e la firma dei commit
 
-Canonico: VS Code (*Commit & Push*) e Fork (casella *Push*) fanno il push solo dopo un commit
+Canonico: Client K (*Commit & Push*) e Client B (casella *Push*) fanno il push solo dopo un commit
 riuscito, con lo stesso push del pulsante. In CtrlGit la casella *Push* accanto al commit e
 *Git: Commit Staged Changes and Push* accodano il push dopo il commit (`JobFollowUp::Commit`
 con `push`), con l'etichetta "Push": un rifiuto apre *Push Rejected*, che offre prima Pull. Un
@@ -1204,8 +1204,8 @@ vecchi: due copie degli stessi commit, e la pila da ricostruire a mano. In più 
 
 Canonico: `git rebase --update-refs` (git 2.38+, o `rebase.updateRefs=true`) aggiunge dopo ogni
 commit (e dopo i fixup e squash fusi in esso) un `update-ref refs/heads/<branch>` per i branch
-locali che puntano lì, tranne il branch corrente e quelli aperti in un altro worktree; GitKraken
-e Tower spostano i branch impilati.
+locali che puntano lì, tranne il branch corrente e quelli aperti in un altro worktree; Client A
+e Client D spostano i branch impilati.
 
 Correzione: `ops::StackedBranches` decide: `rebase.updateRefs` se impostato, altrimenti CtrlGit
 passa `--update-refs`; con git più vecchio di 2.38 niente. La todo di CtrlGit scrive le righe
@@ -1224,7 +1224,7 @@ template, `%(prefix)/` e `~utente/` li risolve solo git. Un file che non si legg
 commit (*could not read*). Le righe che iniziano con `core.commentString` / `core.commentChar` (in
 colonna 0; con `auto` nessuna, perché git sceglie un carattere che nessuna riga usa) vengono tolte
 dal messaggio, e un messaggio rimasto uguale al template è rifiutato: *Aborting commit; you did not
-edit the message*. VS Code mette il template nella casella del commit all'apertura e dopo ogni
+edit the message*. Client K mette il template nella casella del commit all'apertura e dopo ogni
 commit.
 
 Prima CtrlGit lo ignorava: il box partiva vuoto e il commit (con `-m`) non vedeva mai il template.
@@ -1472,7 +1472,7 @@ dentro un altro) è nella lista come `?? nested/`. Discard lanciava `git clean -
 "Discarded 1 file(s)" e la cartella restava.
 
 Canonico (verificato con git 2.56): `git clean -fd` non tocca un repository annidato, con o senza
-commit, e non lo dice; `-ff` lo cancella con la sua storia. GitHub Desktop e VS Code non cancellano
+commit, e non lo dice; `-ff` lo cancella con la sua storia. Client F e Client K non cancellano
 repository annidati. Ora CtrlGit rifiuta prima di far partire git, senza toccare nulla della
 selezione (nemmeno il Cestino): "'nested/' is a Git repository: CtrlGit does not delete
 repositories. Delete it from the file manager if you mean to.", e con altri file selezionati
@@ -1559,24 +1559,24 @@ Canonico (git 2.56): `restore` e `checkout -- <path>` non muovono un sottomodulo
 `--recurse-submodules`; lo rimette al commit registrato `git submodule update`. I client
 (verificato sul codice o sulla documentazione il 21/11/2026):
 
-- **VS Code** (`extensions/git/src/repository.ts`, `clean`): un percorso che è un sottomodulo
+- **Client K** (`extensions/git/src/repository.ts`, `clean`): un percorso che è un sottomodulo
   (da `.gitmodules`) va in `submodulesToUpdate` e riceve `git submodule update -- <paths>`, senza
   `--force` né `--recursive`, sia da *Discard Changes* sia da *Discard All Changes*. Nessun
   controllo prima: le modifiche dentro le protegge il rifiuto di git (o le porta sull'altro
   commit), i commit su nessun branch restano solo nel reflog senza dirlo.
-- **GitHub Desktop** (`app/src/lib/git/submodule.ts`, `resetSubmodulePaths`): `git
+- **Client F** (`app/src/lib/git/submodule.ts`, `resetSubmodulePaths`): `git
   --literal-pathspecs submodule update --recursive --force -- <paths>`; nessun controllo, e
   `--force` butta le modifiche dentro il sottomodulo. Il sottomodulo non va nel Cestino.
-- **GitKraken** (documentazione *Submodules*): un sottomodulo "Out of sync" si risolve con
+- **Client A** (documentazione *Submodules*): un sottomodulo "Out of sync" si risolve con
   *Commit Changes* o *Discard Submodule Changes*, che lo riporta al commit registrato; avvisa
   "A submodule has changes that will be lost" su *Discard all changes* e reset, e chiede prima
   di lasciare un commit su nessun branch.
-- **Fork**: le note di rilascio dicono "Allow to discard submodule changes" e "Reset --hard must
+- **Client B**: le note di rilascio dicono "Allow to discard submodule changes" e "Reset --hard must
   update submodules" (1.69); il comando non è documentato.
-- **Sublime Merge**: Discard di un puntatore di sottomodulo non lo rimette (segnalazione sul forum
+- **Client C**: Discard di un puntatore di sottomodulo non lo rimette (segnalazione sul forum
   del 2020, nessuna correzione nel changelog fino alla build 2136).
 
-Tutti quelli che lo fanno (VS Code, Desktop, GitKraken) lo fanno col Discard stesso, singolo e di
+Tutti quelli che lo fanno (Client K, Client F, Client A) lo fanno col Discard stesso, singolo e di
 tutto; si dividono su cosa proteggere, e lì vale la regola di CtrlGit di non perdere dati (le
 guardie di D3 della revisione vista git): nessun `--force`, e prima di aggiornare si guarda.
 
@@ -2116,7 +2116,7 @@ quando il commit registrato non è ancora nel clone del sottomodulo, `submodule 
 scrive i suoi file sopra quelli ignorati dell'utente, che nessuna anteprima poteva leggere prima.
 Un discard di file (*Discard*, *Discard all*, *Discard all changes*) rimetteva il sottomodulo nello
 stesso modo, riscrivendo un `cfg` ignorato dove il commit ne ha uno (classe 1 del generatore di
-invarianti, `0x4f105aa64dd59803`). Nessuna GUI controlla: VS Code, GitHub Desktop e GitKraken
+invarianti, `0x4f105aa64dd59803`). Nessuna GUI controlla: Client K, Client F e Client A
 lanciano `submodule update` e basta.
 
 Ora una regola sola (`read_going_back` in `ops/submodule.rs`, letta da ogni anteprima di un
@@ -2169,8 +2169,8 @@ il file. Un file marcato *Skip Worktree* o *Assume Unchanged* non è mai elencat
 `git restore --source=<rev> --staged --worktree` lo riscrive (provato con git 2.56, il 02/12/2026,
 anche da `HEAD` per *Assume Unchanged*; il segno se ne va solo con una versione diversa da quella
 dell'indice): la versione locale andava nel
-Cestino, o persa a Cestino spento, senza domanda. Nessuna GUI guarda i segni (VS Code, GitKraken,
-Fork lanciano il checkout del file e basta). Ora la lettura della domanda (sul thread, con lo
+Cestino, o persa a Cestino spento, senza domanda. Nessuna GUI guarda i segni (Client K, Client A,
+Client B lanciano il checkout del file e basta). Ora la lettura della domanda (sul thread, con lo
 stato: `ops::marked_paths`, l'indice in processo, +0,2 ms su 20 ms nel clone di Linux) dice se il
 file è marcato, e allora chiede sempre, nominando il file e il segno. Lo stesso giorno, tre casi in cui il Cestino non prendeva ciò che il restore o il discard
 riscrive: un link marcato *Assume Unchanged* (la lettura prendeva solo i file, come faceva per
@@ -2211,7 +2211,7 @@ Caso reale di Matteo (2026-12-04): un ramo i cui primi commit tracciano una cart
 che un commit successivo mette in `.gitignore` con `git rm --cached`; la cartella è ancora sul disco.
 Rebase su un ramo che non la conosce: `git rebase` si ferma al primo commit che la traccia
 ("untracked working tree files would be overwritten by merge"), e si va avanti solo cancellandola;
-GitKraken arriva in fondo e la lascia dov'era. Il risultato (commit, alberi) è identico nei due client.
+Client A arriva in fondo e la lascia dov'era. Il risultato (commit, alberi) è identico nei due client.
 Peggio, verificato con git 2.56: se anche la base ignora la cartella, git sovrascrive i file ignorati
 al primo commit e li cancella a quello che smette di tracciarli, senza dire nulla; e un `.env`
 ignorato che la base traccia viene sovrascritto dal template, perso.

@@ -1,5 +1,5 @@
 //! What merging a branch into the one checked out, or rebasing onto it, would leave in
-//! conflict, shown before either runs (GitKraken's and Tower's conflict preview): read with
+//! conflict, shown before either runs: read with
 //! `git merge-tree --write-tree`, off the window's thread, the working tree untouched.
 
 use super::*;

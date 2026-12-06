@@ -82,8 +82,8 @@ Roadmap, *Bassa priorità*, "Classi del generatore di invarianti non prese dalla
 
 - Ogni fase è un commit su `main`, fatto quando Matteo lo chiede; `verify` completo con i numeri;
   una contro-revisione indipendente prima di dire "fatto".
-- `git-semantics` per ogni azione toccata: prima si scrive cosa fanno git, VS Code, GitKraken, Fork,
-  GitHub Desktop; dove CtrlGit fa di più (Cestino, rifiuti), la conferma lo dice.
+- `git-semantics` per ogni azione toccata: prima si scrive cosa fanno git, Client K, Client A, Client B,
+  Client F; dove CtrlGit fa di più (Cestino, rifiuti), la conferma lo dice.
 - Il guard non si duplica: le strade nuove usano `plan_discarding`, `bin_planned`, `check_asked`,
   `finish` e `working_tree_preview`, generalizzati dove serve.
 - Il divieto guadagna le parole che oggi non vede (`reset` con `--hard`, `checkout-index`, `rm` senza
@@ -135,11 +135,11 @@ Tutte con risposta il 05/12/2026: le risposte in *Decisioni prese › Risposte a
 1. *(risposta)* **Hard Reset**: i file che butta nel Cestino (a Cestino acceso), un repository di mezzo che fa
    rifiutare il reset, i file in conflitto nel Cestino e non rifiutati (l'Hard Reset è la via
    d'uscita solita da un merge), `submodule.recurse` spento per il reset, e con la conferma spenta
-   il rifiuto senza domanda. GitKraken e Fork fanno un `reset --hard` con una conferma; GitHub
-   Desktop non ce l'ha. Proposta: sì a tutto.
+   il rifiuto senza domanda. Client A e Client B fanno un `reset --hard` con una conferma; Client F
+   non ce l'ha. Proposta: sì a tutto.
 2. *(risposta)* **Use Ours / Theirs / Base su un file che differisce dal lato scelto**: nel Cestino senza domanda,
-   o una domanda? (VS Code, *Accept Current/Incoming*, cambia il buffer dell'editor, che Ctrl+Z e la
-   Local History riportano indietro; GitKraken e Fork scrivono sopra.) E *Restart Conflict
+   o una domanda? (Client K, *Accept Current/Incoming*, cambia il buffer dell'editor, che Ctrl+Z e la
+   Local History riportano indietro; Client A e Client B scrivono sopra.) E *Restart Conflict
    Resolution*, che chiede già: anche nel Cestino? Proposta: Cestino, senza domanda, per tutti e
    quattro.
 3. *(risposta)* **Stash rapidi**: senza dialogo, la domanda appare prima di partire (una lettura del guard prima

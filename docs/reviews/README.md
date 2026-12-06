@@ -13,11 +13,11 @@ spiegano perché il codice è fatto così.
 | :--- | :--- | :--- |
 | [`CODEBASE_AUDIT_TODO.md`](CODEBASE_AUDIT_TODO.md) | 2026-10-26 | Bug interni di `ctrlgit-core` e `ctrlgit-ui` |
 | [`GIT_SEMANTICS_AUDIT.md`](GIT_SEMANTICS_AUDIT.md) | 2026-10-27 | Dove CtrlGit faceva una cosa diversa da git e dalle GUI professionali: 26 punti, tutti corretti |
-| [`UX_AUDIT.md`](UX_AUDIT.md) | 2026-10-27 | Diff, editor e cronologia dei file, con VS Code e GitKraken come riferimento |
+| [`UX_AUDIT.md`](UX_AUDIT.md) | 2026-10-27 | Diff, editor e cronologia dei file, con Client K e Client A come riferimento |
 | [`ANALISI_COMPARATIVA_COMPLETA.md`](ANALISI_COMPARATIVA_COMPLETA.md) | 2026-10-30 | Confronto con le altre GUI Git e piano MoSCoW (v0.11), tutto fatto |
 | [`REVIEW_COMPLETA.md`](REVIEW_COMPLETA.md) | 2026-11-03 | Review funzionale nella finestra reale, sezione per sezione |
 | [`VERIFICHE_MANUALI.md`](VERIFICHE_MANUALI.md) | 2026-11-03 | I passi per le verifiche dal vivo ancora da fare (l'elenco è nella roadmap) |
-| [`PIANO_MERGE_TOOL.md`](PIANO_MERGE_TOOL.md) | 2026-11-05 | Merge tool al livello di GitKraken |
+| [`PIANO_MERGE_TOOL.md`](PIANO_MERGE_TOOL.md) | 2026-11-05 | Merge tool al livello di Client A |
 | [`PIANO_CODE_REVIEW.md`](PIANO_CODE_REVIEW.md) | 2026-11-07 | Piano della prima code review completa |
 | [`CODE_REVIEW_2026-11.md`](CODE_REVIEW_2026-11.md) | 2026-11-07/10 | Prima code review completa (v0.14.0) |
 | [`PIANO_CLONE_SSH_INIT.md`](PIANO_CLONE_SSH_INIT.md) | 2026-11-12 | Clone per provider, SSH e Init (v0.17.0) |

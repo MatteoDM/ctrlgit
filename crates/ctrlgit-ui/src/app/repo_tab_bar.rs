@@ -2,8 +2,8 @@
 //! another, and, when the tabs don't all fit in the window, a menu of the ones left out.
 //!
 //! A tab is never cut: the bar shows the tabs that fit whole, in their order, and lists the
-//! others in the menu of the arrow beside the "+" (as VS Code's "…" lists the editors its tab
-//! bar has no room for). The tab of the repository shown is always on the bar: when it is one of
+//! others in the menu of the arrow beside the "+". The tab of the repository shown is always
+//! on the bar: when it is one of
 //! those that don't fit, it takes the place of the last ones that do. The "+" and the arrow keep
 //! their room at the right end of the bar, so neither is ever pushed out of the window.
 //!

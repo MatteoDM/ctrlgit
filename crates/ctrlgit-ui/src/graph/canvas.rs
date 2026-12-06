@@ -65,7 +65,7 @@ pub const ROW_HEIGHT: f32 = 28.0;
 pub const LANE_WIDTH: f32 = 16.0;
 pub const LANE_OFFSET_X: f32 = 14.0;
 pub const DOT_RADIUS: f32 = 4.5;
-/// With avatars on, lanes are wide enough for an avatar node (GitKraken's look).
+/// With avatars on, lanes are wide enough for an avatar node.
 pub const AVATAR_LANE_WIDTH: f32 = 24.0;
 pub const AVATAR_LANE_OFFSET_X: f32 = 16.0;
 /// The author's picture inside an avatar node; a ring of the lane's colour goes around it.
@@ -126,7 +126,7 @@ fn local_branch_chip_colors(
 #[derive(Clone, Copy)]
 enum RefLabel<'a> {
     /// A local branch. `synced` is its upstream when that points at the same commit: a cloud on
-    /// the branch's label instead of a label of its own, as GitKraken draws them.
+    /// the branch's label instead of a label of its own.
     Local {
         branch: &'a Branch,
         synced: Option<&'a str>,
@@ -296,7 +296,7 @@ impl<'a> RefLabel<'a> {
     }
 }
 
-/// The labels of a commit in the order GitKraken lists them: the checked-out branch (or the
+/// The labels of a commit in this order: the checked-out branch (or the
 /// detached HEAD), the other local branches, remote branches (an upstream on its branch's commit
 /// is a cloud on that branch's label), tags, tags only on a remote and worktrees: a stash is
 /// not a name of the history, its row has the node and the message. The first one is the one the Branch / Tag column shows; the others are counted next to it.
@@ -711,7 +711,7 @@ fn paint_ref_cell(
     }
 }
 
-/// Every label of a commit, one under the other over its cell, as GitKraken opens them when the
+/// Every label of a commit, one under the other over its cell, opened when the
 /// pointer is on a commit's labels: the names whole (up to a limit) and each label usable. The
 /// first one lands on the one the cell shows. Returns the list's rect, to keep it open while the
 /// pointer is on it.
@@ -2261,7 +2261,7 @@ fn oldest_first(rows: &[Row], hashes: &HashSet<String>) -> Vec<String> {
     list
 }
 
-/// The commits a Shift+click from row `anchor` to row `end` selects, as GitKraken does: the
+/// The commits a Shift+click from row `anchor` to row `end` selects: the
 /// rows between the two that are in the history of the newer one, so commits of other branches
 /// drawn in between are left out. When the older one is not in that history the two are
 /// unrelated and only they are selected, to be compared with each other.
@@ -3147,7 +3147,7 @@ pub fn render_graph_canvas(
                             pos2(wip_text_x, rect.top()),
                             pos2(max_wip_x, rect.bottom()),
                         ));
-                        // The commit being written, as GitKraken shows it, once it has a title.
+                        // The commit being written, once it has a title.
                         let wip_title = wip_message.0.trim();
                         if wip_title.is_empty() {
                             text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
@@ -3967,8 +3967,8 @@ pub fn render_graph_canvas(
                     }
                 }
 
-                // The commit's labels: in the Branch / Tag column with a line to the node, as
-                // GitKraken draws them, or before the message when that column is hidden.
+                // The commit's labels: in the Branch / Tag column with a line to the node, or
+                // before the message when that column is hidden.
                 let label_color = if is_stash { purple() } else { lane_color(layout.color) };
                 let mut subject_x = graph_left + graph_col_width + 4.0;
                 let (label_action, expanded) = {
@@ -4085,7 +4085,7 @@ pub fn render_graph_canvas(
                     graph_painter.circle_filled(dot_center, DOT_RADIUS + 0.5, bg_primary());
                     graph_painter.circle_stroke(dot_center, DOT_RADIUS + 0.5, Stroke::new(2.5, dot_color));
                 } else if show_avatars {
-                    // The author's avatar in a ring of the lane's colour, as GitKraken draws it.
+                    // The author's avatar in a ring of the lane's colour.
                     graph_painter.circle_filled(dot_center, AVATAR_RADIUS + AVATAR_RING, dot_color);
                     crate::avatars::paint_avatar(&graph_painter, dot_center, AVATAR_RADIUS, &row.author, &row.email);
                 } else {
@@ -4240,7 +4240,7 @@ pub fn render_graph_canvas(
                         pos2(content_x, rect.top()),
                         pos2(max_content_x, rect.bottom()),
                     ));
-                    // What the message says first, the rest after it and quieter, as GitKraken.
+                    // What the message says first, the rest after it and quieter.
                     let (title, tail) = if is_stash {
                         ctrlgit_core::types::split_stash_message(&row.subject)
                     } else {
@@ -4259,7 +4259,7 @@ pub fn render_graph_canvas(
                     );
                 }
 
-                // The graph search dims the commits it didn't find, as GitKraken does.
+                // The graph search dims the commits it didn't find.
                 if state.search_matches.as_ref().is_some_and(|found| !found.contains(&row.hash)) {
                     let bg = bg_primary();
                     ui.painter().rect_filled(

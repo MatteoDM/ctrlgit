@@ -215,9 +215,9 @@ pub fn local_name_of_remote_branch(remote_branch: &str) -> &str {
         .map_or(remote_branch, |(_, branch)| branch)
 }
 
-/// GitKraken's "Reset Local to Here" on a remote branch: checks out its local branch and moves it
-/// to the remote branch, dropping the commits only the local one has — what is needed after
-/// someone rebased or force-pushed the branch the local one tracks.
+/// "Reset Local to Here" on a remote branch: checks out its local branch and moves it to the
+/// remote branch, dropping the commits only the local one has — what is needed after someone
+/// rebased or force-pushed the branch the local one tracks.
 ///
 /// `reset --keep`, not `--hard`: uncommitted changes stay, and git refuses when they touch files
 /// the reset would change (with autostash they go through a stash, as for a checkout). The reset
@@ -351,9 +351,9 @@ pub fn is_checkout_blocked_by_changes(error: &str) -> bool {
 }
 
 /// Runs `checkout`, a step that switches to `target`, and when git refuses because uncommitted
-/// changes would be overwritten does what GitKraken does: stashes them (untracked files too),
-/// runs the step again and applies them back on the branch it switched to, the staged ones
-/// staged. A step that still fails gets the changes back where they were.
+/// changes would be overwritten stashes them (untracked files too), runs the step again and
+/// applies them back on the branch it switched to, the staged ones staged. A step that still
+/// fails gets the changes back where they were.
 ///
 /// Returns the step's result and, when the changes went through a stash, what happened to
 /// them for the status line: applying them can conflict with the new branch, and then they are
@@ -786,8 +786,8 @@ pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()
 }
 
 /// Makes local `branch` track `upstream` (a remote branch, `origin/feat`) without pushing
-/// anything: `git branch --set-upstream-to=<upstream> <branch>`, Fork's, Tower's and
-/// GitKraken's *Set Upstream*. Pull, push and the ahead / behind counts follow it from then on.
+/// anything: `git branch --set-upstream-to=<upstream> <branch>` (*Set Upstream…*). Pull, push
+/// and the ahead / behind counts follow it from then on.
 ///
 /// A remote branch `upstream` is named in full when a local branch has its name
 /// ([`remote_branch_revision`]): `git branch --set-upstream-to=origin/feat` refuses it then
@@ -951,8 +951,8 @@ pub struct BranchCleanup {
 const MAIN_LINE_NAMES: &[&str] = &["main", "master", "develop", "trunk"];
 
 /// The local branches merged into HEAD (`git branch --merged`) or whose upstream is gone
-/// (`[gone]`), as Tower's, SmartGit's and GitKraken's clean-ups list them; never the branch
-/// checked out, and the ones checked out in another worktree apart. Two `for-each-ref`.
+/// (`[gone]`), as the branch clean-ups of git clients list them; never the branch checked out,
+/// and the ones checked out in another worktree apart. Two `for-each-ref`.
 pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
     let refs = git_exec(
         root,

@@ -35,9 +35,8 @@ pub struct RepoGroup {
     pub repos: Vec<String>,
 }
 
-/// What a repository's graph hides (*Hide* in the sidebar, an eye), kept per repository as
-/// GitKraken keeps it: branches by name (`topic`, `origin/topic`), tags by name, stashes by
-/// commit hash.
+/// What a repository's graph hides (*Hide* in the sidebar, an eye), kept per repository:
+/// branches by name (`topic`, `origin/topic`), tags by name, stashes by commit hash.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct HiddenRefs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -545,7 +544,7 @@ pub struct AppConfig {
 
     /// A checkout (of a branch, or of a branch just created) that git refuses because
     /// uncommitted changes would be overwritten stashes them, checks out and applies them
-    /// again, as GitKraken does. Off, the checkout fails as with git.
+    /// again. Off, the checkout fails as with git.
     #[serde(rename = "ctrlgit.checkout.autostash", default = "default_true")]
     pub checkout_autostash: bool,
 
@@ -757,7 +756,7 @@ pub struct AppConfig {
     pub conflicts_panes_share: f32,
 
     /// Hide the left sidebar while a file's diff, contents or history, or the Compare tab, fill
-    /// the centre, as GitKraken does; it comes back with the graph.
+    /// the centre; it comes back with the graph.
     #[serde(rename = "ctrlgit.diff.hideSidebar", default = "default_true")]
     pub diff_hide_sidebar: bool,
 
@@ -936,8 +935,8 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.graph.showSha", default = "default_true")]
     pub show_sha: bool,
 
-    /// Draw each commit of the graph as its author's round avatar, as GitKraken does, instead of
-    /// a dot (merge commits stay small dots).
+    /// Draw each commit of the graph as its author's round avatar instead of a dot (merge
+    /// commits stay small dots).
     #[serde(rename = "ctrlgit.graph.avatars", default = "default_true")]
     pub graph_avatars: bool,
 
@@ -999,7 +998,7 @@ pub struct AppConfig {
     pub update_latest: Option<crate::update_check::Release>,
 
     /// A discard of files (not of selected lines) moves what it throws away to the system's
-    /// Recycle Bin / Trash first, as GitHub Desktop does, so it can be taken back.
+    /// Recycle Bin / Trash first, so it can be taken back.
     #[serde(rename = "ctrlgit.discard.moveToTrash", default = "default_true")]
     pub discard_to_trash: bool,
 
@@ -1034,7 +1033,7 @@ pub struct AppConfig {
     pub pull_requests_auto_load: bool,
 
     /// The user's links in commit messages (Jira's `ABC-123`): a prefix, and the address with
-    /// `<num>` where the number goes (GitLens' autolinks). `#123` and `!45` link to the
+    /// `<num>` where the number goes. `#123` and `!45` link to the
     /// repository's service without a rule.
     #[serde(rename = "ctrlgit.forge.autolinks", default)]
     pub forge_autolinks: Vec<crate::autolinks::AutolinkRule>,

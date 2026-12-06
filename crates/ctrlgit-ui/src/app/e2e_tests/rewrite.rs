@@ -1616,7 +1616,7 @@ fn e2e_a_squash_commit_is_created_only_when_confirmed() {
     );
 }
 
-/// A rebase moves the branches stacked on the commits it replays, as GitKraken and Tower do,
+/// A rebase moves the branches stacked on the commits it replays,
 /// and says which; `rebase.updateRefs` set to false in Settings keeps them where they are.
 #[test]
 fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {

@@ -1,6 +1,6 @@
 //! Work on local branches reached from their menus and the palette alike: the upstream set,
-//! changed or taken away without a push (Fork, Tower, GitKraken), and the clean-up of the
-//! branches merged or whose remote branch is gone (Tower, SmartGit, GitKraken).
+//! changed or taken away without a push, and the clean-up of the branches merged or whose
+//! remote branch is gone.
 
 use super::*;
 

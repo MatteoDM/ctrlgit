@@ -1863,7 +1863,7 @@ pub fn render_sidebar(
         return requested_action;
     }
 
-    // Mode switcher: Git Refs vs Files (VS Code style)
+    // Mode switcher: Git Refs vs Files
     ui.add_space(2.0);
     if state.last_repo_root != repo.root {
         // Listing every tracked file is slow on large repositories (especially on Windows), so
@@ -4436,8 +4436,8 @@ pub(crate) fn submodule_tooltip(sub: &ctrlgit_core::types::Submodule, show_statu
     lines.join("\n")
 }
 
-/// The entries of a submodule's menu (its right click and its `⋮` button), GitKraken's order
-/// first: discard, update, edit, open, delete.
+/// The entries of a submodule's menu (its right click and its `⋮` button): discard,
+/// update, edit, open, delete.
 fn submodule_menu(
     ui: &mut egui::Ui,
     sub: &ctrlgit_core::types::Submodule,

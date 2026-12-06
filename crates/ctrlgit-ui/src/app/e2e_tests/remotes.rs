@@ -2683,7 +2683,7 @@ fn e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed() {
 
 /// A commit opens on its service and its link is copied (the graph's menu, the commit's card,
 /// the palette), and the card links `#12` to the pull request or issue and a Jira key to the
-/// rule of Settings (GitKraken, Fork, GitLens autolinks).
+/// rule of Settings (autolinks).
 #[test]
 fn e2e_a_commit_opens_on_its_service_and_its_message_links_its_references() {
     run_isolated!(

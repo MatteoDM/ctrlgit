@@ -187,7 +187,7 @@ fn commit_typed(d: &mut Driver, repo: &Path, file: &str, message: &str) {
     d.settle();
 }
 
-/// As VS Code's message box: ↑ / ↓ in the summary bring back the messages written before in this
+/// ↑ / ↓ in the summary bring back the messages written before in this
 /// repository, also one git refused, and ↓ past the newest gives back the one being written. The
 /// box's clock menu and the palette bring one back too; the history outlives CtrlGit.
 #[test]
@@ -271,7 +271,7 @@ fn e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palet
     );
 }
 
-/// As GitHub Desktop and GitKraken: the person button of the commit box finds the repository's
+/// The person button of the commit box finds the repository's
 /// authors as a name is typed (read on a thread, not yourself) and adds a `Co-authored-by`
 /// trailer, once; `Name <email>` typed by hand too; and the palette lists them.
 #[test]

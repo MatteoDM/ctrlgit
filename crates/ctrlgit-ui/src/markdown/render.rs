@@ -14,15 +14,15 @@ use egui::{
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-// The type is set as GitHub's Markdown stylesheet (github-markdown-css) and VS Code's preview
-// (markdown.css) set it; lengths in `em` are multiples of the body text's size, so they follow
-// the interface's text size and zoom.
+// The type is set as GitHub's Markdown stylesheet (github-markdown-css) sets it; lengths in
+// `em` are multiples of the body text's size, so they follow the interface's text size and
+// zoom.
 
-/// Running text's line height, a multiple of its size: GitHub's is 1.5 (at 16 px), VS Code's
-/// preview 22 px at 14 px (1.57), WCAG 1.4.8 asks for at least 1.5. Before, the font's own
+/// Running text's line height, a multiple of its size: GitHub's is 1.5 (at 16 px);
+/// WCAG 1.4.8 asks for at least 1.5. Before, the font's own
 /// (about 1.25) crowded the lines.
 const LINE_HEIGHT: f32 = 1.6;
-/// Headings' line height: GitHub's and VS Code's.
+/// Headings' line height: GitHub's.
 const HEADING_LINE_HEIGHT: f32 = 1.25;
 /// Code blocks' line height: GitHub's.
 const CODE_LINE_HEIGHT: f32 = 1.45;
@@ -50,7 +50,7 @@ const LIST_INDENT: f32 = 2.0;
 /// A quote's bar and the room after it: GitHub's `.25em` border and `1em` padding.
 const QUOTE_BAR: f32 = 0.25;
 const QUOTE_INDENT: f32 = 1.25;
-/// Around the code of a code block: GitHub's and VS Code's 16 px.
+/// Around the code of a code block: GitHub's 16 px.
 const CODE_PAD: f32 = 16.0;
 /// Around a table cell's text: GitHub's 6 px by 13 px.
 const CELL_PAD_X: f32 = 13.0;
@@ -392,7 +392,7 @@ fn measure(m: &Metrics) -> f32 {
 /// the one below the block above and the one above this one.
 fn margin_above(block: &Block, previous: Option<&Block>) -> f32 {
     let Some(previous) = previous else {
-        // VS Code's preview starts 1em down.
+        // The first block starts 1em down.
         return em(BLOCK_GAP).round();
     };
     let after_item = matches!(previous.kind, Kind::Item { .. });
@@ -1954,9 +1954,9 @@ mod tests {
     }
 
     /// Matteo, 2026-11-23: the lines of a paragraph were crowded, the font's own row height
-    /// (about 1.25 its size). They are 1.6 apart, as GitHub (1.5) and VS Code (22 px at 14 px).
+    /// (about 1.25 its size). They are 1.6 apart (GitHub's are 1.5).
     #[test]
-    fn a_paragraphs_lines_are_spaced_as_githubs_and_vs_codes() {
+    fn a_paragraphs_lines_are_spaced_as_githubs() {
         let words = "Words that wrap over several rows of the narrow column. ".repeat(8);
         let markdown = format!("{words}\n\n- {words}\n\n> {words}\n");
         laid(&markdown, 300.0, |_, layouts| {

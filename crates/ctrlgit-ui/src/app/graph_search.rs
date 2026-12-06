@@ -242,7 +242,7 @@ impl CtrlGitApp {
         self.select_commit(self.graph_search_hits[next].clone());
     }
 
-    /// The commit search, shown in the action bar while searching (Ctrl+F), as in GitKraken:
+    /// The commit search, shown in the action bar while searching (Ctrl+F):
     /// the commits whose message, author or hash match are highlighted as you type and the
     /// others dimmed; Enter or Down goes to the next one, Shift+Enter or Up to the previous.
     /// The filter button shows only the matching commits of the whole history instead.

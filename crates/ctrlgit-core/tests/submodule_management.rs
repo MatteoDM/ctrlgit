@@ -629,7 +629,7 @@ fn unstaged_list(f: &Fixture) -> Vec<ctrlgit_core::types::FileChange> {
 
 /// Case 42 (docs/reviews/GIT_SEMANTICS_AUDIT.md): `git restore` and `git checkout -- <path>`
 /// leave a submodule at another commit and exit 0; every Discard puts it back at the commit the
-/// index records, as VS Code, GitHub Desktop and GitKraken do.
+/// index records, as other git clients do.
 #[test]
 fn every_discard_puts_a_submodule_at_another_commit_back_at_the_recorded_one() {
     let f = Fixture::new("discard_moved");

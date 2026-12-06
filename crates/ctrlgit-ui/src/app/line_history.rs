@@ -1,7 +1,6 @@
-//! The history of some lines of a file (`git log -L`, as GitLens, Sublime Merge and SmartGit
-//! show it): asked from a selection in a diff or in a committed file, or from a line of the
-//! blame, and shown in the place of the file's history, each commit with the diff of just
-//! those lines.
+//! The history of some lines of a file (`git log -L`): asked from a selection in a diff or in
+//! a committed file, or from a line of the blame, and shown in the place of the file's
+//! history, each commit with the diff of just those lines.
 
 use super::*;
 

@@ -36,7 +36,7 @@ dal vivo (sezione 9). Il testo che segue è quello trovato prima delle correzion
    file, 87 s per 5 000, 213 s per 20 000 (10–20 ms a file solo per il Cestino). L'interfaccia resta
    reattiva, ma per tutto quel tempo c'è solo una rotellina. È il default di una nuova installazione.
    Proposte: un avanzamento, una soglia oltre la quale la domanda dice quanto ci vorrà, o rinunciare al
-   Cestino oltre N file con la domanda che lo dice. GitHub Desktop, che CtrlGit imita qui, ha lo stesso
+   Cestino oltre N file con la domanda che lo dice. Client F, che CtrlGit imita qui, ha lo stesso
    costo.
 3. ***Cancel* durante il Cestino lascia l'albero a metà** (sezione 5.4): il Cestino non si interrompe;
    finito, il `git restore` è annullato e restano 1 000 file *cancellati* nel working tree (il lavoro è

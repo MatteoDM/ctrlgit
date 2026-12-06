@@ -552,8 +552,8 @@ pub enum PromptModal {
         pull: (PullMode, PullOptions),
     },
     /// Local branch `branch` tracks `remote_branch` but points elsewhere — typically after a
-    /// rebase or force push on the remote: reset it there ("Reset Local to Here", as GitKraken
-    /// asks), or check out the local one as it is. `ahead` / `behind` count the commits only
+    /// rebase or force push on the remote: reset it there ("Reset Local to Here"), or check
+    /// out the local one as it is. `ahead` / `behind` count the commits only
     /// the local / only the remote branch has.
     ResetLocalToRemote {
         branch: String,

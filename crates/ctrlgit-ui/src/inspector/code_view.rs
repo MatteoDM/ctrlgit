@@ -123,8 +123,7 @@ fn contains_word(text: &str, word: &str) -> bool {
     !word.is_empty() && word_occurrences(text, word).next().is_some()
 }
 
-/// Background of the other occurrences of the selected text (VS Code's
-/// `editor.selectionHighlightBackground`).
+/// Background of the other occurrences of the selected text.
 pub fn occurrence_bg() -> Color32 {
     let c = info();
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 52)
@@ -192,8 +191,8 @@ fn row_galley(painter: &Painter, line: &CodeLine, range: Range<usize>) -> Arc<eg
 }
 
 /// Fills `rect`, snapped to whole pixels and without the soft edge egui gives shapes, so rows
-/// and highlights that touch leave no lighter seam between them (VS Code paints them the same
-/// way: one block of colour for consecutive changed lines).
+/// and highlights that touch leave no lighter seam between them: one block of colour for
+/// consecutive changed lines.
 pub fn fill_crisp(painter: &Painter, rect: Rect, color: Color32) {
     use egui::emath::GuiRounding;
     let rect = rect.round_to_pixels(painter.pixels_per_point());
@@ -238,7 +237,7 @@ pub fn paint_code_line(painter: &Painter, clip: Rect, row_h: f32, line: &CodeLin
                 continue;
             }
             // The whole height of the row, square, so the highlights of consecutive lines
-            // join like VS Code's.
+            // join.
             let right = if fill { clip.right() } else { x_at(end) };
             let rect = Rect::from_min_max(pos2(x_at(start), top), pos2(right, top + row_h));
             fill_crisp(&painter, rect, highlight.color);
@@ -342,7 +341,7 @@ pub struct RulerContent<'a> {
     pub cursor: Option<f32>,
 }
 
-/// Paints the overview ruler in `rect`, as VS Code's diff editor does: on the left the
+/// Paints the overview ruler in `rect`: on the left the
 /// occurrences of the selection, the Ctrl+F matches and the caret line; on the right one lane
 /// of removed lines and one of added lines, with the part in view as a light box over both.
 /// Clicking moves the view there, dragging the box scrolls. Returns the offset to scroll to.
@@ -1362,7 +1361,7 @@ impl CodeViewState {
     }
 
     /// Follows the matches of the search: when they change, the caret moves to the first one
-    /// at or after it (as VS Code does while typing); `step` moves to the next or previous.
+    /// at or after it (while typing); `step` moves to the next or previous.
     pub fn follow_matches(
         &mut self,
         doc: &dyn CodeDocument,
@@ -1422,7 +1421,7 @@ impl MatchKey {
     }
 }
 
-/// The most matches a search lists, as VS Code caps them.
+/// The most matches a search lists.
 pub const MAX_MATCHES: usize = 19_999;
 
 /// Where a search matched, in document order, and its marks for the ruler.

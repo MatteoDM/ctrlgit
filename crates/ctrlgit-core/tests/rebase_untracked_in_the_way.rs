@@ -3,8 +3,8 @@
 //! build's output. git stops at the first such commit ("untracked working tree files would be
 //! overwritten by merge"), or, when the base ignores the folder too, overwrites the files and
 //! deletes them at the commit that stopped tracking them. CtrlGit sets them aside in the Git
-//! directory and puts them back once the rebase is over, as GitKraken leaves them where they
-//! were (`ops::set_aside`).
+//! directory and puts them back once the rebase is over, so they stay where they were
+//! (`ops::set_aside`).
 
 mod common;
 

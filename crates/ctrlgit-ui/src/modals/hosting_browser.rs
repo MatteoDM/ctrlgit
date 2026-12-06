@@ -1,4 +1,4 @@
-//! The services of the Repository Management window's *Clone* tab, as GitKraken lists them:
+//! The services of the Repository Management window's *Clone* tab:
 //! *Clone with URL*, then each hosting service with its account — the cloud ones of
 //! `config.integrations` and the company servers of `custom_hosts`. A service without an
 //! account shows the form of Settings → Cloud & Forge Integrations that connects it; a connected

@@ -39,10 +39,9 @@ impl<'a> gix::diff::blob::TokenSource for Lines<'a> {
 }
 
 /// `diff` (a unified diff) without the changes that are only whitespace at the start or end
-/// of lines, as VS Code's `diffEditor.ignoreTrimWhitespace` shows them: inside each run of
-/// removed and added lines, the lines equal once trimmed become context lines (with the new
-/// text), and hunks left without changes are dropped. Line numbers stay right; the result
-/// is for reading, not for applying.
+/// of lines: inside each run of removed and added lines, the lines equal once trimmed become
+/// context lines (with the new text), and hunks left without changes are dropped. Line numbers
+/// stay right; the result is for reading, not for applying.
 pub fn hide_trim_whitespace_changes(diff: &str) -> String {
     hide_trim_whitespace_changes_mapped(diff).0
 }

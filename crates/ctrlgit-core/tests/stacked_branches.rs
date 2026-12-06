@@ -1,6 +1,5 @@
-//! A rebase moves the branches stacked on the commits it replays (`--update-refs`), as
-//! GitKraken and Tower do, unless `rebase.updateRefs=false`: the normal rebase and the
-//! interactive one.
+//! A rebase moves the branches stacked on the commits it replays (`--update-refs`), unless
+//! `rebase.updateRefs=false`: the normal rebase and the interactive one.
 
 mod common;
 

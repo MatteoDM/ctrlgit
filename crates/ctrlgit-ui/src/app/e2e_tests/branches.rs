@@ -2684,7 +2684,7 @@ fn upstream_in_app(app: &CtrlGitApp, branch: &str) -> Option<String> {
 }
 
 /// *Set Upstream...* in a branch's menu, and the palette for the branch checked out, track a
-/// remote branch without pushing anything; *Unset Upstream* stops it (Fork, Tower, GitKraken).
+/// remote branch without pushing anything; *Unset Upstream* stops it.
 #[test]
 fn e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push() {
     run_isolated!(

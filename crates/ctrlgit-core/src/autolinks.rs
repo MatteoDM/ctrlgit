@@ -1,4 +1,4 @@
-//! Links in commit messages (GitLens *autolinks*, Fork): `#123` and `!45` to the pull request,
+//! Links in commit messages (*autolinks*): `#123` and `!45` to the pull request,
 //! merge request, issue or work item of the repository's service, and the user's own rules
 //! (`ABC-123` to a Jira server); and the page of a commit on its service.
 
@@ -6,7 +6,7 @@ use crate::forge::{ForgeProvider, ForgeRemoteInfo, forge_web_base, url_encode_co
 use serde::{Deserialize, Serialize};
 
 /// A rule of the user's (`ctrlgit.forge.autolinks`): text starting with `prefix` and followed
-/// by a number links to `url`, with `<num>` replaced by the number (GitLens' format).
+/// by a number links to `url`, with `<num>` replaced by the number.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutolinkRule {
     pub prefix: String,

@@ -7,8 +7,8 @@
 //! ignored, overwrites it without a word and deletes it at the commit that stopped tracking it.
 //! The common case: a folder the branch's first commits tracked and a later one ignored (build
 //! output, `node_modules`), still on disk. The rebase's result does not track those files, yet
-//! git cannot get there without them gone; GitKraken gets through and leaves them where they
-//! were. So does CtrlGit: before the rebase starts, those files, and only those, move into the
+//! git cannot get there without them gone. CtrlGit gets through and leaves them where they
+//! were: before the rebase starts, those files, and only those, move into the
 //! Git directory (`ctrlgit-set-aside/<n>/files/`), and when no rebase is in progress any more
 //! (finished, aborted, from CtrlGit or a terminal) each goes back to its place if the place is
 //! free.

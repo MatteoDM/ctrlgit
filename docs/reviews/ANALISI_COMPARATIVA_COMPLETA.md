@@ -1,7 +1,7 @@
 # CtrlGit: Audit Tecnico Iper-Dettagliato e Benchmark Globale delle GUI Git
 
 *Data: 30 Ottobre 2026 — Versione di riferimento: CtrlGit v0.11.0+ (Commit `a1ccca8`)*  
-*Target di riferimento confrontati: **CtrlGit**, **Sublime Merge**, **Fork**, **Tower**, **GitKraken**, **SmartGit**, **Lazygit**, **GitButler**.*
+*Target di riferimento confrontati: **CtrlGit**, **Client C**, **Client B**, **Client D**, **Client A**, **Client E**, **Client I**, **Client J**.*
 
 ---
 
@@ -17,7 +17,7 @@ CtrlGit è un desktop Git workbench sviluppato in **puro Rust 2024**, con pipeli
    * **Topologia Dedicata per Stash & WIP**: Gli stash viaggiano su corsie viola tratteggiate indipendenti; il nodo delle modifiche non committate (WIP) è costantemente agganciato ad `HEAD`.
    * **Paginazione Incrementale ad Alte Prestazioni (`LogWalk`)**: Supporta fino a **50.000 commit** caricabili tramite slider logaritmico. Scorrimento continuo in background con estensione geometrica delle corsie (`GraphLanes::extend`). Misura singola su un clone del repository GIMP (71.002 commit), non ripetuta né automatizzata: intera storia caricata in circa **2 secondi**, RAM live ~46 MB, frame time medio ~5.4 ms.
    * **Data/Ora Configurabile**: Scelta tra ISO (`yyyy-mm-dd`), europeo (`dd/mm/yyyy`) e americano (`mm/dd/yyyy`), con orario a 24h o 12h AM/PM sincronizzato con la timezone locale.
-   * **UI Scalabile Dinamicamente**: Scala vettoriale globale legata al font dell'interfaccia (base 16 px, zoom `Ctrl+`/`Ctrl-`/`Ctrl+0`), con framing cromatico layered simile a GitKraken.
+   * **UI Scalabile Dinamicamente**: Scala vettoriale globale legata al font dell'interfaccia (base 16 px, zoom `Ctrl+`/`Ctrl-`/`Ctrl+0`), con framing cromatico layered simile a Client A.
 
 2. **Diff Viewer & Code Editor Integrato (`crates/ctrlgit-ui/src/inspector/`)**:
    * **Allineamento Blocchi VS Code (`computeRangeAlignment`)**: Calcolo degli ancoraggi verticali nel diff side-by-side senza righe sfasate né spazi vuoti sfocati (`code_view::fill_crisp`).
@@ -49,17 +49,17 @@ CtrlGit è un desktop Git workbench sviluppato in **puro Rust 2024**, con pipeli
 
 Confronto dettagliato tra CtrlGit e i massimi client professionali sul mercato:
 
-* **Sublime Merge** (C++, GPU, Fast)
-* **Fork** (macOS Swift / Windows WPF, Re dell'UX)
-* **Tower** (macOS/Win, client commerciale di fascia alta)
-* **GitKraken** (Electron, Cloud, Project Management)
-* **SmartGit** (Java/SWT, Power-user con Git plumbing completo)
-* **Lazygit** (Go, Re indiscusso della TUI/Terminale)
-* **GitButler** (Rust + Svelte, Pionere dei Virtual Branches)
+* **Client C** (C++, GPU, Fast)
+* **Client B** (macOS Swift / Windows WPF, Re dell'UX)
+* **Client D** (macOS/Win, client commerciale di fascia alta)
+* **Client A** (Electron, Cloud, Project Management)
+* **Client E** (Java/SWT, Power-user con Git plumbing completo)
+* **Client I** (Go, Re indiscusso della TUI/Terminale)
+* **Client J** (Rust + Svelte, Pionere dei Virtual Branches)
 
 ### Tabella 1: Architettura, Performance & Risorse
 
-| Caratteristica | **CtrlGit** | **Sublime Merge** | **Fork** | **Tower** | **GitKraken** | **SmartGit** | **Lazygit** | **GitButler** |
+| Caratteristica | **CtrlGit** | **Client C** | **Client B** | **Client D** | **Client A** | **Client E** | **Client I** | **Client J** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Stack / Runtime** | **Rust + wgpu** | C++ nativo | Swift / C# WPF | Swift / .NET | Electron (Chromium) | Java (SWT) | Go (TUI) | Rust + Tauri |
 | **Consumo RAM (Idle)** | **~45 MB** | ~75 MB | ~110 MB | ~140 MB | ~1.2 GB | ~350 MB | **~25 MB** | ~320 MB |
@@ -75,7 +75,7 @@ Confronto dettagliato tra CtrlGit e i massimi client professionali sul mercato:
 
 ### Tabella 2: Commit Graph, Cronologia & Navigazione
 
-| Caratteristica | **CtrlGit** | **Sublime Merge** | **Fork** | **Tower** | **GitKraken** | **SmartGit** | **Lazygit** |
+| Caratteristica | **CtrlGit** | **Client C** | **Client B** | **Client D** | **Client A** | **Client E** | **Client I** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Rendering Vettoriale GPU (Bézier)**| 🟢 (16 corsie)| 🟡 (Rette) | 🟢 | 🟢 | 🟢 | 🟡 | 🔴 (ASCII) |
 | **Avatar Autori sui nodi del Grafo** | 🟢 (Cache/curl)| 🔴 | 🟢 | 🟢 | 🟢 | 🟢 | 🔴 |
@@ -93,7 +93,7 @@ Confronto dettagliato tra CtrlGit e i massimi client professionali sul mercato:
 
 ### Tabella 3: Staging, Diff Viewer & Editing
 
-| Caratteristica | **CtrlGit** | **Sublime Merge** | **Fork** | **Tower** | **GitKraken** | **SmartGit** | **Lazygit** |
+| Caratteristica | **CtrlGit** | **Client C** | **Client B** | **Client D** | **Client A** | **Client E** | **Client I** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Allineamento blocchi side-by-side (VS Code)**| 🟢 | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 | 🔴 |
 | **Staging parziale per singola riga** | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 |
@@ -111,7 +111,7 @@ Confronto dettagliato tra CtrlGit e i massimi client professionali sul mercato:
 
 ### Tabella 4: Merge, Conflitti & Riscrittura della Storia
 
-| Caratteristica | **CtrlGit** | **Sublime Merge** | **Fork** | **Tower** | **GitKraken** | **SmartGit** | **Lazygit** |
+| Caratteristica | **CtrlGit** | **Client C** | **Client B** | **Client D** | **Client A** | **Client E** | **Client I** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Risoluzione 3-Way Merge (Base/Ours/Theirs)** | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 (Paywall) | 🟢 | 🔴 |
 | **Auto-risoluzione modifiche non ambigue** | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🔴 |
@@ -130,7 +130,7 @@ Confronto dettagliato tra CtrlGit e i massimi client professionali sul mercato:
 
 ### Tabella 5: Remotes, Branch, Tag, Submoduli & Tooling
 
-| Caratteristica | **CtrlGit** | **Sublime Merge** | **Fork** | **Tower** | **GitKraken** | **SmartGit** | **Lazygit** |
+| Caratteristica | **CtrlGit** | **Client C** | **Client B** | **Client D** | **Client A** | **Client E** | **Client I** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Terminale PTY interattivo integrato** | 🟢 (`portable-pty`)| 🔴 | 🔴 | 🔴 | 🟢 (xterm.js) | 🔴 | 🟢 (È shell) |
 | **Cassetto diagnostico Git raw con tempi ms** | 🟢 | 🟢 | 🟢 | 🟢 | 🟡 | 🟢 | 🟢 |
@@ -150,7 +150,7 @@ Confronto dettagliato tra CtrlGit e i massimi client professionali sul mercato:
 
 ## 3. L'Audit delle Micro-Mancanze Invisibili
 
-Oltre alle macro-aree note (come la Command Palette e l'Image Diffing), un'analisi chirurgica del codice sorgente di CtrlGit rivela una serie di **dettagli e micro-interazioni standard** presenti in client come Fork e Sublime Merge che attualmente mancano in CtrlGit:
+Oltre alle macro-aree note (come la Command Palette e l'Image Diffing), un'analisi chirurgica del codice sorgente di CtrlGit rivela una serie di **dettagli e micro-interazioni standard** presenti in client come Client B e Client C che attualmente mancano in CtrlGit:
 
 1. **Staging a livello di Hunk (1-Click)**:
    * *Stato in CtrlGit*: **Completato (punto 1.5)**. Aggiunti pulsanti `+ Stage Hunk`, `Discard Hunk` e `- Unstage Hunk` direttamente nelle intestazioni degli hunk (`diff_view.rs`).
@@ -202,18 +202,18 @@ Oltre alle macro-aree note (come la Command Palette e l'Image Diffing), un'anali
 Nonostante le mancanze sopra elencate, CtrlGit possiede un nucleo tecnologico che nessun altro client sul mercato è riuscito a combinare:
 
 1. **Rapporto Prestazioni/RAM Ineguagliato**:
-   * Consumo a riposo **< 50 MB** (contro 1.2 GB di GitKraken e 350 MB di SmartGit).
+   * Consumo a riposo **< 50 MB** (contro 1.2 GB di Client A e 350 MB di Client E).
    * Framerate stabilmente ancorato al refresh del monitor (60–140 FPS) grazie a rendering immediato GPU puro in Rust.
    * La nuova paginazione `LogWalk` estende il grafo in tempo reale su 50.000 commit senza freeze della UI.
 2. **In-Place Code Editing nel Diff Viewer**:
-   * Nessun client concorrente (nemmeno Fork o Sublime Merge) consente di modificare e salvare il codice direttamente all'interno della vista diff con un click su *"File"*, auto-indentazione, chiusura parentesi e `Ctrl+S`.
+   * Nessun client concorrente (nemmeno Client B o Client C) consente di modificare e salvare il codice direttamente all'interno della vista diff con un click su *"File"*, auto-indentazione, chiusura parentesi e `Ctrl+S`.
 3. **Ingegneria dei Conflitti con Supporto REUC**:
    * È l'unico client desktop ad implementare il ripristino dei conflitti staged tramite i record **`REUC`** di Git.
    * Il sistema di locking dei blocchi modificati a mano impedisce disastri da click accidentale.
 4. **Reword Storico In-Memory**:
    * Riscrive i messaggi dei commit passati calcolando gli oggetti direttamente in processo senza passare per `git rebase -i`, eliminando il rischio di sporcare la working copy o provocare conflitti artificiali.
 5. **Terminale PTY Nativo Integrato**:
-   * A differenza di Sublime Merge e Fork (che non hanno terminale incorporato e delegano sempre ad app esterne) e di GitKraken (che usa il pesante xterm.js su Chromium), CtrlGit integra una vera shell PTY in Rust nativo ad impatto prestazionale zero.
+   * A differenza di Client C e Client B (che non hanno terminale incorporato e delegano sempre ad app esterne) e di Client A (che usa il pesante xterm.js su Chromium), CtrlGit integra una vera shell PTY in Rust nativo ad impatto prestazionale zero.
 
 ---
 
@@ -221,9 +221,9 @@ Nonostante le mancanze sopra elencate, CtrlGit possiede un nucleo tecnologico ch
 
 Per trasformare CtrlGit nel client Git definitivo per la comunità degli sviluppatori, la roadmap viene strutturata rigorosamente per priorità:
 
-### Milestone 1: MUST HAVE (Completamento Core & Parità Locale con Fork/Sublime Merge)
+### Milestone 1: MUST HAVE (Completamento Core & Parità Locale con Client B/Client C)
 * [x] **1.1 Command Palette & Quick File Open (`Ctrl + P` / `Ctrl + Shift + P`)**:
-  * Motore fuzzy search in-process per azioni e file tracciati. *(Completato: algoritmo fuzzy ranking in `ctrlgit-core::fuzzy`, finestra modale stile VS Code ancorata in alto con navigazione tastiera, apertura file integrata in editor, esecuzione comandi Git/UI, supporto switch automatico con prefisso `>`, e test unitari ed e2e)*
+  * Motore fuzzy search in-process per azioni e file tracciati. *(Completato: algoritmo fuzzy ranking in `ctrlgit-core::fuzzy`, finestra modale stile Client K ancorata in alto con navigazione tastiera, apertura file integrata in editor, esecuzione comandi Git/UI, supporto switch automatico con prefisso `>`, e test unitari ed e2e)*
 * [x] **1.2 Filtro del Grafo per Percorso File/Cartella**:
   * Isolamento della cronologia di singoli moduli con connettori Bézier tratteggiati per salti temporali. *(Completato: supporto `Filter::Path` integrato nella navigazione, banner di filtro attivo con dismiss rapido `Esc` / icona Close, rendering GPU con curve Bézier tratteggiate nei colori della corsia per indicare la discontinuità temporale, opzioni "Filter Graph by..." nel menu contestuale di file e cartelle sia nell'Inspector che in Working Changes, pulsante dedicato nella toolbar diff, comando in Command Palette, supporto per prefissi `path:` e `-- ` nella barra di ricerca, con test unitari ed e2e)*
 * [x] **1.3 Badge & Verifica Firme GPG / SSH**:
@@ -287,7 +287,7 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
   * Eliminazione dei conflitti grafici tra percorsi di file lunghi e barre di strumenti/pulsanti d'azione a destra (`Graph (Esc)` vs action buttons e file tools). Suddivisione in due zone fisiche non sovrapponibili (`left_rect` e `right_rect`) con clipping rigoroso tramite `top_bar_zone`, calcolo prioritario dello spazio per i controlli e troncamento morbido del percorso file tramite `crate::fit::elided` con tooltip completo al passaggio del mouse.
 * [x] **4.4 Asincronicità Completa e Throttling Forge/AI**:
   * Test di connessione AI (`⚡ Test Connection`) eseguito interamente in background senza bloccare il thread di rendering della UI; throttling intelligente del reload delle Pull/Merge Request con flag atomico per azzerare le chiamate REST ridondanti su repository privi di PR/MR e fallback unauthenticated per repo pubblici.
-* [x] **4.5 Git LFS Settings, Auto-Prune e Parità GitKraken**:
+* [x] **4.5 Git LFS Settings, Auto-Prune e Parità Client A**:
   * Aggiunta della nuova scheda dedicata `Git LFS` nelle Impostazioni (11 categorie): stato binario di sistema `git-lfs`, inizializzazione rapida del repository (`git lfs install --local`), gestione automazione auto-prune (`lfs_auto_prune`) con soglia di retention configurabile (`lfs_prune_older_than_days`, 1-180 giorni), operazioni manuali di manutenzione cache (`git lfs prune --recent`, `git lfs pull`, `git lfs fetch --all`), gestione completa dei pattern tracciati in `.gitattributes` con aggiunta interattiva e untrack 1-click, e visualizzatore/sblocco dei lock LFS attivi. Auto-prune agganciato automaticamente al completamento dei background fetch periodici.
 * [x] **4.6 Preservazione Riga e Posizione Cursore al Passaggio in Edit Mode**:
   * Risolto il reset a riga 1 quando si passa alla modalità di editing del codice dal diff viewer, blame view o editor: calcolo dell'offset di riga target dalla selezione attiva o dal primo blocco visibile (`target_file_line`), posizionamento istantaneo del cursore `TextEditState` all'offset di caratteri esatto (`CCursorRange`) e auto-scroll dell'area (`ScrollArea::vertical_scroll_offset`) per mantenere centrata la riga su cui l'utente stava lavorando.
@@ -310,12 +310,12 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Estensione della guida utente `docs/USER_GUIDE.md` con sezioni dedicate per Multi-Repo Tabs, AI Assistant, Git LFS, Command Palette, Reflog ed Image/Hex Diffs.
     * Risoluzione di tutti i warning `clippy` sui file toccati e superamento del 100% dei test del workspace (475 passati, 0 falliti).
 
-* [x] **4.9 Risoluzione Mute / Hide Branch nel Graph e Parità GitKraken (1-Click Eye Toggles & Scope Isolato)**:
+* [x] **4.9 Risoluzione Mute / Hide Branch nel Graph e Parità Client A (1-Click Eye Toggles & Scope Isolato)**:
   * **Root Cause & Fix dell'Engine Core**:
     * Identificato il difetto fondamentale per cui nascondere/mutare un branch non funzionava: in precedenza l'azione impostava un generico `Scope::Refs { refs }`. Tuttavia il loop di refresh asincrono del frame (`app.rs:5808`) verificava `solo_scope_refs(&state) != self.solo_ref`; poiché per un branch mutato `self.solo_ref` era `None`, la condizione `Some(...) != None` valutava permanentemente a `true`, scartando lo stato ricaricato a ogni frame e forzando cicli di refresh a vuoto infiniti senza mai applicare la vista filtrata.
     * Creazione della variante dedicata `Scope::Muted { visible_refs, muted_branches }` in `crates/ctrlgit-core/src/types.rs`, eliminando la collisione con il solo mode.
     * Integrazione in `repo.rs`: `assemble_repo_state_with_status`, `graph_walk_inproc` e `search_commits_universal` caricano i tip dei ref visibili + `--tags` + `HEAD` + stashes, escludendo i branch mutati sia dalla camminata topologica che dalla ricerca universale dei commit.
-  * **Parità UX e Interattività 1-Click tipo GitKraken**:
+  * **Parità UX e Interattività 1-Click tipo Client A**:
     * **Sidebar Interattiva**: compare l'icona occhio (`Codicon::Eye`) al passaggio del mouse su qualsiasi riga di branch locale o remoto per nasconderlo con un solo clic; quando un branch è mutato, mostra permanentemente un'icona ambra di occhio sbarrato (`Codicon::EyeClosed`), attenua il testo del branch in grigio muto e permette di ripristinarlo con un clic.
     * **Menu Contestuale Reattivo**: etichette intelligenti "👁 Hide Branch in Graph (Mute)" quando visibile, e "👁 Show Branch in Graph (Unmute)" quando nascosto, sia per branch locali che remoti.
     * **Banner Notifica e Unmute Globale**: quando sono presenti branch nascosti, un banner in alto mostra `👁 {count} branch(es) hidden in graph` con il pulsante rapido `👁 Show All Branches (Unmute All)` per ripristinare tutti i rami con un solo clic.
@@ -327,7 +327,7 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
   * **Risoluzione Sovrapposizioni e Hitbox Occhio**:
     * Risolto il problema di sovrapposizione tra i badge (`SYNC`, `LOCAL`, `GONE`, `↑1 ↓2`) e il pulsante occhio a destra: riservati 24.0px dedicati sul lato destro per tutte le righe di branch locali e remoti (`paint_row_label_and_badges` e `paint_elided`).
     * Risolto il difetto per cui il clic sull'occhio non registrava o richiedeva di aprire prima il menu contestuale: eliminato il loop di flickering dovuto all'interrogazione condizionale `resp.hovered()`. L'interazione con l'occhio (`ui.interact`) viene ora registrata incondizionatamente ogni frame con un hitbox generoso di 22x22px (`eye_rect`). Se l'utente clicca o fa hover sull'occhio, il click handler della riga sopprime la selezione del commit, garantendo reattività immediata e zero falsi positivi.
-  * **Interruttori a Livello di Sezione (Parità GitKraken Pro)**:
+  * **Interruttori a Livello di Sezione (Parità Client A Pro)**:
     * **LOCAL Section**: pulsante occhio nell'intestazione della sezione per silenziare/ripristinare tutti i rami locali in un colpo solo.
     * **REMOTE Section**: pulsante occhio nell'intestazione della sezione per silenziare/ripristinare tutti i rami remoti in un colpo solo.
     * **Intestazioni Remoti Singoli (es. `origin`)**: pulsante occhio dedicato su ciascun gruppo remoto per nascondere o mostrare istantaneamente tutti i branch di quello specifico remote, con il badge conteggio riposizionato elegantemente a sinistra senza collisioni.
@@ -338,9 +338,9 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
   * **Test Suite Workspace**:
     * Suite di test completa (473 test passati, 0 falliti) e generazione del pacchetto release AppImage in `dist/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
 
-* [x] **4.11 Drag & Drop Diretto Cross-Branch tra Rami Locali e Remoti (Stile GitKraken)**:
-  * **Analisi dei Top Player (GitKraken, Fork, Sublime Merge)**:
-    * In GitKraken, il drag and drop tra branch non è vincolato al checkout locale: trascinare qualsiasi ramo locale su un ramo remoto (o sull'intestazione di un remote es. `origin`) apre immediatamente un drop menu contestuale che consente Push, Push con upstream (`-u`), Force Push (con lease), Compare e Creazione Pull Request, senza forzare l'utente a fare il checkout preventivo.
+* [x] **4.11 Drag & Drop Diretto Cross-Branch tra Rami Locali e Remoti (Stile Client A)**:
+  * **Analisi dei Top Player (Client A, Client B, Client C)**:
+    * In Client A, il drag and drop tra branch non è vincolato al checkout locale: trascinare qualsiasi ramo locale su un ramo remoto (o sull'intestazione di un remote es. `origin`) apre immediatamente un drop menu contestuale che consente Push, Push con upstream (`-u`), Force Push (con lease), Compare e Creazione Pull Request, senza forzare l'utente a fare il checkout preventivo.
     * Viceversa, trascinare un ramo remoto su un ramo locale consente Fast-Forward, Merge, Rebase o Compare, mentre trascinarlo sulla sezione `LOCAL` offre il checkout immediato / creazione del tracking branch locale.
   * **Motore Core (`crates/ctrlgit-core/src/ops.rs`)**:
     * Implementata la funzione `push_branch_to(root, local_branch, remote, remote_branch, set_upstream, force)`. Utilizza il refspec esplicito `refs/heads/<local>:refs/heads/<remote_branch>` e opzionalmente `-u` (`--set-upstream`) e `--force-with-lease`. Questo permette di effettuare il push di **qualsiasi branch locale** verso qualsiasi remote/branch anche quando il branch locale attivo è un altro o ci sono modifiche uncommitted nella working directory.
@@ -364,9 +364,9 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Suite di test workspace completa verificata con successo (341 test `ctrlgit-ui` + 118 test `ctrlgit-core` + askpass + e2e + headless = 100% verde).
     * Pacchetto release AppImage rigenerato e aggiornato in `dist/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
 
-* [x] **4.12 Hide / Show Individuale Granulare per Ciascun Singolo Tag e Stash (Stile GitKraken)**:
+* [x] **4.12 Hide / Show Individuale Granulare per Ciascun Singolo Tag e Stash (Stile Client A)**:
   * **Analisi e Requisiti Utente**:
-    * Oltre al toggle globale dell'intera categoria (`TAGS` e `STASHES`), ogni singolo elemento (ogni tag locale o solo remoto, e ogni stash) deve poter essere silenziato/ripristinato in modo granulare e indipendente con feedback visivo e interazione 1-click in perfetto stile GitKraken.
+    * Oltre al toggle globale dell'intera categoria (`TAGS` e `STASHES`), ogni singolo elemento (ogni tag locale o solo remoto, e ogni stash) deve poter essere silenziato/ripristinato in modo granulare e indipendente con feedback visivo e interazione 1-click in perfetto stile Client A.
   * **Estensione Modello Dati e Motore Core (`types.rs`, `repo.rs`)**:
     * Esteso `Scope::Muted` con i vettori `muted_tags: Vec<String>` e `muted_stashes: Vec<String>`.
     * In `assemble_repo_state_with_status`, `graph_walk_inproc` e `search_commits_universal`: esclusione atomica dei soli tag e stash silenziati sia dal caricamento degli argomenti CLI di `git log` che dai nodi di partenza (`LogTip`) della camminata in-process, garantendo perfetta coerenza topologica.
@@ -396,7 +396,7 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
 
 * [x] **4.13 Drag & Drop: Rebase Diretto di Branch Locale su Remoto (senza Checkout) e Robustezza Push & PR**:
   * **Analisi e Requisiti Utente**:
-    * Quando si trascina un branch locale su un branch remoto (o un branch remoto su un locale), l'utente deve poter effettuare direttamente il **Rebase** (e il Merge) del branch locale rispetto al branch remoto, anche se tale ramo remoto non è stato tracciato o scaricato localmente (nessun checkout preventivo richiesto), in pieno stile GitKraken e VS Code.
+    * Quando si trascina un branch locale su un branch remoto (o un branch remoto su un locale), l'utente deve poter effettuare direttamente il **Rebase** (e il Merge) del branch locale rispetto al branch remoto, anche se tale ramo remoto non è stato tracciato o scaricato localmente (nessun checkout preventivo richiesto), in pieno stile Client A e Client K.
     * È stata inoltre richiesta una verifica di eccellenza sulla robustezza e sul corretto funzionamento delle opzioni di Push (standard, con impostazione upstream `-u`, force push con lease) e Create Pull Request (URL e gestione corretta dei nomi di branch contenenti slash es. `feature/login`).
   * **Architettura e Drop Menu Contestuale (`branch_menu.rs`)**:
     * **Sottocaso A (Locale trascinato su Remoto)**:
@@ -428,8 +428,8 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Pacchetto release AppImage generato e distribuito in `dist/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
 
 * [x] **4.14 Gestione Integrata Account Cloud & Git Forge in Settings (GitHub, GitLab, Azure DevOps e Self-Hosted)**:
-  * **Analisi e Requisiti Utente (Confronto con GitKraken)**:
-    * In GitKraken (`Preferences → Integrations`), la gestione degli accessi ai portali remoti costituisce il fulcro di tutte le funzionalità cloud (Pull Requests, Merge Requests, navigazione remota, fork e autenticazione seamless per push/fetch HTTPS).
+  * **Analisi e Requisiti Utente (Confronto con Client A)**:
+    * In Client A (`Preferences → Integrations`), la gestione degli accessi ai portali remoti costituisce il fulcro di tutte le funzionalità cloud (Pull Requests, Merge Requests, navigazione remota, fork e autenticazione seamless per push/fetch HTTPS).
     * Richiesta la realizzazione in Settings di una sezione dedicata per la gestione degli accessi a **GitHub**, **GitLab**, **Azure DevOps** e server on-premises / self-hosted (GitHub Enterprise, GitLab CE/EE, Azure DevOps Server / TFS).
     * La sezione è direttamente collegata all'architettura delle Pull Request e delle operazioni remote implementate finora.
   * **Modello Dati e Configurazione (`crates/ctrlgit-core/src/config.rs`)**:
@@ -473,10 +473,10 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Workspace test suite: **100% test superati** (0 falliti).
     * AppImage release rigenerato e aggiornato in `dist/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
 
-* [x] **4.15 Navigazione da Tastiera Completa con Frecce Direzionali (Diff File Selection, Reflog, Compare, Settings ed Elenchi Stile GitKraken)**:
+* [x] **4.15 Navigazione da Tastiera Completa con Frecce Direzionali (Diff File Selection, Reflog, Compare, Settings ed Elenchi Stile Client A)**:
   * **Analisi e Requisiti Utente**:
     * Richiesta la possibilità di navigare fluidamente con le frecce della tastiera (`ArrowUp` / `ArrowDown`) all'interno dell'elenco dei file del diff nel pannello destro (Inspector / file tree / commit details / WIP working tree), nonché in tutte le viste ed elenchi analoghi del progetto (Toolbar del diff, Blame/File view, Compare view, Reflog view, categorie di Settings).
-    * In GitKraken e nei principali client Git moderni, premere `Up` o `Down` (o `Alt+Up` / `Alt+Down`) sposta immediatamente la selezione al file precedente o successivo, ricarica in tempo reale il diff nel riquadro centrale ed effettua l'auto-scroll portando la riga selezionata in vista anche all'interno di alberi e cartelle annidate.
+    * In Client A e nei principali client Git moderni, premere `Up` o `Down` (o `Alt+Up` / `Alt+Down`) sposta immediatamente la selezione al file precedente o successivo, ricarica in tempo reale il diff nel riquadro centrale ed effettua l'auto-scroll portando la riga selezionata in vista anche all'interno di alberi e cartelle annidate.
   * **Navigazione File Diff nell'Inspector (`crates/ctrlgit-ui/src/app.rs`)**:
     * Implementata la funzione `step_inspector_file(&mut self, forward: bool)`:
       * **Dettagli Commit Singolo e Multi-Commit**: attraversa in modo circolare la lista ordinata dei file del commit (o dei commit selezionati), aggiorna la selezione e ricarica all'istante il diff corrispondente.
@@ -492,7 +492,7 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * **Reflog View (`reflog_view.rs`)**: navigazione istantanea delle righe del reflog con `ArrowUp` / `ArrowDown`, aggiornamento automatico della selezione con `scroll_to_me(None)` per mantenere visibile la voce attiva nel log, e supporto al tasto `Enter` per saltare direttamente al commit corrispondente nel grafo.
     * **Settings Categories (`settings.rs`, `app.rs`)**: navigazione sequenziale tra le sezioni delle impostazioni con `ArrowUp` / `ArrowDown` quando la scheda Settings è aperta.
     * **Disambiguazione Scorciatoie & Conflitti**:
-      * I tasti freccia `ArrowUp` / `ArrowDown` navigano i file dell'Inspector sia quando il cursore è posizionato sul pannello destro, sia quando il diff centrale è aperto senza selezione attiva di testo o riga (permettendo a `Shift+Up/Down` di gestire la selezione delle righe e a `F7`/`Shift+F7` lo stepping dei singoli blocchi hunk in stile VS Code).
+      * I tasti freccia `ArrowUp` / `ArrowDown` navigano i file dell'Inspector sia quando il cursore è posizionato sul pannello destro, sia quando il diff centrale è aperto senza selezione attiva di testo o riga (permettendo a `Shift+Up/Down` di gestire la selezione delle righe e a `F7`/`Shift+F7` lo stepping dei singoli blocchi hunk in stile Client K).
       * `Alt+ArrowLeft` impostato per tornare al branch genitore (evitando collisioni con `Alt+ArrowUp`).
       * Aggiornata la tabella scorciatoie in `SHORTCUTS_LIST`.
   * **Verifica & E2E Test Suite**:
@@ -500,11 +500,11 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * 100% test superati nell'intero workspace (`cargo test --workspace --locked --no-fail-fast` con tutti i 482+ test verdi).
     * Pacchetto release AppImage rigenerato e sincronizzato in `dist/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
 
-* [x] **4.16 Gestione, Filtri Rapidi e Paginazione Avanzata Pull Request nella Sidebar e in Settings (Stile GitKraken & VS Code)**:
+* [x] **4.16 Gestione, Filtri Rapidi e Paginazione Avanzata Pull Request nella Sidebar e in Settings (Stile Client A & Client K)**:
   * **Analisi e Diagnosi del Comportamento Precedente**:
     * **Criterio di Conteggio e Limite non Trasparente**: In precedenza, CtrlGit interrogava le API o le CLI della forge con parametro `"all"` (tutti gli stati: aperte, completate, abbandonate), recuperando fino a 101 PR (limite predefinito di Azure DevOps per pagina) o 100 PR (GitHub/GitLab).
     * L'intestazione della sezione mostrava il badge `(101)` (numero totale grezzo scaricato dal server), mentre il corpo della lista eseguiva silenziosamente `.take(25)` senza filtri né indicatori di paginazione. Di conseguenza, l'utente vedeva solo 25 elementi (spesso vecchie PR chiuse o mergiate anni prima disposte in cima dalla forge), mentre le PR aperte e attive venivano sommerse o tagliate fuori, generando confusione sul perché il contatore segnasse 101 a fronte di pochi o vecchi elementi visualizzati.
-  * **Soluzione UX & Architettura (Stile GitKraken & VS Code GitLens)**:
+  * **Soluzione UX & Architettura (Stile Client A & Client K con Client H)**:
     1. **Filtri Rapidi a Scheda nella Toolbar della Sezione Sidebar**:
        - Inserita una toolbar di filtri compatti direttamente all'inizio della sezione collassabile:
          `[Open]` `[All]` `[Merged]` `[Closed]` e il toggle `[Drafts ✓]`.

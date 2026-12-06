@@ -255,8 +255,8 @@ pub fn message_editor(
             .desired_width(f32::INFINITY)
             .hint_text("Description"),
     );
-    // In the one-line summary ↑ and ↓ would only go to its ends: they go through the history,
-    // as in VS Code's message box.
+    // In the one-line summary ↑ and ↓ would only go to its ends: they go through the
+    // history of the messages written before.
     let history_step = if summary.has_focus() {
         ui.input(|i| {
             if !i.modifiers.is_none() {

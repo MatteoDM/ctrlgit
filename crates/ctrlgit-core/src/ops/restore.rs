@@ -139,10 +139,9 @@ pub fn marked_paths(root: &str, paths: &[String]) -> AppResult<Vec<LocalIgnoredF
 
 /// Brings `path` back as `rev` has it, in the index and in the working tree, as
 /// `git checkout <rev> -- <path>` does (`git restore --source=<rev> --staged --worktree`): the
-/// filters, the line endings and the mode of a checkout, and the file staged as restored, as
-/// GitKraken's *Checkout file* and GitLens's *Restore* leave it. What the file had uncommitted
-/// is replaced: the caller asks first ([`uncommitted_paths`]), and with the bin on it goes
-/// there.
+/// filters, the line endings and the mode of a checkout, and the file staged as restored. What
+/// the file had uncommitted is replaced: the caller asks first ([`uncommitted_paths`]), and with
+/// the bin on it goes there.
 ///
 /// Refused, with nothing changed: a revision that reads as an option, a file in conflict (a
 /// merge or rebase in progress decides it), a path that is a folder or a submodule in `rev`,

@@ -155,7 +155,7 @@ pub fn syntax_for<'a>(
 }
 
 /// Lines longer than this, in bytes, are not highlighted (minified files): drawn plain, as
-/// VS Code stops tokenizing very long lines.
+/// editors usually stop tokenizing very long lines.
 const MAX_LINE_BYTES: usize = 4_000;
 
 /// Documents larger than this are not highlighted at all.

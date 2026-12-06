@@ -68,4 +68,20 @@ fi
   printf '\nThe logos among these icons are trademarks of their owners, shown only to tell what\n'
   printf 'kind of file a file is.\n'
 } >> "$out"
+
+# The inline diff (crates/ctrlgit-core/src/inline_diff.rs) is ported from Visual Studio Code's diff
+# code and the syntax colours are its themes': inside CtrlGit's own crates, which cargo-about skips,
+# so their MIT notice is added here.
+vscode_license=$root/crates/ctrlgit-core/licenses/LICENSE-vscode.txt
+if [ ! -f "$vscode_license" ]; then
+  echo "$vscode_license is missing" >&2
+  exit 1
+fi
+{
+  printf '\n================================================================================\n'
+  printf 'Visual Studio Code: the inline diff algorithm and the syntax colours\n'
+  printf 'https://github.com/microsoft/vscode\n'
+  printf '================================================================================\n'
+  cat "$vscode_license"
+} >> "$out"
 echo "wrote $out"

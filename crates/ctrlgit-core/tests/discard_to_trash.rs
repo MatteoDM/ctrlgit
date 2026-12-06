@@ -1,6 +1,6 @@
-//! Discards that move what they throw away to the bin first (`ctrlgit.discard.moveToTrash`, as
-//! GitHub Desktop does). Tests never reach the system's bin: `ctrlgit_core::trash` gives them a
-//! folder of their own, [`ctrlgit_core::trash::stand_in_folder`], which is read here.
+//! Discards that move what they throw away to the bin first (`ctrlgit.discard.moveToTrash`).
+//! Tests never reach the system's bin: `ctrlgit_core::trash` gives them a folder of their own,
+//! [`ctrlgit_core::trash::stand_in_folder`], which is read here.
 
 mod common;
 

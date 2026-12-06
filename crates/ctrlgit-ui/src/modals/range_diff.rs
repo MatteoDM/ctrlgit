@@ -1,4 +1,4 @@
-//! *Range-Diff* (`git range-diff`, as GitLens shows it): two versions of a branch, after a
+//! *Range-Diff* (`git range-diff`): two versions of a branch, after a
 //! rebase or a force push, commit by commit: the same, changed (and how), only in one of them.
 //! The window only draws and says what to do ([`RangeDiffAction`]); the app runs git.
 

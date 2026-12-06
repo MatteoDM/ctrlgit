@@ -472,7 +472,7 @@ impl InspectorState {
         self.template_prefill = Some((summary, description));
     }
 
-    /// ↑ (`older`) or ↓ in the summary, as in VS Code's message box: the messages of `root`,
+    /// ↑ (`older`) or ↓ in the summary: the messages of `root`,
     /// newest first, then back to the one being written. A message brought back and edited is
     /// the one being written from then on.
     pub fn step_history(&mut self, root: &str, older: bool) {
@@ -2835,8 +2835,8 @@ fn previous_messages_menu(
 const COAUTHORS_LISTED: usize = 8;
 
 /// The person button of the commit box's header: the repository's authors, found as a name or an
-/// email is typed, each added as a `Co-authored-by` trailer (as GitHub Desktop and GitKraken
-/// do); `Name <email>` typed by hand is added too. The authors are read on a thread the first
+/// email is typed, each added as a `Co-authored-by` trailer;
+/// `Name <email>` typed by hand is added too. The authors are read on a thread the first
 /// time the menu opens in a repository.
 fn coauthors_menu(
     ui: &mut Ui,

@@ -985,7 +985,7 @@ fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
             );
             assert!(d.has("Stage (2)"));
 
-            // Ctrl+F searches the diff from the caret on, as VS Code does: the selection starts
+            // Ctrl+F searches the diff from the caret on: the selection starts
             // at "beta 2", so the first match it goes to is "alpha four", the second of three.
             d.key(Key::F, Modifiers::CTRL);
             assert!(d.app.inspector_state.diff_selection.view.find.open);
@@ -1532,8 +1532,8 @@ fn e2e_a_diff_git_cannot_give_is_shown_as_an_error() {
 #[test]
 fn e2e_the_sidebar_steps_aside_while_a_diff_is_open() {
     run_isolated!("e2e_the_sidebar_steps_aside_while_a_diff_is_open", |area| {
-        // GitKraken hides the left panel while a file fills the centre and brings it back with
-        // the graph (docs/reviews/UX_AUDIT.md, 1).
+        // The left panel hides while a file fills the centre and comes back with the graph
+        // (docs/reviews/UX_AUDIT.md, 1).
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
         assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
@@ -1668,7 +1668,7 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
     run_isolated!(
         "e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file",
         |area| {
-            // GitKraken keeps the line you are reading; CtrlGit kept the offset in points, so a new
+            // The diff keeps the line you are reading; it used to keep the offset in points, so a new
             // width with word wrap, wrap itself or the whole file showed another part of the file
             // (docs/reviews/UX_AUDIT.md, 3).
             let repo = fixture_repo(area);
@@ -1859,7 +1859,7 @@ fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
     run_isolated!(
         "e2e_the_file_of_a_diff_is_edited_completed_and_saved",
         |area| {
-            // GitKraken shows a diff's file whole and lets you edit it; CtrlGit had only the diff
+            // A diff's file is shown whole and can be edited; before, there was only the diff
             // (docs/reviews/UX_AUDIT.md, 5).
             let repo = fixture_repo(area);
             fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
@@ -1957,7 +1957,7 @@ fn e2e_the_history_of_a_file_lists_its_commits_and_their_diffs() {
     run_isolated!(
         "e2e_the_history_of_a_file_lists_its_commits_and_their_diffs",
         |area| {
-            // Next to Blame, GitKraken has the file's History (docs/reviews/UX_AUDIT.md, 6).
+            // Next to Blame, the file's History (docs/reviews/UX_AUDIT.md, 6).
             let repo = fixture_repo(area);
             git(&repo, &["mv", "a.txt", "renamed.txt"]);
             git(&repo, &["commit", "-qm", "rename a"]);
@@ -3163,7 +3163,7 @@ fn e2e_inspector_find_count_follows_an_edit_made_while_the_bar_is_open() {
 
 /// Review 2026-11-18, M25: the find bar floats over the editor's text, and at every window size
 /// (800x500 is the smallest, `apps/ctrlgit/src/main.rs`) the match it stepped to, on the first
-/// line, is drawn below it, as VS Code adds space above the first line.
+/// line, is drawn below it: the text starts below the bar.
 #[test]
 fn flowd_the_find_bar_fits_small_windows() {
     run_isolated!("flowd_the_find_bar_fits_small_windows", |area| {

@@ -308,7 +308,7 @@ Documentazione: D1–D6 nella sezione 10.
   (`app/graph_tab.rs:201`) e lo modifica: `git status` non lo elenca. Poi scarta un altro file con
   *Discard All Unstaged* o *Discard all*: `restore -- .` e `checkout -- .` riscrivono anche
   `local.cfg` (git confronta con `CE_MATCH_IGNORE_VALID`). Le modifiche sono perse senza avviso e
-  senza Cestino. Con *Skip Worktree* il file resta. VS Code e GitHub Desktop scartano solo i
+  senza Cestino. Con *Skip Worktree* il file resta. Client K e Client F scartano solo i
   percorsi elencati.
 - **Riproduzione**: `a1_discard_all_unstaged_keeps_an_assume_unchanged_file`,
   `a1_discard_all_keeps_an_assume_unchanged_file`; e con git da solo (`update-index

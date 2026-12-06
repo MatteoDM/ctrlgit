@@ -1,4 +1,4 @@
-# Piano: Clone per provider, gestione SSH, Init (stile GitKraken)
+# Piano: Clone per provider, gestione SSH, Init (stile Client A)
 
 Stato: **concluso** il 12 novembre 2026 (fasi 1–8, rilasciate in v0.17.0). Accesso OAuth:
 opzione A, Git Credential Manager. Una fase = un commit su `main`. Il lavoro rimasto aperto è
@@ -17,14 +17,14 @@ nella sezione 8.
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 
-### GitKraken Desktop
+### Client A
 - **Repository Management** (Alt+O) con tre schede: *Open*, *Clone*, *Init*.
 - **Clone**: a sinistra *Clone with URL* più un pannello per ogni integrazione (GitHub.com, GitHub
   Enterprise, GitLab.com, GitLab Self-Managed, Bitbucket.org, Bitbucket Server/DC, Azure DevOps).
   A destra cartella di destinazione con Browse e un menu "Repository to clone" con ricerca, a gruppi
   (su Azure DevOps per progetto). Opzioni avanzate: shallow clone (branch, depth, since date),
   sparse checkout, flag personalizzati. Il repository si apre a clone finito.
-- **Autenticazione**: i cloud via OAuth che passa da gitkraken.dev (serve l'account GitKraken, cioè
+- **Autenticazione**: i cloud via OAuth che passa dal loro sito (serve l'account Client A, cioè
   un loro backend); in alternativa PAT. I self-hosted (GHE, GitLab SM, Bitbucket DC) solo PAT con
   *host domain* e link "Generate a token on …". Azure DevOps: host `dev.azure.com/<org>`, PAT con
   scope *Code (Read)* per la lettura; OAuth richiede che l'organizzazione permetta le app di terze
@@ -40,14 +40,14 @@ nella sezione 8.
   repository sul provider (GitHub, GitLab, Bitbucket, Azure DevOps) con remoto già collegato.
 
 ### Gli altri
-- **GitHub Desktop**: solo GitHub/GHE; login nel browser (OAuth con ritorno all'app), lista "Your
+- **Client F**: solo GitHub/GHE; login nel browser (OAuth con ritorno all'app), lista "Your
   repositories" raggruppata per proprietario, nessuna gestione SSH (usa il sistema).
-- **Tower**: "Services" con account GitHub/GitLab/Bitbucket/Azure (OAuth o token), clone dalla lista
+- **Client D**: "Services" con account GitHub/GitLab/Bitbucket/Azure (OAuth o token), clone dalla lista
   dell'account, gestione delle chiavi pubbliche per account (scheda *Public Keys*: genera e carica),
   chiave privata per singolo remoto.
-- **Fork**: account GitHub/GitLab/Bitbucket/Azure in Preferences → Accounts, clone dalla lista;
+- **Client B**: account GitHub/GitLab/Bitbucket/Azure in Preferences → Accounts, clone dalla lista;
   generazione chiave SSH nelle preferenze; usa il Git di sistema.
-- **Sublime Merge**: nessun account; clone da URL; usa ssh/credential helper di sistema.
+- **Client C**: nessun account; clone da URL; usa ssh/credential helper di sistema.
 
 ### Vincoli tecnici scoperti
 - **OAuth senza backend** richiede un'app registrata dal progetto presso ogni provider:
@@ -118,7 +118,7 @@ nella sezione 8.
 | 3 | **Accesso dal browser (core)** | secondo la decisione A/B/C sotto | token finti, `git credential` finto |
 | 4 | **Finestra Repository Management: Clone (UI)** | schede, lista provider a sinistra, connessione (OAuth/PAT + URL server), albero namespace, lista con ricerca, HTTPS/SSH, Browse, opzioni attuali (submodule, progresso, annulla); Settings → Integrations riusa gli stessi form | e2e headless: navigazione, ricerca, avvio clone su repository locale "remoto" |
 | 5 | **SSH (core)** | modalità SSH e `GIT_SSH_COMMAND`, generazione ed25519 con passphrase, validazione coppia e impronta, `known_hosts` (lista, rimozione, strict checking), caricamento chiave via API (GitHub/GHE, GitLab, Bitbucket, Bitbucket DC; Azure: copia + apre `/_usersSettings/keys`) | chiave generata letta da `ssh-keygen -y`, env dei git avviati, server finto per l'upload |
-| 6 | **SSH (UI)** | pagina *Settings → SSH* come quella di GitKraken + pulsanti "Genera e aggiungi a <provider>" negli account | e2e headless della pagina |
+| 6 | **SSH (UI)** | pagina *Settings → SSH* come quella di Client A + pulsanti "Genera e aggiungi a <provider>" negli account | e2e headless della pagina |
 | 7 | **Init (core + UI)** | scheda Init: cartella + Browse, nome, branch iniziale (default `init.defaultBranch`), `.gitignore` multi-template con ricerca, licenza, README, commit iniziale, remoto, "crea anche su <provider>" (namespace, privato/pubblico) e push | repository temporanei, server finto per la creazione, e2e |
 | 8 | **Chiusura** | prova nella finestra vera (`run-app`), `verify` completo, Linux in Docker, rilettura documenti | tutta la suite |
 
@@ -211,7 +211,7 @@ mai fatto prima: la CI lo fa solo su Linux) ha trovato 2 errori in `ops/tools.rs
 
 Osservazioni, non corrette:
 - Con *CtrlGit's key* protetta da passphrase il fetch in background non può mai riuscire (nessun
-  agent la tiene sbloccata): GitKraken tiene la passphrase in memoria per la sessione. Possibile
+  agent la tiene sbloccata): Client A tiene la passphrase in memoria per la sessione. Possibile
   passo successivo; intanto la guida suggerisce *Local SSH agent*.
 - OpenSSH tronca a 100 caratteri il nome della chiave nella sua domanda (`'%.100s'`): con un
   percorso lunghissimo il dialogo mostra il percorso tagliato.
@@ -248,7 +248,7 @@ In ordine di utilità. Nessuno blocca la release; ognuno è un lavoro a sé.
    (`ssh::passphrase`, test `a_kept_passphrase_answers_ssh_for_its_key_only_and_the_background_fetch_too`).
    Il problema di partenza: **Fetch in background con *CtrlGit's key* protetta da passphrase**: non poteva mai riuscire (ssh
    in batch mode, nessun agent tiene la chiave sbloccata). Dalla fase 8 la barra lo dice come
-   remoto saltato invece che come errore. GitKraken tiene la passphrase in memoria per la
+   remoto saltato invece che come errore. Client A tiene la passphrase in memoria per la
    sessione; per CtrlGit sarebbe una scelta di sicurezza da decidere (in memoria, mai su disco,
    passata a ssh solo tramite askpass e solo per quella chiave), oppure caricare la chiave
    nell'agent di sistema con un pulsante. Intanto la guida consiglia *Local SSH agent*.

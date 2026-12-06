@@ -18,18 +18,18 @@
 
 **CtrlGit** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), CtrlGit bypasses the heavy web stacks (Electron, WebKit, Chromium) to achieve instantaneous startup, negligible memory overhead (< 60 MB RAM), and consistent 60+ FPS immediate-mode GPU rendering.
 
-Inspired by the polished visual organization of modern tools like VS Code, CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
+CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
 
 ---
 
 ## ⚡ Highlights & Key Features
 
 ### 🎨 Hardware-Accelerated Commit Graph
-- **16-Lane Color Palette**: Beautiful high-contrast palette adapted from VS Code Dark+ for crystal-clear branch tracking.
+- **16-Lane Color Palette**: Sixteen high-contrast lane colours, adjusted to each theme, for crystal-clear branch tracking.
 - **Topological Merge Routing**: Automatic convergence detection, curved cubic Bézier connectors, pass-through routing, and trailing empty lane trimming.
 - **Dedicated Stash Lanes**: Stashes visually branch off their parent base commit via distinct dashed purple curves and hollow purple commit dots.
 - **Top WIP (Working Copy) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`, drawn as a dashed node and line in the checked-out branch's colour; Git's synthetic stash snapshot commits are filtered out of normal graph history.
-- **Branch / Tag Column**: As in GitKraken, each commit's branches and tags have their own column left of the graph, joined to the commit's node by a line in its lane's colour, instead of crowding the commit message. A commit with several labels shows the checked-out branch first (then local branches, remote branches, tags) with a `+N` counter; hovering opens the whole list, every label with its own menu, double-click and drag and drop. Narrowed, the first name is shortened, then only its icon shows; collapsed (double-click the column's edge), only the number of labels.
+- **Branch / Tag Column**: each commit's branches and tags have their own column left of the graph, joined to the commit's node by a line in its lane's colour, instead of crowding the commit message. A commit with several labels shows the checked-out branch first (then local branches, remote branches, tags) with a `+N` counter; hovering opens the whole list, every label with its own menu, double-click and drag and drop. Narrowed, the first name is shortened, then only its icon shows; collapsed (double-click the column's edge), only the number of labels.
 - **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Branch / Tag, Commit Graph, Author, Date, and SHA with automatic persistent layout.
 - **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
 
@@ -54,9 +54,9 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - Right-click menu on the selection: **Stage Selected Lines**, **Discard Selected Lines** (or **Unstage Selected Lines** in a staged diff), and the same buttons in the diff header.
   - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
 - **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and a *Collapse All* / *Expand All Folders* button in the header of a commit's, a comparison's and the working changes' files.
-- **File and Folder Icons by Type**: in the style of VS Code's Material Icon Theme, in every tree and list of files — files by name and extension (`Cargo.toml`, `package.json`, `Dockerfile`, `.rs`, `.ts`…), folders by name (`src`, `tests`, `docs`, `.github`…) open and closed, with light variants in light themes; one switch in *Settings → Appearance* brings back the simple icons.
-- **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch, as in GitKraken.
-- **Markdown Preview**: a `.md` file reads as a page (the eye in its header or its diff's turns it on and off, `Ctrl + Shift + V`), set as GitHub and VS Code set Markdown, in the theme's colours: headings, lists and task lists, tables, quotes and GitHub's alerts, code in its syntax colours, the repository's images and Mermaid diagrams (drawn in Rust, no browser). Its links open files of the same revision, anchors go to their heading, web pages open in the browser; any other scheme (`file:`, `javascript:`…) and remote images are never opened.
+- **File and Folder Icons by Type**: from the Material Icon Theme, in every tree and list of files — files by name and extension (`Cargo.toml`, `package.json`, `Dockerfile`, `.rs`, `.ts`…), folders by name (`src`, `tests`, `docs`, `.github`…) open and closed, with light variants in light themes; one switch in *Settings → Appearance* brings back the simple icons.
+- **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch.
+- **Markdown Preview**: a `.md` file reads as a page (the eye in its header or its diff's turns it on and off, `Ctrl + Shift + V`), set as GitHub sets Markdown, in the theme's colours: headings, lists and task lists, tables, quotes and GitHub's alerts, code in its syntax colours, the repository's images and Mermaid diagrams (drawn in Rust, no browser). Its links open files of the same revision, anchors go to their heading, web pages open in the browser; any other scheme (`file:`, `javascript:`…) and remote images are never opened.
 - **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.
 
 ### 📦 Comprehensive Stash Operations
@@ -74,13 +74,13 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Sidebar Stashes Section**: Always-visible collapsible section showing the stash count (including `0`), an empty-state hint, a `+` quick-stash action, and a clear-all control when stashes exist.
 
 ### ☁️ Clone and Create on Your Hosting Accounts
-- **Repository Management** (`Ctrl + Shift + O`), as in GitKraken: *Open*, *Clone* and *Init* tabs.
+- **Repository Management** (`Ctrl + Shift + O`): *Open*, *Clone* and *Init* tabs.
 - **Clone** lists *Clone with URL* and every hosting service: GitHub.com, GitHub Enterprise, GitLab.com, GitLab Self-Managed, Bitbucket.org, Bitbucket Data Center, Azure DevOps and Azure DevOps Server. A connected account shows its organizations, groups (subgroups indented), workspaces, projects or collections, and their repositories grouped by owner, group or project, with a fuzzy search, private and archived marks, HTTPS or SSH, the folder to clone into and the submodules option.
 - **Init** a new repository: the first branch from git's `init.defaultBranch` (else `main`), a `.gitignore` from any of github/gitignore's templates (searched, several at once), a license from choosealicense.com with your name and the year, a README and a first commit; its remote typed, or created on one of your accounts (your account, an organization, a group, a workspace or a project; private or public) and pushed with `git push -u`. The templates are built in: offline, behind any proxy.
 - **Connect an account in place**: a token, a server's URL, or *Sign in with browser* through Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) — the same form as *Settings → Cloud & Forge Integrations*.
 - **Commits on their service**: *Open Commit on GitHub* (GitLab, Bitbucket, Azure DevOps) and *Copy Commit Link*, and links in commit messages: `#123`, `!45` and Jira keys by rules of yours.
 - **Pull requests of GitHub, GitLab, Bitbucket (Cloud and Data Center) and Azure DevOps** in the sidebar and in a dialog: filtered by state, checked out with a double click, and created in the app: *Create Pull Request…* (from a branch's menu, by dropping a branch on another or from the command palette) proposes a title and a description from the commits and the repository's template, takes a draft, publishes a branch the server lacks first (*Publish and Create*), and still offers *Open on Web*. Their CI status (GitHub checks, GitLab pipelines, Bitbucket Pipelines and build statuses, Azure DevOps statuses) shows as ✓ / ✗ / ● / ○ beside them, the branch tips of the graph and the pushed branches. A remote on one of your company's servers listed in *Settings → Cloud & Forge Integrations* is on that server's service, whatever its host is called.
-- **SSH as in GitKraken** (*Settings → SSH*): connect with the system's setup (the default, nothing changes), the local SSH agent or one key of CtrlGit's; generate an ed25519 key with a passphrase inside CtrlGit (no `ssh-keygen`, never over an existing file), add it to your accounts through their API (or copy it and open the service's page), choose how strictly host keys are checked and forget known hosts.
+- **SSH Connections and Keys** (*Settings → SSH*): connect with the system's setup (the default, nothing changes), the local SSH agent or one key of CtrlGit's; generate an ed25519 key with a passphrase inside CtrlGit (no `ssh-keygen`, never over an existing file), add it to your accounts through their API (or copy it and open the service's page), choose how strictly host keys are checked and forget known hosts.
 - **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
 
 ### 🛡️ Safety & Guardrails
@@ -95,7 +95,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - **Range-Diff**: a branch against its previous version or its remote after a rebase or a force push, commit by commit (`git range-diff`), from the branch's menu or the palette.
   - **History of Lines**: the commits that changed the lines selected in a diff, a committed file or the blame (`git log -L`), each with the diff of just those lines.
   - **Search Code at a Commit**: `git grep` in the files as a commit has them, from the commit's menu or the palette, the file of the line picked shown beside the results.
-  - **First-Parent History**: *View → First-Parent History* shows only each branch's own line and its merges (`git log --first-parent`, as Sublime Merge), kept for each repository.
+  - **First-Parent History**: *View → First-Parent History* shows only each branch's own line and its merges (`git log --first-parent`), kept for each repository.
   - **Fast Actions**: Undo, Redo, Fetch (its arrow picks Fetch All or a Pull variant as the default), Push, Branch, Stash, Pop, Terminal, Editor, Folder and Search stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
   - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; right-click offers fast-forward-only and rebase variants.
   - **Responsive behavior**: Network operations and stash creation run in the background so the UI remains responsive while Git works.
@@ -510,6 +510,10 @@ The Init tab's `.gitignore` templates are from [github/gitignore](https://github
 (MIT), bundled in [`crates/ctrlgit-core/templates/`](crates/ctrlgit-core/templates/).
 The file and folder icons are SVGs of [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme)
 (MIT), bundled in [`crates/ctrlgit-ui/assets/material-icons/`](crates/ctrlgit-ui/assets/material-icons/LICENSE).
+The inline diff (which characters changed inside replaced lines) is ported from
+[Visual Studio Code](https://github.com/microsoft/vscode)'s diff algorithm (MIT, Copyright (c) 2015 - present
+Microsoft Corporation), as are the syntax colours of its Dark+ and Light+ themes:
+[`crates/ctrlgit-core/licenses/LICENSE-vscode.txt`](crates/ctrlgit-core/licenses/LICENSE-vscode.txt).
 The Markdown preview's Mermaid diagrams are drawn by [`merman`](https://crates.io/crates/merman-render),
 which carries code translated from Mermaid and other projects; their notices, with those of every
 crate in the binary, are in the `THIRD_PARTY_LICENSES.txt` each package ships.

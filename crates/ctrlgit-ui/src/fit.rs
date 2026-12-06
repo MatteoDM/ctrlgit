@@ -289,7 +289,7 @@ pub fn path_label(
     response
 }
 
-/// A title and, after it in a quieter colour, the rest of its text, as GitKraken lists commits:
+/// A title and, after it in a quieter colour, the rest of its text, as the graph lists commits:
 /// the title takes the room it needs and the tail what is left of it before `right`, when that
 /// is enough to read something.
 #[allow(clippy::too_many_arguments)]

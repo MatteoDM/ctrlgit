@@ -2,7 +2,7 @@
 
 Richieste del 2026-10-27, dopo `docs/reviews/GIT_SEMANTICS_AUDIT.md` (che riguarda cosa fa git; questo
 documento riguarda come si legge e si modifica il codice in CtrlGit). Il riferimento è quello
-indicato dall'utente: VS Code per il diff, GitKraken per il resto.
+indicato dall'utente: Client K per il diff, Client A per il resto.
 
 Ogni voce dice cosa succedeva, cosa ci si aspetta, cosa è stato fatto e quale test lo protegge.
 
@@ -11,7 +11,7 @@ Ogni voce dice cosa succedeva, cosa ci si aspetta, cosa è stato fatto e quale t
 | # | Richiesta | Stato | Test |
 |---|---|---|---|
 | 1 | La sidebar sinistra si nasconde quando un file occupa il centro, e torna col grafo | **Fatto** | `e2e_the_sidebar_steps_aside_while_a_diff_is_open` |
-| 2 | Diff come VS Code: righe allineate dentro un blocco modificato, nessuno spazio tra le evidenziazioni | **Fatto** | `a_line_inserted_inside_a_modified_block_takes_its_own_row`, `unrelated_lines_and_long_blocks_go_side_by_side_in_order` (`inline_diff.rs`), `side_by_side_lines_up_a_modified_block_as_vs_code_does`, `changed_rows_and_their_highlights_join_without_a_gap` (`diff_view.rs`) |
+| 2 | Diff come Client K: righe allineate dentro un blocco modificato, nessuno spazio tra le evidenziazioni | **Fatto** | `a_line_inserted_inside_a_modified_block_takes_its_own_row`, `unrelated_lines_and_long_blocks_go_side_by_side_in_order` (`inline_diff.rs`), `side_by_side_lines_up_the_lines_of_a_modified_block`, `changed_rows_and_their_highlights_join_without_a_gap` (`diff_view.rs`) |
 | 3 | La riga in vista resta la stessa dopo resize, a capo, file intero | **Fatto** | `the_line_at_the_top_stays_there_when_the_layout_changes` (`diff_view.rs`), `e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file` |
 | 4 | Evidenziazione della sintassi e completamento di base | **Fatto** (colori ~200 linguaggi; completamento per parole, senza language server) | `common_languages_are_recognised_and_coloured`, `a_new_hunk_starts_the_grammar_over_and_streams_are_separate`, `ranges_follow_expanded_tabs` (`syntax.rs`), `the_code_of_a_diff_takes_its_syntax_colours_once_highlighted` (`diff_view.rs`), `completion_offers_the_words_of_the_file` (`code_editor.rs`) |
 | 5 | Dal diff, il file intero modificabile come in un editor | **Fatto** | `enter_keeps_the_indentation_and_opens_a_block`, `brackets_close_themselves_and_are_stepped_over`, `tab_and_shift_tab_indent_and_outdent_the_selected_lines`, `line_endings_and_indentation_follow_the_file`, `a_line_keeps_its_colours_while_an_edit_above_moves_it` (`code_editor.rs`), `e2e_the_file_of_a_diff_is_edited_completed_and_saved`, `e2e_the_file_of_a_commit_is_shown_as_committed` |
@@ -56,10 +56,10 @@ l'impostazione (`code_sidebar_override`, azzerato quando il file si chiude).
    l'altra modalità) riusa confronti e allineamenti invece di rifarli.
 2. `code_view::fill_crisp`: sfondi, evidenziazioni e strisce sono rettangoli allineati ai pixel e
    senza sfumatura (una mesh di un colore); le evidenziazioni prendono tutta l'altezza della
-   riga e sono squadrate, come in VS Code. Tolto il mezzo pixel aggiunto in fondo alle righe per
+   riga e sono squadrate, come in Client K. Tolto il mezzo pixel aggiunto in fondo alle righe per
    coprire le fughe.
 
-Non fatto: VS Code ricalcola anche il diff *per righe* con il suo algoritmo; CtrlGit usa quello
+Non fatto: Client K ricalcola anche il diff *per righe* con il suo algoritmo; CtrlGit usa quello
 di git (configurabile con `diff.algorithm`), e allinea dentro i blocchi che git produce.
 
 ## 3. La riga in vista resta quella
@@ -91,9 +91,9 @@ vuole più il risultato (trovato dai test sotto carico: un diff enorme abbandona
 occupato il worker). Nei diff il lato vecchio e quello nuovo sono due flussi, ripartiti a ogni
 hunk; le righe di contesto alimentano entrambi. Righe oltre 4 000 caratteri restano senza colori.
 
-"Intellisense" nel senso di VS Code con un'estensione di linguaggio (tipi, definizioni, errori)
-richiede un language server per linguaggio: fuori dallo scopo di un client git. Quello che VS
-Code fa senza estensioni c'è, nell'editor del punto 5: completamento con le parole del file
+"Intellisense" nel senso di Client K con un'estensione di linguaggio (tipi, definizioni, errori)
+richiede un language server per linguaggio: fuori dallo scopo di un client git. Quello che Client K
+fa senza estensioni c'è, nell'editor del punto 5: completamento con le parole del file
 (`editor.wordBasedSuggestions`), indentazione automatica, parentesi chiuse da sole.
 
 ## 5. Il file intero, modificabile
@@ -144,7 +144,7 @@ solo in un diff del working tree); il cursore incorniciava la riga di un lato so
 **Ora**: le righe che la selezione copre su un lato (stessa regola dello stage: una selezione
 che finisce all'inizio di una riga non la prende) sono evidenziate anche sull'altro, comprese le
 righe vuote di allineamento; il cursore incornicia la riga su entrambi i lati. Vale per mouse,
-clic sui numeri di riga, `Shift`+frecce e `Ctrl`+clic, in ogni diff. (Il diff editor di VS Code
+clic sui numeri di riga, `Shift`+frecce e `Ctrl`+clic, in ogni diff. (Il diff editor di Client K
 non lo fa: lo fanno i client git che lavorano per righe, ed è ciò che lo stage prende.)
 
 ## 8. Dimensione del testo dell'interfaccia

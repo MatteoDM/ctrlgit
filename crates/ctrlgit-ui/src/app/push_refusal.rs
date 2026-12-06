@@ -82,7 +82,7 @@ impl CtrlGitApp {
     /// The push of the branch checked out (the toolbar, the *Repository* and branch menus, the
     /// palette). When the refresh found it rewritten here ([`Self::rewritten_here`]),
     /// **Replace the Remote Branch** opens at once and nothing runs: the dialog, which lists
-    /// what leaves the remote, is the confirmation, as GitHub Desktop's *Force push*. Otherwise
+    /// what leaves the remote, is the confirmation. Otherwise
     /// `git push`, whose refusal is explained ([`explain`]).
     pub(crate) fn push_current(&mut self) {
         match self.rewritten_here().cloned() {

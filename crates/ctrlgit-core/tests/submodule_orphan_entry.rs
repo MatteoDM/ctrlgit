@@ -1,8 +1,8 @@
 //! A `.gitmodules` entry is a submodule only with a gitlink, as git takes it: a section left in
 //! `.gitmodules` after a commit removed the gitlink (`git rm --cached`, a merge that dropped
-//! it) is listed by neither `git submodule status` nor VS Code nor Fork, and `git submodule
-//! update -- <path>` fails on it ("pathspec did not match any file(s) known to git"). CtrlGit
-//! listed it as not initialized, and *Update* failed. Kept: a gitlink in `HEAD`, one staged (a
+//! it) is not listed by `git submodule status`, and `git submodule update -- <path>` fails on
+//! it ("pathspec did not match any file(s) known to git"). CtrlGit listed it as not
+//! initialized, and *Update* failed. Kept: a gitlink in `HEAD`, one staged (a
 //! submodule added and not committed yet), one in conflict. Every case with the reads in process
 //! and through git (the switch is one for the process: the tests take turns).
 

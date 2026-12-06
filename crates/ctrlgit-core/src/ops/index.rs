@@ -949,9 +949,9 @@ fn changed_besides_gitlinks(
 
 /// Refuses a discard whose `untracked` pathspecs (out of `selected` paths) name a repository of
 /// its own (`?? nested/`): `git clean -fd` keeps it and exits 0, so the discard would say it
-/// was done while the folder stays. Asking `-ff` would delete its history, which no GUI does
-/// (GitHub Desktop and VS Code leave nested repositories alone). One `stat` per untracked path,
-/// on the job's thread.
+/// was done while the folder stays. Asking `-ff` would delete its history, which no git GUI
+/// does: they leave nested repositories alone. One `stat` per untracked path, on the job's
+/// thread.
 fn refuse_nested_repositories(root: &str, selected: usize, untracked: &[String]) -> AppResult<()> {
     let repositories: Vec<String> = untracked
         .iter()

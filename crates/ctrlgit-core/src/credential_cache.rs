@@ -7,7 +7,7 @@
 //!
 //! They are kept in memory while CtrlGit is open and, with `ctrlgit.git.saveCredentials`, in the
 //! system's keychain ([`SystemKeychain`]: the Secret Service on Linux, the Keychain on macOS, the
-//! Credential Manager on Windows), as GitKraken and GitHub Desktop do, so they outlive CtrlGit.
+//! Credential Manager on Windows), so they outlive CtrlGit.
 //! A keychain that can't be reached leaves the memory only, for the rest of the session.
 //!
 //! The protocol is git's (`git help credential`): `get` with the URL's parts, `store` after a

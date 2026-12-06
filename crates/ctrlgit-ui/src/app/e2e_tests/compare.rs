@@ -547,7 +547,7 @@ fn e2e_previous_comes_before_next_in_the_diff_and_compare_headers() {
             open_unstaged_diff(&mut d, "dir/b.txt", "+");
             assert!(
                 x_of(&d, "Previous Change (Shift+F7)") < x_of(&d, "Next Change (F7)"),
-                "the diff header, as VS Code"
+                "the diff header: Previous before Next"
             );
             d.app.inspector_state.selected_file = None;
             d.settle();

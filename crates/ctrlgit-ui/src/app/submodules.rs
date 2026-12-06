@@ -1,4 +1,4 @@
-//! Submodules and worktrees managed from their rows, as GitKraken does: *Edit Submodule* (its URL,
+//! Submodules and worktrees managed from their rows: *Edit Submodule* (its URL,
 //! the branch it follows, its path, and the actions on it), *Discard Submodule Changes* (what goes
 //! is read first and said), *Delete Submodule*, and *Remove Worktree* with its branch, here and on
 //! its remote. Every dialog only gathers the answer: git runs on the repository's worker.
@@ -785,7 +785,7 @@ fn state_line(ui: &mut egui::Ui, sub: &Submodule) {
 }
 
 /// What the diff panel shows for a submodule of the unstaged changes with uncommitted work
-/// inside it, as GitHub Desktop and Fork do: its state, where that work is committed, and the
+/// inside it: its state, where that work is committed, and the
 /// ways on (*Open Submodule*, *Discard Submodule Changes…*). `inside_only`: the submodule is at
 /// the commit recorded here, so this is all there is (git's diff of it is empty); otherwise it
 /// stands above the diff of its commit. Returns the action clicked.

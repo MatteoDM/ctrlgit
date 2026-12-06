@@ -390,7 +390,7 @@ pub enum PaletteCommand {
 const PULL_REQUESTS_OFF: &str =
     "Pull requests are off: turn them on in Settings → Cloud & Forge Integrations";
 
-/// The categories a title starts with, as VS Code writes them: "Git: Push".
+/// The categories a title starts with, as command palettes write them: "Git: Push".
 pub const TITLE_PREFIXES: &[&str] = &[
     "Git: ",
     "Git LFS: ",

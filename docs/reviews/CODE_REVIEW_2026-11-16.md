@@ -255,7 +255,7 @@ senza dire dove. Il Push normale e git con `push.default=simple` lo rifiutano.
 review (riprodotto lato git dal subagente; codice riletto).
 
 **Correzione proposta**: testa e remote da `@{push}`; se l'upstream ha un altro nome, o è la base,
-pubblicare come `<push-remote>/<nome-locale>` con `-u` (come GitHub Desktop), oppure bloccare
+pubblicare come `<push-remote>/<nome-locale>` con `-u` (come Client F), oppure bloccare
 dicendo il branch di destinazione.
 
 **Test di regressione**: e2e con `feature` che segue `origin/main` e un commit avanti: `main` del

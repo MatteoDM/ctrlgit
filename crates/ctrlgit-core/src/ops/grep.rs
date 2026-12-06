@@ -1,4 +1,4 @@
-//! Searching the files of a commit (`git grep` at a revision), as Sublime Merge and lazygit do.
+//! Searching the files of a commit (`git grep` at a revision).
 
 use super::*;
 

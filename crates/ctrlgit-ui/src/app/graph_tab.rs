@@ -1690,7 +1690,7 @@ impl CtrlGitApp {
                 });
             } else {
                 // Nothing open (a first start among them): what the window is for, and the
-                // three ways in, as GitHub Desktop, Fork and GitKraken offer them. The window
+                // three ways in, as git clients usually offer them. The window
                 // is theirs (`first_screen_alone`); in a short one the room above them gives
                 // way, and what is left scrolls: at the smallest size, with eight recent
                 // repositories, the list goes past the window's bottom (review 2026-12-01b, M4).

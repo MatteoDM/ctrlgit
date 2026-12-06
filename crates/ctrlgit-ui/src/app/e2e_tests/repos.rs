@@ -585,7 +585,7 @@ fn e2e_startup_reopens_the_tabs_and_says_which_are_gone() {
     );
 }
 
-/// A folder dragged onto the window opens its repository (Fork, GitKraken), and so does a folder
+/// A folder dragged onto the window opens its repository, and so does a folder
 /// given on the command line, as Explorer's *Open in CtrlGit* gives it.
 #[test]
 fn e2e_a_folder_dropped_on_the_window_opens_its_repository() {
