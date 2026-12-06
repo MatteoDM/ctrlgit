@@ -69,10 +69,6 @@ const STOPS: &[(&str, &str)] = &[
         "shows the diff open again, of the repository shown",
     ),
     (
-        "open_conflict_file",
-        "shows a conflict of the repository shown in the merge editor",
-    ),
-    (
         "open_next_conflict",
         "shows the next conflict of the repository shown in the merge editor",
     ),

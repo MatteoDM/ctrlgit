@@ -676,8 +676,8 @@ l'antivirus. Dopo la fase 3, Matteo ha scelto di farle **ridotte**:
   fa rifiutare, con la frase che dice cosa spostare o di accendere il Cestino: è la regola del
   guard per i restore ("with the bin off it stays and is named"), e nessuna domanda l'ha nominato.
 - **La domanda di *Restart*** è scritta da `restart_conflicts_question` con il Cestino com'è nel
-  frame del clic: la risposta gira subito sul thread della finestra (`while_no_write`), quindi non
-  serve `with_the_bin_as_asked`. Con il Cestino acceso: "… goes to the Trash first: each file as it
+  frame del clic. (Dopo la fase 3 la risposta va in coda come lavoro del repository, quindi il
+  Cestino promesso al clic passa al lavoro con `with_the_bin_as_asked`, come per i lati.) Con il Cestino acceso: "… goes to the Trash first: each file as it
   is now, unless it is exactly one side's version or the base, which stay to pick again."
 - **`submodule update` nel guard.** `update_submodules(root, SubmoduleUpdate { paths, init, remote,
   recursive, after })` fa sempre prima `refuse_files_where_git_checks_out`: *Update Submodules*,
@@ -746,7 +746,8 @@ l'antivirus. Dopo la fase 3, Matteo ha scelto di farle **ridotte**:
   lotto intero e rifare ogni file con il suo processo (prima della contro-revisione: N+3). Le
   azioni giravano già sul thread della finestra (`while_no_write`), e così restano: spostarle su un lavoro cambia tutti i seguiti del
   merge tool, ed è in roadmap (*Bassa priorità*, "I lati di un conflitto e *Restart* girano sul
-  thread della finestra").
+  thread della finestra"). Fatto dopo la fase 3: i lati e *Restart* vanno in coda
+  (`queue_local_job_in`), con un seguito che apre il conflitto dopo o chiude il merge tool.
 - **Contro-revisione** (06/12/2026, un agente nuovo con il diff e l'intento, riproducendo con Git
   2.56 a mano). Confermati e corretti:
   1. **Perdita di dati**: il lato che cancella un sottomodulo in un conflitto modifica/cancella

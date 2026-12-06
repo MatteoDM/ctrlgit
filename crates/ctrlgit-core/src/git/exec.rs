@@ -407,6 +407,7 @@ pub(crate) fn run_stoppable_in(
 
     let deadline = Instant::now() + timeout;
     let mut status = None;
+    let mut pause = PollPause::default();
     loop {
         if cancel.load(Ordering::Relaxed) {
             stop_process_tree(&mut child, &tree);
@@ -422,7 +423,7 @@ pub(crate) fn run_stoppable_in(
         if status.is_some() && stdout.is_finished() && stderr.is_finished() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        pause.sleep();
     }
     Ok(std::process::Output {
         status: status.expect("the loop ends once the process has"),
@@ -1214,6 +1215,7 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
         // Apart from the reading, which can't see `cancel` while git writes nothing.
         let child = &mut child;
         let watcher = scope.spawn(move || {
+            let mut pause = PollPause::default();
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = child.kill();
@@ -1221,7 +1223,7 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
                 }
                 match child.try_wait() {
                     Ok(Some(status)) => return Ok(status),
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    Ok(None) => pause.sleep(),
                     Err(e) => return Err(e),
                 }
             }
@@ -1290,6 +1292,28 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// The pauses between two looks at a git process that can be cancelled: 1 ms, then twice as
+/// long each time up to 20 ms. Most git commands end in a few milliseconds: a fixed 20 ms made
+/// each of them take at least that long, five of them 70 ms for a conflict's side kept in the
+/// queue against 10 ms without a cancel flag (`bench_conflict_sides`, Linux). The backoff alone
+/// still lost up to 20 ms on each git that takes ~55 ms (Windows, 320 ms against 286), so
+/// `wait_for_output` also wakes when git's pipes end (293 ms). A cancel is still seen within 20 ms.
+#[derive(Default)]
+struct PollPause(u32);
+
+impl PollPause {
+    /// The next pause, each twice the last up to 20 ms.
+    fn next(&mut self) -> Duration {
+        let pause = Duration::from_millis((1u64 << self.0).min(20));
+        self.0 = (self.0 + 1).min(5);
+        pause
+    }
+
+    fn sleep(&mut self) {
+        std::thread::sleep(self.next());
+    }
+}
+
 /// Runs `f` so that every git command it starts on this thread stops, with what it started,
 /// once `cancel` is set, and every later one fails at once with [`GIT_CANCELLED`]: a fetch,
 /// pull or push can be stopped without each operation taking a flag of its own.
@@ -1344,21 +1368,43 @@ fn wait_for_output(
                 let _ = stdin.write_all(input);
             });
         }
-        let stdout = stdout.map(|pipe| scope.spawn(move || read_all(pipe)));
-        let stderr = stderr.map(|pipe| scope.spawn(move || read_all(pipe)));
+        // Each reader says when its pipe ends: git closes them as it exits, so the wait below
+        // wakes then instead of at its next pause (up to 20 ms late for each git command).
+        let (ended, pipe_ended) = std::sync::mpsc::channel::<()>();
+        let mut open = usize::from(stdout.is_some()) + usize::from(stderr.is_some());
+        let read = |pipe: Box<dyn Read + Send>, ended: std::sync::mpsc::Sender<()>| {
+            scope.spawn(move || {
+                let bytes = read_all(pipe);
+                let _ = ended.send(());
+                bytes
+            })
+        };
+        let stdout = stdout.map(|pipe| read(Box::new(pipe), ended.clone()));
+        let stderr = stderr.map(|pipe| read(Box::new(pipe), ended.clone()));
+        drop(ended);
         let status = match cancel {
             None => child.wait().map(Some),
-            Some(cancel) => loop {
-                if cancel.load(Ordering::Relaxed) {
-                    stopped_by_force.set(stop_process_tree(child, tree));
-                    break Ok(None);
+            Some(cancel) => {
+                let mut pause = PollPause::default();
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        stopped_by_force.set(stop_process_tree(child, tree));
+                        break Ok(None);
+                    }
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Ok(Some(status)),
+                        Ok(None) if open == 0 => pause.sleep(),
+                        Ok(None) => {
+                            if pipe_ended.recv_timeout(pause.next()).is_ok() {
+                                open -= 1;
+                                // From here only the exit is awaited: look again soon.
+                                pause = PollPause::default();
+                            }
+                        }
+                        Err(e) => break Err(e),
+                    }
                 }
-                match child.try_wait() {
-                    Ok(Some(status)) => break Ok(Some(status)),
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                    Err(e) => break Err(e),
-                }
-            },
+            }
         };
         let stdout = stdout.map(|reader| reader.join().unwrap_or_default());
         let stderr = stderr.map(|reader| reader.join().unwrap_or_default());

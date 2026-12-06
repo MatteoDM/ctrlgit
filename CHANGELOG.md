@@ -12,6 +12,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **The sides of the conflict open in the merge tool are in the command palette**: *Git: Use
+  Current Version of the Open Conflict*, *Git: Use Incoming Version of the Open Conflict* and
+  *Git: Keep Base Version of the Open Conflict*, offered when the merge tool shows those buttons
+  (a binary file, a link or a submodule; a file one side deleted), dimmed with the reason
+  otherwise.
+
 ### Changed
 - **Keeping one side of a conflict puts the file as it was in the bin first.** *Use current
   version*, *Use incoming version*, *Keep base version* and the side that deletes the file wrote
@@ -26,6 +33,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   first**, and its question says so; with the bin off it still says the work is lost. A file
   that holds exactly one side's version or the base stays out of the bin: the sides are there to
   pick again. It is also in the command palette: *Git: Restart Conflict Resolution…*.
+- **Keeping a side of a conflict or restarting conflicts no longer stops the window.** *Use
+  current/incoming version*, *Keep base version*, the side that deletes the file and *Restart
+  Conflict Resolution* run their git commands in the repository's queue, as staging does: the
+  window goes on while git compares, bins and writes (2 to 5 processes, each slow under an
+  antivirus), the buttons wait meanwhile, and a second click says to wait instead of running
+  again. The next conflict opens once it is done, as before, and only in the repository it was
+  clicked in.
+- **Queued git commands answer as soon as git ends.** Every command that can be cancelled (the
+  queued actions such as staging and committing, pull, push, fetch) was checked every 20 ms, so
+  each one took at least that long even when git needed 2 ms; it is now checked after 1 ms, then
+  less and less often up to every 20 ms. Cancel still stops it within 20 ms.
 
 ### Fixed
 - ***Restart Conflict Resolution* of a file one side deleted brings the file back.** After a

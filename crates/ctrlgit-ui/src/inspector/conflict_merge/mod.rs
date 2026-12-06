@@ -114,6 +114,10 @@ pub struct ConflictEditorState {
     pub external_tool: Option<String>,
     /// Set while the external merge tool is open on this file.
     pub external_running: bool,
+    /// A version of a conflict of this repository is being kept, or conflicts restarted
+    /// (`CtrlGitApp::keep_conflict_version`): the buttons that keep one, and Save, wait for it.
+    /// Set by the app before each frame.
+    pub version_running: bool,
     /// Settings → AI Assistant turned Auto-resolve with AI off (or all of the AI): no button
     /// asks the AI. Set by the app before each frame.
     pub ai_off: bool,

@@ -458,23 +458,16 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
-- [ ] **I lati di un conflitto e *Restart* girano sul thread della finestra** (06/12/2026, fase 3
-  del piano dei residui). *Use current/incoming version*, *Keep base version*, il lato che cancella
-  e *Restart Conflict Resolution* lanciano git al clic dentro `while_no_write`, come prima della
-  fase; la fase 3 aggiunge un `git hash-object` (più `rev-parse --show-toplevel` quando il Cestino
-  prende qualcosa): da 2 a 3–4 processi per clic, e così per *Restart* di un file. Su Windows
-  con l'antivirus ogni processo pesa, e la finestra si ferma per quel tempo. **Fatto quando** questi
-  clic passano da `queue_local_job_in` con un seguito che apre il conflitto successivo (o chiude il
-  merge tool), e gli e2e del merge tool aspettano il lavoro invece di leggere subito.
-
-- [ ] **I lati di un conflitto nella palette** (06/12/2026, fase 3 del piano dei residui). *Use
-  current version*, *Use incoming version* e *Keep base version* sono pulsanti del merge tool
-  (per un file binario, un link, un sottomodulo, un file cancellato da un lato) e non hanno un
-  comando della palette, anche se hanno un bersaglio senza mouse: il file aperto nel merge tool.
-  La fase 3 ha aggiunto solo *Git: Restart Conflict Resolution…*, la cui conferma cambiava.
-  **Fatto quando** la palette ha *Git: Use Current Version of the Open Conflict*, *… Incoming …*
-  e *Git: Keep Base Version of the Open Conflict*, disponibili quando il merge tool mostra quei
-  pulsanti (con il perché altrimenti), che chiamano lo stesso codice dei pulsanti, con un e2e.
+- [ ] ***Save and mark resolved* e *Mark resolved* girano ancora sul thread della finestra**
+  (06/12/2026, dalla sessione che ha portato i lati di un conflitto e *Restart* nella coda del
+  repository). Il *Save* di una risoluzione a testo (`save_conflict_resolution_with`: scrive il
+  file e fa `git add`, 1 processo) e *Mark resolved* / *Mark all resolved* (`while_no_write`,
+  un `git add` per lotto) lanciano git al clic come prima; i lati, la base, il lato che cancella e
+  *Restart* passano invece da `queue_local_job_in`. Su Windows con l'antivirus la finestra si
+  ferma per quel processo (circa 100 ms–1 s). Lasciati fuori perché il brief nominava solo i lati
+  e *Restart*, e gli e2e di *Save* e *Mark resolved* (molti) leggono subito dopo il clic.
+  **Fatto quando** anche questi passano dalla coda con lo stesso seguito (`ConflictKept`), il
+  conflitto successivo si apre dopo, e gli e2e aspettano il lavoro.
 
 - [ ] ***Restart* offerto prima di aver risolto qualcosa** (06/12/2026, seconda contro-revisione
   della fase 3 del piano dei residui). Il pulsante *Restart Conflicts* e il comando della palette si

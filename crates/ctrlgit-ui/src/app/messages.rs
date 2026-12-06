@@ -232,6 +232,14 @@ impl CtrlGitApp {
         while let Ok((root, result, follow_up, conflicts)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             let label = self.repo_work.answered(&root).unwrap_or_default();
+            // A conflict's version or a restart answered, in whichever repository: the next
+            // click there runs.
+            if matches!(
+                follow_up,
+                Some(JobFollowUp::ConflictKept { .. } | JobFollowUp::ConflictsRestarted { .. })
+            ) {
+                self.conflict_jobs.remove(&root);
+            }
             let hooks_off = self.ran_without_hooks(&root, &label);
             // A hooked action of the repository that ended replaces the note of an earlier
             // one: a hook that stopped this one puts up its own, with this action to retry.
@@ -293,14 +301,43 @@ impl CtrlGitApp {
                     Some(JobFollowUp::IdentitySettings) => {
                         self.settings_state.identity_applied(&result)
                     }
+                    // Every conflict restarted there: the message kept for its banner was the
+                    // resolution's, which the restart drops as it does in the repository shown.
+                    Some(JobFollowUp::ConflictsRestarted { all: true, first })
+                        if first.get().is_some() =>
+                    {
+                        self.operation_messages.remove(&root);
+                    }
                     _ => {}
                 }
-                if let Err(message) = result {
-                    self.set_status(format!(
+                let said = match result {
+                    Err(message) => Some(format!(
                         "{} (in {})",
                         super::submodule_push::readable(&message),
                         repo_display_name(&root)
-                    ));
+                    )),
+                    // A conflict's version kept there says so, and what the bin took: nothing
+                    // opens here, in the repository shown.
+                    Ok(message)
+                        if matches!(
+                            follow_up,
+                            Some(
+                                JobFollowUp::ConflictKept { .. }
+                                    | JobFollowUp::ConflictsRestarted { .. }
+                            )
+                        ) =>
+                    {
+                        Some(format!("{message} (in {})", repo_display_name(&root)))
+                    }
+                    Ok(_) => None,
+                };
+                if let Some(said) = said {
+                    // The repository shown still being read (just opened): its refresh does
+                    // not say "Repository refreshed" over this.
+                    if self.is_refreshing {
+                        self.refresh_quiet_epoch = Some(self.refresh_epoch);
+                    }
+                    self.set_status(said);
                 }
                 self.repo_cache.retain(|cached| cached.root != root);
                 continue;
@@ -336,6 +373,17 @@ impl CtrlGitApp {
                     if let Some(follow_up) = follow_up {
                         self.after_local_job(follow_up);
                     }
+                }
+                // A conflict's version or a restart git refused: its own words
+                // (`failed`), never a stop at the conflicts that are still there.
+                (
+                    Err(message),
+                    Some(JobFollowUp::ConflictKept { .. } | JobFollowUp::ConflictsRestarted { .. }),
+                ) => {
+                    if is_lock_file_error(&message) {
+                        self.offer_stale_lock_removal();
+                    }
+                    self.set_status(message)
                 }
                 // HEAD moved but files were left behind: said as a failure, and the submodules
                 // follow the commit checked out as after any checkout.
@@ -741,6 +789,7 @@ impl CtrlGitApp {
             self.compare_edit_error = None;
             self.follow_files_changed_on_disk();
             self.is_refreshing = false;
+            let quiet = self.refresh_quiet_epoch.take() == Some(epoch);
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))
                     if crate::branch_menu::solo_scope_refs(&state)
@@ -905,7 +954,7 @@ impl CtrlGitApp {
                     });
                 } else if let Some(note) = url_note {
                     self.set_status(note);
-                } else if announce {
+                } else if announce && !quiet {
                     self.set_status("Repository refreshed");
                 }
                 if let Some(h) = first_match {

@@ -1519,3 +1519,245 @@ fn bench_repo_tab_bar() {
     }
     let _ = fs::remove_dir_all(&config_dir);
 }
+
+/// What a click on a conflict's side costs the window: *Use incoming version* on binary files
+/// rewritten by hand (each goes to the bin first, then the next conflict opens), then
+/// *Restart* of one file edited again. Prints, per click, the longest frame from the click until
+/// the next conflict is open and the jobs and refresh are done (how long the window stops), that
+/// whole time, and the git processes started meanwhile. The repository is made in the folder
+/// `CTRLGIT_BENCH_REPO` names (emptied first):
+/// `CTRLGIT_BENCH_REPO=/scratch/sides cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflict_sides -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_conflict_sides() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).expect("create the repository's folder");
+    let repo = canonical_path(&repo).expect("canonicalize the repository");
+    const FILES: usize = 8;
+    let name = |i: usize| format!("blob{i}.bin");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Bench"]);
+    git(&repo, &["config", "user.email", "bench@example.com"]);
+    let write_all = |what: &str| {
+        for i in 0..FILES {
+            fs::write(repo.join(name(i)), format!("\0{what} {i}\n")).expect("write a file");
+        }
+    };
+    write_all("base");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    write_all("incoming");
+    git(&repo, &["commit", "-q", "-am", "incoming"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    write_all("current");
+    git(&repo, &["commit", "-q", "-am", "current"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at conflicts");
+    // Rewritten by hand: none is a side, so each goes to the bin before the side is written.
+    write_all("by hand");
+
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        icons: Vec::new(),
+        inputs: Vec::new(),
+        scroll_bars: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+        clock: 0.0,
+        copied: None,
+        cursor: egui::CursorIcon::Default,
+    };
+    d.run_until("the conflicts", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.working.conflicts.len() == FILES)
+            && !app.is_refreshing
+    });
+    open_working_changes(&mut d.app);
+    d.app.open_conflict_file(FileChange {
+        status: "C".into(),
+        path: name(0),
+        old_path: None,
+    });
+    d.settle();
+    assert!(d.app.config.discard_to_trash, "the bin is on");
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.1} ms, max {:.1} ms over {}",
+            ms(times[times.len() / 2]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    // Frames until `done`, timed: the longest one, the time since `started` when `open` first
+    // held (the next conflict on screen), and the time until `done`.
+    let until = |d: &mut Driver,
+                 started: std::time::Instant,
+                 open: &dyn Fn(&CtrlGitApp) -> bool,
+                 done: &dyn Fn(&CtrlGitApp) -> bool| {
+        let mut longest = Duration::ZERO;
+        let mut opened = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if opened.is_none() && open(&d.app) {
+                opened = Some(started.elapsed());
+            }
+            if opened.is_some() && done(&d.app) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "not done in 30 s");
+            let frame = std::time::Instant::now();
+            d.step(Vec::new());
+            longest = longest.max(frame.elapsed());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (longest, opened.unwrap_or_default(), started.elapsed())
+    };
+    let settled = |app: &CtrlGitApp| {
+        app.local_jobs_pending == 0 && !app.is_refreshing && app.status_after_refresh.is_none()
+    };
+
+    let (mut stalls, mut opens, mut totals, mut processes) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..FILES {
+        let editor = d
+            .app
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .expect("a conflict open");
+        assert_eq!(editor.path, name(i));
+        // The button found on an untimed frame, with AccessKit on (`bench_conflicts`).
+        d.tessellate = false;
+        d.ctx.enable_accesskit();
+        d.step(Vec::new());
+        d.ctx.disable_accesskit();
+        d.tessellate = true;
+        let label = d
+            .visible_labels()
+            .into_iter()
+            .find(|label| label.starts_with("Use incoming version"))
+            .unwrap_or_else(|| panic!("no side to use: {:?}", d.visible_labels()));
+        let pos = d.target(&label).expect("the side's button");
+        d.step(vec![Event::PointerMoved(pos)]);
+        let before = last_git_command_id();
+        let started = std::time::Instant::now();
+        let mut longest = Duration::ZERO;
+        for pressed in [true, false] {
+            let frame = std::time::Instant::now();
+            d.step(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+            longest = longest.max(frame.elapsed());
+        }
+        let last = i + 1 == FILES;
+        let next = name(i + 1);
+        let open = |app: &CtrlGitApp| {
+            let editor = app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .map(|e| e.path.as_str());
+            if last {
+                editor.is_none()
+            } else {
+                editor == Some(next.as_str())
+            }
+        };
+        let (frames, opened, total) = until(&mut d, started, &open, &settled);
+        stalls.push(longest.max(frames));
+        opens.push(opened);
+        totals.push(total);
+        let ran = git_commands_since(&repo, before);
+        processes.push(ran.len());
+        if i == 0 {
+            eprintln!("git processes of the first click: {ran:#?}");
+        }
+    }
+    let bin = ctrlgit_core::trash::bin_name();
+    assert!(
+        status_text(&d.app).contains(&format!("as it was is in the {bin}")),
+        "{}",
+        status_text(&d.app)
+    );
+    report(
+        "Use incoming version, longest frame (the window stopped)",
+        stalls,
+    );
+    report(
+        "Use incoming version, until the next conflict is open",
+        opens,
+    );
+    report(
+        "Use incoming version, until the refresh after it is read",
+        totals,
+    );
+    eprintln!("git processes per click: {processes:?}");
+
+    // Restart one file edited again by hand: it goes to the bin, its markers come back.
+    let (mut stalls, mut opens, mut totals, mut processes) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let root = d.app.repo_root.clone();
+    for i in 0..FILES {
+        fs::write(repo.join(name(i)), format!("\0edited again {i}\n")).expect("edit");
+        // Closed first: the restart opens the first file in conflict, which is `blob0` from
+        // the second round on, so "open" is the merge tool opened again.
+        d.app.inspector_state.conflict_editor = None;
+        d.app.inspector_state.selected_file = None;
+        d.step(Vec::new());
+        let before = last_git_command_id();
+        let started = std::time::Instant::now();
+        d.app.restart_conflicts(&root, Some(vec![name(i)]));
+        let call = started.elapsed();
+        let path = name(i);
+        let open = |app: &CtrlGitApp| app.inspector_state.conflict_editor.is_some();
+        let done = |app: &CtrlGitApp| {
+            settled(app)
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.iter().any(|c| c.path == path))
+        };
+        let (frames, opened, total) = until(&mut d, started, &open, &done);
+        stalls.push(call.max(frames));
+        opens.push(opened);
+        totals.push(total);
+        let ran = git_commands_since(&repo, before);
+        processes.push(ran.len());
+        if i == 0 {
+            eprintln!("git processes of the first restart: {ran:#?}");
+        }
+    }
+    report(
+        "Restart one file, longest frame (the window stopped)",
+        stalls,
+    );
+    report("Restart one file, until its conflict is open", opens);
+    report(
+        "Restart one file, until the refresh after it is read",
+        totals,
+    );
+    eprintln!("git processes per restart: {processes:?}");
+}

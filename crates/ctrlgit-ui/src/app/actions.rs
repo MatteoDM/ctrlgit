@@ -768,6 +768,21 @@ impl CtrlGitApp {
         }
     }
 
+    /// The merge tool, when it is what the Graph tab shows: not behind another tab, the rebase
+    /// or cherry-pick editor, the bisect view, or with no file selected (`graph_tab.rs` draws it only then).
+    fn merge_tool_on_screen(
+        &self,
+    ) -> Option<&crate::inspector::conflict_merge::ConflictEditorState> {
+        let bisect_shown =
+            self.bisect_open && self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some());
+        (self.active_tab == AppTab::Graph
+            && self.rebase_editor.is_none()
+            && !bisect_shown
+            && self.inspector_state.selected_file.is_some())
+        .then_some(())
+        .and(self.inspector_state.conflict_editor.as_ref())
+    }
+
     /// What the command palette needs to know of the window to say which commands can run:
     /// read from what the app already holds, never git or the disk (it runs every frame the
     /// palette is open).
@@ -816,6 +831,13 @@ impl CtrlGitApp {
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
             conflicts_restartable: self.conflicts_restartable(),
+            open_conflict_sides: self
+                .merge_tool_on_screen()
+                .is_some_and(|editor| editor.offers_sides()),
+            open_conflict_base: self
+                .merge_tool_on_screen()
+                .is_some_and(|editor| editor.offers_base()),
+            conflict_job: self.conflict_job_running().map(str::to_string),
             stash_apply_undoable: self.undoable_stash_apply().is_some(),
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
             hook_retry: self.hook_retry_offered(),
@@ -1798,6 +1820,24 @@ impl CtrlGitApp {
             PaletteCommand::OpenConflictInMergeTool => {
                 if let Some(path) = self.conflict_for_merge_tool() {
                     self.launch_merge_tool(path);
+                }
+            }
+            // The merge tool's buttons, for the file open in it.
+            PaletteCommand::UseCurrentVersionOfConflict
+            | PaletteCommand::UseIncomingVersionOfConflict
+            | PaletteCommand::KeepBaseVersionOfConflict => {
+                let kept = match cmd {
+                    PaletteCommand::UseCurrentVersionOfConflict => KeptVersion::Current,
+                    PaletteCommand::UseIncomingVersionOfConflict => KeptVersion::Incoming,
+                    _ => KeptVersion::Base,
+                };
+                if let Some(path) = self
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|editor| editor.path.clone())
+                {
+                    self.keep_conflict_version(path, kept);
                 }
             }
             // The question of the conflicts panel's *Restart Conflicts*, for every conflict.

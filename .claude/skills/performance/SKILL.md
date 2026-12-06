@@ -281,6 +281,9 @@ python scripts/bench_repos.py conflicts <scratch>/big-conflicts # a merge stoppe
 CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture
 python scripts/bench_repos.py conflicts-code <scratch>/big-conflicts-code # the same, the long file in Rust: the Output in colour
 CTRLGIT_BENCH_REPO=<scratch>/big-conflicts-code cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture
+# a conflict's sides and Restart: how long the window stops per click and the processes it starts
+# (the folder is emptied and made into a merge stopped at 8 binary conflicts; the bin is the stand-in):
+CTRLGIT_BENCH_REPO=<scratch>/sides CTRLGIT_TRASH_DIR=<scratch>/sides-bin cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflict_sides -- --ignored --nocapture
 ```
 
 The diff of a real source file, with its syntax colours (the benchmarks above use text the

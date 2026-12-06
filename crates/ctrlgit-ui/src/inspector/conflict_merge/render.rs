@@ -65,6 +65,9 @@ fn side_letter(ui: &mut Ui, letter: &str, color: Color32) -> egui::Rect {
     rect
 }
 
+/// Why the buttons that keep a version wait (`ConflictEditorState::version_running`).
+const KEEPING: &str = "Wait until the conflict being resolved or restarted is written";
+
 pub fn render_conflict_merge(
     ui: &mut Ui,
     state: &mut ConflictEditorState,
@@ -83,14 +86,17 @@ pub fn render_conflict_merge(
                 ui.colored_label(Color32::YELLOW, error);
                 ui.label("Choose which version to keep; this stages and resolves the conflict immediately:");
                 ui.horizontal_wrapped(|ui| {
+                    let free = !state.version_running;
                     if ui
-                        .button(format!("Use current version ({})", state.current_label))
+                        .add_enabled(free, egui::Button::new(format!("Use current version ({})", state.current_label)))
+                        .on_disabled_hover_text(KEEPING)
                         .clicked()
                     {
                         action = Some(ConflictMergeAction::UseSide(Side::Current));
                     }
                     if ui
-                        .button(format!("Use incoming version ({})", state.incoming_label))
+                        .add_enabled(free, egui::Button::new(format!("Use incoming version ({})", state.incoming_label)))
+                        .on_disabled_hover_text(KEEPING)
                         .clicked()
                     {
                         action = Some(ConflictMergeAction::UseSide(Side::Incoming));
@@ -259,23 +265,28 @@ fn render_header(
             {
                 *action = Some(ConflictMergeAction::Close);
             }
-            if state.synthetic_conflict
-                && state.versions.base.is_some()
+            if state.offers_base()
                 && ui
-                    .button("Keep base version")
+                    .add_enabled(
+                        !state.version_running,
+                        egui::Button::new("Keep base version"),
+                    )
                     .on_hover_text(
                         "Keep the file as it was before either side changed it, and stage it",
                     )
+                    .on_disabled_hover_text(KEEPING)
                     .clicked()
             {
                 *action = Some(ConflictMergeAction::UseBase);
             }
             if count > 0 {
-                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save(), 0.0)
+                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save() && !state.version_running, 0.0)
                     .on_hover_text("Write the output to the file and stage it as resolved")
-                    .on_disabled_hover_text(
-                        "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers",
-                    );
+                    .on_disabled_hover_text(if state.version_running {
+                        KEEPING
+                    } else {
+                        "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers"
+                    });
                 if save.clicked() {
                     *action = Some(ConflictMergeAction::Save);
                 }

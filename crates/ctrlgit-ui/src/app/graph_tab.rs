@@ -155,7 +155,9 @@ impl CtrlGitApp {
                                     self.mark_conflicts_resolved(paths, false);
                                 }
                                 InspectorAction::RestartConflicts(paths) => {
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths });
+                                    if !self.conflict_job_waits(&self.repo_root.clone(), "Restart conflict resolution") {
+                                        self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths });
+                                    }
                                 }
                                 InspectorAction::StageFiles(paths) => self.stage_paths(paths),
                                 InspectorAction::UnstageFiles(paths) => self.unstage_paths(paths),
@@ -464,9 +466,11 @@ impl CtrlGitApp {
                     .position(|conflict| conflict.path == editor.path)
                     .map(|position| (position, conflicts.len()));
                 editor.panes_share = self.config.conflicts_panes_share;
+                editor.version_running = self.conflict_jobs.contains_key(&self.repo_root);
+                // A Save confirmed while a version is being kept waits for it.
                 let queued_save = self
                     .merge_save_queued
-                    .take()
+                    .take_if(|_| !editor.version_running)
                     .filter(|path| *path == editor.path)
                     .map(|_| ConflictMergeAction::Save);
                 editor.ai_off = self
@@ -506,45 +510,17 @@ impl CtrlGitApp {
                         self.open_dialog(self.repo_root.clone(), PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
                     }
                     Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
-                        let root = self.repo_root.clone();
-                        let resolved = self.while_no_write(&root, "Use this version", |_| match chosen {
-                            ConflictMergeAction::UseSide(Side::Current) => {
-                                (resolve_conflict_with_side(&root, &file.path, true), "current")
-                            }
-                            ConflictMergeAction::UseSide(Side::Incoming) => {
-                                (resolve_conflict_with_side(&root, &file.path, false), "incoming")
-                            }
-                            _ => (resolve_conflict_with_base(&root, &file.path), "base"),
-                        });
-                        // None: the repository was busy, and the status bar says so.
-                        if let Some((result, version)) = resolved {
-                        match result {
-                            Ok(binned) => {
-                                let said = format!(
-                                    "Used {version} version for '{}'{}",
-                                    file.path,
-                                    ctrlgit_core::ops::conflict_bin_note(&binned)
-                                );
-                                // Kept once the refresh lands, instead of "Repository
-                                // refreshed": it says what the bin took.
-                                self.status_after_refresh = Some(said.clone());
-                                self.refresh_state();
-                                self.set_status(said.clone());
-                                if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
-                                    let said = format!("{said}, but could not load the remaining conflicts: {error}");
-                                    self.status_after_refresh = Some(said.clone());
-                                    self.set_status(said);
-                                }
-                            }
-                            Err(error) => {
-                                // The submodule's commit is taken, files in it left behind.
-                                if ctrlgit_core::ops::is_partly_done(&error.to_string()) {
-                                    self.refresh_state();
-                                }
-                                self.set_status(failed("Could not use selected conflict version", error));
-                            }
-                        }
-                        }
+                        let kept = match chosen {
+                            ConflictMergeAction::UseSide(Side::Current) => KeptVersion::Current,
+                            ConflictMergeAction::UseSide(Side::Incoming) => KeptVersion::Incoming,
+                            _ => KeptVersion::Base,
+                        };
+                        self.keep_conflict_version(file.path.clone(), kept);
+                    }
+                    // Saved while a version of a conflict is being kept: after it.
+                    Some(ConflictMergeAction::Save) if self.conflict_job_running().is_some() => {
+                        let running = self.conflict_job_running().unwrap_or_default();
+                        self.set_status(format!("Save: wait until '{running}' finishes"));
                     }
                     Some(ConflictMergeAction::Save) => {
                         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
@@ -552,28 +528,20 @@ impl CtrlGitApp {
                                 self.set_status("No text conflict markers were detected; use the external editor and mark the file resolved");
                             } else if !editor.can_save() {
                                 self.set_status("Review each conflict section before saving this file");
+                            } else if let Some(use_current) = editor.delete_on_resolution {
+                                // The side that deletes the file: git's `rm`, in the queue as
+                                // the other sides.
+                                self.keep_conflict_version(file.path.clone(), KeptVersion::Deletion { use_current });
                             } else {
-                                let resolution_result = match editor.delete_on_resolution {
-                                    Some(use_current) => resolve_conflict_with_side(
-                                        &self.repo_root,
-                                        &file.path,
-                                        use_current,
-                                    ),
-                                    None => save_conflict_resolution_with(
-                                        &self.repo_root,
-                                        &file.path,
-                                        &editor.proposal,
-                                        LineEnding::from_setting(&self.config.editor_line_ending),
-                                    )
-                                    .map(|()| Vec::new()),
-                                };
+                                let resolution_result = save_conflict_resolution_with(
+                                    &self.repo_root,
+                                    &file.path,
+                                    &editor.proposal,
+                                    LineEnding::from_setting(&self.config.editor_line_ending),
+                                );
                                 match resolution_result {
-                                    Ok(binned) => {
-                                        let said = format!(
-                                            "Resolved '{}'{}",
-                                            file.path,
-                                            ctrlgit_core::ops::conflict_bin_note(&binned)
-                                        );
+                                    Ok(()) => {
+                                        let said = format!("Resolved '{}'", file.path);
                                         self.status_after_refresh = Some(said.clone());
                                         self.refresh_state();
                                         self.set_status(said.clone());

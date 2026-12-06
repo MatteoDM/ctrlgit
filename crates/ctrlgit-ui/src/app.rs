@@ -183,6 +183,18 @@ pub enum JobFollowUp {
     /// Tags pushed: their CI (a release workflow) runs on the commits they point at, whose
     /// status is read again (`ci_tags_pushed`).
     TagsPushed { commits: Vec<String> },
+    /// A conflict's side, its base or the side that deletes it kept for `path`
+    /// (`CtrlGitApp::keep_conflict_version`): the next conflict opens, or the merge tool
+    /// closes after the last one, when the merge tool still shows `path`.
+    ConflictKept { path: String },
+    /// *Restart Conflict Resolution* (`CtrlGitApp::restart_conflicts`): the merge tool opens the
+    /// first file in conflict, which the job read after it (`first`, unset when nothing was
+    /// put back: the editor and the banner stay as they are). `all`: every conflict, whose
+    /// message written in the banner starts over.
+    ConflictsRestarted {
+        all: bool,
+        first: std::sync::Arc<std::sync::OnceLock<Option<String>>>,
+    },
 }
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
@@ -925,6 +937,13 @@ pub struct CtrlGitApp {
     repo_work: repo_work::RepoWork,
     pub local_result_rx: crossbeam_channel::Receiver<LocalJobResult>,
     pub local_jobs_pending: usize,
+    /// The repositories where a conflict's side, its base or a restart is queued or running,
+    /// with its label: one at a time there, and a second click says to wait instead of
+    /// running twice (`conflicts::keep_conflict_version`, `restart_conflicts`).
+    conflict_jobs: HashMap<String, String>,
+    /// The refresh (`refresh_epoch`) in flight when a job of a repository no longer shown said
+    /// how it went: that refresh landing does not say "Repository refreshed" over it.
+    refresh_quiet_epoch: Option<u64>,
 
     pub commit_detail_tx: crossbeam_channel::Sender<CommitDetailMessage>,
     pub commit_detail_rx: crossbeam_channel::Receiver<CommitDetailMessage>,
@@ -1607,6 +1626,8 @@ impl CtrlGitApp {
             repo_work: repo_work::RepoWork::new(local_result_tx, ctx.clone()),
             local_result_rx,
             local_jobs_pending: 0,
+            conflict_jobs: HashMap::new(),
+            refresh_quiet_epoch: None,
             commit_detail_tx,
             commit_detail_rx,
             commit_detail_request_id: 0,
@@ -4341,6 +4362,10 @@ impl CtrlGitApp {
             JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
             JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
             JobFollowUp::TagsPushed { commits } => self.ci_tags_pushed(&commits),
+            JobFollowUp::ConflictKept { path } => self.after_conflict_kept(&path),
+            JobFollowUp::ConflictsRestarted { all, first } => {
+                self.after_conflicts_restarted(all, first.get().cloned());
+            }
             // Taken with the job's message where its result arrives.
             JobFollowUp::Expect { .. } => {}
             JobFollowUp::Commit {
@@ -7279,6 +7304,7 @@ mod commit_links;
 mod compare_view;
 mod conflict_preview;
 mod conflicts;
+use conflicts::KeptVersion;
 mod create_pull_request;
 mod dialog_runs;
 mod diffs;
