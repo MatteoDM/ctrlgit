@@ -783,6 +783,10 @@ impl CtrlGitApp {
                 self.set_status(closed);
             }
             (commit_limit, selection) = self.swap_repo_view(&path, top);
+            // The rows picked together in the sidebar (Ctrl+click, Shift+click) are the
+            // repository left's: kept, those of the same names here (`main`, `stash@{0}`) stayed
+            // picked, and Delete offered to delete them (Matteo, 2026-12-05).
+            self.sidebar_state.picks.clear();
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.
             if !self.repo_root.is_empty() {

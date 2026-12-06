@@ -1684,3 +1684,55 @@ fn e2e_esc_on_the_drop_menu_leaves_search_code_open() {
         );
     });
 }
+
+/// The rows picked together in the sidebar (Ctrl+click, Shift+click) are dropped when another
+/// repository is shown (Matteo, 2026-12-05, open point of phase 1b of the restructuring's
+/// leftovers): they stayed picked there when it had rows of the same names, and Delete then
+/// offered to delete those of the other repository.
+#[test]
+fn e2e_rows_picked_in_the_sidebar_are_dropped_by_a_switch() {
+    run_isolated!(
+        "e2e_rows_picked_in_the_sidebar_are_dropped_by_a_switch",
+        |area| {
+            let a = fixture_repo(area);
+            let (b, _) = second_repo(area, "b");
+            for repo in [&a, &b] {
+                git(repo, &["branch", "t1"]);
+                git(repo, &["branch", "t2"]);
+            }
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle();
+            let row = |d: &Driver, name: &str| {
+                d.target(&format!("Local branch {name}"))
+                    .unwrap_or_else(|| panic!("no row {name}: {:?}", d.visible_labels()))
+            };
+            d.click(row(&d, "t1"));
+            d.ctrl_click(row(&d, "t2"));
+            let mut picked = d.app.sidebar_state.picks.names.clone();
+            picked.sort();
+            assert_eq!(picked, ["t1", "t2"]);
+
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle();
+            assert!(
+                d.app.sidebar_state.picks.is_empty(),
+                "picked in A, still picked in B: {:?}",
+                d.app.sidebar_state.picks.names
+            );
+            if let Some(id) = d.ctx.memory(|m| m.focused()) {
+                d.ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "Delete in B asked about the rows picked in A"
+            );
+            assert_eq!(
+                git_stdout(&b, &["branch", "--format=%(refname:short)"]),
+                "main\nt1\nt2\ntopic\n"
+            );
+        }
+    );
+}

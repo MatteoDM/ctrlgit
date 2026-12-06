@@ -197,6 +197,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   question or a window open, they still acted behind it: `Ctrl+Z` undid the last commit under the
   question, and `Ctrl+H`, `Ctrl+,` and `Ctrl+F` changed the view it was about. They now wait until the dialog is closed,
   as `Ctrl+P` already did.
+- **Branches, tags and stashes picked in the sidebar are dropped when another repository is
+  shown.** Rows picked with `Ctrl+Click` or `Shift+Click` stayed picked in the next repository
+  when it had rows of the same names (`main`, `stash@{0}`), and `Delete` there offered to delete
+  them.
 
 ## [0.28.0] - 2026-12-03
 
