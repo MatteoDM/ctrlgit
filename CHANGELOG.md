@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-06
+
 ### Added
 - **Interactive Rebase 'a' onto 'b'…**: `git rebase -i b` with `a` checked out, planned in the
   interactive rebase editor. It is in the menu of a branch dropped on another one (next to
@@ -211,6 +213,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `b` for it and deleted the tag, a release tag named like a branch included, while the status bar
   said the branch was deleted. The deletion now names the branch in full (`refs/heads/b`): the tag
   stays, and `origin/b` is only forgotten here.
+
+### Known issues
+- **A squash after a conflict keeps git's comments in the commit message.** In an interactive
+  rebase stopped on a conflict, with a commit set to *Squash* further down the plan, *Continue
+  Rebase* writes the combined commit with git's comment lines in its message
+  (`# This is a combination of 2 commits.`, `# Conflicts:`, …). Until it is fixed, use *Edit commit
+  message...* on that commit before pushing. Earlier versions did the same; *Interactive Rebase 'a'
+  onto 'b'…* makes it more likely to happen.
 
 ## [0.28.0] - 2026-12-03
 
@@ -4326,7 +4336,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.25.1...v0.26.0
