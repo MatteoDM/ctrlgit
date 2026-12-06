@@ -3705,7 +3705,7 @@ fn an_amend_commit_is_melded_with_its_own_message_as_git_autosquash_does() {
 
 #[test]
 fn file_history_follows_the_file_across_a_rename() {
-    // The History of a file next to its Blame, as GitKraken has it (docs/reviews/UX_AUDIT.md, 6).
+    // The History of a file next to its Blame (docs/reviews/UX_AUDIT.md, 6).
     let area = TestArea::new("file_history");
     let repo = area.repo("history");
     commit_file(&repo, "other.txt", "x\n", "unrelated");

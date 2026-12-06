@@ -772,8 +772,8 @@ fn render_pane(
     (offset, range, view)
 }
 
-/// "[✓] [A] 1st  Commit abc on main": the tick takes the whole side, as GitKraken has beside A and
-/// B. Tick one and then the other to keep both: the output follows the order of the ticks.
+/// "[✓] [A] 1st  Commit abc on main": the tick takes the whole side. Tick one and then the other
+/// to keep both: the output follows the order of the ticks.
 fn render_pane_header(
     ui: &mut Ui,
     state: &ConflictEditorState,

@@ -1,4 +1,4 @@
-# Piano: portare il merge tool al livello di GitKraken
+# Piano: portare il merge tool al livello di Client A
 
 Stato al 2026-11-05, ramo `feat/terminal-tabs-all-stashes`. Fatti da aggiornare spuntando i punti.
 
@@ -12,9 +12,9 @@ Stato al 2026-11-05, ramo `feat/terminal-tabs-all-stashes`. Fatti da aggiornare 
 
 ## Decisioni già prese dall'utente
 
-- L'Output irrisolto **tiene i marcatori** `<<<<<<<`, non mostra la base come GitKraken: non si può
+- L'Output irrisolto **tiene i marcatori** `<<<<<<<`, non mostra la base come Client A: non si può
   salvare per sbaglio.
-- A e B **tengono le righe vuote di allineamento**: GitKraken mostra due file interi che si
+- A e B **tengono le righe vuote di allineamento**: Client A mostra due file interi che si
   sfasano, le nostre si leggono meglio.
 
 Non riaprire questi due punti.
@@ -41,10 +41,10 @@ Non riaprire questi due punti.
 Fatto: l'utente ha scelto `F7` / `Shift+F7`, gli stessi tasti di Diff e Compare.
 
 Oggi si passa da un conflitto all'altro solo con i pulsanti (`step_conflict`). `Alt+Su/Giù` cambia
-file. La guida di GitKraken parla di tasti freccia, ma le frecce semplici muovono il cursore
+file. La guida di Client A parla di tasti freccia, ma le frecce semplici muovono il cursore
 nell'Output, quindi servono altri tasti.
 
-**Chiedere** quali tasti; proposta: `F8` / `Shift+F8` come VS Code, oppure `Ctrl+Su/Giù`.
+**Chiedere** quali tasti; proposta: `F8` / `Shift+F8` come Client K, oppure `Ctrl+Su/Giù`.
 
 Fatto quando: i tasti funzionano con il cursore nell'Output e nella barra di ricerca, senza toccare
 il testo, e fanno lo stesso giro delle frecce ▲▼.
@@ -78,7 +78,7 @@ Fatto quando: un clic porta tutte e tre le zone in quel punto. Costo per pixel, 
 Fatto: `ops::resolve_conflict_with_base`, con `git checkout-index --stage=1` e `git add`, così
 filtri, CRLF e permessi sono quelli di un checkout.
 
-Quando un lato cancella il file GitKraken offre: tieni la versione modificata, cancella il file,
+Quando un lato cancella il file Client A offre: tieni la versione modificata, cancella il file,
 tieni la base. Da noi ci sono solo le prime due (`synthetic_conflict`, `ConflictMergeAction::UseSide`,
 gestita in `app.rs`). Controllare con `git-semantics` cosa farebbe git prima di scrivere.
 
@@ -96,7 +96,7 @@ Fatto. Scelta dell'utente: una conferma per ogni file, che dice cosa si invia e 
 automatico. Escono al massimo 100 KB: i due lati, la base e 5 righe attorno a ogni conflitto; i
 conflitti già scelti o scritti a mano restano sulla macchina.
 
-Rivista contro GitKraken e gli altri, fasi 1 e 2 fatte. Il destinatario è uno solo, deciso e
+Rivista contro Client A e gli altri, fasi 1 e 2 fatte. Il destinatario è uno solo, deciso e
 mostrato prima di chiedere, senza ripieghi su un altro fornitore; il testo mostrato è quello che
 parte. Le CLI ricevono il prompt su stdin, senza strumenti, in una cartella vuota e con un timeout;
 Antigravity, se scelto, resta con gli strumenti accesi e la conferma lo dice. Restano sulla macchina lockfile, file generati, file di credenziali e
@@ -120,7 +120,7 @@ conta solo se era nella base, perché un changelog tiene l'intestazione di ciasc
 
 Limite: non c'è un parser di linguaggio, quindi la sintassi è controllata solo su parentesi e JSON.
 
-In GitKraken: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
+In Client A: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
 *Reset*. `crates/ctrlgit-core/src/ai.rs` ha già i fornitori (Claude, Gemini, Codex, Copilot, Ollama e
 altri) ma non tratta i conflitti.
 
@@ -131,13 +131,9 @@ Vincoli: il risultato va nell'Output come proposta da rivedere, i conflitti tocc
 come modifiche a mano, il salvataggio resta sempre all'utente, e l'AI non gira mai sul thread della
 UI.
 
-## Fonti su GitKraken
+## Fonti su Client A
 
-Il comportamento è ricavato dai fotogrammi, non dai testi, che non lo descrivono. `yt-dlp` funziona
-per scaricare i video.
-
-- [Merge tool con Monaco, v6.2](https://www.youtube.com/watch?v=krqYoXmzj1k): scroll, ricerca.
-- [Cos'è un conflitto e come risolverlo](https://www.youtube.com/watch?v=MzpW-k66XE8): flusso,
-  Output con la base, le tre scelte quando un file è cancellato.
-- [AI Merge Conflict Resolution](https://www.youtube.com/watch?v=EgNZ6elfbWg): pannello AI.
-- [Pagina del merge tool](https://www.gitkraken.com/features/merge-conflict-resolution-tool)
+Il comportamento è ricavato dai video pubblici del prodotto (guardati, non dai testi, che non lo
+descrivono) e dalla sua pagina sul merge tool: scroll e ricerca; il flusso, l'Output con la base, le
+tre scelte quando un file è cancellato; il pannello AI. Nessun testo, immagine o codice ne è stato
+copiato.

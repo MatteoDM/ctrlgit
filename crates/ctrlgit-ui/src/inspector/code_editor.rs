@@ -1,7 +1,6 @@
-//! The file editor: a working-tree file edited in place, as in GitKraken's editor, with line
-//! numbers, syntax colours, completion from the words of the file (what VS Code does without a
-//! language server, `editor.wordBasedSuggestions`), indentation kept on Enter, brackets closed
-//! as they are typed, and Ctrl+S to save with the file's own line endings.
+//! The file editor: a working-tree file edited in place, with line numbers, syntax colours,
+//! completion from the words of the file (with no language server), indentation kept on Enter,
+//! brackets closed as they are typed, and Ctrl+S to save with the file's own line endings.
 
 use super::code_view::{
     self, FILE_GUTTER_W, FILE_NUMBER_RIGHT, FILE_TEXT_PAD, RULER_W, RulerContent, RulerView,
@@ -1006,7 +1005,7 @@ pub fn render_code_editor(
         }
         ui.memory_mut(|m| m.request_focus(edit_id));
     }
-    // While the bar is open the text starts below it, as VS Code's `find.addExtraSpaceOnTop`:
+    // While the bar is open the text starts below it:
     // a match on the first lines is never under it (review 2026-11-18, M25).
     let cover = code_view::find_bar_cover(
         ui.ctx(),

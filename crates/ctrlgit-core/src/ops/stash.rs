@@ -976,11 +976,11 @@ pub struct StashApplyUndone {
 }
 
 /// Brings one file of a stash back into the working tree, as `git stash apply` does for every
-/// file, and leaves the stash as it is (GitKraken's "Apply stash for this file"). `stash` is the
-/// stash's commit; `untracked` says the file is one of its untracked files (`git stash -u`, in
-/// its third parent). A file the stash added is added to the index again, as `git stash apply`
-/// does. When the change does not apply to the file as it is now, git merges it in three ways
-/// (`git apply --3way`) and may leave the file in conflict. Returns whether it did.
+/// file, and leaves the stash as it is. `stash` is the stash's commit; `untracked` says the file
+/// is one of its untracked files (`git stash -u`, in its third parent). A file the stash added
+/// is added to the index again, as `git stash apply` does. When the change does not apply to the
+/// file as it is now, git merges it in three ways (`git apply --3way`) and may leave the file in
+/// conflict. Returns whether it did.
 pub fn stash_apply_file(
     root: &str,
     stash: &str,

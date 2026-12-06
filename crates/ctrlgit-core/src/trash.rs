@@ -1,5 +1,5 @@
 //! Moving files to the system's Recycle Bin (Trash on macOS and Linux), where a discard puts
-//! the files it would delete, as GitHub Desktop does, so they can be taken back.
+//! the files it would delete, so they can be taken back.
 //!
 //! All the files of one discard go in one operation of the system, in process: on Windows one
 //! `IFileOperation` (no process, no dialog), on macOS `NSFileManager`, on Linux the

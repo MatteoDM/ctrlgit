@@ -1524,10 +1524,10 @@ fn git_exec_raw<S: AsRef<str>>(
     }
 }
 
-/// git's messages in English whatever the user's language, as VS Code runs git: the errors
-/// CtrlGit recognises by their text (`not fully merged`, `File exists`, a rejected push, `is now
-/// empty`) are recognised in every locale, and match the English of the UI. Only the language of
-/// the messages changes: every other category (the character set of file names, of what hooks
+/// git's messages in English whatever the user's language: the errors CtrlGit recognises by
+/// their text (`not fully merged`, `File exists`, a rejected push, `is now empty`) are
+/// recognised in every locale, and match the English of the UI. Only the language of the
+/// messages changes: every other category (the character set of file names, of what hooks
 /// print) stays the user's. A `LC_ALL`, which overrides every category, moves to `LANG`, the
 /// lowest level, so `LC_MESSAGES` can override it.
 pub(crate) fn english_messages(cmd: &mut Command) {

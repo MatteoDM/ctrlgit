@@ -1,6 +1,6 @@
-//! A commit on its service: its page opened in the browser or its address copied (GitKraken,
-//! Fork, GitLens), from the graph's menu, the commit's card and the palette; and the links of
-//! the commit messages (`#123`, `!45`, Jira keys) opened from the card.
+//! A commit on its service: its page opened in the browser or its address copied, from the
+//! graph's menu, the commit's card and the palette; and the links of the commit messages
+//! (`#123`, `!45`, Jira keys) opened from the card.
 
 use super::*;
 

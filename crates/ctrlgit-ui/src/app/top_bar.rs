@@ -296,7 +296,7 @@ impl CtrlGitApp {
                                         self.open_force_push(None);
                                         crate::popup::close(ui);
                                     }
-                                    // Where Tower and GitKraken have it: the branches merged or
+                                    // Where git clients usually have it: the branches merged or
                                     // gone, listed to tick and delete together.
                                     if ui
                                         .button("Clean Up Branches…")

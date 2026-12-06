@@ -7,8 +7,7 @@
 //!
 //! The namespaces are the cloud's organizations (the one the account names, or all of them from
 //! the user's profile) and a server's collections; the repositories of one are read in a
-//! single request for all its projects (`_apis/git/repositories`), grouped by project, as
-//! GitKraken lists them.
+//! single request for all its projects (`_apis/git/repositories`), grouped by project.
 
 use super::{
     HostingApi, HostingError, HostingKind, HostingUser, Listing, Namespace, NamespaceKind,

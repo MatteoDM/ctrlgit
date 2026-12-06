@@ -1,6 +1,6 @@
 //! *SSH*: how git reaches SSH remotes (the system's ssh, the SSH agent, or CtrlGit's key), the
 //! key itself (chosen, checked, generated, copied, added to the accounts), host key checking and
-//! the hosts ssh knows — as GitKraken's *Preferences → SSH*.
+//! the hosts ssh knows.
 //!
 //! Nothing here reads a file or the network in a frame: the key check, the generation, the
 //! known hosts and the uploads run on threads and come back through [`tick`], which runs every

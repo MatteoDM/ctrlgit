@@ -1,6 +1,6 @@
 ---
 name: git-semantics
-description: Check that a CtrlGit action does what git, and the git GUIs professionals already use (VS Code, GitKraken, Fork, Sublime Merge, GitHub Desktop), would do — undo/redo, discard, push/force push, pull, reword/rebase, hooks, keyboard shortcuts, commit messages, error handling. Use before adding or changing any action that runs git or rewrites history, a keyboard shortcut, a destructive confirmation, or the environment git runs in; and when reviewing such a change or asked whether CtrlGit "behaves like git".
+description: Check that a CtrlGit action does what git, and the established git GUIs professionals already use would do — undo/redo, discard, push/force push, pull, reword/rebase, hooks, keyboard shortcuts, commit messages, error handling. Use before adding or changing any action that runs git or rewrites history, a keyboard shortcut, a destructive confirmation, or the environment git runs in; and when reviewing such a change or asked whether CtrlGit "behaves like git".
 ---
 
 # Git semantics: behave like git, never surprise the user
@@ -13,7 +13,8 @@ Every rule has a regression test; keep it passing and add one for every new case
 ## 1. Start from the canonical behaviour
 
 Before writing the command, write down in one sentence what `git` does for this action and what
-VS Code / GitKraken / Fork do. If CtrlGit has to differ, the UI must say so in the label or the
+the established git GUIs do (the reference clients are listed in the private notes, outside the
+repository: never name them in the code or the docs). If CtrlGit has to differ, the UI must say so in the label or the
 confirmation. Then check the edge states, which is where the bugs were:
 
 - an operation in progress (merge, rebase, cherry-pick, revert, bisect) —
@@ -56,14 +57,12 @@ refuses one with staged content; the full discard is the graph's *Discard all ch
 Tests: `discard_all_of_the_unstaged_list_keeps_what_is_staged` and its neighbours in
 `tests/ops_workflows_e2e.rs`.
 
-**Discard to the bin.** With `ctrlgit.discard.moveToTrash` (on by default, as GitHub Desktop
-always does) every discard of files first moves to the system's bin exactly what git is about to
+**Discard to the bin.** With `ctrlgit.discard.moveToTrash` (on by default) every discard of files first moves to the system's bin exactly what git is about to
 throw away, and nothing else: the files that differ from what they go back to (`git diff
 --name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the
 untracked files `git clean -fd` deletes (`ls-files --others --exclude-standard`, no ignored file,
 no nested repository). In one operation of the system (`ctrlgit_core::trash`), never a process
-per file; if the bin refuses, git does not run. Partial discards (lines, hunks) are not binned,
-as in GitHub Desktop. Tests never reach the user's bin (a stand-in folder):
+per file; if the bin refuses, git does not run. Partial discards (lines, hunks) are not binned. Tests never reach the user's bin (a stand-in folder):
 `tests/discard_to_trash.rs`, `e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`.
 
 **A discard does what its question read, or nothing.** Every action of the working tree's guard
@@ -112,9 +111,8 @@ whenever anything would go, `lost_staged` included. Tests: `tests/hard_reset.rs`
 **Discard of a submodule.** `git restore` and `git checkout -- <path>` leave a submodule at
 another commit and exit 0; every discard of files (one, *Discard all* of the list, the graph's
 *Discard all changes*) then puts it back at the commit the index records, `git submodule update
---checkout -- <paths>` in one command (`ops::put_back_discarded_submodules`), as VS Code, GitHub
-Desktop and GitKraken do. Never at the cost of its work, and never `--force` (GitHub Desktop's,
-which throws its changes away): a submodule with uncommitted changes, commits no branch, tag or
+--checkout -- <paths>` in one command (`ops::put_back_discarded_submodules`), as other git clients do. Never at the cost of its work,
+and never `--force` (which throws its changes away): a submodule with uncommitted changes, commits no branch, tag or
 remote branch has, or an operation in progress stays, the rest is discarded, and the error
 (`AppError::PartlyDone`, or `Refused` when nothing else went) says why and names *Discard
 Submodule Changes*; git guards its untracked files. Without a `.gitmodules` it costs nothing;
@@ -186,9 +184,9 @@ the panel only (`ops::read_nested_repository`, the one selected). Any Stage cove
 first (`PromptModal::StageNestedRepositories`): leave them out or embed them as git does, with
 `:(exclude,literal)` pathspecs for those left out and always for one with no commit
 (`ops::stage_with_nested_repositories`). *Add as Submodule…* is `git submodule add <its remote>
-<folder>`, git's own advice. In the parent's changes VS Code and GitHub Desktop list it as a
-plain untracked folder (VS Code may open it as a repository of its own from a scan of the
-workspace's subfolders); none offers to add it as a submodule. Tests: `staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_with_no_commit`,
+<folder>`, git's own advice. In the parent's changes other git clients list it as a plain
+untracked folder (some open it as a repository of their own from a scan of the subfolders); none
+offers to add it as a submodule. Tests: `staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_with_no_commit`,
 `e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`. Once
 embedded (a gitlink with no `.gitmodules` entry) and at another commit, git lists it (` M emb`):
 the in-process status compares every undeclared gitlink with its repository's HEAD
@@ -227,7 +225,7 @@ names it (`Not staged: …`); a submodule still at another commit or a nested re
 discard left is said for what it is. Never a false alarm: a filter that makes the file equal to the index (it leaves the list,
 as with git) and an unstage of nothing pass, and another job or git action in between drops the
 check. A refusal CtrlGit can know before git runs is said then instead: a nested repository is
-never discarded (`refuse_nested_repositories`; no `-ff`, as GitHub Desktop and VS Code), the
+never discarded (`refuse_nested_repositories`; no `-ff`, as other git clients), the
 confirmation names it from the list (`destructive_note`), and CtrlGit's own refusal is an
 `AppError::Refused`, shown without "Git error:". Tests:
 `e2e_actions_git_did_keep_their_message`,
@@ -254,7 +252,7 @@ remote-tracking branch proves nothing (a `git pull` merge puts commits pushed on
 off its first-parent line too; the other branch may be deleted on the server). Before any push, the refresh
 finds the same rewrite in process (`ops::rewritten_here`, only while the branch is behind its
 upstream and pushes there, and only when the upstream's tip itself is in the branch's reflog): the toolbar says *Force Push ↑N* and Push opens *Replace the Remote
-Branch* directly, the dialog being the confirmation (GitHub Desktop's *Force push*); a stale lease
+Branch* directly, the dialog being the confirmation; a stale lease
 fetches the remote branch so the next push sees what is new. Rewritten here with a colleague's
 commits on top of the old version: *Push Rejected* offers **Integrate and Replace** first
 (`ops::integrate_and_replace`: `cherry-pick -x` of the commits never had, oldest first, then
@@ -510,7 +508,7 @@ is `git rebase -i <b's commit>` with `a` checked out (`RebaseTarget::Onto`, `b` 
 when a tag has its name): the plan is what git's todo lists (`onto_commits`): `--cherry-mark
 --right-only --no-merges b...a`, a commit `b` already has skipped as git skips it but an empty
 one kept (all empty commits share a patch id; git keeps them), a merge that brings only what `b`
-has (`b` merged into `a`) left out as git and GitKraken leave it, one bringing commits `b` lacks
+has (`b` merged into `a`) left out as git leaves it, one bringing commits `b` lacks
 refused (flattened, a hand-resolved merge is lost); the force-push warning looks at the oldest
 commit taken off `a`, listed or not; `a` checked out in another
 worktree refused as git refuses it (and not offered by the menus, which say why), `a` not
@@ -593,7 +591,7 @@ while another operation is in progress. `restore_set_aside` puts them back once 
 progress (the job that ended it, continue/skip/abort, or `settle_put_back` once nothing of
 CtrlGit's runs there), never over a file (a hard link, which fails on an existing name); one
 it cannot put back stays and is named (`PartlyDone`), a failed restore too. One lock per Git
-directory. GitKraken gets through such a rebase and leaves them; not for a pull with rebase.
+directory. Other git clients get through such a rebase and leave them; not for a pull with rebase.
 Tests: `tests/rebase_untracked_in_the_way.rs`; GIT_SEMANTICS_AUDIT.md, 53.
 
 **Dropping commits** (`interactive_rebase::drop_commits`, the graph's *Drop Commit…*, `Delete`,
@@ -629,7 +627,7 @@ Push?**) with git's two suggestions instead of showing the error; *Push To…* /
 
 **Submodule commits on push.** A push never sends, without asking, commits that record a
 submodule commit none of the submodule's remote-tracking branches has (whoever clones or pulls
-could not check it out; Fork and SourceTree warn, git's `--recurse-submodules=check` refuses).
+could not check it out; other git clients warn, git's `--recurse-submodules=check` refuses).
 Every push of the parent goes through `CtrlGitApp::start_push` (`app/submodule_push.rs`), whose job
 runs `ops::unpushed_submodules` first, as git's check decides (gitlinks changed in
 `<tip> --not --remotes=<remote>` whatever `ignore` says, a merge's only where they differ from every
@@ -892,7 +890,7 @@ alone. Tests: `every_mode_reaches_the_commands_the_user_runs_and_the_background_
 `ssh_keygen_reads_a_generated_key_with_its_passphrase_only` (`tests/ssh_keys_interop.rs`),
 `a_key_is_never_replaced`.
 
-**Worktrees.** *Add Worktree* works like VS Code's `git.createWorktree`: a reference to start
+**Worktrees.** *Add Worktree* works as git GUIs usually offer it: a reference to start
 from, an optional new branch, a folder defaulting to `<repo>.worktrees/<branch>` next to the
 main worktree (`ops::default_worktree_path`), and the new worktree's submodules cloned with
 `--init --recursive` when the dialog's option is on (a linked worktree has its own submodule

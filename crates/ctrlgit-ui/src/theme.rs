@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 // them (`Palette`) and read through the functions below (`text_muted()`, `diff_add_code_bg()`, ...),
 // so switching theme repaints everything without restarting.
 //
-// The surfaces are layers, as in GitKraken: the title and status bars (`bg_secondary`, the
+// The surfaces are layers: the title and status bars (`bg_secondary`, the
 // deepest, shared with inputs) hold the side panels and the toolbar (`chrome`), which frame the
 // graph and the other content (`bg_primary`) as a darker well. Headers and buttons
 // (`bg_tertiary`) are raised on the chrome. The active primary tab takes the chrome's color and
@@ -749,7 +749,7 @@ static LANES: [AtomicU32; 16] = {
     lanes
 };
 
-// 16 Signature Graph Lane Colors (from Git Graph / VS Code)
+// The 16 graph lane colours
 pub const GRAPH_PALETTE: [Color32; 16] = [
     Color32::from_rgb(0x4c, 0x9d, 0xf3), // 0: #4c9df3
     Color32::from_rgb(0xb5, 0x7e, 0xdc), // 1: #b57edc
@@ -1142,7 +1142,7 @@ pub fn configure_theme(ctx: &egui::Context) {
         // A dialog's text and buttons keep their distance from its edge.
         style.spacing.window_margin = egui::Margin::same(DIALOG_MARGIN);
     });
-    // One mouse-wheel notch moves 100 points, like Chromium (and so GitKraken or VS Code):
+    // One mouse-wheel notch moves 100 points, as in Chromium and the apps built on it:
     // egui's 40 is little more than one graph row. Trackpads report points and are unaffected.
     ctx.options_mut(|options| options.input_options.line_scroll_speed = WHEEL_NOTCH_POINTS);
     // Ctrl+ / Ctrl- / Ctrl+0 are the app's: egui's would step the window's scale, not the zoom

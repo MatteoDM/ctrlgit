@@ -4,8 +4,10 @@
 //! break), then the same clean-ups, so a change reads as whole words, and lines with little in
 //! common come out changed as a whole.
 //!
-//! Ported from VS Code (MIT License, Copyright (c) Microsoft Corporation),
-//! `src/vs/editor/common/diff/defaultLinesDiffComputer/`: `computeDiff` and `refineDiff` in
+//! Ported from VS Code (MIT License, Copyright (c) 2015 - present Microsoft Corporation; the
+//! full notice is `crates/ctrlgit-core/licenses/LICENSE-vscode.txt`, shipped in
+//! THIRD_PARTY_LICENSES.txt), `src/vs/editor/common/diff/defaultLinesDiffComputer/`:
+//! `computeDiff` and `refineDiff` in
 //! `defaultLinesDiffComputer.ts`, `heuristicSequenceOptimizations.ts`, `lineSequence.ts`,
 //! `linesSliceCharSequence.ts`, `algorithms/dynamicProgrammingDiffing.ts` and
 //! `algorithms/myersDiffAlgorithm.ts`. Whitespace at the start and end of lines counts unless

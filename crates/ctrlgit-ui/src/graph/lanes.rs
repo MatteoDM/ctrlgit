@@ -19,8 +19,8 @@ pub struct GraphRowLayout {
     pub bottom: Vec<GraphLine>,
 }
 
-/// Faithful port of the battle-tested Git Graph / VS Code lane allocation algorithm.
-/// Assigns commits to lanes one row at a time with correct convergence and branch continuity.
+/// The lane allocation: each open lane waits for one commit (the parent its line goes to), and
+/// commits are assigned to lanes one row at a time with correct convergence and branch continuity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphLayout {
     lanes: Vec<Option<String>>,

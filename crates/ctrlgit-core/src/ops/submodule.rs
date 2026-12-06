@@ -2239,8 +2239,8 @@ pub fn nested_moved_note(path: &str, moved: &[String]) -> String {
 
 /// After a discard of `under` (paths as the list shows them, `.` for the whole tree): puts each
 /// checked-out submodule there whose HEAD is not at the commit the index records back at that
-/// commit, `git submodule update --checkout -- <paths>` in one command, as VS Code, GitHub
-/// Desktop and GitKraken do (docs/reviews/GIT_SEMANTICS_AUDIT.md, 42): `git restore` and
+/// commit, `git submodule update --checkout -- <paths>` in one command, as established git
+/// clients do (docs/reviews/GIT_SEMANTICS_AUDIT.md, 42): `git restore` and
 /// `git checkout -- <path>` leave a submodule's HEAD where it is and exit 0. A submodule whose
 /// work the checkout could cost stays where it is and is named with why: uncommitted changes
 /// (git would carry them onto the other commit or refuse), commits that no branch, tag or

@@ -6,10 +6,10 @@ use ctrlgit_core::types::FileChange;
 use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// A name in a file tree. Folders come before files, as in a file manager and in VS Code's
-/// explorer, then names are ordered as people read them (`m2` before `m10`): see
-/// [`ctrlgit_core::types::natural_cmp`]. A file and a folder may share a name (a file that became
-/// a folder in a diff): they are two entries.
+/// A name in a file tree. Folders come before files, as in a file manager, then names are
+/// ordered as people read them (`m2` before `m10`): see [`ctrlgit_core::types::natural_cmp`]. A
+/// file and a folder may share a name (a file that became a folder in a diff): they are two
+/// entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeName {
     pub folder: bool,

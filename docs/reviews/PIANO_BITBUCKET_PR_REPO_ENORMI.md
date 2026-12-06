@@ -60,16 +60,16 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 
 ## 2. Cosa fanno gli altri client
 
-- **GitKraken**: PR di GitHub, GitLab, Bitbucket (Cloud e DC), Azure nel pannello a sinistra;
+- **Client A**: PR di GitHub, GitLab, Bitbucket (Cloud e DC), Azure nel pannello a sinistra;
   CI come icona sul commit e sulla PR; *Create Pull Request* dal menu del branch o trascinando
   un branch su un altro: titolo, descrizione (con il template del repository), base, assegnatari,
   reviewer, label, bozza. Se il branch non è pubblicato, lo pubblica prima.
-- **GitHub Desktop**: *Create Pull Request* apre il browser; se il branch non è pubblicato o ha
+- **Client F**: *Create Pull Request* apre il browser; se il branch non è pubblicato o ha
   commit non inviati, offre *Publish branch* / *Push* prima.
-- **Tower**: dialogo *Create Pull Request* con titolo, descrizione, base, bozza, per GitHub,
+- **Client D**: dialogo *Create Pull Request* con titolo, descrizione, base, bozza, per GitHub,
   GitLab, Bitbucket, Azure.
-- **Fork**: PR e CI di GitHub, GitLab, Bitbucket; crea la PR nel browser.
-- **VS Code (estensione GitHub Pull Requests)**: crea la PR in un pannello, titolo dal commit se
+- **Client B**: PR e CI di GitHub, GitLab, Bitbucket; crea la PR nel browser.
+- **Client K (estensione GitHub Pull Requests)**: crea la PR in un pannello, titolo dal commit se
   ce n'è uno solo, descrizione dal template `.github/pull_request_template.md`.
 
 Le API per creare una PR:
@@ -124,7 +124,7 @@ loro stato (log, riavvio).
    stessi errori per tutti) oppure anche `gh pr create` / `glab mr create` quando l'account manca
    e la CLI è autenticata.
 3. **Branch non pubblicato o con commit non inviati**: la finestra lo dice e offre *Publish and
-   Create* (consigliato, come GitHub Desktop e GitKraken) oppure blocca con un messaggio.
+   Create* (consigliato, come Client F e Client A) oppure blocca con un messaggio.
 4. **fsmonitor in process (fase 7)**: farlo solo se le misure della fase 5 mostrano che su un
    repository grande lo status in process senza fsmonitor è più lento di `git status` con
    fsmonitor (consigliato); oppure farlo comunque; oppure toglierlo dal piano.
@@ -204,7 +204,7 @@ fase N" con la data.
 1. **STOPPED e CANCELLED** (chiesto a Matteo): ✗ fallita, come `cancelled` di GitHub e
    `canceled` di GitLab in CtrlGit, anche se Bitbucket la disegna grigia e il suo merge check non
    la conta (BCLOUD-23389). Il tooltip dice *stopped* / *cancelled* accanto al nome. `UNKNOWN` (DC
-   8.0+) e ogni stato nuovo sono neutri (○). Per GitKraken e Fork non si è trovato niente di
+   8.0+) e ogni stato nuovo sono neutri (○). Per Client A e Client B non si è trovato niente di
    documentato.
 2. **API di Data Center**: `GET /rest/build-status/1.0/commits/{sha}` per primo. Elenca tutte le
    build del commit su ogni versione (da Stash a DC 9); è deprecata, ma Atlassian non ha dato un
@@ -241,7 +241,7 @@ fase N" con la data.
 
 ### Decisioni prese per la fase 3 (15 novembre 2026)
 
-Nessuna domanda a Matteo: ogni scelta ha un precedente in GitHub, GitLab, Azure o VS Code.
+Nessuna domanda a Matteo: ogni scelta ha un precedente in GitHub, GitLab, Azure o Client K.
 
 1. **Accesso**: `PullRequestAccess::for_remote` firma come l'elenco PR e la CI — Bitbucket con
    `forge::bitbucket_api`, gli altri con `get_saved_forge_token` (account di Settings, token di GCM
@@ -283,7 +283,7 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitHub, GitLab, Azure 
    primo parent per primo), non dalle date: uguale da gix e da git. Oltre 1 000 commit (base
    sbagliata) solo il conteggio e il titolo dal branch. 0 commit: `commits == 0`, la finestra lo dice.
 7. **Template**: se c'è, **vince sulla descrizione dei commit** (GitHub mette il template nella
-   casella anche con un solo commit; l'estensione di VS Code usa il template prima del corpo del
+   casella anche con un solo commit; l'estensione di Client K usa il template prima del corpo del
    commit); il titolo resta dal commit o dal branch. Dove si cerca, nel commit della **base** (GitHub,
    GitLab e Azure li leggono dal branch di default): GitHub `.github/`, radice, `docs/`
    (`pull_request_template.md`, maiuscole o minuscole) e le cartelle `PULL_REQUEST_TEMPLATE/` come
@@ -323,12 +323,12 @@ stesso servizio; scelta tra `templates`; contatore dei 4 000 caratteri su Azure;
 
 ### Decisioni prese per la fase 4 (15 novembre 2026)
 
-Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o GitHub Desktop.
+Nessuna domanda a Matteo: ogni scelta ha un precedente in Client A, Client K o Client F.
 
 1. **La finestra sostituisce l'apertura nel browser** nel menu del branch, nel trascinamento e
-   nella palette, come in GitKraken (modulo nell'app dal menu e dal trascinamento) e nell'estensione
-   di VS Code; *Open on Web* resta dentro la finestra, con gli stessi branch, per chi preferisce la
-   pagina del servizio (GitHub Desktop apre solo il browser). Il vecchio secondo passo della palette
+   nella palette, come in Client A (modulo nell'app dal menu e dal trascinamento) e nell'estensione
+   di Client K; *Open on Web* resta dentro la finestra, con gli stessi branch, per chi preferisce la
+   pagina del servizio (Client F apre solo il browser). Il vecchio secondo passo della palette
    ("in quale branch?") è tolto: la base si sceglie nella finestra.
 2. **Dove si apre**: menu di **ogni** branch locale di un repository su un servizio (prima solo dei
    branch pubblicati: ora un branch non pubblicato si pubblica dalla finestra), il trascinamento di
@@ -336,7 +336,7 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o G
    locale diventa il suo branch remoto) e *Git: Create Pull Request…* della palette per il branch
    corrente (il prefisso `Branch:` del piano non esiste tra i `TITLE_PREFIXES`; il titolo resta).
    **Nessun pulsante nella toolbar** né nell'intestazione PULL REQUESTS (il suo unico pulsante è
-   Refresh): GitHub Desktop la mette nel menu Branch, GitKraken nel menu del branch.
+   Refresh): Client F la mette nel menu Branch, Client A nel menu del branch.
 3. **Base**: tutti i branch remoti dei remoti riconosciuti come servizio, `upstream` per primo
    (flusso dei fork), poi il remoto della testa, poi `origin`; in ognuno `main`/`master`, poi
    `develop`/`dev`, poi in ordine alfabetico. Ricerca con `fuzzy_search`, rifatta solo quando cambia

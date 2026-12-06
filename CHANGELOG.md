@@ -12,6 +12,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- The documentation and the *Show leading/trailing whitespace differences* tooltip describe
+  CtrlGit's behaviour on its own, without comparing it with other git clients.
+
+### Fixed
+- **The Windows setup and portable zip ship every license notice**: their
+  `THIRD_PARTY_LICENSES.txt` had only the crates' notices; it now also has those of the
+  components the Markdown preview's diagrams carry, the file and folder icons, and the code
+  ported from Visual Studio Code (MIT), as the Linux and macOS packages do. That last notice
+  is new in every package.
+
 ## [0.29.0] - 2026-12-06
 
 ### Added
@@ -142,7 +153,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   would be overwritten") and only deleting the folder let it go on; when the base ignored the
   folder too, git overwrote its files and deleted them without a word. CtrlGit now sets those
   files aside in the Git directory while the rebase runs and puts them back when it ends,
-  finished or aborted (in CtrlGit or a terminal), as GitKraken leaves them. Only files whose
+  finished or aborted (in CtrlGit or a terminal). Only files whose
   path the rebased branch no longer tracks are set aside: anything else is left to git, as git
   does it. Removing a linked worktree puts them back first, and removing or pruning one is
   refused while some still wait in its Git directory. On Windows, when one of those files is
@@ -470,8 +481,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A submodule left in `.gitmodules` after its gitlink was removed is no longer listed, and
   *Update* no longer fails on it.** A commit that took the gitlink out (`git rm --cached`) and
   left its section in `.gitmodules` made the sidebar show it as not initialized, and *Update*
-  stopped with *pathspec ':(literal)…' did not match any file(s) known to git*. As in git, VS Code
-  and Fork, an entry of `.gitmodules` is a submodule only with a gitlink in the index (one added
+  stopped with *pathspec ':(literal)…' did not match any file(s) known to git*. As in git,
+  an entry of `.gitmodules` is a submodule only with a gitlink in the index (one added
   and not committed yet too) or in conflict: one taken out of the index only (`git rm --cached`,
   not committed yet) leaves the list as well, and comes back once staged again.
 - **A file marked *Assume Unchanged* or *Skip Worktree* with a staged change is no longer lost by
@@ -867,7 +878,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   to a fork leases on the fork's branch. **Force Push…** is also in the *Repository* menu and the
   command palette (*Git: Force Push Current Branch…*), and its confirmation names the remote
   branch the push really replaces (a fork's, for a branch that pushes to the fork).
-- **A branch you rewrote here shows *Force Push ↑N* on the toolbar**, as GitHub Desktop does.
+- **A branch you rewrote here shows *Force Push ↑N* on the toolbar**.
   When every commit only its upstream has (as last fetched) is yours and was part of the branch
   here, the Push button turns into *Force Push* in the warning colour, and its click — like
   *Push* in the menus and the palette — opens **Replace the Remote Branch** at once, the
@@ -892,7 +903,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The commits only the remote has that a refused push's explanation keeps in memory are
   bounded, even for a remote branch with a huge history foreign to yours. A colleague's commit you
   already cherry-picked by hand counts as re-applied.
-- **The Markdown preview is easier to read**, set as GitHub and VS Code set Markdown: lines 1.6
+- **The Markdown preview is easier to read**, set as GitHub sets Markdown: lines 1.6
   times the text's size apart (they were about 1.25, crowded), the text's size (1em) of space
   between paragraphs, lists, code blocks, quotes and tables, more room above a heading than
   below it, items a quarter of it apart, code blocks with 16 px around the code and their own
@@ -1510,7 +1521,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for changes, branch); choosing one shows it. The tab shown always stays on the bar, and the `+`
   and the arrow keep their place at its right end. *Tabs: Switch to Repository Tab…* in the
   palette lists every open tab, to find one by typing. A middle click on a tab closes it.
-- **Submodule status in the sidebar**, as in GitKraken: orange circling arrows before a submodule
+- **Submodule status in the sidebar**: orange circling arrows before a submodule
   with uncommitted changes inside (changed or untracked files, read in process on every refresh,
   following `submodule.<name>.ignore`), a green check when it is clean at the recorded commit, a ⚠
   when it is not checked out or the recorded commit is not fetched; `1↑`, `2↓` or `1↑ 2↓` for its
@@ -1652,8 +1663,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Discard of a submodule checked out at another commit did nothing.** `git restore` and `git
   checkout -- .` leave a submodule's commit as it is and exit without an error. Discard,
   *Discard all* of the unstaged list and *Discard all changes* now put it back at the commit this
-  repository records (`git submodule update --checkout`), as VS Code, GitHub Desktop and
-  GitKraken do. Never at the cost of its own work: a submodule with uncommitted changes, with
+  repository records (`git submodule update --checkout`), as git GUIs usually
+  do. Never at the cost of its own work: a submodule with uncommitted changes, with
   commits on no branch (which only its reflog would keep) or with a merge, rebase, cherry-pick
   or revert in progress stays where it is, and the status bar says why while the rest is
   discarded; *Discard Submodule Changes…* shows what it holds and puts it back. The confirmation
@@ -1767,7 +1778,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ### Added
 - *Git: Open Comparison in Diff Tool (Folder Diff)*, *File: Edit File Shown in CtrlGit* and
   *File: Open File Shown in External Editor* in the command palette.
-- **File and folder icons by type**, in the style of VS Code's Material Icon Theme: Rust,
+- **File and folder icons by type**, from Material Icon Theme: Rust,
   Python, TypeScript, `Cargo.toml`, `package.json`, `Dockerfile`, `README.md`, `.gitignore`…
   (195 file icons, picked by the file's exact name, then its longest extension) and folders by
   name (`src`, `tests`, `docs`, `.github`, `node_modules`, `target`, `build`, `assets`… 92 kinds),
@@ -1916,7 +1927,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   of a tab, and `\t` with *Regular expression* finds the tabs. A match is shown where it is
   drawn, as before.
 - **The editor's find bar no longer covers the match it stops on** in a small window: while it
-  is open the text gets room above its first line, as VS Code does, and a match is shown below
+  is open the text gets room above its first line, and a match is shown below
   the bar. The diff, blame and merge views show a match below their bar too.
 - **The editor's find bar never says "2 of 1"** after an edit made with it open: the count
   follows the text, and the caret stays where it is.
@@ -2010,7 +2021,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   click (a word), triple click (a line), the line numbers (whole lines), `Shift` + click,
   `Ctrl+A` (the whole diff under the pointer, else the one with the selection), `Ctrl+C` and
   *Copy* in the right-click menu, without line numbers or `+`/`-` signs. A selection stays in
-  one file's diff, as in GitKraken and VS Code; `Esc` drops it.
+  one file's diff; `Esc` drops it.
 - **Ctrl+F finds in a file being edited.** In the edit mode (the pencil of a diff, a file opened
   from **Files**, Compare's edit mode) Ctrl+F did nothing visible. It now shows the find bar of
   the views (*Match Case*, *Match Whole Word*, *Use Regular Expression*, previous and next,
@@ -2195,13 +2206,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dropped stash goes back in the list with *Restore to Stash List* (`git stash store`); any lost
   commit can get a branch again. Also from *Find dropped stashes* in the sidebar's Stashes
   section and *Git: Find Lost Commits and Dropped Stashes* in the palette.
-- **Set or unset a branch's upstream without pushing** (Fork, Tower, GitKraken). *Set
+- **Set or unset a branch's upstream without pushing**. *Set
   Upstream...* in a local branch's menu (sidebar and graph) picks the remote branch it tracks
   from a searchable list, the one with its name first (`git branch --set-upstream-to`); *Unset
   Upstream* stops it tracking (`git branch --unset-upstream`). Nothing is pushed; pull, push and
   the ↑ / ↓ counts follow the new upstream. In the palette for the branch checked out: *Git: Set
   Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
-- **Clean up branches** (Tower, SmartGit, GitKraken). *Clean Up Branches...* in the LOCAL
+- **Clean up branches**. *Clean Up Branches...* in the LOCAL
   section's menu, and *Git: Clean Up Merged and Gone Branches…* in the palette, list the local
   branches merged into the one checked out (`git branch --merged`) and those whose branch on the
   remote is gone, each with why, to tick and delete together with `git branch -d`. The merged
@@ -2209,7 +2220,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   listed unticked; a branch not merged goes only with *Also delete the … not merged (git branch
   -D)* ticked. Never the branch checked out, nor one checked out in another worktree (named
   apart). What git kept is said with its reason.
-- **Stacked branches move with a rebase** (`git rebase --update-refs`, GitKraken, Tower). A
+- **Stacked branches move with a rebase** (`git rebase --update-refs`). A
   rebase (from a branch's menu, by dropping a branch on another, from the graph or the palette)
   and an interactive rebase move the local branches that point at the commits they replay, so
   a branch stacked under the one rebased stays under it; the status bar names them. A fixup or
@@ -2218,7 +2229,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Rebase*, for the repository or every repository. Not the branch checked out elsewhere, which
   git refuses to move, nor commits picked onto HEAD from another branch. Needs Git 2.38 or newer;
   an older git rebases as before.
-- **Preview the conflicts of a merge or a rebase** (GitKraken, Tower). *Preview Merge and
+- **Preview the conflicts of a merge or a rebase**. *Preview Merge and
   Rebase Conflicts...* in the menu of a branch or remote branch the checked-out one does not
   contain, and *Git: Preview Merge and Rebase Conflicts with Branch…* in the palette, say
   without touching the working tree, the index or a branch (`git merge-tree --write-tree`)
@@ -2227,7 +2238,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in the window run them. Needs Git 2.38 or newer (2.44 to replay a rebase): with an older git
   the entry is greyed out and says why.
 - **Commit template** (`commit.template`): the commit box starts from git's message template,
-  as `git commit` starts its editor from it and VS Code its message box: when the repository
+  as `git commit` starts its editor from it: when the repository
   opens, after each commit and when *Amend* is unticked. The path is read as git reads it (a
   relative path is a file of the repository, `~/`, `:(optional)`), and the lines starting with
   the comment character (`core.commentChar` / `core.commentString`) are left out. As git, a
@@ -2236,52 +2247,52 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Commit Template* sets it for the repository or globally, with *Browse…*; the palette's
   *Preferences: Git Identity, Commit Signing and Template* opens the page.
 - **Previous commit messages**: `↑` / `↓` in the commit summary bring back the messages written
-  before in the repository, the newest first, as in VS Code's message box; `↓` past the newest
+  before in the repository, the newest first; `↓` past the newest
   gives back the message being written. A message is kept when the commit is asked for, so one
   git refused (a hook) or a commit cancelled can be brought back too. Also from the clock button
   beside *Amend* (with *Clear History*) and *Git: Use a Previous Commit Message…* in the palette.
   Kept for each repository in `commit-messages.json` beside `config.json` (up to 64 KB a
   repository, 1 MB in all, the oldest going first), written on a thread after each commit.
-- **First-parent history** (`git log --first-parent`, as Sublime Merge): *View → First-Parent
+- **First-parent history** (`git log --first-parent`): *View → First-Parent
   History* or *View: Toggle First-Parent History* in the palette shows in the graph only each
   branch's own line and its merges, without the commits the merges brought in; with *Solo* on
   a branch, just that branch's line. A bar above the graph says it is on, with the button that
   shows the whole history again; the choice is kept for each repository
   (`ctrlgit.graph.firstParent`). Read in process like the whole history, page after page; a
   message search still lists what it finds anywhere.
-- **Open a commit on its service and copy its link** (GitKraken, Fork, GitLens). *Open Commit
+- **Open a commit on its service and copy its link**. *Open Commit
   on GitHub* (GitLab, Bitbucket, Bitbucket Data Center, Azure DevOps) and *Copy Commit Link* in
   a commit's menu, *On GitHub* and *Copy Link* on the commit's card, and *Git: Open Commit on
   GitHub / GitLab / Bitbucket / Azure DevOps* and *Git: Copy Link of Commit on Its Service* in
   the palette (the commit selected, else HEAD). A remote on one of the servers of Settings is on
   that server's service.
-- **Links in commit messages** (GitLens autolinks, Fork). The commit's card links `#123` to the
+- **Links in commit messages**. The commit's card links `#123` to the
   pull request or issue of the repository's service (GitHub's issues and pull requests, GitLab's
   issues, Bitbucket's pull requests, Azure DevOps' work items) and `!45` to a GitLab merge
   request; rules of *Settings → Cloud & Forge Integrations → Links in Commit Messages* link Jira
   keys such as `ABC-123`, or any other tracker, to an address with `<num>`
   (`ctrlgit.forge.autolinks`).
 - **Co-authors**: the person button beside *Amend* adds a `Co-authored-by` trailer to the
-  message, as GitHub Desktop and GitKraken do: the repository's authors (as `.mailmap` names
+  message: the repository's authors (as `.mailmap` names
   them, most commits first, yourself left out) are found as a name or an email is typed, and
   `Name <email>` typed by hand is added too; Enter takes the first. The trailer goes at the end of
   the description, in its trailer block (after a `Signed-off-by`), once. The authors are read once
   for each repository, on a thread, from the last 5,000 commits of its branches. Also *Git: Add
   Co-Author (Co-authored-by)…* in the palette.
-- **Search Code at a commit** (`git grep`, as Sublime Merge and lazygit): *Search Code at This
+- **Search Code at a commit** (`git grep`): *Search Code at This
   Commit…* in a commit's menu, or *Git: Search Code at a Commit… (git grep)* in the palette (the
   commit selected, else HEAD), finds text in every file as that commit has them, not as they are
   on disk: *Match Case*, *Match Whole Word*, *Use Regular Expression*, binary files left out.
   The lines found fill in as git finds them (up to 20 000, *Stop* to end sooner); picking one,
   with a click or ↑ / ↓, shows its file as the commit has it, scrolled to the match.
-- **History of a line or a function** (`git log -L`, as GitLens, Sublime Merge and SmartGit):
+- **History of a line or a function** (`git log -L`):
   *Show History of Selected Lines* in the right-click menu of a diff and of a file as a commit
   has it, *Show History of Line N* on a line of the blame, or *File: Show History of Selected
   Lines* in the palette, lists the commits that changed those lines, newest first and across
   renames, each with the diff of just those lines, in the place of the file's history. In a
   diff of the working tree the lines are those of the last commit (the left side); lines not
   committed yet say they have no history.
-- **Range-Diff** (`git range-diff`, as GitLens): two versions of a branch, after a rebase, an
+- **Range-Diff** (`git range-diff`): two versions of a branch, after a rebase, an
   amend or a force push, compared commit by commit: the same, changed (with the difference
   between the two changes, its message included), only in the old version, only in the new one.
   *Range-Diff with Previous Version…* (the branch before its last rewrite, `<branch>@{1}`) and
@@ -2301,7 +2312,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *File → Check for Updates* (and *File: Check for Updates* in the palette) looks at once and says
   what it found. *Settings → General → Startup & Updates → Check for new versions*
   (`ctrlgit.updates.check`, on by default) turns the daily look off.
-- **Folders dropped on the window open as repositories**, as in Fork and GitKraken: the
+- **Folders dropped on the window open as repositories**: the
   repository each folder is in becomes a tab, and the first one is shown; a file, or a folder in
   no repository, is named in the status bar. On Linux this needs X11 (the windowing library
   receives no drops under Wayland).
@@ -2310,7 +2321,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   default; it is the current user's for an install for me only, every user's for an install for
   all users, and the uninstaller removes it. A folder inside a repository, given there or on the
   command line (`ctrlgit <folder>`), opens that repository.
-- **Discarded files go to the Recycle Bin** (Trash on macOS and Linux), as in GitHub Desktop, so
+- **Discarded files go to the Recycle Bin** (Trash on macOS and Linux), so
   they can be taken back: every discard of files (a file, a selection, the unstaged list's
   *Discard*, *Discard all changes...*) first moves the changed and untracked files it would throw
   away, as they are, to the system's bin, in one operation and without a process per file; then
@@ -2533,7 +2544,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - After a zoom (`Ctrl+=`, `Ctrl+-`), an open editor or merge Output kept its text laid out at
   the previous zoom until it was edited.
 - **Discard in the header of the Unstaged list keeps what is staged**, as discarding a file of
-  that list already did, and as VS Code does: it used to take everything back to the last
+  that list already did: it used to take everything back to the last
   commit, staged changes included. Untracked files are deleted as before, and so is a file
   added with `git add -N`. Throwing away the staged changes too is *Discard all changes...* in
   the menu of the graph's row of uncommitted changes.
@@ -2761,7 +2772,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ### Added
 - **Reset Local to Here**: checking out a remote branch the local one has diverged from — after
-  someone rebased or force-pushed it — asks, as GitKraken does, whether to reset the local branch
+  someone rebased or force-pushed it — asks whether to reset the local branch
   there or check it out as it is. Before, the local branch was checked out and left where it was,
   with no way to move it but a reset on the commit. The reset keeps uncommitted changes
   (`git reset --keep`, through a stash with *Checkout with autostash*) and Undo brings the
@@ -2769,7 +2780,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The right-click menu of a remote branch's label in the graph has the actions of its sidebar
   row and more: fast-forward, merge, rebase, compare with the current branch, create a branch,
   tag or worktree there, solo and hide.
-- **Settings → SSH**, as GitKraken's: how git connects over SSH — *System* (the default,
+- **Settings → SSH**: how git connects over SSH — *System* (the default,
   nothing changes), *Local SSH agent* (on Windows the system's OpenSSH, the only ssh that
   reaches Windows' ssh-agent service) or *CtrlGit's key* (one key, its passphrase asked in
   CtrlGit's dialog) — and *strict host key checking* (ask, trust new hosts, known hosts only).
@@ -2787,7 +2798,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Known hosts**: the servers ssh trusts, with their fingerprints, and *Forget Host*, which
   removes one as `ssh-keygen -R` does (hashed lines too) and leaves the rest of the file as it
   was.
-- **Init** in the Repository Management window (`Ctrl+Shift+O`), as GitKraken's: a new
+- **Init** in the Repository Management window (`Ctrl+Shift+O`): a new
   repository in a folder, on the first branch git is configured with (`init.defaultBranch`, else
   `main`), with a `.gitignore` made of any of github/gitignore's templates (searched, several at
   once), a license from choosealicense.com with your name and the year, a README, and a first
@@ -2823,8 +2834,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [0.16.0] - 2026-11-11
 
 ### Added
-- The **Repository Management** window (`Ctrl+Shift+O`) replaces the Clone dialog, as in
-  GitKraken: *Open* (browse for a repository, or one of the recent ones), *Clone* and *Init*
+- The **Repository Management** window (`Ctrl+Shift+O`) replaces the Clone dialog:
+  *Open* (browse for a repository, or one of the recent ones), *Clone* and *Init*
   (coming in a later version). *Clone* lists *Clone with URL* and every hosting service — GitHub,
   GitHub Enterprise, GitLab, GitLab Self-Managed, Bitbucket, Bitbucket Data Center, Azure DevOps,
   Azure DevOps Server — with each company server: a connected account shows its namespaces
@@ -3136,7 +3147,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - `Ctrl+F` and a magnifier in the merge tool: a search in A, B or the Output, whichever is under
   the pointer, with the usual options and "N of M". Going through the matches brings the other
   two zones along, and `Esc` closes the search before the merge tool.
-- A tick beside **A** and **B** in the titles of the merge tool, as GitKraken has: it takes that
+- A tick beside **A** and **B** in the titles of the merge tool: it takes that
   whole side for every conflict of the file, and ticking one and then the other keeps both, one
   after the other in the order ticked, which the title shows as *1st* and *2nd*. It replaces the
   *Take all* buttons and the *A only* and *B only* buttons of the output.
@@ -3280,16 +3291,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The Compare stream pins the header of the file being scrolled through to the top of the
   view, so a diff pages long always shows which file it is; the next file's header pushes it out,
   and its chevron, quick actions and menu work there too.
-- Branch folders in the sidebar, as in GitKraken: every `/` in a branch name is a folder
+- Branch folders in the sidebar: every `/` in a branch name is a folder
   (`fix/ui/a` is `a` in `ui` in `fix`), under `LOCAL` and under each remote. Folders close and
   open with a click, show how many branches they hold, and have an eye that hides or shows all of
   them in the graph.
-- Checkout with autostash, as in GitKraken: a checkout, or a branch created and checked out at a
+- Checkout with autostash: a checkout, or a branch created and checked out at a
   commit, that git refuses because uncommitted changes would be overwritten stashes them, checks
   out and applies them back on the branch, staged changes staged. A conflict leaves the files to
   resolve and the changes kept in the stash too. *Settings → General → Checkout*
   (`ctrlgit.checkout.autostash`, on by default).
-- *Auto-Prune* setting, as in GitKraken (*Settings → General → Remote Updates*,
+- *Auto-Prune* setting (*Settings → General → Remote Updates*,
   `ctrlgit.fetch.autoPrune`, on by default): every fetch and pull passes `--prune`, removing the
   remote branches deleted on the remote. Off, git's own `fetch.prune` decides; pulls used to never
   prune and a remote's *Fetch* in the sidebar never did.
@@ -3308,7 +3319,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ### Changed
 - Long paths in the path view of the file lists, in the conflicts panel and in the headers of a
-  diff read as in GitKraken: the folders in a lighter grey, cut with "…" as far as they reach,
+  diff are easier to read: the folders in a lighter grey, cut with "…" as far as they reach,
   and the file's name, with its extension, always whole. The whole path shows on hover.
 - The graph lists a commit's title and, after it in a darker grey, the rest of its message when
   it has any (`Signed-off-by:`-like lines are left out). The WIP row shows the commit being
@@ -3423,8 +3434,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   being counted in the *Elements hidden* banner.
 - A hidden branch checked out lost its label in the graph while its commits were shown: the
   checked-out branch is now always labelled.
-- What a repository hides in the graph is kept per repository (`ctrlgit.graph.hiddenRefs`), as in
-  GitKraken: switching tabs or repositories used to show everything again — and a graph cached
+- What a repository hides in the graph is kept per repository (`ctrlgit.graph.hiddenRefs`):
+  switching tabs or repositories used to show everything again — and a graph cached
   while something was hidden came back still missing those commits, with no banner and no
   *Show All* to bring them back — and a restart forgot it.
 
@@ -3435,7 +3446,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   submodule, or during a rebase, a `✓ HEAD` label drawn like the checked-out branch's marks the
   commit the working tree is on, in the Branch / Tag column (or before the message). Right-click
   it to create a branch or a tag there.
-- Branch / Tag column in the graph, as in GitKraken: each commit's branches and tags are left of
+- Branch / Tag column in the graph: each commit's branches and tags are left of
   the graph, joined to the commit's node, instead of in the commit message column. A commit with
   several labels shows the checked-out branch first and a `+N` counter; hovering lists them all,
   each with its menu, double-click and drag and drop. A narrow column shortens the name, then
@@ -3471,12 +3482,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Index flags: inspect and toggle `assume-unchanged` and `skip-worktree` on working tree files.
 - In-place file editor with target line and cursor preservation when transitioning from diffs or blame.
 - Synchronized horizontal scrolling in Side-by-Side diff views: Both panes (base/original and head/modified) in Side-by-Side mode—including the main diff viewer in Inspector, embedded side-by-side diff in Compare view stream, and the 3-way conflict merge editor—now scroll horizontally in exact lockstep. Navigating via trackpad, mouse wheel (or Shift+wheel), keyboard caret revelation, or dragging either pane's horizontal slide bar immediately and synchronously moves both columns, preserving column alignment and indentation readability across both sides.
-- 1-Click Reference Hide/Show (Eye Toggles): Section-level eye icons for `LOCAL`, `REMOTE` (and remote groups), `TAGS`, and `STASHES`, as well as individual 1-click eye icons on each branch, tag, and stash row in the sidebar to instantly hide or show references from the graph canvas in GitKraken style.
+- 1-Click Reference Hide/Show (Eye Toggles): Section-level eye icons for `LOCAL`, `REMOTE` (and remote groups), `TAGS`, and `STASHES`, as well as individual 1-click eye icons on each branch, tag, and stash row in the sidebar to instantly hide or show references from the graph canvas.
 - Cross-Branch Drag and Drop Actions: Dragging any local branch onto a remote branch or remote header opens an intuitive drop menu offering *Push*, *Push and set upstream*, *Force Push with lease*, *Compare*, *Create Pull Request*, and *Rebase*. Dragging a remote branch onto a local branch offers *Fast-Forward*, *Merge*, *Rebase*, and *Compare*. Dragging a remote branch onto the `LOCAL` header creates and checks out the tracking branch.
 - Cloud & Forge Integrations: Dedicated *Settings → Cloud & Forge Integrations* category with full credentials and Personal Access Token (PAT) management for GitHub, GitLab, Azure DevOps, and custom enterprise hosts; live asynchronous connection testing with user feedback; support for on-premise TFS / Azure DevOps Server with custom ports and IIS virtual directories; and self-signed SSL certificate fallback (`-k`).
 - Diff File and List Keyboard Navigation: Fluid keyboard stepping with `ArrowUp` / `ArrowDown` and `Alt+Up` / `Alt+Down` through changed files in the Inspector (commit diffs and WIP changes), previous/next file chevron buttons in the diff top bar and blame view, with automatic folder expansion and auto-scroll (`scroll_to_me`) to keep the active file in view. Keyboard arrow navigation also extended to Compare view, Reflog view, and Settings categories.
 - Pull Request Sidebar Filters, Active Count Badge & Settings: Quick status filter toolbar (`[Open]`, `[All]`, `[Merged]`, `[Closed]`, and `[Drafts ✓]`) in the sidebar; dynamic section header count badge reflecting the active filter; progressive pagination with `➕ Show more` and `🔍 Browse All...`; and global display preferences in *Settings → Cloud & Forge Integrations* (default status filter, sidebar limit, and draft PR inclusion).
-- Author avatars on the graph, as in GitKraken: each commit is a round avatar in a ring of its
+- Author avatars on the graph: each commit is a round avatar in a ring of its
   lane's colour (merge commits stay small dots), with the picture the author set on Gravatar,
   their GitHub account's for GitHub's private addresses, or their initials. The commit details
   show the same picture. Pictures are downloaded only for the authors on screen, with one `curl`
@@ -3614,14 +3625,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `Ctrl 0` step the zoom by 10% and reset it to 100%.
 - Rows, column headers, badges, chips, the status bar and icons grow with the interface font
   size instead of keeping sizes made for 13 px text.
-- The surfaces are layered as in GitKraken: the side panels and the toolbar above the graph
+- The surfaces are layered: the side panels and the toolbar above the graph
   share a lighter color that frames the darker graph, diffs and settings, between the deeper
   title and status bars; the active Graph / Compare / Changes tab takes that color and opens
   into the toolbar. Every theme has the new *Side panels and toolbar* color (`chrome` in
   `ctrlgit.ui.customTheme`); a custom theme saved without it derives it from its background.
 - Solo mode also shows the stashes made on a commit of the soloed history, in the graph like
   any other stash, and they can be selected as usual.
-- `Shift + Click` in the graph selects, as in GitKraken, only the commits in the history of the
+- `Shift + Click` in the graph selects only the commits in the history of the
   newer of the two clicked ones: the commits of other branches drawn in between are left out.
 - Two selected commits (`Ctrl + Click`, on any branch) are compared with each other, from the
   older to the newer, instead of showing the changes of both from the parent of the older.
@@ -3660,7 +3671,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ### Changed
 - **Add Worktree** asks what to check out (a branch, a remote branch, a tag or a commit), the
   branch to create there, and the folder, which is now optional: by default the worktree goes
-  next to the repository, in `<repo>.worktrees/<branch>`, as VS Code does (the existing
+  next to the repository, in `<repo>.worktrees/<branch>` (the existing
   *Worktree folder pattern* setting). A branch already checked out elsewhere is said before Git
   refuses it, and the submodules of the new worktree are cloned recursively (an option of the
   dialog, on when the repository has submodules).
@@ -3675,18 +3686,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ### Fixed
 - Side by side, a selection on one side takes the rows with no line on that side too (lines
-  added or removed only on the other side), as VS Code and GitKraken do: *Stage/Unstage/Discard
+  added or removed only on the other side): *Stage/Unstage/Discard
   Selected Lines* no longer skip them. A drag or a `Ctrl`+click on such an empty row takes that
   row, rather than the line above it, and the empty rows inside a selection are marked.
 
 ## [0.9.2] - 2026-10-28
 
 ### Fixed
-- The changed parts of a diff's lines are marked as in VS Code, with whitespace shown or
+- The changed parts of a diff's lines are marked more precisely, with whitespace shown or
   hidden: a line only indented anew keeps its counterpart and shows just the whitespace it
-  changed, long blocks take the same characters VS Code marks, tabs are compared as written
-  instead of as spaces, and with whitespace hidden the lines inside a change spanning several
-  lines are marked from their start, indentation included.
+  changed, long blocks are compared with the same algorithm as short ones, tabs are compared
+  as written instead of as spaces, and with whitespace hidden the lines inside a change
+  spanning several lines are marked from their start, indentation included.
 
 ## [0.9.1] - 2026-10-27
 
@@ -3723,10 +3734,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **File History** next to Blame, in the diff and the file view: the commits that changed the
   file, followed across renames, with the file's diff in the one selected.
 - Syntax colours in diffs, the Compare tab and the file view, for about 200 languages (the
-  grammars of Sublime Text and `bat`), in VS Code's Dark+ or Light+ colours to suit the theme.
+  grammars of Sublime Text and `bat`), in dark or light colours to suit the theme.
 - The left sidebar steps aside while a diff, a file or its history fills the centre, and comes
-  back with the graph (`Esc`), as in GitKraken (*Settings → Appearance → Hide Left Sidebar in
-  File Views*).
+  back with the graph (`Esc`), unless *Settings → Appearance → Hide Left Sidebar in
+  File Views* is turned off.
 - **Push To…** and **Pull From…**: push the current branch to a remote branch you name (another
   name included, optionally making it the upstream), or pull a branch of any remote without
   changing the upstream.
@@ -3746,7 +3757,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (a side-by-side click on a large Rust diff: 44 ms → 10 ms at worst).
 - Side by side, a line inserted in the middle of a modified block pushed every following line
   out of line, so lines that had hardly changed sat on different rows and the whole block
-  looked changed. Lines now line up as in VS Code's diff editor.
+  looked changed. Now each line faces its counterpart.
 - Thin lighter lines showed between consecutive changed lines of a diff, and between the
   highlights of their changed words; rows and highlights now join edge to edge.
 - Resizing the window with word wrap on, turning word wrap on or off, switching between
@@ -3761,7 +3772,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   together, so each change lands where its row is.
 - In the side-by-side diff, selecting a modified row on one side took only that side (just the
   removed line, or just the added one), leaving the other half of the change behind; a row is
-  now taken as a whole, as in VS Code.
+  now taken as a whole.
 - Selected lines of files with CRLF line endings could not be staged, unstaged or discarded
   (`git apply` did not find them): the `\r` is now kept in the patch.
 - Ctrl+Z (and Ctrl+Y / Ctrl+Shift+Z) pressed in the commit message, the conflict editor's
@@ -3855,11 +3866,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [0.8.0] - 2026-10-27
 
 ### Added
-- The diff viewer tints what actually changed inside replaced lines, found the way VS Code's
-  diff editor finds it (one character diff over each block of replaced lines, widened to whole
-  words); lines added or removed with no counterpart are tinted as a whole.
+- The diff viewer tints what actually changed inside replaced lines, found by one
+  character diff over each block of replaced lines, widened to whole words; lines added or
+  removed with no counterpart are tinted as a whole.
 - An overview ruler beside the diff and the file view replaces the vertical scrollbar, in three
-  lanes as in VS Code: removed and added lines with the part in view on the right, the caret,
+  lanes: removed and added lines with the part in view on the right, the caret,
   the occurrences of the selection and the search matches on the left; clicking or dragging
   it scrolls.
 - The diff and file views select text as an editor does (drag, Shift + arrows, double and
@@ -3889,7 +3900,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   another system configuration than the built-in reader, reads go through git.
 
 ### Changed
-- The commit search (toolbar **Search**, Ctrl+F outside a diff or file) works as in GitKraken:
+- The commit search (toolbar **Search**, Ctrl+F outside a diff or file) works in place:
   it highlights the matching commits as you type and dims the others, with "N of M" and
   Enter / Shift+Enter (or the arrows) to go through them; the funnel button keeps the old
   behavior of showing only the matching commits of the whole history.
@@ -4110,7 +4121,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   when both sides agree or only one changed; *Show submodule status badges* off hides them; the
   clone dialog follows *Recurse submodules on clone* without a restart. *Clone in background* and
   *Run submodule updates in background* are gone from Settings: both always run in the background.
-- One mouse-wheel notch scrolls 100 points, like browsers, GitKraken or VS Code, instead of about
+- One mouse-wheel notch scrolls 100 points, like browsers, instead of about
   one graph row.
 
 ### Fixed

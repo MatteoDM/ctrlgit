@@ -215,7 +215,7 @@ fn finding_the_submodule_dialogs_preview_has_no_word_of_the_ignored_file_binned(
 }
 
 /// Class 10 seen from the discards: the `?? f` row of a staged deletion still on disk,
-/// discarded from the unstaged list, deletes the file and leaves the staged deletion, as VS Code
+/// discarded from the unstaged list, deletes the file and leaves the staged deletion, as Client K
 /// does for an untracked file; the preview names it.
 #[test]
 fn held_discarding_the_untracked_row_of_a_staged_deletion() {

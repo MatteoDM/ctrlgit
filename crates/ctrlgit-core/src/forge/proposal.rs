@@ -4,16 +4,15 @@
 //! with gix when possible, with a few `git` commands otherwise), never from the network, and
 //! never on the UI thread: a caller runs it on a thread of its own.
 //!
-//! - **One commit**: its subject is the title and its body the description, as GitHub's and VS
-//!   Code's create pages propose.
+//! - **One commit**: its subject is the title and its body the description, as GitHub's create
+//!   page proposes.
 //! - **Several commits**: the title is the head branch's name made readable (`fix-login_page` →
 //!   `Fix login page`, as GitHub writes it), the description a list of their subjects, oldest
 //!   first. Merge commits are left out, as GitLab's `%{all_commits}` and Bitbucket's list leave
 //!   them.
 //! - **A template** in the repository is the description instead, whatever the commits: GitHub,
-//!   GitLab and Azure DevOps put it in the description box, and VS Code's extension uses it
-//!   before the commit body. GitLab's variables (`%{source_branch}`, `%{all_commits}`, …) are
-//!   filled in as GitLab fills them.
+//!   GitLab and Azure DevOps put it in the description box. GitLab's variables
+//!   (`%{source_branch}`, `%{all_commits}`, …) are filled in as GitLab fills them.
 
 use crate::error::{AppError, AppResult};
 use crate::forge::ForgeProvider;

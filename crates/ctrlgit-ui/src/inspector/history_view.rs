@@ -1,4 +1,4 @@
-//! A file's history, as GitKraken's File History shows it: the commits that changed the file,
+//! A file's history: the commits that changed the file,
 //! newest first and followed across renames, beside the file's diff in the one selected.
 
 use super::commit_info::avatar;

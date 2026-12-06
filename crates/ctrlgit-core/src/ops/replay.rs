@@ -89,8 +89,8 @@ pub fn set_rebase_update_refs(root: &str, global: bool, value: Option<bool>) -> 
 /// `rebase.updateRefs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackedBranches {
-    /// They move with the commits (`--update-refs`, GitKraken's and Tower's way): CtrlGit's
-    /// default while `rebase.updateRefs` is not set.
+    /// They move with the commits (`--update-refs`): CtrlGit's default while
+    /// `rebase.updateRefs` is not set.
     Move,
     /// `rebase.updateRefs` says so: git moves them by itself.
     MoveAsConfigured,

@@ -276,7 +276,7 @@ fn flowd_a_clean_editor_follows_a_change_made_outside() {
 }
 
 /// Unsaved text, then the file changed on disk by another program: Save asks before writing
-/// over the other change, as VS Code and every editor do ("The file has been changed on disk").
+/// over the other change, as editors do ("The file has been changed on disk").
 #[test]
 fn flowd_save_asks_before_writing_over_a_change_made_outside() {
     run_isolated!(

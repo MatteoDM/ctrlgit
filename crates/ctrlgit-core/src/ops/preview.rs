@@ -1,6 +1,5 @@
-//! What a merge or a rebase would leave in conflict, computed with `git merge-tree
-//! --write-tree` without touching the working tree or the index (GitKraken's and Tower's
-//! conflict preview).
+//! What a merge or a rebase would leave in conflict (a conflict preview), computed with
+//! `git merge-tree --write-tree` without touching the working tree or the index.
 
 use super::*;
 /// The git that first has `merge-tree --write-tree`, which merges without touching the working
@@ -63,8 +62,7 @@ fn merge_tree(
     Ok((tree, conflicts))
 }
 
-/// What merging `theirs` into `ours` would leave in conflict, the working tree untouched
-/// (GitKraken's and Tower's conflict preview).
+/// What merging `theirs` into `ours` would leave in conflict, the working tree untouched.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergePreview {
     /// The paths left in conflict; none for a clean merge.

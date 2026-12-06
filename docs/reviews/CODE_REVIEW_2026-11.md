@@ -409,8 +409,8 @@ sé `.git/config`. Quando CtrlGit lo apre e legge lo stato del working tree:
 È esattamente quello che fa `git status` in quella cartella: la documentazione di git dice di non
 eseguire git in un repository non fidato, e `safe.directory` protegge solo dai repository di
 altri utenti. La differenza è che CtrlGit lo fa da solo, all'apertura e a ogni refresh, senza
-che l'utente esegua un comando. VS Code risolve con la *Workspace Trust* (in modalità ristretta
-l'estensione Git è spenta); GitHub Desktop, Fork e GitKraken si comportano come git.
+che l'utente esegua un comando. Client K risolve con la *Workspace Trust* (in modalità ristretta
+l'estensione Git è spenta); Client F, Client B e Client A si comportano come git.
 
 **Riproduzione** (test temporaneo): un repository con `.gitattributes` `*.txt filter=evil`,
 `filter.evil.clean = touch <marker>; cat`, `core.fsmonitor = touch <marker2>; false #` e un file
@@ -520,7 +520,7 @@ avatar nel config su stdin come per forge.
 
 ### Note
 
-- **Avatar**: con `ctrlgit.avatars.download` (attivo di default, come GitKraken) l'hash SHA-256
+- **Avatar**: con `ctrlgit.avatars.download` (attivo di default, come Client A) l'hash SHA-256
   dell'email di ogni autore va a Gravatar. È documentato in Settings; nessuna correzione.
 - **Credential helper e processi figli**: un hook o un filtro eseguito da un git avviato da
   CtrlGit eredita il token del credential helper e può leggere le credenziali salvate, come con
@@ -739,8 +739,8 @@ viene azzerato da `open_repository_now`.
 rete che non risponde non hanno un bottone *Cancel*. Finché non finiscono, ogni altra azione git
 risponde "A Git operation is already running" **in ogni tab**, anche in un altro repository. Il
 solo modo di fermarli è chiudere l'app, che avvisa che "Quitting now stops Git midway". Il clone,
-invece, si annulla (`clone_repository_with_progress` con `cancel`). GitHub Desktop, Fork e
-GitKraken permettono di annullare fetch e push.
+invece, si annulla (`clone_repository_with_progress` con `cancel`). Client F, Client B e
+Client A permettono di annullare fetch e push.
 
 **Correzione proposta**: le azioni di rete (fetch, pull, push, comandi LFS) con `git_exec_stream`
 o un `run_stoppable` senza timeout e un `cancel` legato a un bottone *Cancel* accanto alla barra
@@ -1069,7 +1069,7 @@ Dedotta.
 **Correzione proposta**: un limite (per esempio 50 MB di diff) controllato prima di leggere: la
 dimensione del file sul disco per i file della cartella di lavoro, `git cat-file -s` (o gix) per i
 blob. Oltre il limite, un messaggio "file too large to show (N MB)" con un bottone *Show anyway* e
-*Open in editor*, come fanno VS Code e GitHub Desktop.
+*Open in editor*, come fanno Client K e Client F.
 
 **Test**: unit test con un file sparso oltre il limite (risponde subito, senza leggerlo); e2e: il
 messaggio compare e *Show anyway* carica il diff.
@@ -1613,7 +1613,7 @@ qualunque punto della finestra.
 campo confermano con Enter anche se Ctrl è premuto. Nessuno consuma il tasto: se nel pannello
 Commit c'è un messaggio (anche a metà) e qualcosa in stage, lo stesso Ctrl+Enter fa anche il
 commit, e il box del messaggio si svuota. Lo stesso vale da qualunque altro campo di testo con il
-pannello in vista (filtri, ricerca, editor del rebase). VS Code fa il commit con Ctrl+Enter solo
+pannello in vista (filtri, ricerca, editor del rebase). Client K fa il commit con Ctrl+Enter solo
 dal box del messaggio.
 
 **Riproduzione** (e2e temporaneo): file in stage, "half written message" nel Summary, *Create Tag
@@ -2145,7 +2145,7 @@ il pull falliscono, perché il filtro `git-lfs` è obbligatorio (`filter.lfs.req
 lo trova; gli hook che chiamano `node`, `npx` o `python3` di Homebrew (husky, pre-commit)
 falliscono con "command not found" e il commit è rifiutato; *Settings* dice che Git LFS non è
 installato. Da un terminale (`open -a` o il binario) tutto funziona, e il problema non si vede.
-VS Code, GitHub Desktop e Tower leggono l'ambiente della shell di login per questo motivo.
+Client K, Client F e Client D leggono l'ambiente della shell di login per questo motivo.
 
 **Riproduzione**: non qui. Dedotto dal comportamento di launchd e verificato sul codice: nessun
 punto aggiunge cartelle al PATH (`find_cli_binary` lo fa solo per gh, glab e le CLI dell'AI).
@@ -2360,7 +2360,7 @@ i messaggi restano in inglese (`english_messages`).
   registro, non che `ctrlgit --version` parta (una libreria mancante passerebbe). Per la fase 8.
 - **Il terminale esterno su macOS è sempre Terminal.app** (`open -a Terminal`), anche per chi usa
   iTerm o Ghostty; su Linux c'è `$TERMINAL`. Una scelta, non un errore.
-- ***Reveal in folder* apre la cartella del file senza selezionarlo** (VS Code lo seleziona:
+- ***Reveal in folder* apre la cartella del file senza selezionarlo** (Client K lo seleziona:
   `explorer /select,`, `open -R`). Una proposta di interfaccia, non di piattaforma.
 - `open_in_editor` su Windows ripete l'avvio se l'errore è 26: è `ETXTBSY` di Linux copiato, su
   Windows è un altro errore (`ERROR_NOT_DOS_DISK`). Innocuo. **Tolto il 24/11/2026**: il

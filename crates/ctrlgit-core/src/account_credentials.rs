@@ -1,7 +1,7 @@
 //! The tokens of the hosting accounts of Settings → Cloud & Forge Integrations, given to git: a
-//! clone, fetch or push over HTTPS to the server of an account with a token uses that token, as
-//! GitKraken does, instead of asking a user name and a password (which GitLab.com, Bitbucket and
-//! Azure DevOps refuse from git, and GitHub refuses always).
+//! clone, fetch or push over HTTPS to the server of an account with a token uses that token,
+//! instead of asking a user name and a password (which GitLab.com, Bitbucket and Azure DevOps
+//! refuse from git, and GitHub refuses always).
 //!
 //! It answers through CtrlGit's credential helper ([`crate::credential_cache`]), the last one of
 //! every git CtrlGit starts: the user's own helpers (Git Credential Manager, the keychain's)

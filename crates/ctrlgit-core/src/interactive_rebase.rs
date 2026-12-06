@@ -309,8 +309,8 @@ fn branch_tip(root: &str, name: &str) -> AppResult<Option<String>> {
 /// `tip` already has (`--cherry-mark`, "skipped previously applied commit") unless they are empty,
 /// which git keeps whatever their patch id. A merge bringing commits `tip` lacks is refused:
 /// flattened, they would be replayed on the branch, and a merge resolved by hand lost. One that
-/// only brings what `tip` has (`onto` merged into the branch) loses nothing and is left out, as
-/// GitKraken and Fork leave it. With the oldest commit the rebase takes off the branch.
+/// only brings what `tip` has (`onto` merged into the branch) loses nothing and is left out.
+/// With the oldest commit the rebase takes off the branch.
 fn onto_commits(
     root: &str,
     tip: &str,

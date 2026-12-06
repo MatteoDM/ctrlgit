@@ -161,7 +161,7 @@ più in nessuna lista: il controllo passa). S3 si previene prima: `split_tracked
 riconoscere un repository annidato (`holds_a_repository` in `ops/index.rs`); CtrlGit dovrebbe
 rifiutare con una frase ("'nested/' is a Git repository: CtrlGit does not delete repositories.
 Delete the folder from the file manager.") invece di lanciare un `clean` che non farà nulla. Non
-proporre `-ff`: GitHub Desktop e VS Code non cancellano repository annidati.
+proporre `-ff`: Client F e Client K non cancellano repository annidati.
 
 ## 3. Perdita di dati quando la vista di git è sbagliata
 

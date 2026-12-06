@@ -3051,8 +3051,7 @@ impl CtrlGitApp {
                     ),
                 };
                 // Rewritten here after it was pushed (found by the refresh, never per frame): the
-                // button replaces the remote branch, through its dialog, as GitHub Desktop's
-                // *Force push* does.
+                // button replaces the remote branch, through its dialog.
                 let (push_label, push_tooltip, tint) = match self.rewritten_here() {
                     Some(rewritten) => (
                         if rewritten.ahead > 0 {
@@ -4665,7 +4664,7 @@ impl CtrlGitApp {
     /// (`app/dialog_runs.rs`), which is shown.
     pub(crate) fn checkout_branch_in(&mut self, root: &str, branch_or_ref: &str) {
         // A remote branch the local one has diverged from, after a rebase or force push on the
-        // remote: checking out the local one would not move it, so ask, as GitKraken does.
+        // remote: checking out the local one would not move it, so ask.
         if let Some(modal) = self
             .reset_local_prompt(branch_or_ref)
             .filter(|m| matches!(m, PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0))
@@ -5100,7 +5099,7 @@ impl CtrlGitApp {
 
                     let target = newest_row.hash.clone();
                     // Two commits are compared with each other, wherever they are in the graph
-                    // (`git diff older newer`), as GitKraken does; more show the changes they
+                    // (`git diff older newer`); more show the changes they
                     // bring together, from the parent of the oldest. A root commit is compared
                     // from the empty tree.
                     let pair = selected_indices.len() == 2;

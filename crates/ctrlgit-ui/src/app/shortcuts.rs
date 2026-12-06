@@ -380,7 +380,7 @@ impl CtrlGitApp {
         {
             self.toggle_word_wrap();
         }
-        // Ctrl+Shift+V, as in VS Code: the Markdown preview of the file on screen.
+        // Ctrl+Shift+V, the usual key for it: the Markdown preview of the file on screen.
         if code_on_screen
             && self.active_tab == AppTab::Graph
             && !ui.ctx().egui_wants_keyboard_input()

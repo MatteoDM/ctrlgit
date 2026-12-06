@@ -67,7 +67,7 @@ pub struct DiffSelectionState {
 
 /// Side by side, where the ends of a selection are when the pointer left them on a row with no
 /// line on its side (beside lines added or removed on the other): the row itself, which the
-/// selection takes as VS Code and GitKraken do, rather than the line above it its caret is at.
+/// selection takes, rather than the line above it its caret is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SelectionGaps {
     selection: TextSelection,
@@ -345,7 +345,7 @@ pub struct SharedScrollX {
 
 /// The text selection of a diff drawn in the Compare stream, as the diff view has it (a drag,
 /// a double or triple click, Shift+click, the line numbers, the right-click menu), kept inside
-/// one diff at a time as GitKraken and VS Code do: `state` is the stream's selection when this
+/// one diff at a time: `state` is the stream's selection when this
 /// diff holds it, else a blank one the stream takes over once something is selected here.
 pub struct EmbeddedSelection<'a> {
     pub state: &'a mut DiffSelectionState,
@@ -662,8 +662,8 @@ struct LayoutRow {
 /// Bytes the changed parts of a layout's blocks may take before they are found again.
 const INLINE_CACHE_BYTES: usize = 8 << 20;
 
-/// Characters of changed blocks a side-by-side layout compares to line them up as VS Code
-/// does (`inline_block_diff`): the comparisons run once per diff (a new width reuses them), and
+/// Characters of changed blocks a side-by-side layout compares to line them up
+/// (`inline_block_diff`): the comparisons run once per diff (a new width reuses them), and
 /// past this the remaining blocks go side by side in order, so a huge diff still opens at once.
 const ALIGN_BUDGET_CHARS: usize = 400_000;
 
@@ -1052,8 +1052,8 @@ impl DiffLayout {
                     cols => wrapped_row_count(&expand_tabs(lines[i].text(text)), cols),
                 })
             };
-            // Each run of removed lines and the added lines right after it is one block, as in
-            // VS Code; added lines with no removed ones before them are a block of their own.
+            // Each run of removed lines and the added lines right after it is one block; added
+            // lines with no removed ones before them are a block of their own.
             let mut at = 0;
             while at < lines.len() {
                 if lines[at].kind == LineKind::Context {
@@ -1109,7 +1109,7 @@ impl DiffLayout {
             };
             if key.split {
                 // As walk_split_rows, but a block of removed lines and the added lines after it
-                // goes side by side the way VS Code lines it up.
+                // goes side by side, lined up by `inline_block_diff`.
                 let mut at = 0;
                 while at < lines.len() {
                     if lines[at].kind != LineKind::Del {
@@ -1286,7 +1286,7 @@ impl DiffLayout {
     }
 
     /// The lines of the row `line` is on: side by side, a removed line and the added line
-    /// beside it, which are staged, unstaged and discarded together, as VS Code does; unified,
+    /// beside it, which are staged, unstaged and discarded together; unified,
     /// the line alone.
     fn row_lines(&self, line: (usize, usize)) -> Vec<(usize, usize)> {
         let row = self
@@ -1587,7 +1587,7 @@ fn compare_block(
             return (BlockChanges::Whole, None);
         }
     }
-    // The lines are compared as written, tabs included, as VS Code compares them; the changed
+    // The lines are compared as written, tabs included; the changed
     // parts are then placed in the lines as shown, tabs expanded.
     let texts = |range: Range<u32>| -> Vec<&str> {
         range
@@ -2531,7 +2531,7 @@ fn diff_cell(
             egui::epaint::StrokeKind::Inside,
         );
     }
-    // The rows selected on the other side, as VS Code's diff editor marks the lines beside them.
+    // The rows selected on the other side, marked beside them.
     match mirrored {
         Some(false) => fill_crisp(ui.painter(), code_rect, text_selection_bg()),
         Some(true) if !state.picked_lines.contains(&key) => {
@@ -2552,7 +2552,7 @@ fn diff_cell(
     if hovered {
         fill_crisp(ui.painter(), paint_rect, overlay(6));
     }
-    // The caret's line, when nothing is selected, gets a frame (VS Code's line highlight).
+    // The caret's line, when nothing is selected, gets a frame.
     if caret.is_some()
         && selection.is_some_and(|s| s.is_empty())
         && !state.picked_lines.contains(&key)
@@ -3855,8 +3855,8 @@ mod tests {
                 "{mode:?}: the added word is tinted"
             );
         }
-        // As in VS Code, lines with nothing in common are tinted as a whole, and so are added
-        // lines that replace nothing: the whole row.
+        // Lines with nothing in common are tinted as a whole, and so are added lines that
+        // replace nothing: the whole row.
         let diff = "@@ -1 +1,2 @@\n-alpha beta gamma\n+one two three\n";
         let fills = rect_fills(&render(
             diff,
@@ -4370,7 +4370,7 @@ mod tests {
     }
 
     #[test]
-    fn side_by_side_lines_up_a_modified_block_as_vs_code_does() {
+    fn side_by_side_lines_up_the_lines_of_a_modified_block() {
         // A parameter added and a comment inserted: paired by position, the `let` lines ended
         // up on different rows (docs/reviews/UX_AUDIT.md, 2).
         let text: Arc<str> = "@@ -1,3 +1,4 @@\n-fn foo(a: i32) {\n-    let x = a + 1;\n+fn foo(a: i32, b: i32) {\n+    // add b\n+    let x = a + b;\n     x\n".into();
@@ -4451,7 +4451,7 @@ mod tests {
         assert_eq!(
             comment_row_left(&aligned),
             NO_LINE,
-            "lined up as VS Code does"
+            "the inserted comment faces no line"
         );
         assert_eq!(aligned.rows[1].left, NO_LINE);
         assert_eq!(aligned.rows.len(), blocks * 4);
@@ -4518,7 +4518,7 @@ mod tests {
 
     #[test]
     fn the_code_of_a_diff_takes_its_syntax_colours_once_highlighted() {
-        // Plain text until the worker has highlighted the diff, then VS Code's colours.
+        // Plain text until the worker has highlighted the diff, then the syntax colours.
         let diff: Arc<str> =
             "@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() { let s = \"text\"; }\n // done\n".into();
         let ctx = egui::Context::default();
@@ -4748,8 +4748,8 @@ index 1234567..89abcdef 100644
         }
         assert_eq!(layout.inline.lock().unwrap().blocks.len(), 1);
 
-        // A tab is compared as written, as VS Code compares it: replaced by four spaces it is
-        // a change, marked over its width once expanded (tabs of 4 columns).
+        // A tab is compared as written: replaced by four spaces it is a change, marked over
+        // its width once expanded (tabs of 4 columns).
         let text: Arc<str> = "@@ -1 +1 @@\n-\tlet a = 1;\n+    let a = 2;\n".into();
         let layout = DiffLayout::build(&text, key, 22.0);
         assert_eq!(&*layout.inline_ranges(&text, 0), &[0..4, 12..13]);

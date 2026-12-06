@@ -307,7 +307,7 @@ fn bring_the_furthest_first(root: &str, branches: &mut [(&str, &str, &str)]) {
 }
 
 /// The commits that changed `path` seen from `rev`, newest first and followed across renames
-/// (`git log --follow`), GitKraken's and VS Code's file history, handed to `on_entries` as git
+/// (`git log --follow`), the History of a file, handed to `on_entries` as git
 /// finds them: there is no limit to wait for, and it can take long to reach the first commits
 /// of a file. `cancel` ends the walk.
 pub fn read_file_history(

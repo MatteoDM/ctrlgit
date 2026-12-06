@@ -1,4 +1,4 @@
-//! *Search Code* (`git grep` at a revision, as Sublime Merge and lazygit do): the lines of the
+//! *Search Code* (`git grep` at a revision): the lines of the
 //! files of one commit that match a query, as they are in that commit, and the file of the
 //! line picked, scrolled to it. The window only draws and says what to do
 //! ([`CodeSearchAction`]); the app runs `git grep` and reads the files on threads.
@@ -268,7 +268,7 @@ impl CodeSearchModal {
                 self.focus_query = false;
             } else if self.focus_query || just_opened {
                 field.request_focus();
-                // Opened again with the last query: typing replaces it, as in VS Code.
+                // Opened again with the last query: typing replaces it.
                 if just_opened {
                     crate::toolbar::select_all(ui, &field, &self.query);
                 }
@@ -306,7 +306,7 @@ impl CodeSearchModal {
                     *action = Some(CodeSearchAction::Search);
                 }
             }
-            // An option changed after a search searches again, as VS Code does.
+            // An option changed after a search searches again.
             if changed && self.searched.is_some() && !self.query.is_empty() {
                 *action = Some(CodeSearchAction::Search);
             }
@@ -321,7 +321,7 @@ impl CodeSearchModal {
         ui.add_space(4.0);
 
         // ↑ / ↓ go through the lines found, each one's file shown as it is picked: from the
-        // search field too (one line, where they have nothing else to do), as in VS Code.
+        // search field too (one line, where they have nothing else to do).
         let typing = ui.ctx().memory(|m| m.focused().is_some());
         if !self.hits.is_empty() && (!typing || query_focused) {
             let step = ui.input(|i| {

@@ -1,6 +1,5 @@
-//! Two versions of a branch side by side (`git range-diff`), as GitLens shows them after a
-//! rebase or a force push: which commits stayed the same, which changed and how, which came and
-//! which went.
+//! Two versions of a branch side by side (`git range-diff`), before and after a rebase or a
+//! force push: which commits stayed the same, which changed and how, which came and which went.
 
 use super::*;
 

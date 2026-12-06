@@ -1,6 +1,6 @@
 //! The **Add Worktree** dialog: what to check out (a branch, a remote branch, a tag, a commit),
 //! the branch to create there, and the folder — by default next to the repository,
-//! `<repo>.worktrees/<branch>` (`ctrlgit.worktrees.folder`), as VS Code places them — then the
+//! `<repo>.worktrees/<branch>` (`ctrlgit.worktrees.folder`) — then the
 //! submodules of the new worktree, cloned recursively so it is ready to build.
 
 use crate::theme::*;
@@ -85,7 +85,7 @@ impl AddWorktreeForm {
         }
     }
 
-    /// The folder the user picked with **Browse…**, which holds the worktree, as in VS Code.
+    /// The folder the user picked with **Browse…**, which holds the worktree.
     pub fn picked_folder(&mut self, folder: &Path) {
         let name = worktree_folder_name(self.name());
         self.path = if name.is_empty() {

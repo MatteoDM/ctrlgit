@@ -33,14 +33,20 @@ $name = "ctrlgit-v$version-windows-x86_64"
 Remove-Item (Join-Path $OutDir "$name*") -ErrorAction SilentlyContinue
 $exe = (Resolve-Path 'target\release\ctrlgit.exe').Path
 
-# The notices of the crates built into the binary (as scripts/third_party_licenses.sh does).
+# The license notices: the crates built into the binary (cargo-about) and what they leave out
+# (merman's components, the Material Icon Theme icons, the inline diff ported from VS Code), all
+# written by scripts/third_party_licenses.sh, the script the Linux and macOS packages use. It runs
+# in Git for Windows' bash, found next to git.exe (a bare `bash` may be WSL's).
 $notices = 'target\package\THIRD_PARTY_LICENSES.txt'
-# packaging/about.toml covers every platform: their crates are needed, and a build fetches only
-# this one's ("failed to download ... --frozen was specified").
-cargo fetch --locked
-if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed with exit code $LASTEXITCODE" }
-cargo about generate --frozen --fail --workspace -c packaging/about.toml -o $notices packaging/about.hbs
-if ($LASTEXITCODE -ne 0) { throw "cargo about failed with exit code $LASTEXITCODE (cargo install --locked --features cli cargo-about)" }
+# git.exe is in Git\cmd, Git\bin, or Git\mingw64\bin from a Git Bash shell: bash.exe is in Git\bin.
+$gitExe = (Get-Command git -ErrorAction Stop).Source
+$bash = @((Join-Path (Split-Path $gitExe) 'bash.exe'),
+          (Join-Path (Split-Path (Split-Path $gitExe)) 'bin\bash.exe'),
+          (Join-Path (Split-Path (Split-Path (Split-Path $gitExe))) 'bin\bash.exe')) |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $bash) { throw "Git for Windows' bash.exe not found near ${gitExe}: it writes THIRD_PARTY_LICENSES.txt" }
+& $bash scripts/third_party_licenses.sh target/package/THIRD_PARTY_LICENSES.txt
+if ($LASTEXITCODE -ne 0) { throw "scripts/third_party_licenses.sh failed with exit code $LASTEXITCODE (cargo install --locked --features cli cargo-about)" }
 
 # Portable build: unzip anywhere and run, nothing installed.
 Compress-Archive -Path $exe, README.md, LICENSE, $notices -DestinationPath (Join-Path $OutDir "$name-portable.zip") -Force

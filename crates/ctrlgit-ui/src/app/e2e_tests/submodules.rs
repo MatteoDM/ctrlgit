@@ -750,7 +750,7 @@ fn listed_at(d: &mut Driver, head: &str, extra: Option<&str>) {
 /// Case 42 (docs/reviews/GIT_SEMANTICS_AUDIT.md): `git restore` and `git checkout -- .` leave a
 /// submodule at another commit and exit 0. Discard of the file, *Discard all* of the unstaged
 /// list and the graph's *Discard all changes* put it back at the commit this repository
-/// records, as VS Code, GitHub Desktop and GitKraken do; the question says so first, and that
+/// records, as git clients usually do; the question says so first, and that
 /// the submodule does not go to the bin.
 #[test]
 fn e2e_discard_and_discard_all_put_a_submodule_at_another_commit_back() {

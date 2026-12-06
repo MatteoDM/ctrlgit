@@ -7,13 +7,13 @@ del 26/11); qui il passo 4 e la parte del passo 2 che vale il suo costo.
 
 ## Perché
 
-- **Le chiavi che eseguono comandi.** CtrlGit, a differenza di VS Code e JetBrains che spengono git
+- **Le chiavi che eseguono comandi.** CtrlGit, a differenza di Client K e Client L che spengono git
   finché il progetto non è fidato, apre senza chiedere un repository che il controllo all'apertura
   trova "che non esegue niente". La sua sicurezza dipende quindi tutta dalla completezza di quel
   controllo: `trust.rs` (`runs_a_command`, circa 50 modelli, alcuni con `*`) elenca le chiavi
   pericolose a mano, e le review le hanno trovate mancanti una alla volta (`credential.helper`,
   `core.worktree`, `pushurl`). Le CVE dello stesso tipo uscite nel 2025 e 2026 (Zed, TruffleHog,
-  Eclipse Theia, GitLens prima della 14.0.0) sono tutte "git gira all'apertura con una config del
+  Eclipse Theia, Client H prima della 14.0.0) sono tutte "git gira all'apertura con una config del
   repository che esegue un comando". In più CtrlGit non toglie `GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_INDEX_FILE` ereditati dall'ambiente (la lettura in process e git vedrebbero repository
   diversi), e non usa `safe.bareRepository=explicit`, la mitigazione che git raccomanda per i
@@ -69,8 +69,8 @@ Windows delle review precedenti, e ciò che è stato tolto da questo piano (sezi
 ## Tolto dal piano il 30/11/2026, e perché
 
 Nella prima stesura c'erano altre quattro fasi. Matteo le ha tolte dopo una ricerca su cosa fanno
-gli altri client: VS Code (Workspace Trust) e JetBrains (Safe Mode) spengono git finché il
-progetto non è fidato; per Fork, Tower, Sublime Merge e GitKraken Desktop non risulta né un
+gli altri client: Client K (Workspace Trust) e Client L (Safe Mode) spengono git finché il
+progetto non è fidato; per Client B, Client D, Client C e Client A non risulta né un
 controllo della config né una CVE pubblica di questo tipo; nessuno annulla le chiavi a ogni comando,
 e le CVE note riguardano tutte l'apertura, che il controllo di CtrlGit già copre. Vanno nella
 roadmap a bassa priorità, con quanto la contro-revisione del piano aveva trovato provando con Git

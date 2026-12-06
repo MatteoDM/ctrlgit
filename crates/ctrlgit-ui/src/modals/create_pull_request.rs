@@ -1,9 +1,9 @@
 //! The **Create Pull Request** window (*Create Merge Request* on GitLab): the branch proposed,
 //! the branch it goes into (searched by name), a title and a description proposed from the
 //! commits and the repository's template, *Draft*, then the service's REST API with the account
-//! of Settings (`ctrlgit_core::forge::create_pull_request`), as GitKraken's and VS Code's forms
-//! do. A branch the server lacks, or whose commits it lacks, is pushed first (*Publish and
-//! Create*), as GitHub Desktop and GitKraken offer. *Open on Web* still opens the service's page.
+//! of Settings (`ctrlgit_core::forge::create_pull_request`). A branch the
+//! server lacks, or whose commits it lacks, is pushed first (*Publish and Create*). *Open on
+//! Web* still opens the service's page.
 //!
 //! The window only draws and edits what it holds: the app reads the proposal, the account and
 //! what is known of it on threads, runs the push on the repository's queue and the creation on a

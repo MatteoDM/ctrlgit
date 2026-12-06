@@ -1532,8 +1532,8 @@ pub(crate) fn read_submodules_and_unlisted(
     };
     // As git takes it, an entry of `.gitmodules` is a submodule only with a gitlink in the index:
     // a section left there after the gitlink left it (`git rm --cached`, committed or not) is
-    // listed by neither `git submodule status` nor VS Code nor Fork, and `git submodule update --
-    // <path>` fails on it ("did not match any file(s) known to git"). Kept: a gitlink of the index
+    // not listed by `git submodule status`, and `git submodule update -- <path>` fails on it
+    // ("did not match any file(s) known to git"). Kept: a gitlink of the index
     // (one in `HEAD` with nothing staged at its path, one staged: a submodule added and not
     // committed yet, a new commit), one in conflict. A path staged with no gitlink in the index
     // (a deletion staged, `D sub`) leaves, though `HEAD` still has it (code review 2026-12-01b,

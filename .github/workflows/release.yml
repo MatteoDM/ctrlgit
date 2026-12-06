@@ -214,13 +214,12 @@ jobs:
           New-Item -ItemType Directory -Force dist, target/package | Out-Null
           $name = "ctrlgit-v$env:VERSION-$env:LABEL"
           $exe = "target/$env:TARGET/release/ctrlgit.exe"
-          # The notices of the crates built into the binary (as scripts/third_party_licenses.sh).
+          # Every license notice, written by scripts/third_party_licenses.sh as for the other
+          # packages, in Git for Windows' bash (a bare `bash` may be WSL's).
           $notices = 'target/package/THIRD_PARTY_LICENSES.txt'
-          # about.toml covers every platform; the build fetched only this one's crates.
-          cargo fetch --locked
-          if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed with exit code $LASTEXITCODE" }
-          cargo about generate --frozen --fail --workspace -c packaging/about.toml -o $notices packaging/about.hbs
-          if ($LASTEXITCODE -ne 0) { throw "cargo about failed with exit code $LASTEXITCODE" }
+          $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+          & $bash scripts/third_party_licenses.sh $notices
+          if ($LASTEXITCODE -ne 0) { throw "scripts/third_party_licenses.sh failed with exit code $LASTEXITCODE" }
           # Portable build: unzip anywhere and run, nothing installed.
           Compress-Archive -Path $exe, README.md, LICENSE, $notices -DestinationPath "dist/$name-portable.zip" -Force
           # Installer (packaging/windows/ctrlgit.iss); Inno Setup comes with the runner image,

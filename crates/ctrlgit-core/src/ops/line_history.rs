@@ -1,5 +1,5 @@
-//! The history of some lines of a file (`git log -L`), as GitLens, Sublime Merge and SmartGit
-//! show it: the commits that changed those lines, each with the diff of just those lines.
+//! The history of some lines of a file (`git log -L`): the commits that changed those lines,
+//! each with the diff of just those lines.
 
 use super::*;
 

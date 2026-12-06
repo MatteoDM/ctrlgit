@@ -61,8 +61,8 @@ Il bottone è anche un doppione: il pannello subito sotto mostra la spiegazione 
   working tree è sporca); un conflitto ferma il rebase come ogni altro. Se si tolgono **tutti** i
   commit da un punto fino a HEAD non c'è niente da ripetere: è `git reset --keep <base>` (tiene le
   modifiche locali e si rifiuta se andrebbero perse).
-- GitKraken: *Drop commit* / *Drop N commits* nel menu del commit, anche con selezione multipla.
-  Sublime Merge: *Edit Commit → Drop Commit*. Fork: dall'interactive rebase.
+- Client A: *Drop commit* / *Drop N commits* nel menu del commit, anche con selezione multipla.
+  Client C: *Edit Commit → Drop Commit*. Client B: dall'interactive rebase.
 
 ### Core (`ctrlgit-core`)
 

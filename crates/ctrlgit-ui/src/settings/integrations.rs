@@ -830,7 +830,7 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
 }
 
 /// *Links in Commit Messages*: the user's rules (`ctrlgit.forge.autolinks`), a prefix such as
-/// a Jira project's `ABC-` and the address with `<num>`, as GitLens writes them.
+/// a Jira project's `ABC-` and the address with `<num>`.
 fn render_autolinks(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     let mut changed = false;
     ui.add_space(16.0);

@@ -1,4 +1,4 @@
-//! Branch names shown as a tree of folders, one per `/`, as GitKraken shows them: `fix/ui/a` is
+//! Branch names shown as a tree of folders, one per `/`: `fix/ui/a` is
 //! branch `a` in folder `ui` in folder `fix`, and every branch starting with `fix/` is in the
 //! same `fix` folder.
 

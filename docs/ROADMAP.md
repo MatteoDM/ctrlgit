@@ -61,8 +61,8 @@ citano.
 **Come è stato fatto l'elenco** (2026-11-14, su v0.21.0): l'inventario di ciò che CtrlGit ha
 (i circa 100 comandi della palette, le circa 210 funzioni pubbliche di `ctrlgit-core::ops`, le voci dei menu
 di commit, file, branch e sidebar, le impostazioni di `AppConfig`) è stato confrontato con circa
-110 funzioni di GitKraken, Fork, Sublime Merge, Tower, SmartGit, GitHub Desktop, VS Code con
-GitLens e lazygit. Ogni voce qui sotto è stata cercata nel codice e nel `CHANGELOG.md` e non c'è.
+110 funzioni di Client A, Client B, Client C, Client D, Client E, Client F, Client K con
+Client H e Client I. Ogni voce qui sotto è stata cercata nel codice e nel `CHANGELOG.md` e non c'è.
 Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
@@ -334,7 +334,7 @@ Tra parentesi, i client che ce l'hanno.
   viste.
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
-  Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
+  Client B e Client A aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
 - [ ] **Windows: *Discard* con il Cestino, ciò che resta** (era nella sezione 2: è codice;
   [verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), sezioni 5 e 9): corretti il
@@ -537,8 +537,8 @@ Pull request e CI (dallo stesso piano):
   dell'utente con i non tracciati e pull/rebase con autostash che chiedono è la fase 4 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md));
   `--end-of-options` con un tipo e un controllo che legge i sorgenti. Bassa perché nessun
-  concorrente lo fa (VS Code e JetBrains spengono git
-  finché il progetto non è fidato; Fork, Tower, Sublime Merge, GitKraken non controllano la config)
+  concorrente lo fa (Client K e Client L spengono git
+  finché il progetto non è fidato; Client B, Client D, Client C, Client A non controllano la config)
   e le CVE note di questo tipo riguardano l'apertura, che CtrlGit già controlla.
 
 - [ ] **Classi del generatore di invarianti non prese dalla fase 4** (01/12/2026, scelta di Matteo:
@@ -719,7 +719,7 @@ Pull request e CI (dallo stesso piano):
   L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita (l'`interact` di
   Compare e il frame vuoto di M29 sono nei limiti noti).
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
-- [ ] Dividere un commit in più commit (GitKraken, lazygit): oggi solo a mano, con *Edit*
+- [ ] Dividere un commit in più commit (Client A, Client I): oggi solo a mano, con *Edit*
   nell'editor del rebase.
 - [ ] Controllo ortografico del messaggio di commit.
 - [ ] Interfaccia in altre lingue (italiano per primo).
@@ -745,11 +745,11 @@ Pull request e CI (dallo stesso piano):
   4,2–4,6 a 4,7 ms contro `152ea0f`, forse rumore. Fatto: `bench_compare_navigation` con
   `ctrlgit.ui.materialFileIcons` acceso e spento, stesso binario; chiusa se la differenza è rumore.
 
-Esclusi per scelta (15/11/2026, Matteo): **comandi personalizzati** (i task di VS Code
-vorrebbero l'ambiente di VS Code, un'altra dipendenza esterna per poco guadagno); **più
+Esclusi per scelta (15/11/2026, Matteo): **comandi personalizzati** (i task di Client K
+vorrebbero l'ambiente di Client K, un'altra dipendenza esterna per poco guadagno); **più
 repository insieme** (poco utile, e una vista sempre aggiornata vorrebbe fetch continui e
 pesanti); **`git notes` e `git subtree`**. Prima ancora: git-flow, discussione e review delle PR dentro l'app, project management
-(Jira, Kanban), funzioni cloud a pagamento (cloud patches, team view di GitKraken).
+(Jira, Kanban), funzioni cloud a pagamento (cloud patches, team view di Client A).
 
 ## 2. Verifiche dal vivo
 
@@ -1002,7 +1002,7 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   thread (`app/click_reads.rs`, da `71fecc86` dell'08/11/2026 e `aedb684d` del 13/11/2026).
 - **Annulla su Windows**: forzato (`taskkill /F`), può lasciare un lock che l'app poi propone di
   togliere.
-- **Diff per righe**: CtrlGit usa l'algoritmo di git (`diff.algorithm`), non quello di VS Code.
+- **Diff per righe**: CtrlGit usa l'algoritmo di git (`diff.algorithm`), non quello di Client K.
 - **Link a cartelle su Windows** senza modalità sviluppatore: non vengono copiati, il messaggio
   lo dice (la libreria standard di Rust non crea i junction).
 - **macOS, hook**: il PATH prende le cartelle di sistema e di Homebrew, non quelle di nvm, mise,

@@ -1,12 +1,12 @@
-//! Authors' profile pictures, as GitKraken shows them on the graph: where a commit's email has
-//! one, a cache of the downloaded files, and the download itself.
+//! Authors' profile pictures, shown on the graph: where a commit's email has one, a cache of the
+//! downloaded files, and the download itself.
 //!
 //! Git keeps only a name and an email per commit, so the picture is found from the email with no
 //! server of ours: an address GitHub gives to hide the real one
 //! (`<id>+<login>@users.noreply.github.com`) has its account's picture at a fixed address, any
-//! other has the one its owner put on [Gravatar](https://gravatar.com) (what GitKraken and most
-//! git hosts show), asked by the SHA-256 of the address with `d=404`, so an address without one
-//! answers 404 instead of a generated image and the initials stay.
+//! other has the one its owner put on [Gravatar](https://gravatar.com) (what most git hosts
+//! show), asked by the SHA-256 of the address with `d=404`, so an address without one answers
+//! 404 instead of a generated image and the initials stay.
 //!
 //! Downloads run one `curl` for a whole batch (`curl` ships with Windows 10+, macOS and every
 //! Linux desktop): no TLS library to build, the system's certificates (a company proxy that

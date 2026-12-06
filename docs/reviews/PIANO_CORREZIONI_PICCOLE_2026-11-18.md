@@ -161,7 +161,7 @@ Matteo, 21/11/2026:
   proposto: piccola e della stessa natura.
 - **Punto 9**: con la barra aperta il testo delle viste in sola lettura parte sotto una fascia
   alta quanto la barra (scelta raccomandata), invece dello spazio solo sopra la riga 1 come
-  l'editor e `find.addExtraSpaceOnTop` di VS Code: nessun calcolo di scroll cambia; nel merge
+  l'editor e `find.addExtraSpaceOnTop` di Client K: nessun calcolo di scroll cambia; nel merge
   tool la fascia è sopra A e B insieme.
 
 Decise dal piano o dalla review, non chieste:

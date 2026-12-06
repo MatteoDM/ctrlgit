@@ -1,6 +1,6 @@
 //! Answers the questions git and ssh ask while they run — the user name and password of an HTTPS
 //! remote, the passphrase of an SSH key, whether to trust an SSH host met for the first time —
-//! with a dialog in the CtrlGit window, as VS Code, GitKraken and Fork do.
+//! with a dialog in the CtrlGit window.
 //!
 //! git and ssh run a program for each question (`GIT_ASKPASS`, `SSH_ASKPASS`), with the question
 //! as its only argument, and read the answer from its standard output. That program is the
