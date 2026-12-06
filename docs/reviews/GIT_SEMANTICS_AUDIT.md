@@ -2259,3 +2259,13 @@ la rifiuta, uno chiesto senza nominarla si ferma (anche se la domanda nominava i
 disco). Test:
 `a_staged_version_whose_file_is_back_at_head_is_named_and_not_lost_unasked`,
 `e2e_hard_reset_names_a_staged_version_whose_file_is_back_at_head`.
+
+### 55. Cancellare sul remoto un ramo già sparito cancellava il tag dello stesso nome (revisione della release del 06/12/2026, I3)
+
+*Delete branch 'origin/b' on its remote* lanciava `git push origin --delete b`. Con il ramo `b` già
+cancellato sul remoto (da un collega) e `origin/b` ancora qui, git 2.56 risolve `b` sul remoto come
+`refs/tags/b` e cancella il tag; con ramo e tag tutti e due rifiuta ("matches more than one"). Ora
+il push nomina `refs/heads/b`: il tag resta, e git dimentica solo `origin/b` qui ("deleting a
+non-existent ref", esce con 0). Gli altri push che cancellano nominavano già il ref per intero (il
+tag, `refs/tags/t`; il ramo di un worktree rimosso, `:refs/heads/b` con il lease). Test:
+`deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`, con un remoto `file://`.

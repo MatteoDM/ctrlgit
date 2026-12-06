@@ -540,6 +540,13 @@ out (`branch_menu::leave_out_branches_checked_out_elsewhere`). Tests:
 `a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`,
 `a_branch_checked_out_in_another_worktree_is_not_offered_to_merge_into_or_fast_forward`.
 
+**Deleting on the remote.** Every push that deletes names the ref in full: *Delete branch
+'origin/b' on its remote* (`ops::delete_remote_branch`) pushes `--delete refs/heads/b`, the
+remote tag `refs/tags/t` (`ops::delete_remote_tag`), the branch of a worktree removed with it
+`:refs/heads/b` with a lease (`ops::remove_worktree_and_branch`). `git push origin --delete b`
+with the branch gone from the remote takes its tag `b` and deletes it. Test:
+`deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`.
+
 **A remote branch beside a local branch of its name.** git takes a local branch `origin/b` for
 `origin/b` before the remote branch (only a warning for `merge`, `rebase`, `rev-parse`, `diff`;
 `checkout -b b --track origin/b` and `branch --set-upstream-to=origin/b` fail: "ambiguous object

@@ -207,6 +207,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The README no longer offers macOS packages.** The releases since v0.25.0 have no `.dmg`; the
   installation table listed them all the same. It now says there are no official builds for macOS
   for now, and how to build CtrlGit from the source there.
+- **Deleting a remote branch that is already gone there no longer deletes the remote's tag of its
+  name.** *Delete branch 'origin/b' on its remote* pushed the deletion of `b`, and when a colleague
+  had already deleted the branch (while `origin/b` was still listed here) git took the remote's tag
+  `b` for it and deleted the tag, a release tag named like a branch included, while the status bar
+  said the branch was deleted. The deletion now names the branch in full (`refs/heads/b`): the tag
+  stays, and `origin/b` is only forgotten here.
 
 ## [0.28.0] - 2026-12-03
 
