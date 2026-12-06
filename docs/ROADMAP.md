@@ -193,10 +193,6 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Media priorità
 
-- [ ] **`Ctrl+Z`, `Ctrl+H` e `Ctrl+,` agiscono dietro un dialogo** (review 2026-11-26, B25):
-  `handle_shortcuts` (`app/shortcuts.rs`) li ferma solo quando si scrive in un campo, non quando un
-  dialogo è sopra (`something_on_top`), come fa già `Ctrl+P`. Un `Ctrl+Z` con una domanda aperta
-  lancia l'Undo, che riscrive la storia. Fatto: aspettano il dialogo, un test e2e.
 - [ ] ***Delete* e *Deinitialize* di un sottomodulo con un `.git` rotto in una cartella tracciata**
   (contro-revisione del 06/12/2026, resto della voce corretta quel giorno): la lettura cerca i
   repository rotti e bare solo nelle cartelle non tracciate del sottomodulo, come i discard
@@ -547,7 +543,7 @@ Pull request e CI (dallo stesso piano):
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
   quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; l'unstage non contato nella
-  voce *Discard all changes e i file in stage di un repository rotto*, B25 in *Media priorità*):
+  voce *Discard all changes e i file in stage di un repository rotto*):
   - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3; scelta:
     "not read is not safe", `trust.rs`; da decidere se saltarlo come fa git);
   - in una selezione multipla un repository embedded non si riconosce come tale (solo dal diff

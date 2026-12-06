@@ -193,6 +193,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   without a token for a private repository, and the PULL REQUESTS section then said only
   *Endpoint not found (HTTP 404)… verify the server domain*. With no token in CtrlGit and the CLI
   not signed in, a 404 now says to run `gh auth login` (or `glab auth login`), as a 401 did.
+- **`Ctrl+Z`, `Ctrl+Y`, `Ctrl+H`, `Ctrl+,` and `Ctrl+F` wait for an open dialog.** With a
+  question or a window open, they still acted behind it: `Ctrl+Z` undid the last commit under the
+  question, and `Ctrl+H`, `Ctrl+,` and `Ctrl+F` changed the view it was about. They now wait until the dialog is closed,
+  as `Ctrl+P` already did.
 
 ## [0.28.0] - 2026-12-03
 

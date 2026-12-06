@@ -248,7 +248,11 @@ impl CtrlGitApp {
                 self.open_repository_dialog();
             }
         }
+        // Ctrl+H, Ctrl+, (and Ctrl+F below) and Undo / Redo wait for a dialog, a window, the palette or a menu, as
+        // Ctrl+P does: an Undo behind a question rewrote the branch under it, and the Reflog or
+        // Settings replaced the view the question was about (review 2026-11-26, B25).
         if !typing
+            && !self.something_on_top(&ctx)
             && ui.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && !i.modifiers.shift
@@ -302,7 +306,11 @@ impl CtrlGitApp {
         {
             self.open_repository_dialog();
         }
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F))
+        // Behind a dialog Ctrl+F waits too: with no file on screen it took the view to the graph,
+        // under a question about the Reflog or Compare, and its search field took the keys.
+        if !self.something_on_top(&ctx)
+            && ui
+                .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F))
             && !self.open_find_in_view()
         {
             // Ctrl+F searches what is on screen; with no file on screen, the graph.
@@ -318,7 +326,7 @@ impl CtrlGitApp {
                 && ((i.modifiers.shift && i.key_pressed(egui::Key::Z))
                     || i.key_pressed(egui::Key::Y))
         });
-        if !typing {
+        if !typing && !self.something_on_top(&ctx) {
             if redo_keys {
                 self.run_redo();
             } else if ui
@@ -396,8 +404,10 @@ impl CtrlGitApp {
         {
             self.toggle_inspector();
         }
-        if ui
-            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma))
+        if !self.something_on_top(&ctx)
+            && ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma)
+            })
         {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
