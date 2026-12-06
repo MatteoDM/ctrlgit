@@ -166,6 +166,44 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   message (or none) once the hook stopped the rebase, and keep it: *Continue* then committed the
   old message instead of the one typed. The panel now takes the message git prepared whenever it
   changes, and still keeps what you type while it stays the same.
+- ***Discard all changes* works in a repository whose last commit has no files.** After a first
+  commit made with `git commit --allow-empty`, it stopped halfway with git's "pathspec '.' did
+  not match any file(s) known to git": the staged files had left the staging area but stayed in
+  the folder, and the untracked files were all still there. The same happened in a sparse
+  checkout whose folders hold none of the last commit's files. Everything is discarded now, as
+  `git reset --hard` and `git clean -fd` would do.
+- **Discarding a folder takes back the staged change of a file marked Assume Unchanged in it.**
+  The discard answered *Discarded* but left that staged change in place (`git diff --cached`
+  still listed the file). It now does what *Discard all changes* does: the staged change goes,
+  and the file keeps its local changes and its mark.
+- ***Deinitialize Submodule…* and *Delete This Submodule…* name a broken repository inside the
+  submodule.** A folder in the submodule whose `.git` git cannot open (a half-copied clone) is
+  shown by no list, and `git submodule deinit` deleted it with the submodule's folder, its history
+  included, while the dialog said nothing was lost and the bin did not take it. Both dialogs now
+  name it, with a bare repository in the submodule, as they name a repository of its own in it,
+  and with *Move discarded files to the Recycle Bin* on it goes to the bin first.
+- **A value with a line break can no longer pass for another line of *Trust This Repository?*.**
+  The question drew a value of the repository's settings as it is, so a command with a line break
+  in it showed its second half as one more line of the list. A line break or another control
+  character in a value, or in the repository's folder name, is now shown as its escape (`\n`,
+  `\u{7}`). The list also shows every command first and then the first 50 aliases and how many
+  more, instead of drawing thousands of lines for a repository with thousands of aliases.
+- **The pull requests of a private repository say to sign in to `gh` or `glab` when no token is
+  set.** GitHub and GitLab answer *Not Found* (HTTP 404), not *Unauthorized*, to a request
+  without a token for a private repository, and the PULL REQUESTS section then said only
+  *Endpoint not found (HTTP 404)… verify the server domain*. With no token in CtrlGit and the CLI
+  not signed in, a 404 now says to run `gh auth login` (or `glab auth login`), as a 401 did.
+- **`Ctrl+Z`, `Ctrl+Y`, `Ctrl+H`, `Ctrl+,` and `Ctrl+F` wait for an open dialog.** With a
+  question or a window open, they still acted behind it: `Ctrl+Z` undid the last commit under the
+  question, and `Ctrl+H`, `Ctrl+,` and `Ctrl+F` changed the view it was about. They now wait until the dialog is closed,
+  as `Ctrl+P` already did.
+- **Branches, tags and stashes picked in the sidebar are dropped when another repository is
+  shown.** Rows picked with `Ctrl+Click` or `Shift+Click` stayed picked in the next repository
+  when it had rows of the same names (`main`, `stash@{0}`), and `Delete` there offered to delete
+  them.
+- **The README no longer offers macOS packages.** The releases since v0.25.0 have no `.dmg`; the
+  installation table listed them all the same. It now says there are no official builds for macOS
+  for now, and how to build CtrlGit from the source there.
 
 ## [0.28.0] - 2026-12-03
 

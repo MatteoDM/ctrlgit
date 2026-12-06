@@ -28,7 +28,9 @@ confirmation. Then check the edge states, which is where the bugs were:
 
 **Keyboard shortcuts.** A global shortcut never fires while a text field has the keyboard
 (`ui.ctx().egui_wants_keyboard_input()`): Ctrl+Z in the commit message or in the conflict editor
-is text undo. Test: `e2e_ctrl_z_while_typing_does_not_undo_a_commit`. Only a key that types
+is text undo. Test: `e2e_ctrl_z_while_typing_does_not_undo_a_commit`. Nor behind a dialog, a
+window, the palette or a menu (`something_on_top`): Undo, Redo, `Ctrl+H`, `Ctrl+,` and `Ctrl+F` wait for it
+as `Ctrl+P` does (`e2e_undo_reflog_and_settings_keys_wait_for_a_dialog`). Only a key that types
 nothing and belongs to that field's view may pass: `F7` in the merge tool's Output and find bar
 (`e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar`). A key a dialog or field
 uses itself is not taken by a panel behind it: Ctrl+Enter commits only from the commit message or

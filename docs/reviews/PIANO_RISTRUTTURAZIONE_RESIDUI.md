@@ -177,7 +177,9 @@ Tutte con risposta il 05/12/2026: le risposte in *Decisioni prese › Risposte a
 
 **Un'altra decisione, punto aperto da fare dopo la 1c:** le righe della barra laterale scelte con
 Ctrl+clic o Maiusc+clic si azzerano quando si cambia repository (il punto aperto della fase 1b).
-Non è fatto nella 1c.
+Non è fatto nella 1c. **Fatto il 06/12/2026** (sessione delle correzioni piccole dopo la pulizia
+della roadmap): `open_repository_now` le azzera al cambio, test
+`e2e_rows_picked_in_the_sidebar_are_dropped_by_a_switch`.
 
 ### Decisioni prese per la fase 1a (05/12/2026)
 
@@ -280,13 +282,13 @@ Non è fatto nella 1c.
 - **Tutto il resto è identico.** Stesse condizioni (`root != next` per le finestre con radice,
   sempre per le altre), stessi effetti, stessi messaggi nello stesso ordine; i test e2e che li
   controllano passano senza modifiche.
-- **Punto aperto, non corretto: le righe scelte nella sidebar.** Le righe scelte con Ctrl+clic o
+- **Punto aperto, corretto il 06/12/2026: le righe scelte nella sidebar.** Le righe scelte con Ctrl+clic o
   Maiusc+clic (`sidebar_state.picks`: rami, tag, stash, rami remoti) non si azzerano al cambio
   di repository: restano scelte nell'altro quelle con lo stesso nome (`main`, `stash@{0}`), e il
   tasto Canc vi propone *Delete Branches*/*Drop Stashes*, passando da `request_destructive`. Non è una
   finestra e una correzione cambierebbe un comportamento visibile: domanda a Matteo se
   azzerarle al cambio o tenerle per repository come la selezione del grafo (`RepoView`).
-  Risposta del 05/12/2026: si azzerano al cambio; da fare dopo la 1c.
+  Risposta del 05/12/2026: si azzerano al cambio; da fare dopo la 1c. Fatto il 06/12/2026.
 
 ### Decisioni prese per la fase 1c (05/12/2026)
 
@@ -383,7 +385,7 @@ Non è fatto nella 1c.
 - **Domanda 6: no** (Matteo, 05/12/2026). Un dialogo chiuso dal cambio di repository resta
   chiuso e la barra di stato lo nomina, come oggi; la parte opzionale della 1c non si fa.
 - **Le righe scelte nella sidebar** si azzerano al cambio di repository (decisione di Matteo del
-  05/12/2026): non fatto qui, è un punto aperto da fare dopo la 1c.
+  05/12/2026): non fatto qui, è un punto aperto da fare dopo la 1c. Fatto il 06/12/2026.
 
 
 ### Decisioni prese per la fase 2a (05/12/2026)

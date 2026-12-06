@@ -1367,6 +1367,24 @@ impl<'r> Guard<'r> {
         )
     }
 
+    /// Takes back the staged change of the files marked *Assume Unchanged* under a folder
+    /// restored to `HEAD` by `git restore --source=HEAD --staged --worktree`, which leaves them
+    /// out by name ([`Guard::restore`]): what *Discard all changes* does with its `git reset`
+    /// (577b0d76). `git reset HEAD -- <files>` puts their index entries back at `HEAD`'s and
+    /// leaves their working tree; it drops their mark, which [`Guard::mark_assumed_again`] puts
+    /// back. Nothing runs when there is no such file.
+    pub(crate) fn unstage_assumed(&self) -> AppResult<()> {
+        if self.assumed_staged.is_empty() {
+            return Ok(());
+        }
+        run_or_one_by_one(
+            self.root,
+            &["reset", "-q", "HEAD"],
+            &literal_pathspecs(&self.assumed_staged),
+        )?;
+        self.mark_assumed_again()
+    }
+
     /// Reads the files marked *Assume Unchanged* now, before a `git reset` that rewrites their
     /// index entries and drops the mark (a file with a staged change, code review 2026-11-26,
     /// counter-review of phase 2). In process, or one `git ls-files -v`.
@@ -3508,7 +3526,17 @@ impl ChangesPlan<'_> {
                     None => listed.next().is_some(),
                 };
                 guard.mark_assumed_again()?;
-                guard.restore(Restore::CheckoutIndex, &everything)?;
+                if let Err(error) = guard.restore(Restore::CheckoutIndex, &everything) {
+                    // Nothing in the index for `checkout -- .` to take: `HEAD` with no file (a
+                    // first commit made with `--allow-empty`) leaves it empty after the reset,
+                    // and a sparse checkout whose folders hold none of `HEAD`'s files leaves only
+                    // entries marked Skip Worktree. git then refuses a pathspec that matches
+                    // nothing ("pathspec '.' did not match"), and there is nothing to check out:
+                    // the discard goes on to the clean. Read only when the checkout failed.
+                    if !nothing_to_check_out(root)? {
+                        return Err(error);
+                    }
+                }
             } else {
                 git_exec(root, &["read-tree", "--empty"])?;
             }
@@ -3535,6 +3563,14 @@ impl ChangesPlan<'_> {
             outcome: guard.outcome(),
         })
     }
+}
+
+/// Whether every entry of the index of `root` is marked Skip Worktree (none at all included):
+/// `git checkout -- .` has nothing to take then, and refuses. One `git ls-files -t`.
+fn nothing_to_check_out(root: &str) -> AppResult<bool> {
+    Ok(nul_separated(&git_exec(root, &["ls-files", "-z", "-t"])?)
+        .iter()
+        .all(|entry| entry.starts_with("S ")))
 }
 
 /// What *Discard All* ([`super::discard_all`]) would do, changing nothing.

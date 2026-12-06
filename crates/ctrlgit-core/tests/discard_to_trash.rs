@@ -994,3 +994,67 @@ fn deinit_without_force_of_a_moved_submodule_is_refused_before_the_bin() {
     assert!(in_the_bin("ignored-m2m.log").is_empty(), "nothing binned");
     assert!(sub.join("ignored-m2m.log").exists());
 }
+
+/// A submodule checked out with nothing of its own changed, holding a folder `copy-<tag>` whose
+/// `.git` git does not open (no `HEAD`: a half-copied clone) and nothing else, which no status
+/// lists: git skips every `.git` it meets, and the folder is empty to it.
+fn checked_out_holding_a_broken_repository(tag: &str) -> (TestRepo, TestRepo) {
+    let (parent, library) = checked_out_with_work(tag);
+    let sub = parent.path().join("lib");
+    git(&sub, &["checkout", "-q", "--", "."]);
+    git(
+        &sub,
+        &[
+            "update-index",
+            "--no-assume-unchanged",
+            &format!("assumed-{tag}.txt"),
+        ],
+    );
+    git(&sub, &["checkout", "-q", "--", "."]);
+    fs::remove_file(sub.join(format!("untracked-{tag}.txt"))).unwrap();
+    fs::remove_file(sub.join(format!("ignored-{tag}.log"))).unwrap();
+    let broken = sub.join(format!("copy-{tag}/.git"));
+    fs::create_dir_all(broken.join("objects/aa")).unwrap();
+    fs::create_dir_all(broken.join("refs/heads")).unwrap();
+    fs::write(broken.join("objects/aa/object"), "history\n").unwrap();
+    assert_eq!(
+        git(&sub, &["status", "--porcelain", "--untracked-files=all"]),
+        "",
+        "git lists nothing of the broken repository"
+    );
+    (parent, library)
+}
+
+/// Roadmap cleanup of 2026-12-05 (R653): `git submodule deinit` deletes the submodule's folder
+/// with a folder in it whose `.git` git does not open, its history with it, though no list shows
+/// it. *Deinitialize* and *Delete This Submodule* name it before the click, as they name a
+/// repository of its own in it, and the bin takes it first when discards go there.
+#[test]
+fn deinit_and_delete_name_and_bin_a_broken_repository_in_the_submodule() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_holding_a_broken_repository("r653d");
+    let lost = ctrlgit_core::ops::submodule_uncommitted(parent.root(), "lib").unwrap();
+    assert!(lost.any(), "{lost:?}");
+    assert!(lost.named.contains(&"copy-r653d/".to_string()), "{lost:?}");
+    assert_eq!(lost.untracked, 1, "{lost:?}");
+    for force in [false, true] {
+        let shown = preview_of(&parent, force);
+        assert!(
+            shown.to_trash.contains(&"lib/copy-r653d".to_string()),
+            "force {force}: {shown:?}"
+        );
+    }
+    ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false).expect("deinit");
+    assert!(!parent.path().join("lib/copy-r653d").exists());
+    let binned = bin_items("copy-r653d");
+    assert_eq!(binned.len(), 1, "{binned:?}");
+    assert_eq!(
+        fs::read_to_string(binned[0].join(".git/objects/aa/object")).unwrap(),
+        "history\n"
+    );
+
+    let (parent, _library) = checked_out_holding_a_broken_repository("r653x");
+    ctrlgit_core::ops::delete_submodule(parent.root(), "lib", "lib", false).expect("delete");
+    assert!(!parent.path().join("lib").exists());
+    assert_eq!(bin_items("copy-r653x").len(), 1);
+}

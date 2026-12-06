@@ -181,39 +181,6 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-- [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
-  `--allow-empty`; riprodotta il 05/12/2026 con un test core): il `checkout -- .` di
-  `run_guarded` (`ops/working_tree_guard.rs`, dopo il `reset`) fallisce con "pathspec '.' did not
-  match any file(s) known to git" e il discard si ferma prima del `clean`: il file in stage è stato
-  tolto dall'indice ma resta su disco, i non tracciati restano, e il messaggio è l'errore di git.
-  Fatto vuol dire: con l'indice vuoto dopo il `reset` niente `checkout`, il discard arriva in fondo,
-  e un test core lo prova (trovata dalla contro-revisione dell'unione della fase 7 con la passata
-  Windows, 26/11/2026; così anche prima).
-- [ ] **Il discard di una cartella lascia in stage un file *Assume Unchanged* con una modifica in
-  stage** (review 2026-11-26, fase 2; riprodotta il 05/12/2026 con un test core):
-  `discard_files(["dir"])` risponde `Ok`, il file e il suo segno restano (giusto), ma `git diff
-  --cached` lo elenca ancora, e il messaggio non lo dice. *Discard all changes* lo fa giusto
-  (`577b0d76`: la modifica in stage va, file e segno restano), la cartella no: la sua `restore`
-  esclude il file (`:(exclude,literal)dir/assumed.cfg`) e il segno non si rimette dopo un `reset`.
-  Fatto: la cartella come *Discard all*, con un test core della cartella.
-- [ ] ***Delete* e *Deinitialize* di un sottomodulo con dentro una cartella dal `.git` rotto o un
-  repository bare** (sospetto della pulizia del 05/12/2026, dalla verifica Windows 2026-12-02,
-  10): `work_deinit_deletes` (`ops/submodule.rs:1341`) conta il lavoro da `changed`, `untracked` e
-  `kept_repositories`, non i repository rotti e bare che la stessa lettura trova; con *Force* se ne
-  andrebbero senza essere nominati e senza passare dal Cestino. Prima riprodurre con un test core;
-  vale per tutti i sistemi.
-- [ ] **La domanda di fiducia: righe senza limite e valori con a capo** (verifica Windows
-  2026-12-02, 1; era nella sezione 2): `prompt_modal.rs` disegna una riga per comando, senza limite
-  né virtualizzazione (con `help.autocorrect` ogni alias è una riga), e `shown_trust_command` taglia
-  a 1 000 caratteri ma non sostituisce gli a capo: un valore della config può sembrare due righe
-  della domanda. Fatto: a capo resi visibili (`⏎` o `\n`), le righe oltre un numero raccolte in
-  "… e altre N", un test.
-- [ ] **Il 404 di un repository privato senza token** (trovato dalla pulizia del 05/12/2026,
-  non riprodotto): `list_failure` (`forge.rs`) suggerisce `gh auth login` (o `glab`) solo con un
-  401 o un 403, ma GitHub e GitLab rispondono 404 a un repository privato senza token. Nel caso più
-  comune (repository privato, nessun token, CLI non autenticata) l'intestazione delle pull request
-  dice "Endpoint not found (HTTP 404)… verify the server domain". Fatto: senza token un 404 dà il
-  suggerimento della CLI, con un test contro un server finto.
 - [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
   sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su
@@ -226,10 +193,14 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Media priorità
 
-- [ ] **`Ctrl+Z`, `Ctrl+H` e `Ctrl+,` agiscono dietro un dialogo** (review 2026-11-26, B25):
-  `handle_shortcuts` (`app/shortcuts.rs`) li ferma solo quando si scrive in un campo, non quando un
-  dialogo è sopra (`something_on_top`), come fa già `Ctrl+P`. Un `Ctrl+Z` con una domanda aperta
-  lancia l'Undo, che riscrive la storia. Fatto: aspettano il dialogo, un test e2e.
+- [ ] ***Delete* e *Deinitialize* di un sottomodulo con un `.git` rotto in una cartella tracciata**
+  (contro-revisione del 06/12/2026, resto della voce corretta quel giorno): la lettura cerca i
+  repository rotti e bare solo nelle cartelle non tracciate del sottomodulo, come i discard
+  (`kept_repositories`). Una cartella i cui file sono in stage o tracciati nel sottomodulo (un clone
+  copiato a metà e aggiunto con `git add -A`) ha il suo `.git` cancellato da `deinit` senza essere
+  nominato né messo nel Cestino (ci vanno solo i suoi file elencati). Il discard copre il caso con
+  `keep_repositories_holding` sui file dell'indice; qui costerebbe una visita delle cartelle di
+  tutti i file del sottomodulo all'apertura del dialogo: da misurare su un sottomodulo grande.
 - [ ] **`GIT_NO_LAZY_FETCH` non impostato** (review 2026-12-01b, fase 1): in un partial clone una
   lettura di CtrlGit può avviare un fetch dal remote promisor (rete, attesa, credenziali) su
   un'azione che dovrebbe solo leggere. Fatto: la variabile nell'ambiente dei processi git di
@@ -571,9 +542,8 @@ Pull request e CI (dallo stesso piano):
     senza modifica in stage, ma la domanda non lo nomina; da decidere.
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
-  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; il file *Assume Unchanged*
-  in stage dopo il discard di una cartella è in *Alta priorità*, l'unstage non contato nella voce
-  *Discard all changes e i file in stage di un repository rotto*, B25 in *Media priorità*):
+  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; l'unstage non contato nella
+  voce *Discard all changes e i file in stage di un repository rotto*):
   - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3; scelta:
     "not read is not safe", `trust.rs`; da decidere se saltarlo come fa git);
   - in una selezione multipla un repository embedded non si riconosce come tale (solo dal diff
@@ -734,7 +704,8 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
     funzione: una prova sola può bastare);
   - Windows, non provati: il conteggio *N file(s), M of them in repositories that stay* e il pulsante
     spento del discard dei soli file di un repository tenuto (verifica, 10; *Delete* e
-    *Deinitialize* con le cartelle dal `.git` rotto sono in *Alta priorità*: un sospetto di tutti i sistemi);
+    *Deinitialize* con le cartelle dal `.git` rotto: riprodotto e corretto il 06/12/2026, su tutti i
+    sistemi);
   - Windows, nella finestra vera, non provati: *Combine* della barra del merge tool, 1920 px, il
     restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
   - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
@@ -988,7 +959,8 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 ## 4. Test e infrastruttura
 
 Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si fanno in locale
-(skill `release`, *Release without Actions*) e non si producono gli installer macOS.
+(skill `release`, *Release without Actions*) e non si producono gli installer macOS: il `README.md`
+lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg` va aggiornato.
 
 - [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): `CTRLGIT_CONFIG_DIR` non isola
   il portachiavi, su nessun sistema: il servizio è sempre `CtrlGit` (`credential_cache.rs`), e

@@ -2497,3 +2497,99 @@ fn e2e_the_palette_rebases_the_current_branch_interactively_onto_a_branch() {
         }
     );
 }
+
+/// Review 2026-11-26, B25: with a dialog open (and no text field in it with the keys), Ctrl+Z,
+/// Ctrl+Y and Ctrl+Shift+Z do not undo or redo, Ctrl+H does not open the Reflog, Ctrl+, does not
+/// open Settings and Ctrl+F does not open the graph's search: they wait for the dialog, as Ctrl+P
+/// does. An Undo behind a question rewrote the branch under it. Once the dialog is closed, the
+/// same keys work.
+#[test]
+fn e2e_undo_reflog_and_settings_keys_wait_for_a_dialog() {
+    run_isolated!(
+        "e2e_undo_reflog_and_settings_keys_wait_for_a_dialog",
+        |area| {
+            let repo = fixture_repo(area);
+            let reflog = || git_stdout(&repo, &["reflog", "--format=%H %gs"]);
+            let mut d = Driver::open(&repo);
+            let open_dialog = |d: &mut Driver| {
+                d.app.prompt_modal = Some(PromptModal::LfsLocks { locks: Vec::new() });
+                d.settle_until_still();
+                if let Some(id) = d.ctx.memory(|m| m.focused()) {
+                    d.ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                assert!(!d.ctx.egui_wants_keyboard_input(), "no field has the keys");
+            };
+            let behind_the_dialog = |d: &mut Driver, keys: &[(Key, Modifiers)]| {
+                for &(key, modifiers) in keys {
+                    let before = reflog();
+                    d.key(key, modifiers);
+                    d.settle();
+                    d.run_until("no Git job to be left", |app| app.local_jobs_pending == 0);
+                    assert_eq!(
+                        reflog(),
+                        before,
+                        "{modifiers:?}+{key:?} behind the dialog moved HEAD"
+                    );
+                    assert_eq!(
+                        d.app.active_tab,
+                        AppTab::Graph,
+                        "{modifiers:?}+{key:?} behind the dialog changed the view"
+                    );
+                    assert!(
+                        !d.app.graph_search_open,
+                        "{modifiers:?}+{key:?} behind the dialog opened the search"
+                    );
+                    assert!(d.app.prompt_modal.is_some(), "the dialog stays");
+                }
+            };
+
+            // A commit to undo, behind the dialog.
+            open_dialog(&mut d);
+            behind_the_dialog(
+                &mut d,
+                &[
+                    (Key::Z, Modifiers::COMMAND),
+                    (Key::H, Modifiers::COMMAND),
+                    (Key::Comma, Modifiers::COMMAND),
+                    (Key::F, Modifiers::COMMAND),
+                ],
+            );
+
+            // With the dialog answered, the keys do what they say.
+            d.app.prompt_modal = None;
+            d.settle_until_still();
+            d.key(Key::H, Modifiers::COMMAND);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Reflog);
+            d.key(Key::Comma, Modifiers::COMMAND);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            d.key(Key::Comma, Modifiers::COMMAND);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            let before_undo = reflog();
+            d.key(Key::Z, Modifiers::COMMAND);
+            d.settle();
+            d.run_until("the last commit undone", |app| app.local_jobs_pending == 0);
+            d.run_until("the reflog to say so", |_| reflog() != before_undo);
+
+            // Now something to redo, behind the dialog.
+            d.run_until("the refresh after the undo", |app| !app.is_refreshing);
+            open_dialog(&mut d);
+            behind_the_dialog(
+                &mut d,
+                &[
+                    (Key::Y, Modifiers::COMMAND),
+                    (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+                ],
+            );
+            d.app.prompt_modal = None;
+            d.settle_until_still();
+            let before_redo = reflog();
+            d.key(Key::Y, Modifiers::COMMAND);
+            d.settle();
+            d.run_until("the commit redone", |app| app.local_jobs_pending == 0);
+            d.run_until("the reflog to say so", |_| reflog() != before_redo);
+        }
+    );
+}

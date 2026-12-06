@@ -4904,8 +4904,11 @@ fn e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not
                 .request_destructive(DestructiveAction::DiscardUnstaged(rows));
             d.settle();
             d.click_label("Discard unstaged changes");
-            d.run_until("the discard", |_| !repo.join("tools/loose.txt").exists());
-            assert!(!repo.join("tools/since.txt").exists());
+            // `git clean` deletes the files one by one on the background thread: wait for both, not
+            // for the first only (on Windows `tools/since.txt` was still there between the two).
+            d.run_until("the discard", |_| {
+                !repo.join("tools/loose.txt").exists() && !repo.join("tools/since.txt").exists()
+            });
             assert!(repo.join("tools/broken/work.txt").is_file());
             assert_eq!(
                 fs::read_to_string(repo.join("local.cfg")).unwrap(),
