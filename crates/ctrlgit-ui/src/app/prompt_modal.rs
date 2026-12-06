@@ -1645,7 +1645,10 @@ fn shown_trust_command(command: &str) -> String {
 /// `text` of the repository's (a value of its settings, a hook's file, its folder's name) on one
 /// line: a line break or another control character is shown as its escape (`\n`, `\u{7}`), so
 /// that nothing of the repository's can draw what looks like another line of the trust
-/// question (roadmap cleanup of 2026-12-05, R712).
+/// question (roadmap cleanup of 2026-12-05, R712). So is every character drawn as nothing or
+/// that changes how the others read ([`invisible`]): with them a command reads as another
+/// (`ssh -i key\u{202e}\u{200b}txt.exe` drawn as `ssh -i keytxt.exe`; release review of
+/// 2026-12-06, minor 23).
 fn one_line(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1653,13 +1656,41 @@ fn one_line(text: &str) -> String {
             '\n' => shown.push_str("\\n"),
             '\r' => shown.push_str("\\r"),
             '\t' => shown.push_str("\\t"),
-            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
-                shown.extend(c.escape_unicode());
-            }
+            c if c.is_control() || invisible(c) => shown.extend(c.escape_unicode()),
             c => shown.push(c),
         }
     }
     shown
+}
+
+/// Whether `c` is drawn as nothing or could change how the text around it reads: a format
+/// character (Unicode category *Cf*: the bidi overrides and isolates, zero-width spaces and
+/// joiners, the soft hyphen, the byte order mark…), a line or paragraph separator, a code point
+/// not assigned yet (the tables' Unicode version may predate a new format character), the
+/// variation selectors, and the few that draw a blank without being one (the combining grapheme
+/// joiner, the Hangul and Khmer fillers).
+fn invisible(c: char) -> bool {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+    matches!(
+        get_general_category(c),
+        GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+            | GeneralCategory::Unassigned
+    ) || matches!(
+        c,
+        '\u{034f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180d}'
+            | '\u{180f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
 }
 
 /// How many aliases the trust question lists, the others counted on one last line: with
@@ -5860,6 +5891,59 @@ mod trust_question_tests {
         assert_eq!(
             shown,
             "evil\\nconfig: core.editor   vim\\r\\n\\u{2028}x\\u{7}"
+        );
+    }
+
+    /// Release review of 2026-12-06, minor 23: a format character is drawn as nothing, so
+    /// `key\u{202e}\u{200b}txt.exe` read as `keytxt.exe` (and a renderer that heeds bidi would
+    /// reverse its end). Every character of the category *Cf*, the variation selectors, the code
+    /// points not assigned yet and the few that draw a blank are shown as escapes; the others
+    /// stay as they are.
+    #[test]
+    fn a_format_character_in_a_value_is_shown_as_its_escape() {
+        use super::shown_trust_command;
+        assert_eq!(
+            shown_trust_command("ssh -i key\u{202e}\u{200b}txt.exe"),
+            "ssh -i key\\u{202e}\\u{200b}txt.exe"
+        );
+        for c in [
+            '\u{ad}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202b}',
+            '\u{202c}',
+            '\u{202d}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{34f}',
+            '\u{3164}',
+            '\u{e0001}',
+            '\u{180b}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{2065}',
+            '\u{e0080}',
+        ] {
+            let shown = shown_trust_command(&format!("a{c}b"));
+            assert_eq!(shown, format!("a{}b", c.escape_unicode()), "{c:?}");
+        }
+        assert_eq!(
+            shown_trust_command("caf\u{e9} \u{65e5}\u{672c} \u{a0}x \u{1f600}"),
+            "caf\u{e9} \u{65e5}\u{672c} \u{a0}x \u{1f600}",
+            "a letter, a no-break space, an emoji are drawn as they are"
         );
     }
 

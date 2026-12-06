@@ -274,6 +274,50 @@ fn e2e_the_trust_question_never_leaves_out_a_command_named_like_an_alias() {
     );
 }
 
+/// Release review of 2026-12-06, minor 23: a format character in a value, in the folder's name or
+/// in its path drew as nothing (`key\u{202e}\u{200b}txt.exe` read as `keytxt.exe`, and a renderer
+/// that heeds bidi would reverse its end), so a command could read as another. The question shows
+/// each as its escape, and draws none of them.
+#[test]
+fn e2e_the_trust_question_shows_format_characters_as_escapes() {
+    run_isolated!(
+        "e2e_the_trust_question_shows_format_characters_as_escapes",
+        |area| {
+            let made = fixture_repo(area);
+            let repo = area.join("r\u{202e}\u{200b}gpj.exe");
+            fs::rename(&made, &repo).expect("rename the repository");
+            let repo = canonical_path(&repo).expect("canonical");
+            git(
+                &repo,
+                &[
+                    "config",
+                    "core.sshCommand",
+                    "ssh -i key\u{202e}\u{200b}txt.exe",
+                ],
+            );
+            let d = asked_to_trust(area, &repo);
+            let drawn: Vec<&str> = d.texts.iter().map(|hit| hit.text.as_str()).collect();
+            for said in [
+                // git lists the key in lower case.
+                "core.sshcommand   ssh -i key\\u{202e}\\u{200b}txt.exe",
+                "'r\\u{202e}\\u{200b}gpj.exe'",
+                "r\\u{202e}\\u{200b}gpj.exe",
+            ] {
+                assert!(
+                    drawn.iter().any(|text| text.contains(said)),
+                    "{said}: {drawn:?}"
+                );
+            }
+            assert!(
+                !drawn
+                    .iter()
+                    .any(|text| text.contains(['\u{202e}', '\u{200b}'])),
+                "{drawn:?}"
+            );
+        }
+    );
+}
+
 /// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
 /// read meanwhile.
 #[test]

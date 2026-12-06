@@ -605,9 +605,10 @@ back on a hook your global or system settings turn off) or hooks in
 `.git/hooks` — its own, or those of a submodule checked out in it, at any depth (shown as
 `submodule <path>: …`), since git runs inside a submodule too — CtrlGit lists them in
 **Trust This Repository?** before reading anything of it (every command, then the aliases git may
-run with `help.autocorrect`: the first 50 and how many more; a line break or another control
-character in a value or in the folder's name is shown as `\n`, `\u{7}`, so it always reads as one
-line):
+run with `help.autocorrect`: the first 50 and how many more; a line break, another control
+character or one drawn as nothing (a bidi override, a zero-width space, a variation selector) in
+a value or in the folder's name or path is shown as `\n`, `\u{7}`, `\u{202e}`, so it always reads
+as one line, as it is):
 **Trust and Open** opens it and remembers the answer (for all its worktrees; when its worktrees have settings of their own in `config.worktree`, which a question about one does not list for the others, each linked worktree is asked about on its own), **Don't Open** (or `Esc`) leaves
 it closed and the repository you had open stays; the status bar says *Not opened: <name>
 (<folder>)*. Refused when CtrlGit starts, the repository also leaves the tabs and is not the last

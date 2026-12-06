@@ -186,11 +186,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A value with a line break can no longer pass for another line of *Trust This Repository?*.**
   The question drew a value of the repository's settings as it is, so a command with a line break
   in it showed its second half as one more line of the list. A line break or another control
-  character in a value, or in the repository's folder name, is now shown as its escape (`\n`,
-  `\u{7}`). The list also shows every command first and then the first 50 aliases and how many
-  more, instead of drawing thousands of lines for a repository with thousands of aliases. Only a
-  setting of the `alias` section is counted as an alias: a hook or a diff driver whose name only
-  looks like one (`hook.x: alias.y`) is always listed with the commands.
+  character in a value, or in the repository's folder name or path, is now shown as its escape
+  (`\n`, `\u{7}`), and so is a character drawn as nothing (a bidi override such as `\u{202e}`, a
+  zero-width space `\u{200b}`, any format character, a variation selector), with which a command
+  could read as another. The list also shows every command first and then the first 50 aliases and
+  how many more, instead of drawing thousands of lines for a repository with thousands of aliases.
+  Only a setting of the `alias` section is counted as an alias: a hook or a diff driver whose name
+  only looks like one (`hook.x: alias.y`) is always listed with the commands.
 - **The pull requests of a private repository say to sign in to `gh` or `glab` when no token is
   set.** GitHub and GitLab answer *Not Found* (HTTP 404), not *Unauthorized*, to a request
   without a token for a private repository, and the PULL REQUESTS section then said only
