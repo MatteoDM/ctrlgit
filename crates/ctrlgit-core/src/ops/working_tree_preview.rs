@@ -36,10 +36,12 @@ pub struct WorkingTreePreview {
     /// say) but that are still in the folder: going back to `HEAD` writes the committed version
     /// over them, which their row (a deletion) does not say. Sorted.
     pub written_over: Vec<String>,
-    /// What only the staging area holds, its file gone from the disk (`git add f; rm f`), that
-    /// the action throws away: lost whatever the bin's setting, as it has nothing to take. Only a
-    /// Hard Reset names it (the discards leave such a version unnamed, as before); not in
-    /// [`Self::lost`], which is what is on disk. Sorted.
+    /// The staged versions the action throws away that no commit and no file on disk holds: the
+    /// file gone from the disk (`git add f; rm f`), back to `HEAD`'s content (`git add f`, then
+    /// `f` edited back) or holding a third content. Lost whatever the bin's setting, which takes
+    /// only what is on disk. Only a Hard Reset names them (the discards leave such a version
+    /// unnamed, as before); a file with a third content is also in [`Self::lost`], for what is on
+    /// disk. Sorted.
     pub lost_staged: Vec<String>,
     /// What the action reaches and leaves as it is, and why, sorted by path.
     pub kept: Vec<KeptPath>,
@@ -156,11 +158,13 @@ impl WorkingTreePreview {
             return Err(AppError::Refused(refusal.clone()));
         }
         let mut unnamed = self.unnamed_in(now);
-        // A version only the index holds that the question did not name (a Hard Reset's).
+        // A version only the index holds that the question did not name (a Hard Reset's), its
+        // file named or not: named for what is on disk, the bin then took the staged version
+        // with it, and it no longer does (the file deleted or edited since).
         unnamed.extend(
             now.lost_staged
                 .iter()
-                .filter(|path| self.lost_staged.binary_search(path).is_err() && !self.loses(path))
+                .filter(|path| self.lost_staged.binary_search(path).is_err())
                 .cloned(),
         );
         if unnamed.is_empty() {

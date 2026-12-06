@@ -100,7 +100,9 @@ literally (`--literal-pathspecs`): a top-level `:x` is pathspec magic otherwise.
 both entries (graph and reflog) reads the guard as a discard's does (`guarded_action`:
 `WorkingTreeAction::HardReset`): it opens with its text, names what goes (eight files, then how
 many more; `check_still` counts all of `lost` as named) and whether the bin takes it, a staged
-version with no file on disk apart (`lost_staged`, lost whatever the bin), or the refusal, and turns *Hard reset* on only once read; its answer runs
+version no commit and no file on disk holds apart (`lost_staged`, lost whatever the bin: its file gone from the disk, back to `HEAD`'s
+content, which no diff against `HEAD` sees, or with a third content, which the bin takes instead; not an entry of `git add -N`,
+nor when the commit has that version), or the refusal, and turns *Hard reset* on only once read; its answer runs
 `hard_reset_asked` with what it showed (*changed since the question* otherwise) in the dialog's
 repository. It says Undo puts the commits back, not the changes. With the question turned off the
 app runs `hard_reset_unasked` (an empty preview): refused, naming what would go and how to go on,

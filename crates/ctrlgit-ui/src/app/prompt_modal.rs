@@ -296,16 +296,16 @@ fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<St
         }
         parts.push(said);
     }
-    // A version only the staging area holds, its file deleted: lost, the bin has nothing to take.
+    // A staged version no commit and no file on disk holds: lost, the bin takes only the disk.
     if !preview.lost_staged.is_empty() {
         let staged = &preview.lost_staged;
         let one = staged.len() == 1;
         parts.push(format!(
-            "Also thrown away, and lost for good: the staged {} of {}, whose {} no longer on \
-             disk, so the {bin} has nothing to take.",
+            "Also thrown away, and lost for good: the staged {} of {}, which no commit and no \
+             file on disk holds, so the {bin} does not take {}.",
             if one { "version" } else { "versions" },
             some_quoted(staged),
-            if one { "file is" } else { "files are" },
+            if one { "it" } else { "them" },
         ));
     }
     parts.extend(preview.note_besides(&[]));
@@ -5763,8 +5763,9 @@ mod trust_question_tests {
         assert!(
             note.contains(&format!(
                 "With Move discarded files to the {bin} off, it is lost for good."
-            )) && note
-                .contains("the staged version of 'gone.txt', whose file is no longer on disk"),
+            )) && note.contains(
+                "the staged version of 'gone.txt', which no commit and no file on disk holds"
+            ),
             "{note}"
         );
         let only_staged = WorkingTreePreview {

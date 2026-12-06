@@ -43,7 +43,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   away the work inside submodules. **Its confirmation now says what goes**: it opens at once,
   reads the working tree in the background and then names the files the reset throws away (the
   first eight, and how many more) and whether they go to the bin or are lost for good (the bin
-  off, or a staged version whose file was deleted), or why the reset is refused;
+  off, or a staged version that no commit and no file on disk holds: its file deleted, edited
+  back to what `HEAD` has, or edited again since), or why the reset is refused;
   *Hard reset* turns on only once that is read, and stays off on a refusal. It says that *Undo*
   puts the commits back but not the changes thrown away. A file changed after the question that
   it did not name stops the reset with nothing touched (*changed since the question*). With the

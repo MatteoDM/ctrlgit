@@ -207,7 +207,7 @@ pub(crate) struct Guard<'r> {
     /// Of `lost`, the files whose deletion is staged but that are still in the folder, which a
     /// restore to `HEAD` writes over ([`WorkingTreePreview::written_over`]).
     written_over: Vec<String>,
-    /// What only the staging area holds, with no file on disk, that the action throws away
+    /// The staged versions the action throws away that no commit and no file on disk holds
     /// ([`WorkingTreePreview::lost_staged`]); a Hard Reset's only.
     lost_staged: Vec<String>,
     /// The files marked *Assume Unchanged* with a staged change under a folder restored to
@@ -4160,10 +4160,11 @@ impl Guard<'_> {
     /// and that hold the index's content, for git's own check before the bin
     /// ([`HardResetPlan::run`]).
     ///
-    /// Reads: one `git diff --raw HEAD` and one `git diff --cached --diff-filter=A HEAD` (against
+    /// Reads: one `git diff --raw HEAD` and one `git diff --cached --raw HEAD` (against
     /// the commit before the first one), one `git diff-index --cached <commit>`, the files
     /// marked in process (or one `git ls-files -v`), and only when such files are on disk one `git
-    /// hash-object` of them; a `stat` per folder above the paths the commit writes, each once;
+    /// hash-object` of them; only when a file with changes on disk has a staged version the
+    /// commit lacks, one `git ls-files --stage` and one `git hash-object` of those files; a `stat` per folder above the paths the commit writes, each once;
     /// one `git ls-tree` only when something stands in its way.
     pub(crate) fn plan_a_hard_reset(&mut self, commit: &str) -> AppResult<Vec<String>> {
         let root = self.root;
@@ -4224,8 +4225,9 @@ impl Guard<'_> {
             &[
                 "diff",
                 "--cached",
-                "--name-status",
+                "--raw",
                 "-z",
+                "--no-abbrev",
                 "--no-renames",
                 "--ignore-submodules=all",
                 "--ita-visible-in-index",
@@ -4234,12 +4236,24 @@ impl Guard<'_> {
         )?;
         let mut added: Vec<String> = Vec::new();
         let mut staged_versions: Vec<String> = Vec::new();
+        // `:<modes> <base's id> <index's id> <status>`, then the path.
         let mut fields = staged.split('\0');
-        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            let mut parts = meta.trim_start_matches(':').split(' ');
+            let (Some(index_id), Some(status)) = (parts.nth(3), parts.next()) else {
+                continue;
+            };
             if status.starts_with('A') {
                 added.push(path.to_string());
             }
-            if !status.starts_with('D') && !status.starts_with('U') && !path.is_empty() {
+            // An entry of `git add -N` holds nothing (git shows it as the empty blob, as it
+            // shows a file staged empty): no version of it to lose.
+            let holds_nothing = status.starts_with('A') && EMPTY_BLOBS.contains(&index_id);
+            if !status.starts_with('D')
+                && !status.starts_with('U')
+                && !path.is_empty()
+                && !holds_nothing
+            {
                 staged_versions.push(path.to_string());
             }
         }
@@ -4247,13 +4261,32 @@ impl Guard<'_> {
         lost.extend(head.changed.iter().chain(&head.unmerged).cloned());
         lost.extend(added.iter().cloned());
         lost.retain(|path| a_file_on_disk(path));
-        // A version only the index holds, its file gone from the disk (`git add f; rm f`): the
-        // reset throws it away and the bin has nothing to take. Named apart, so the question and
-        // the reset without a question see it (counter-review of phase 2b). A path in the way of
-        // nothing on disk: no `stat` more than one per such file.
+        // A version only the index holds, which the reset throws away and the bin does not take:
+        // its file gone from the disk (`git add f; rm f`, counter-review of phase 2b), back to
+        // `HEAD`'s content (`git add f`, then `f` edited back: no diff against `HEAD` sees it),
+        // or holding a third content, which the bin takes instead (release review of
+        // 2026-12-06, I1, and its counter-review). Named apart, so the question and the reset
+        // without a question see it; not when the commit has that version (the index is the
+        // commit's there), which the reset writes back. The content on disk is read only for the
+        // files named above that have a staged version.
+        let written_by_the_commit =
+            |path: &String| commit_has.contains_key(path) || commit_lacks.contains(path);
+        let staged_and_named: Vec<String> = staged_versions
+            .iter()
+            .filter(|path| lost.contains(*path) && written_by_the_commit(path))
+            .cloned()
+            .collect();
+        let staged_elsewhere: HashSet<String> = if staged_and_named.is_empty() {
+            HashSet::new()
+        } else {
+            differing_from_index(root, staged_and_named)?
+                .into_iter()
+                .collect()
+        };
         let mut lost_staged: Vec<String> = staged_versions
             .into_iter()
-            .filter(|path| meta(path).is_none())
+            .filter(|path| written_by_the_commit(path))
+            .filter(|path| !lost.contains(path) || staged_elsewhere.contains(path))
             .collect();
         lost_staged.sort();
 
@@ -4504,6 +4537,13 @@ impl Guard<'_> {
         Ok(marked_written)
     }
 }
+
+/// The empty blob's id, in a SHA-1 and in a SHA-256 repository: what an entry of `git add -N`
+/// shows in a diff of the index.
+const EMPTY_BLOBS: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
 
 /// The repositories in the folders above `paths` (from the top of `root`, strictly below it)
 /// that git would reach writing or deleting those files, as folders ending in `/`: one with a

@@ -418,6 +418,69 @@ fn e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away() {
     );
 }
 
+/// Release review of 2026-12-06, I1: a version only the staging area holds, its file on disk
+/// edited back to what `HEAD` has, was thrown away by the reset unnamed: no diff against `HEAD`
+/// sees it, so the question said "Nothing uncommitted is thrown away" and the reset ran with its
+/// confirmation off. Now the reset without a question refuses it, naming it, and the question
+/// names it as lost for good.
+#[test]
+fn e2e_hard_reset_names_a_staged_version_whose_file_is_back_at_head() {
+    run_isolated!(
+        "e2e_hard_reset_names_a_staged_version_whose_file_is_back_at_head",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let second = head_hash(&repo);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            fs::write(repo.join("a.txt"), "staged work\n").expect("edit a.txt");
+            git(&repo, &["add", "a.txt"]);
+            // The file on disk back to what `HEAD` has; the staging area alone holds the work.
+            fs::write(repo.join("a.txt"), "one\ntwo\n").expect("edit a.txt back");
+            let mut d = Driver::open_with(&repo, |app| app.config.confirm_hard_reset = false);
+
+            d.app
+                .request_destructive(DestructiveAction::HardReset { hash: base.clone() });
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "nothing is asked");
+            d.run_until("the refusal", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Reset failed: Nothing was reset: it would throw away 'a.txt'")
+                    && status.contains("the Hard Reset confirmation is off"),
+                "{status}"
+            );
+            assert_eq!(head_hash(&repo), second);
+            assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "staged work\n");
+
+            d.app.config.confirm_hard_reset = true;
+            let read = ask_hard_reset(&mut d, &base);
+            assert!(read.preview.lost.is_empty(), "{:?}", read.preview);
+            assert_eq!(read.preview.lost_staged, ["a.txt"]);
+            d.settle();
+            assert!(
+                d.texts.iter().any(|hit| hit.text.contains(
+                    "the staged version of 'a.txt', which no commit and no file on disk holds"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("Nothing uncommitted")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Hard reset");
+            d.run_until("the reset", jobs_and_their_refresh_done);
+            assert_eq!(head_hash(&repo), base);
+            assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "one\n");
+        }
+    );
+}
+
 /// A file changed after the question, which it did not name, stops the reset before anything is
 /// touched ("changed since the question"); asked again, it is named and goes.
 #[test]
