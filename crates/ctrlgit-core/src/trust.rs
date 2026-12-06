@@ -33,6 +33,28 @@ pub struct RepoCommand {
     pub source: String,
     /// The command, or the hook's file.
     pub command: String,
+    /// What it is, decided here from the setting's real key: the source is only what the
+    /// question shows, and a subsection may hold anything (`hook.x: alias.y.command`).
+    pub kind: CommandKind,
+}
+
+/// What a [`RepoCommand`] is, for the trust question: it shows every command and only the first
+/// aliases, and says what a `core.worktree` elsewhere does. Read from the key git lists, never
+/// from the source shown (release review of 2026-12-06, B1 and B2: a subsection with
+/// `": alias."` in it hid a hook among the aliases left out, and a key cut at its sixth byte
+/// inside a character closed the app).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandKind {
+    /// A setting git runs a command for, a hook, a remote file, or what could not be read:
+    /// always shown.
+    Runs,
+    /// An alias (section `alias`, any case), listed only because the user's `help.autoCorrect`
+    /// runs git's guess, which may be any alias. An alias git calls on its own
+    /// (`alias.remote-<x>` for a remote helper it lacks) is [`CommandKind::Runs`].
+    Alias,
+    /// `core.worktree` taking git's working tree to another folder: no command, but git checks
+    /// files out and discards them there.
+    WorkingTreeElsewhere,
 }
 
 /// The name a repository is trusted under: its shared Git folder (`.git`, the same for all its
@@ -164,6 +186,7 @@ fn read_first_time(
             command: format!(
                 "(could not be read: more than {MAX_REPOSITORIES_READ} repositories and submodule Git folders)"
             ),
+            kind: CommandKind::Runs,
         });
         return false;
     }
@@ -242,6 +265,7 @@ fn collect_commands(opened: &Opened<'_>, dir: &Path, depth: usize, found: &mut V
             found.push(RepoCommand {
                 source: named("settings"),
                 command: why.to_string(),
+                kind: CommandKind::Runs,
             });
             return;
         }
@@ -317,6 +341,7 @@ fn collect_nested(
             command: format!(
                 "(could not be read: submodules nested more than {MAX_SUBMODULE_DEPTH} deep)"
             ),
+            kind: CommandKind::Runs,
         });
         return;
     }
@@ -365,6 +390,7 @@ fn collect_in_groups(
                                 "{} (its settings could not be read)",
                                 place.display()
                             ),
+                            kind: CommandKind::Runs,
                         }]
                     })
                 })
@@ -400,6 +426,7 @@ fn collect_git_folder(
             found.push(RepoCommand {
                 source: named(source),
                 command: "(could not be read: a Git folder there names another one in its commondir file)".to_string(),
+                kind: CommandKind::Runs,
             });
         }
         return;
@@ -428,6 +455,7 @@ fn push_unread_commondir(named: &dyn Fn(&str) -> String, found: &mut Vec<RepoCom
         found.push(RepoCommand {
             source: named(source),
             command: unread.to_string(),
+            kind: CommandKind::Runs,
         });
     }
 }
@@ -470,6 +498,7 @@ fn read_git_folder(
         found.push(RepoCommand {
             source: named("settings"),
             command: "(could not be read)".to_string(),
+            kind: CommandKind::Runs,
         });
     }
 
@@ -482,13 +511,20 @@ fn read_git_folder(
         entries
             .iter()
             .filter(|e| e.scope == "local" || e.scope == "worktree")
-            .filter(|e| {
-                runs_a_command_in(Some(rules_working_tree), &remotes, &e.key, &e.value)
-                    || (aliases_run && is_alias(e))
-            })
-            .map(|e| RepoCommand {
-                source: named(&e.key),
-                command: e.value.clone(),
+            .filter_map(|e| {
+                let kind =
+                    if runs_a_command_in(Some(rules_working_tree), &remotes, &e.key, &e.value) {
+                        CommandKind::Runs
+                    } else if aliases_run && is_alias(e) {
+                        CommandKind::Alias
+                    } else {
+                        return None;
+                    };
+                Some(RepoCommand {
+                    source: named(&e.key),
+                    command: e.value.clone(),
+                    kind,
+                })
             }),
     );
     if let Some(dir) = working_tree
@@ -619,6 +655,7 @@ fn checked_out_submodules(
             source: named("index"),
             command: "(could not be read: its gitlinks are submodules a fetch goes into)"
                 .to_string(),
+            kind: CommandKind::Runs,
         }),
     }
     let mut seen = HashSet::new();
@@ -747,6 +784,7 @@ fn module_git_folders(
                     command: format!(
                         "(could not be read: more than {MAX_MODULES_LOOKED_AT} folders under modules/)"
                     ),
+                    kind: CommandKind::Runs,
                 });
                 return git_folders;
             }
@@ -765,6 +803,7 @@ fn module_git_folders(
             command: format!(
                 "(could not be read: folders more than {MAX_MODULES_DEPTH} deep under modules/)"
             ),
+            kind: CommandKind::Runs,
         });
     }
     git_folders.sort();
@@ -819,6 +858,7 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
                     shown.display(),
                     entry.value
                 ),
+                kind: CommandKind::WorkingTreeElsewhere,
             })
         })
 }
@@ -898,6 +938,7 @@ fn legacy_remote_files(common_dir: &Path) -> Vec<RepoCommand> {
                         entry.file_name().to_string_lossy()
                     ),
                     command: first,
+                    kind: CommandKind::Runs,
                 }
             })
             .collect();
@@ -1076,6 +1117,7 @@ fn hooks_set_off_here(entries: &[Entry]) -> Vec<RepoCommand> {
             found.push(RepoCommand {
                 source: set_off_by.key.clone(),
                 command: command.value.clone(),
+                kind: CommandKind::Runs,
             });
         }
     }
@@ -1213,6 +1255,7 @@ fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand
                     return Some(RepoCommand {
                         source: format!("hook {name}"),
                         command: format!("{shown} (could not be read)"),
+                        kind: CommandKind::Runs,
                     });
                 }
             };
@@ -1230,6 +1273,7 @@ fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand
             Some(RepoCommand {
                 source: format!("hook {name}"),
                 command: shown,
+                kind: CommandKind::Runs,
             })
         })
         .collect();

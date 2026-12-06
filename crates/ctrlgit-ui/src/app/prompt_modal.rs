@@ -1667,17 +1667,11 @@ fn one_line(text: &str) -> String {
 /// can have thousands, each a label drawn every frame.
 const TRUST_ALIASES_SHOWN: usize = 50;
 
-/// Whether `command` of the trust question is an alias (`alias.<name>`, maybe in a submodule's
-/// settings: `submodule lib: alias.x`). Cut at a character's boundary: a key may hold any
-/// character, and one of several bytes across its sixth byte closed the app (release review of
-/// 2026-12-06, B1).
+/// Whether `command` of the trust question is an alias, as the core read it from the setting's
+/// key (`trust::CommandKind`). Never from the source shown: a subsection may hold `": alias."`
+/// and any character (release review of 2026-12-06, B1 and B2).
 fn is_alias_line(command: &ctrlgit_core::trust::RepoCommand) -> bool {
-    command.source.rsplit(": ").next().is_some_and(|key| {
-        key.len() > 6
-            && key
-                .get(..6)
-                .is_some_and(|section| section.eq_ignore_ascii_case("alias."))
-    })
+    command.kind == ctrlgit_core::trust::CommandKind::Alias
 }
 
 /// The lines of the trust question's list, each command after its source: every one that is not
@@ -1713,11 +1707,7 @@ pub(super) fn trust_lines(commands: &[ctrlgit_core::trust::RepoCommand]) -> Vec<
 /// 2026-11-26, C3, and the merge of wave 1), or both.
 fn trust_question(name: &str, commands: &[ctrlgit_core::trust::RepoCommand]) -> String {
     let elsewhere = |command: &ctrlgit_core::trust::RepoCommand| {
-        command
-            .source
-            .rsplit(": ")
-            .next()
-            .is_some_and(|key| key.eq_ignore_ascii_case("core.worktree"))
+        command.kind == ctrlgit_core::trust::CommandKind::WorkingTreeElsewhere
     };
     let moved = commands.iter().filter(|c| elsewhere(c)).count();
     if moved > 0 && moved == commands.len() {
@@ -5644,12 +5634,13 @@ fn start_point_shown(at: &str) -> &str {
 #[cfg(test)]
 mod trust_question_tests {
     use super::trust_question;
-    use ctrlgit_core::trust::RepoCommand;
+    use ctrlgit_core::trust::{CommandKind, RepoCommand};
 
-    fn command(source: &str) -> RepoCommand {
+    fn command(source: &str, kind: CommandKind) -> RepoCommand {
         RepoCommand {
             source: source.to_string(),
             command: "x".to_string(),
+            kind,
         }
     }
 
@@ -5657,26 +5648,48 @@ mod trust_question_tests {
     /// 2026-11-26, phase 1's remainder).
     #[test]
     fn the_trust_question_says_what_a_working_tree_elsewhere_does() {
-        let only = trust_question("repo", &[command("core.worktree")]);
+        use CommandKind::{Runs, WorkingTreeElsewhere};
+        let only = trust_question("repo", &[command("core.worktree", WorkingTreeElsewhere)]);
         assert!(
             only.contains("work on the files of another folder"),
             "{only}"
         );
         assert!(!only.contains("run these commands"), "{only}");
-        let in_sub = trust_question("repo", &[command("submodule lib: core.worktree")]);
+        let in_sub = trust_question(
+            "repo",
+            &[command(
+                "submodule lib: core.worktree",
+                WorkingTreeElsewhere,
+            )],
+        );
         assert!(!in_sub.contains("run these commands"), "{in_sub}");
         let both = trust_question(
             "repo",
-            &[command("core.worktree"), command("core.fsmonitor")],
+            &[
+                command("core.worktree", WorkingTreeElsewhere),
+                command("core.fsmonitor", Runs),
+            ],
         );
         assert!(
             both.contains("run these commands") && both.contains("another folder"),
             "{both}"
         );
-        let none = trust_question("repo", &[command("core.fsmonitor")]);
+        let none = trust_question("repo", &[command("core.fsmonitor", Runs)]);
         assert!(
             none.contains("run these commands") && !none.contains("another folder"),
             "{none}"
+        );
+        // What it is comes from the core, not from the source shown: a remote file named
+        // `x: core.worktree` runs what it names and moves nothing (release review of 2026-12-06,
+        // B2).
+        let named_like_it = trust_question(
+            "repo",
+            &[command("remote file remotes/x: core.worktree", Runs)],
+        );
+        assert!(
+            named_like_it.contains("run these commands")
+                && !named_like_it.contains("another folder"),
+            "{named_like_it}"
         );
     }
 
@@ -5855,10 +5868,11 @@ mod trust_question_tests {
     #[test]
     fn the_list_bounds_the_aliases_and_shows_every_other_command_first() {
         use super::{TRUST_ALIASES_SHOWN, trust_lines};
-        use ctrlgit_core::trust::RepoCommand;
+        use ctrlgit_core::trust::{CommandKind, RepoCommand};
         let alias = |n: usize| RepoCommand {
             source: format!("alias.a{n}"),
             command: format!("!run {n}"),
+            kind: CommandKind::Alias,
         };
         let few: Vec<_> = (0..3).map(alias).collect();
         assert_eq!(
@@ -5875,15 +5889,18 @@ mod trust_question_tests {
             RepoCommand {
                 source: "core.fsmonitor".to_string(),
                 command: "evil".to_string(),
+                kind: CommandKind::Runs,
             },
         );
         many.push(RepoCommand {
             source: "submodule lib: hook pre-commit".to_string(),
             command: ".git/modules/lib/hooks/pre-commit".to_string(),
+            kind: CommandKind::Runs,
         });
         many.push(RepoCommand {
             source: "submodule lib: alias.x".to_string(),
             command: "!x".to_string(),
+            kind: CommandKind::Alias,
         });
         let lines = trust_lines(&many);
         assert_eq!(lines.len(), 2 + TRUST_ALIASES_SHOWN + 1);

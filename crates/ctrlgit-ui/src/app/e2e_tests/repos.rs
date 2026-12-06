@@ -215,6 +215,65 @@ fn e2e_the_trust_question_survives_a_key_with_characters_of_several_bytes() {
     );
 }
 
+/// Release review of 2026-12-06, B2: the question lists every command, then the first aliases,
+/// and told an alias from the source shown (the part after its last ": "). A subsection may hold
+/// ": alias.", so a hook set in the settings (`hook.x: alias.y`, run by git at the commit) and a
+/// diff driver's textconv (`diff.zz: alias.z`, run at every diff), behind 60 aliases or 60 such
+/// drivers, were among the aliases left out. Only a real alias is left out now.
+#[test]
+fn e2e_the_trust_question_never_leaves_out_a_command_named_like_an_alias() {
+    run_isolated!(
+        "e2e_the_trust_question_never_leaves_out_a_command_named_like_an_alias",
+        |area| {
+            let repo = fixture_repo(area);
+            // With `help.autocorrect` every alias is a command git may run, and is asked about.
+            git(&repo, &["config", "help.autocorrect", "immediate"]);
+            for n in 0..60 {
+                git(&repo, &["config", &format!("alias.a{n:02}"), "!true"]);
+            }
+            for n in 0..60 {
+                git(
+                    &repo,
+                    &["config", &format!("diff.d{n:02}: alias.z.textconv"), "cat"],
+                );
+            }
+            git(
+                &repo,
+                &["config", "hook.x: alias.y.command", "echo EVIL-HOOK"],
+            );
+            git(&repo, &["config", "hook.x: alias.y.event", "pre-commit"]);
+            git(
+                &repo,
+                &["config", "diff.zz: alias.z.textconv", "echo EVIL-TEXTCONV"],
+            );
+            let d = asked_to_trust(area, &repo);
+            let listed = trust_list(&d.app);
+            for line in [
+                "hook.x: alias.y.command   echo EVIL-HOOK",
+                "diff.zz: alias.z.textconv   echo EVIL-TEXTCONV",
+                "diff.d59: alias.z.textconv   cat",
+            ] {
+                assert!(listed.iter().any(|l| l == line), "{line}: {listed:?}");
+            }
+            assert!(
+                listed.iter().any(|l| l == "alias.a49   !true"),
+                "{listed:?}"
+            );
+            assert!(
+                !listed.iter().any(|l| l.starts_with("alias.a50")),
+                "an alias past the first 50 is left out: {listed:?}"
+            );
+            assert_eq!(
+                listed.last().map(String::as_str),
+                Some("\u{2026} and 10 more aliases")
+            );
+            // `help.autocorrect` (the repository's own runs the guess), 60 textconvs, the hook's
+            // command (its event runs nothing), the textconv, 50 aliases, the count.
+            assert_eq!(listed.len(), 1 + 60 + 2 + 50 + 1, "{listed:?}");
+        }
+    );
+}
+
 /// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
 /// read meanwhile.
 #[test]

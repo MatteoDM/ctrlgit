@@ -610,6 +610,76 @@ fn the_users_autocorrect_makes_every_alias_of_the_repository_count() {
     assert!(commands_run_by(repo.to_str().unwrap()).is_empty());
 }
 
+/// Release review of 2026-12-06, B1 and B2: what each command is comes from the setting's real
+/// key, never from the source the question shows. A subsection may hold ": alias." and any
+/// character: a hook set in the settings named `x: alias.y` and a diff driver named `zz: alias.z`
+/// run a command, and the question took them for aliases, which it shows only the first 50 of.
+/// Only a key of section `alias` (any case) is an alias, and one git calls on its own
+/// (`alias.remote-<x>` for a helper it lacks) runs a command.
+#[test]
+fn what_a_command_is_comes_from_its_key_not_from_the_source_shown() {
+    use ctrlgit_core::trust::CommandKind;
+    let area = area("kinds");
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let global = area.0.join("global");
+    std::fs::write(&global, "[help]\n\tautocorrect = 1\n").unwrap();
+    let _global = GlobalSettings::set(&global);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "alias.st", "status"]);
+    git(&repo, &["config", "ALIAS.Up", "!true"]);
+    git(&repo, &["config", "hook.x: alias.y.command", "echo hook"]);
+    git(&repo, &["config", "hook.x: alias.y.event", "pre-commit"]);
+    git(&repo, &["config", "diff.zz: alias.z.textconv", "cat"]);
+    git(&repo, &["config", "diff.\u{e9}lan.textconv", "cat"]);
+    git(&repo, &["config", "remote.origin.url", "foo::bar"]);
+    git(&repo, &["config", "alias.remote-foo", "!true"]);
+
+    let found = commands_run_by(repo.to_str().unwrap());
+    let kinds: Vec<(&str, CommandKind)> =
+        found.iter().map(|c| (c.source.as_str(), c.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("alias.st", CommandKind::Alias),
+            ("alias.up", CommandKind::Alias),
+            // git writes it in the `[alias]` section already there.
+            ("alias.remote-foo", CommandKind::Runs),
+            ("hook.x: alias.y.command", CommandKind::Runs),
+            ("diff.zz: alias.z.textconv", CommandKind::Runs),
+            ("diff.\u{e9}lan.textconv", CommandKind::Runs),
+        ],
+        "{found:?}"
+    );
+
+    // The same keys in a submodule's settings are named after it, and are what they are.
+    let sub = repo.join("lib");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&sub, &["config", "alias.co", "checkout"]);
+    git(&sub, &["config", "diff.q: alias.r.textconv", "cat"]);
+    git(
+        &repo,
+        &["submodule", "-q", "add", sub.to_str().unwrap(), "lib"],
+    );
+    let found = commands_run_by(repo.to_str().unwrap());
+    let of_sub: Vec<(&str, CommandKind)> = found
+        .iter()
+        .filter(|c| c.source.starts_with("submodule lib: "))
+        .map(|c| (c.source.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        of_sub,
+        [
+            ("submodule lib: alias.co", CommandKind::Alias),
+            ("submodule lib: diff.q: alias.r.textconv", CommandKind::Runs),
+        ],
+        "{found:?}"
+    );
+}
+
 /// M2: a relative `core.hooksPath` in the user's global settings is a folder of each working
 /// tree (githooks(5)): the repository's tracked `.githooks` run, and are listed. An absolute one
 /// is the user's own folder.
@@ -657,6 +727,7 @@ fn a_relative_global_hooks_path_lists_the_repositorys_hooks_there() {
                 .join("reference-transaction")
                 .display()
                 .to_string(),
+            kind: ctrlgit_core::trust::CommandKind::Runs,
         }]
     );
 

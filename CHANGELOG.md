@@ -187,7 +187,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it showed its second half as one more line of the list. A line break or another control
   character in a value, or in the repository's folder name, is now shown as its escape (`\n`,
   `\u{7}`). The list also shows every command first and then the first 50 aliases and how many
-  more, instead of drawing thousands of lines for a repository with thousands of aliases.
+  more, instead of drawing thousands of lines for a repository with thousands of aliases. Only a
+  setting of the `alias` section is counted as an alias: a hook or a diff driver whose name only
+  looks like one (`hook.x: alias.y`) is always listed with the commands.
 - **The pull requests of a private repository say to sign in to `gh` or `glab` when no token is
   set.** GitHub and GitLab answer *Not Found* (HTTP 404), not *Unauthorized*, to a request
   without a token for a private repository, and the PULL REQUESTS section then said only

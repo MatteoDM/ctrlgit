@@ -481,6 +481,7 @@ impl CtrlGitApp {
                 vec![ctrlgit_core::trust::RepoCommand {
                     source: "settings".to_string(),
                     command: "(could not be read)".to_string(),
+                    kind: ctrlgit_core::trust::CommandKind::Runs,
                 }],
                 None,
             )
