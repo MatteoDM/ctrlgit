@@ -148,6 +148,73 @@ fn e2e_the_trust_question_says_where_a_long_core_worktree_leads_in_full() {
     );
 }
 
+/// Opens `repo`, not trusted, from a trusted repository of its own in `area`, and waits for the
+/// trust question.
+fn asked_to_trust(area: &Path, repo: &Path) -> Driver {
+    let other = area.join("other");
+    fs::create_dir_all(&other).expect("other repository");
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    // Driver::open waits for a change in the working tree.
+    fs::write(other.join("new.txt"), "new\n").expect("untracked file");
+    let other = canonical_path(&other).expect("canonical");
+    let mut d = Driver::open(&other);
+    d.app.open_repository(repo.display().to_string());
+    d.run_until("the trust question", |app| {
+        matches!(app.prompt_modal, Some(PromptModal::TrustRepository { .. }))
+    });
+    d.settle();
+    d
+}
+
+/// The lines the trust question lists for what it asks about now.
+fn trust_list(app: &CtrlGitApp) -> Vec<String> {
+    match &app.prompt_modal {
+        Some(PromptModal::TrustRepository { commands, .. }) => {
+            crate::app::prompt_modal::trust_lines(commands)
+        }
+        _ => panic!("no trust question"),
+    }
+}
+
+/// Release review of 2026-12-06, B1: a key whose sixth byte falls inside a character (git takes
+/// any subsection) closed the app as the question was drawn, on the UI thread: the question cut
+/// the key shown at its sixth byte to tell an alias. A diff driver, a hook set in the settings and
+/// a filter whose name holds ": " and characters of several bytes are each asked about, and
+/// listed.
+#[test]
+fn e2e_the_trust_question_survives_a_key_with_characters_of_several_bytes() {
+    run_isolated!(
+        "e2e_the_trust_question_survives_a_key_with_characters_of_several_bytes",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "diff.\u{e9}lan.textconv", "cat"]);
+            git(&repo, &["config", "hook.\u{e9}lan.command", "echo hook"]);
+            git(&repo, &["config", "hook.\u{e9}lan.event", "pre-commit"]);
+            git(
+                &repo,
+                &["config", "filter.a: \u{e9}\u{20ac}\u{20ac}x.clean", "cat"],
+            );
+            let mut d = asked_to_trust(area, &repo);
+            assert!(d.has("Trust This Repository?"), "{:?}", d.visible_labels());
+            let listed = trust_list(&d.app);
+            for line in [
+                "diff.\u{e9}lan.textconv   cat",
+                "hook.\u{e9}lan.command   echo hook",
+                "filter.a: \u{e9}\u{20ac}\u{20ac}x.clean   cat",
+            ] {
+                assert!(listed.iter().any(|l| l == line), "{line}: {listed:?}");
+            }
+            // Drawn again, and answered: the window goes on.
+            d.settle();
+            d.click_label("Don't Open");
+            assert!(d.app.prompt_modal.is_none());
+        }
+    );
+}
+
 /// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
 /// read meanwhile.
 #[test]

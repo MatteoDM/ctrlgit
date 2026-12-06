@@ -1668,13 +1668,16 @@ fn one_line(text: &str) -> String {
 const TRUST_ALIASES_SHOWN: usize = 50;
 
 /// Whether `command` of the trust question is an alias (`alias.<name>`, maybe in a submodule's
-/// settings: `submodule lib: alias.x`).
+/// settings: `submodule lib: alias.x`). Cut at a character's boundary: a key may hold any
+/// character, and one of several bytes across its sixth byte closed the app (release review of
+/// 2026-12-06, B1).
 fn is_alias_line(command: &ctrlgit_core::trust::RepoCommand) -> bool {
-    command
-        .source
-        .rsplit(": ")
-        .next()
-        .is_some_and(|key| key.len() > 6 && key[..6].eq_ignore_ascii_case("alias."))
+    command.source.rsplit(": ").next().is_some_and(|key| {
+        key.len() > 6
+            && key
+                .get(..6)
+                .is_some_and(|section| section.eq_ignore_ascii_case("alias."))
+    })
 }
 
 /// The lines of the trust question's list, each command after its source: every one that is not
@@ -1682,7 +1685,7 @@ fn is_alias_line(command: &ctrlgit_core::trust::RepoCommand) -> bool {
 /// then the first [`TRUST_ALIASES_SHOWN`] aliases and "… and N more aliases" for the rest. A
 /// bound on every line would let a repository push the command that matters past it with
 /// harmless ones (the counter-review of 06/12/2026).
-fn trust_lines(commands: &[ctrlgit_core::trust::RepoCommand]) -> Vec<String> {
+pub(super) fn trust_lines(commands: &[ctrlgit_core::trust::RepoCommand]) -> Vec<String> {
     let line = |command: &ctrlgit_core::trust::RepoCommand| {
         format!(
             "{}   {}",
