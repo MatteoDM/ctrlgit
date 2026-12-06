@@ -3508,7 +3508,17 @@ impl ChangesPlan<'_> {
                     None => listed.next().is_some(),
                 };
                 guard.mark_assumed_again()?;
-                guard.restore(Restore::CheckoutIndex, &everything)?;
+                if let Err(error) = guard.restore(Restore::CheckoutIndex, &everything) {
+                    // Nothing in the index for `checkout -- .` to take: `HEAD` with no file (a
+                    // first commit made with `--allow-empty`) leaves it empty after the reset,
+                    // and a sparse checkout whose folders hold none of `HEAD`'s files leaves only
+                    // entries marked Skip Worktree. git then refuses a pathspec that matches
+                    // nothing ("pathspec '.' did not match"), and there is nothing to check out:
+                    // the discard goes on to the clean. Read only when the checkout failed.
+                    if !nothing_to_check_out(root)? {
+                        return Err(error);
+                    }
+                }
             } else {
                 git_exec(root, &["read-tree", "--empty"])?;
             }
@@ -3535,6 +3545,14 @@ impl ChangesPlan<'_> {
             outcome: guard.outcome(),
         })
     }
+}
+
+/// Whether every entry of the index of `root` is marked Skip Worktree (none at all included):
+/// `git checkout -- .` has nothing to take then, and refuses. One `git ls-files -t`.
+fn nothing_to_check_out(root: &str) -> AppResult<bool> {
+    Ok(nul_separated(&git_exec(root, &["ls-files", "-z", "-t"])?)
+        .iter()
+        .all(|entry| entry.starts_with("S ")))
 }
 
 /// What *Discard All* ([`super::discard_all`]) would do, changing nothing.

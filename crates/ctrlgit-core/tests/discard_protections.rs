@@ -1290,3 +1290,90 @@ fn every_discard_reaching_a_broken_repository_under_a_name_not_utf8_refuses() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+// --- Roadmap cleanup 2026-12-05 ------------------------------------------------------------------
+
+/// *Discard all changes* when `HEAD` has no file (a first commit made with `--allow-empty`): the
+/// reset leaves the index empty, and `git checkout -- .` refuses an empty index ("pathspec '.'
+/// did not match"). It stopped there, the staged file out of the index but still on disk and the
+/// untracked one left. Everything goes, as `git reset --hard` and `git clean -fd` do.
+#[test]
+fn discard_all_when_head_has_no_file_discards_everything() {
+    for bin in [false, true] {
+        let area = Area::new(if bin { "empty_head_bin" } else { "empty_head" }, bin);
+        let repo = area.dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init(&repo);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+        write(&repo, "staged.txt", "staged\n");
+        git(&repo, &["add", "staged.txt"]);
+        write(&repo, "loose.txt", "untracked\n");
+        write(&repo, "dir/deep.txt", "untracked\n");
+
+        let result = discard_all(s(&repo));
+
+        assert!(result.is_ok(), "bin {bin}: {result:?}");
+        assert_eq!(
+            git(&repo, &["status", "--porcelain", "--untracked-files=all"]),
+            "",
+            "bin {bin}: something was left"
+        );
+        assert!(!repo.join("staged.txt").exists(), "bin {bin}");
+        assert!(!repo.join("loose.txt").exists(), "bin {bin}");
+        assert!(!repo.join("dir").exists(), "bin {bin}");
+        if bin {
+            assert!(anywhere_in_the_bin("staged.txt"));
+            assert!(anywhere_in_the_bin("loose.txt"));
+        }
+    }
+}
+
+/// The same with nothing staged: only untracked files, and the empty index of an empty `HEAD`.
+#[test]
+fn discard_all_when_head_has_no_file_and_nothing_is_staged() {
+    let area = Area::new("empty_head_untracked", false);
+    let repo = area.dir.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init(&repo);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    write(&repo, "loose.txt", "untracked\n");
+
+    let result = discard_all(s(&repo));
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.join("loose.txt").exists());
+}
+
+/// The same stop in a sparse checkout whose folders hold none of the commit's files (cone `c`,
+/// the files only under `a/` and `b/`): after the reset every entry of the index is marked Skip
+/// Worktree, and `git checkout -- .` refuses with the same "pathspec '.' did not match" (found
+/// by the counter-review of 2026-12-06 with git 2.56). Everything is discarded, and the files
+/// outside the sparse checkout stay as they are.
+#[test]
+fn discard_all_in_a_sparse_checkout_without_files_in_its_folders_discards_everything() {
+    let area = Area::new("sparse_empty_cone", false);
+    let repo = area.dir.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init(&repo);
+    write(&repo, "a/1.txt", "one\n");
+    write(&repo, "b/2.txt", "two\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "a and b"]);
+    git(&repo, &["sparse-checkout", "set", "--cone", "c"]);
+    assert!(!repo.join("a").exists());
+    write(&repo, "c/new.txt", "staged\n");
+    git(&repo, &["add", "c/new.txt"]);
+    write(&repo, "loose.txt", "untracked\n");
+
+    let result = discard_all(s(&repo));
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.join("c/new.txt").exists());
+    assert!(!repo.join("loose.txt").exists());
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        git(&repo, &["ls-files", "-t"]),
+        "S a/1.txt\nS b/2.txt\n",
+        "the files outside the sparse checkout stay out of it"
+    );
+}

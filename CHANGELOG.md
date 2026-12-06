@@ -166,6 +166,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   message (or none) once the hook stopped the rebase, and keep it: *Continue* then committed the
   old message instead of the one typed. The panel now takes the message git prepared whenever it
   changes, and still keeps what you type while it stays the same.
+- ***Discard all changes* works in a repository whose last commit has no files.** After a first
+  commit made with `git commit --allow-empty`, it stopped halfway with git's "pathspec '.' did
+  not match any file(s) known to git": the staged files had left the staging area but stayed in
+  the folder, and the untracked files were all still there. The same happened in a sparse
+  checkout whose folders hold none of the last commit's files. Everything is discarded now, as
+  `git reset --hard` and `git clean -fd` would do.
 
 ## [0.28.0] - 2026-12-03
 

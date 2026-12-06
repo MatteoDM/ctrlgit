@@ -181,14 +181,6 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-- [ ] ***Discard all* in un repository il cui HEAD non ha file** (un primo commit
-  `--allow-empty`; riprodotta il 05/12/2026 con un test core): il `checkout -- .` di
-  `run_guarded` (`ops/working_tree_guard.rs`, dopo il `reset`) fallisce con "pathspec '.' did not
-  match any file(s) known to git" e il discard si ferma prima del `clean`: il file in stage è stato
-  tolto dall'indice ma resta su disco, i non tracciati restano, e il messaggio è l'errore di git.
-  Fatto vuol dire: con l'indice vuoto dopo il `reset` niente `checkout`, il discard arriva in fondo,
-  e un test core lo prova (trovata dalla contro-revisione dell'unione della fase 7 con la passata
-  Windows, 26/11/2026; così anche prima).
 - [ ] **Il discard di una cartella lascia in stage un file *Assume Unchanged* con una modifica in
   stage** (review 2026-11-26, fase 2; riprodotta il 05/12/2026 con un test core):
   `discard_files(["dir"])` risponde `Ok`, il file e il suo segno restano (giusto), ma `git diff
