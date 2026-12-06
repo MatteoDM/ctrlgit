@@ -11,6 +11,11 @@ unite e spostate, e la lista unica per la sessione Windows, sono in
 [`reviews/PULIZIA_ROADMAP_2026-12-05.md`](reviews/PULIZIA_ROADMAP_2026-12-05.md).
 Gli aggiornamenti di prima sono nella storia di git di questo file.
 
+Revisione della release del 06/12/2026: [`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md)
+(diff `v0.28.0..3d9f537e`). B1, B2, I1, I3 e i minori 6, 9 e 23 corretti prima della release;
+I2 e 15 dei 27 minori (1–5, 7, 8, 10, 12–15, 22, 24, 25, uniti per tema; il 7 con ciò che resta del 6) sono nelle voci qui sotto che la citano; gli altri
+minori (11, 16–21, 26, 27) restano solo nel documento.
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -181,6 +186,26 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
+- [ ] **Dipendenza dalla versione di git del guard** (approvata da Matteo il 06/12/2026, da fare
+  dopo la release di quel giorno). Il guard dell'Hard Reset, dei discard e del rebase che mette da
+  parte i file prevede da sé che cosa git butterà, e per farlo ricopia regole di git
+  (`strbuf_realpath_forgiving`, `relative_url`, `is_nonbare_repository_dir`, come git accorcia i
+  nomi dei ref): se una git futura ne cambia una, la previsione sbaglia, fino a perdere ciò che la
+  conferma non ha nominato. Le scritture le fa sempre git; reftable e SHA-256 sono già gestiti
+  (`gitdir.rs`, `inproc.rs`). **Fatto quando**:
+  1. i test del guard e della semantica girano anche con la git più vecchia supportata e con
+     l'ultima uscita (per esempio in Docker sul nodo Windows, o qui), con scritto come si lanciano
+     e che cosa si fa quando esce una git nuova;
+  2. la versione minima di git è scritta nel README e controllata all'avvio, con un messaggio
+     chiaro (`ops/tools.rs` legge la versione ma non dichiara un minimo);
+  3. con un'estensione del repository (`extensions.*`) che CtrlGit non conosce il guard **non
+     rifiuta**: la conferma aggiunge una riga che dice che l'elenco di ciò che va perso potrebbe
+     essere incompleto, e decide l'utente; le estensioni note (`worktreeConfig`, `partialClone`,
+     `refStorage`, `objectFormat`…) vanno come oggi.
+
+  **Niente blocchi legati alla versione di git**: Matteo li ha esclusi, fermerebbero gli utenti a
+  ogni aggiornamento di Git for Windows.
+
 - [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
   sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su
@@ -191,7 +216,56 @@ Tra parentesi, i client che ce l'hanno.
   dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
   binario di prova, da ricreare come dice la fase 7).
 
+- [ ] **Dopo un conflitto, lo `squash` che segue tiene i commenti di git nel messaggio**
+  (revisione della release del 06/12/2026, I2; c'era già da `fb2d3b13`, rimandata da Matteo alla
+  release dopo quella del 06/12). *Continue Rebase* del pannello passa sempre un messaggio, quindi
+  CtrlGit lancia `git -c commit.cleanup=scissors rebase --continue`, e la `-c` vale anche per gli
+  `squash` dopo il passo fermo: il commit unito si chiama `# This is a combination of 2 commits.`
+  (`ops/operation.rs:613`, `:620-623`). **Fatto quando** per un rebase un messaggio uguale a quello
+  che git ha preparato (tolto il blocco `# Conflicts:`) continua senza la `-c`, uno cambiato
+  dall'utente fa prima il commit del passo fermo (`git commit --cleanup=whitespace -F …`, come il
+  cherry-pick) e poi `rebase --continue` senza la `-c`; un test core e un e2e: un conflitto seguito
+  da uno squash danno il messaggio di `git rebase --continue` (`a2: change l2\n\na3: add a3`). **M.**
+
 ### Media priorità
+
+- [ ] **Hard Reset: ciò che resta del costo del guard** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
+  minore 7 e il resto del 6). Il minore 6 è corretto prima della release: `HEAD` e il commit letti in-process,
+  le quattro letture di git in parallelo, `ls-files` + `hash-object` di I1 sostituiti da un `git
+  diff` del disco contro l'indice. Sul nodo Windows (release, Defender in tempo reale spento,
+  Cestino spento; 20 file modificati di cui 5 in stage, 10 non tracciati, reset al commit prima):
+  5 000 file da 1 043 a 439 ms dal clic alla fine (v0.28.0 251 ms), domanda da 397 a 95 ms;
+  100 000 file da 4 392 a 3 738 ms (v0.28.0 3 413 ms), domanda da 498 a 184 ms; processi git da 15
+  in fila a 9, quattro alla volta. Resta: una `lstat` per file e fino a tre per cartella dei percorsi
+  che il commit cambia, due volte (anteprima ed esecuzione: `big-reset`, 50 000 percorsi, 449–558
+  ms per lettura su Linux); con più di 1 000 file *Skip Worktree* una `lstat` per ognuno (96 118 su
+  `big-sparse`, minore 7); la misura con Defender acceso, non fatta (non si cambia la sua
+  configurazione sul nodo). **Fatto quando** le sonde vanno per cartella (`read_dir`), il ramo con
+  più di 1 000 file *Skip Worktree* non fa `lstat` che non usa, e una misura con Defender acceso
+  resta sotto il doppio di v0.28.0; numeri prima/dopo nel commit (un test `#[ignore]` che genera il
+  repository con `git fast-import`). **S–M.**
+
+- [ ] **Hard Reset su Windows con un file tenuto aperto** (stessa revisione, minore 8; percorso W5):
+  il Cestino prende parte dei file e si ferma, il reset non parte e il working tree resta a metà
+  (il messaggio lo dice). **Fatto quando** il reset controlla i file in uso prima del Cestino, come
+  già il rebase, e rifiuta senza toccare nulla nominando il file; test Windows. **S–M.**
+
+- [ ] **Due conferme distruttive dicono una cosa falsa** (stessa revisione, minori 10 e 12):
+  - *Discard all changes* dice di un file *Assume Unchanged* "it stays as it is", ma la sua modifica
+    in stage va via (`ops/working_tree_preview.rs:303-306`). **Fatto quando** la frase nomina la
+    modifica in stage che va;
+  - *Deinitialize Submodule…* con `.gitmodules` modificato e non in stage dice che il commit del
+    sottomodulo non è quello registrato e spinge a *Force* (`ops/submodule.rs:389`,
+    `deinit_needs_force` prende ogni errore di `git rm -n`). **Fatto quando** il dialogo dice la
+    ragione vera (`.gitmodules`) e offre *Stage .gitmodules* come *Delete This Submodule…*. **S.**
+
+- [ ] **Rebase: processi e sonde in più per il set-aside** (stessa revisione, minori 14 e 15): ogni
+  rebase lancia 3 git in più (`tracked_on_the_way`) anche senza niente da mettere da parte (740 →
+  926 ms su un `main` avanti di 5 000 commit), e il set-aside fa ~12 chiamate al file system per file
+  (20 000 file: ~1 s su Linux, ~7 s stimati su Windows; un `create_dir_all` per file).
+  **Fatto quando** un `log --name-status --diff-filter=D` economico decide se serve il
+  `--cherry-pick`, le cartelle si creano una volta, e i numeri prima/dopo sono misurati anche su
+  Windows. **S–M.**
 
 - [ ] ***Delete* e *Deinitialize* di un sottomodulo con un `.git` rotto in una cartella tracciata**
   (contro-revisione del 06/12/2026, resto della voce corretta quel giorno): la lettura cerca i
@@ -397,6 +471,58 @@ Pull request e CI (dallo stesso piano):
     è quella di *Switch to branch*, dove `refs/heads/b` staccherebbe HEAD;
   - *Range-Diff*: `new` (un ramo locale) accanto a un tag con il suo nome, e la base che sceglie
     da sé (`range_diff_base`, per esempio `origin/main`) accanto a un ramo locale `origin/main`.
+  - dalla [`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md) (minori 1–4), tutti
+    già in v0.28.0: *Create Tag Here…*, *Create Branch Here…* ed *Export Branch as Archive…* di un
+    ramo `b` con un tag `b` prendono il tag (`branch_menu.rs:1692-1699`, `:1744-1746`);
+    *Checkout tag 'b' (detached HEAD)* con un ramo `b` passa al ramo, e il gruppo *Tags* di *Add
+    Worktree* mette il ramo (`graph/canvas.rs:962-964`, `sidebar/mod.rs:3598`, `ops/branch.rs:81`);
+    *Pull From…* `origin`/`b` con un tag `b` sul remoto scarica il tag e dice che è andato
+    (`ops/remote.rs:182-185`); `branch_menu::revision_of` guarda solo i tag, non `refs/<nome>`.
+    **Fatto quando** ognuna nomina `refs/heads/…` o `refs/tags/…` (`branch_revision`), con un test
+    per ognuna come `deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`.
+
+- [ ] **Il rifiuto dell'Hard Reset a conferma spenta consiglia uno stash che non basta** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
+  minore 5): per un file **ignorato** dice "stash it with the untracked files included", che non lo
+  prende (serve `--all`); seguito il consiglio, lo stesso rifiuto (`ops/replay.rs:317-320`).
+  **Fatto quando** il consiglio dipende da cosa c'è (ignorati: `--all`) e un test lo segue fino al
+  reset. **S.**
+
+- [ ] ***Interactive Rebase 'a' onto 'b'* su Windows con centinaia di commit già in `b`** (stessa
+  revisione, minore 13): `empty_commits` mette tutti gli hash sulla riga di comando; oltre ~790
+  supera i 32 767 caratteri di CreateProcess (`interactive_rebase.rs:387-403`). **Fatto quando**
+  gli hash passano da `--stdin` e un test con 900 commit passa su Windows. **S.**
+
+- [ ] **Domanda di fiducia: due testi da stringere** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
+  minori 22 e 24; il 23, i caratteri di formato, è corretto prima della release): un valore con
+  molti spazi va a capo e la seconda metà parte dal bordo come un'altra riga (`prompt_modal.rs`,
+  `one_line` promette di più); la frase "Git runs them while CtrlGit only reads the repository"
+  vale anche per un hook `pre-push` o `pre-commit`, che git esegue solo al push o al commit.
+  **Fatto quando** ogni riga è una riga sola (niente `.wrap()` o un rientro per la continuazione) e
+  la frase distingue gli hook delle azioni; test unitari in `prompt_modal.rs`. **S.**
+
+- [ ] **Il nome della cartella senza escape fuori dalla domanda di fiducia** (controrevisione del
+  minore 23, 06/12/2026): la domanda mostra `r\u{202e}\u{200b}gpj.exe`, ma la barra delle schede
+  (`repo_tab_bar.rs`, `repo_display_name`), che all'avvio sta accanto alla domanda, la riga di
+  stato *Not opened: <name> (<folder>)* (`repo_tabs.rs`) e l'elenco dei repository fidati nelle
+  impostazioni (`settings/git.rs`) disegnano il nome com'è, cioè `rgpj.exe`. Rischio basso: stanno
+  prima o dopo la decisione, non dentro la domanda. **Fatto quando** i tre punti passano dallo
+  stesso escape della domanda (spostato in un modulo comune) e un test e2e li controlla con
+  U+202E. **S.**
+
+- [ ] **Su Windows un `git diff` fermato con *Cancel* può lasciare `index.lock`** (controrevisione
+  del minore 6, 06/12/2026; c'era già prima): `git diff` sul disco riscrive i dati `stat`
+  dell'indice quando trova un file solo toccato, e su Windows *Cancel* uccide git, che non toglie
+  il suo lock; `left_locks::writes_index` conta `status` ma non `diff`, così il lock resta fino
+  all'offerta di 30 s dopo. Il guard dell'Hard Reset ne lancia due a ogni lettura.
+  **Fatto quando** un `diff` senza `--cached` né `--no-index` conta come comando che scrive
+  l'indice, misurato il costo (risolvere la cartella di git e due `stat` per ogni diff dell'app,
+  anche quelli di un file a ogni selezione) e, se pesa, solo per i `diff` dei guard; test Windows
+  con un *Cancel* a metà. **S.**
+
+- [ ] **Palette: dopo un comando a due passi `Ctrl+Shift+P` mette il cursore prima di `> `**
+  (stessa revisione, minore 25; riprodotto due volte): quello che si scrive diventa una ricerca di
+  file (`abc>`). **Fatto quando** `open()` porta il cursore in fondo e un e2e lo prova dopo
+  *Interactive Rebase Current Branch onto…*. **S.**
 
 - [ ] **Un ramo locale chiamato `LOCAL` o come un remoto, come bersaglio del trascinamento**
   (contro-revisione del 05/12/2026, c'era già prima): `drop_menu_offers` lo prende per l'intestazione
