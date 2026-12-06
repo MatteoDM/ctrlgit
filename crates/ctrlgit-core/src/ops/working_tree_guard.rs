@@ -1367,6 +1367,24 @@ impl<'r> Guard<'r> {
         )
     }
 
+    /// Takes back the staged change of the files marked *Assume Unchanged* under a folder
+    /// restored to `HEAD` by `git restore --source=HEAD --staged --worktree`, which leaves them
+    /// out by name ([`Guard::restore`]): what *Discard all changes* does with its `git reset`
+    /// (577b0d76). `git reset HEAD -- <files>` puts their index entries back at `HEAD`'s and
+    /// leaves their working tree; it drops their mark, which [`Guard::mark_assumed_again`] puts
+    /// back. Nothing runs when there is no such file.
+    pub(crate) fn unstage_assumed(&self) -> AppResult<()> {
+        if self.assumed_staged.is_empty() {
+            return Ok(());
+        }
+        run_or_one_by_one(
+            self.root,
+            &["reset", "-q", "HEAD"],
+            &literal_pathspecs(&self.assumed_staged),
+        )?;
+        self.mark_assumed_again()
+    }
+
     /// Reads the files marked *Assume Unchanged* now, before a `git reset` that rewrites their
     /// index entries and drops the mark (a file with a staged change, code review 2026-11-26,
     /// counter-review of phase 2). In process, or one `git ls-files -v`.

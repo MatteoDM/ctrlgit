@@ -1344,6 +1344,57 @@ fn discard_all_when_head_has_no_file_and_nothing_is_staged() {
     assert!(!repo.join("loose.txt").exists());
 }
 
+/// A discard of a folder holding a file marked *Assume Unchanged* with a staged change: the
+/// staged change goes (`git diff --cached` lists nothing), the file's local content and its mark
+/// stay, as *Discard all changes* does since 577b0d76.
+#[test]
+fn a_discard_of_a_folder_takes_back_the_staged_change_of_an_assume_unchanged_file() {
+    for bin in [false, true] {
+        let area = Area::new(
+            if bin {
+                "assumed_staged_bin"
+            } else {
+                "assumed_staged"
+            },
+            bin,
+        );
+        let parent = area.parent();
+        write(&parent, "dir/assumed.cfg", "committed\n");
+        write(&parent, "dir/other.txt", "committed\n");
+        git(&parent, &["add", "dir"]);
+        git(&parent, &["commit", "-qm", "dir"]);
+        write(&parent, "dir/assumed.cfg", "staged\n");
+        git(&parent, &["add", "dir/assumed.cfg"]);
+        set_assume_unchanged(s(&parent), &["dir/assumed.cfg".to_string()], true).unwrap();
+        write(&parent, "dir/assumed.cfg", "mine\n");
+        write(&parent, "dir/other.txt", "changed\n");
+
+        let result = ctrlgit_core::ops::discard_files(s(&parent), &["dir".to_string()]);
+
+        assert!(result.is_ok(), "bin {bin}: {result:?}");
+        assert_eq!(
+            git(&parent, &["diff", "--cached", "--name-only"]),
+            "",
+            "bin {bin}: the staged change of the assume-unchanged file stayed"
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("dir/assumed.cfg")).unwrap(),
+            "mine\n",
+            "bin {bin}: the assume-unchanged file was overwritten"
+        );
+        assert_eq!(
+            git(&parent, &["ls-files", "-v", "dir/assumed.cfg"]).trim(),
+            "h dir/assumed.cfg",
+            "bin {bin}: the mark was lost"
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("dir/other.txt")).unwrap(),
+            "committed\n",
+            "bin {bin}"
+        );
+    }
+}
+
 /// The same stop in a sparse checkout whose folders hold none of the commit's files (cone `c`,
 /// the files only under `a/` and `b/`): after the reset every entry of the index is marked Skip
 /// Worktree, and `git checkout -- .` refuses with the same "pathspec '.' did not match" (found

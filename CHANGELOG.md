@@ -172,6 +172,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the folder, and the untracked files were all still there. The same happened in a sparse
   checkout whose folders hold none of the last commit's files. Everything is discarded now, as
   `git reset --hard` and `git clean -fd` would do.
+- **Discarding a folder takes back the staged change of a file marked Assume Unchanged in it.**
+  The discard answered *Discarded* but left that staged change in place (`git diff --cached`
+  still listed the file). It now does what *Discard all changes* does: the staged change goes,
+  and the file keeps its local changes and its mark.
 
 ## [0.28.0] - 2026-12-03
 

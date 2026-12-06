@@ -718,6 +718,7 @@ fn discard_files_as(
         if !tracked.is_empty() {
             if has_head {
                 guard.restore(Restore::From("HEAD"), tracked)?;
+                guard.unstage_assumed()?;
             } else {
                 for batch in command_line_batches(tracked) {
                     let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];

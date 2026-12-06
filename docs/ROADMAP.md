@@ -181,13 +181,6 @@ Tra parentesi, i client che ce l'hanno.
   dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
   quella del 01/12 altri due (F1, F2 della review).
 
-- [ ] **Il discard di una cartella lascia in stage un file *Assume Unchanged* con una modifica in
-  stage** (review 2026-11-26, fase 2; riprodotta il 05/12/2026 con un test core):
-  `discard_files(["dir"])` risponde `Ok`, il file e il suo segno restano (giusto), ma `git diff
-  --cached` lo elenca ancora, e il messaggio non lo dice. *Discard all changes* lo fa giusto
-  (`577b0d76`: la modifica in stage va, file e segno restano), la cartella no: la sua `restore`
-  esclude il file (`:(exclude,literal)dir/assumed.cfg`) e il segno non si rimette dopo un `reset`.
-  Fatto: la cartella come *Discard all*, con un test core della cartella.
 - [ ] ***Delete* e *Deinitialize* di un sottomodulo con dentro una cartella dal `.git` rotto o un
   repository bare** (sospetto della pulizia del 05/12/2026, dalla verifica Windows 2026-12-02,
   10): `work_deinit_deletes` (`ops/submodule.rs:1341`) conta il lavoro da `changed`, `untracked` e
@@ -563,9 +556,8 @@ Pull request e CI (dallo stesso piano):
     senza modifica in stage, ma la domanda non lo nomina; da decidere.
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
-  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; il file *Assume Unchanged*
-  in stage dopo il discard di una cartella è in *Alta priorità*, l'unstage non contato nella voce
-  *Discard all changes e i file in stage di un repository rotto*, B25 in *Media priorità*):
+  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; l'unstage non contato nella
+  voce *Discard all changes e i file in stage di un repository rotto*, B25 in *Media priorità*):
   - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3; scelta:
     "not read is not safe", `trust.rs`; da decidere se saltarlo come fa git);
   - in una selezione multipla un repository embedded non si riconosce come tale (solo dal diff
