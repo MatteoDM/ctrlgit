@@ -1,13 +1,15 @@
 //! Branches and their upstream: set and unset without a push (`git branch --set-upstream-to`,
 //! `--unset-upstream`), the clean-up of merged and gone branches, a branch merged or
-//! fast-forwarded to with a tag of its name beside it, and a remote branch checked out or reset
-//! to with a local branch of its name beside it.
+//! fast-forwarded to with a tag of its name beside it, a remote branch checked out or reset
+//! to with a local branch of its name beside it, and a branch or tag deleted on the remote with
+//! the other of its name there.
 
 mod common;
 
 use ctrlgit_core::ops::{
-    branch_cleanup, checkout, delete_branches, fast_forward, fast_forward_branch,
-    local_name_of_remote_branch, merge, reset_branch_to_remote, set_upstream, unset_upstream,
+    branch_cleanup, checkout, delete_branches, delete_remote_branch, delete_remote_tag,
+    fast_forward, fast_forward_branch, local_name_of_remote_branch, merge,
+    remove_worktree_and_branch, reset_branch_to_remote, set_upstream, unset_upstream,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -492,4 +494,106 @@ fn resetting_a_branch_to_its_remote_branch_takes_it_not_a_local_branch_of_its_na
         reset_branch_to_remote(&root, "refs/remotes/origin/feature").expect("check out feature");
     assert_eq!(said, "Checked out 'feature' tracking 'origin/feature'");
     assert_eq!(rev("refs/heads/feature"), tip);
+}
+
+/// The refs the remote `origin.git` of `area` has.
+fn remote_refs(area: &Area) -> Vec<String> {
+    git(&area.origin(), &["for-each-ref", "--format=%(refname)"])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Release review of 2026-12-06, I3: *Delete branch 'origin/b' on its remote* ran `git push
+/// origin --delete b`. With the branch gone from the remote (a colleague deleted it; `origin/b`
+/// still listed here) git took `b` for the remote's tag `b` and deleted the tag, and the status
+/// bar said the branch was deleted. The push names `refs/heads/b`: the tag stays, and git only
+/// forgets `origin/b` here. The other deletions that push (a tag, the branch of a worktree
+/// removed with it) name theirs in full too: a branch of the tag's name, a tag of the branch's,
+/// stay. Through a `file://` remote, as git pushes to a server.
+#[test]
+fn deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name() {
+    let area = Area::new("delete_remote_named_like_tag");
+    let me = area.me();
+    let root = area.root();
+    let url = format!(
+        "file:///{}",
+        area.origin()
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    git(&me, &["remote", "set-url", "origin", &url]);
+    git(&me, &["tag", "b"]);
+    git(&me, &["switch", "-q", "-c", "b"]);
+    area.commit("b.txt", "on b");
+    git(
+        &me,
+        &["push", "-q", "--set-upstream", "origin", "refs/heads/b"],
+    );
+    git(&me, &["push", "-q", "origin", "refs/tags/b"]);
+    git(&me, &["switch", "-q", "main"]);
+    git(&area.origin(), &["update-ref", "-d", "refs/heads/b"]);
+    assert!(remote_refs(&area).contains(&"refs/tags/b".to_string()));
+
+    delete_remote_branch(&root, "origin/b").expect("delete origin/b");
+    let there = remote_refs(&area);
+    assert!(there.contains(&"refs/tags/b".to_string()), "{there:?}");
+    assert!(!there.contains(&"refs/heads/b".to_string()), "{there:?}");
+    assert!(
+        git_ok(
+            &me,
+            &["rev-parse", "--verify", "-q", "refs/remotes/origin/b"]
+        )
+        .is_none(),
+        "origin/b forgotten here"
+    );
+
+    // Branch and tag both on the remote: only the branch goes, named in full or not.
+    git(&me, &["push", "-q", "origin", "refs/heads/b"]);
+    delete_remote_branch(&root, "refs/remotes/origin/b").expect("delete the branch");
+    let there = remote_refs(&area);
+    assert!(there.contains(&"refs/tags/b".to_string()), "{there:?}");
+    assert!(!there.contains(&"refs/heads/b".to_string()), "{there:?}");
+
+    // A tag deleted on the remote, a branch of its name there: the branch stays.
+    git(&me, &["push", "-q", "origin", "refs/heads/b"]);
+    delete_remote_tag(&root, "origin", "b").expect("delete the tag");
+    let there = remote_refs(&area);
+    assert!(there.contains(&"refs/heads/b".to_string()), "{there:?}");
+    assert!(!there.contains(&"refs/tags/b".to_string()), "{there:?}");
+
+    // A worktree removed with its branch and that branch on the remote, a tag of its name
+    // there: the tag stays.
+    let wt = area.0.join("wt");
+    git(
+        &me,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "w",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    git(
+        &me,
+        &["push", "-q", "--set-upstream", "origin", "refs/heads/w"],
+    );
+    git(&me, &["tag", "w"]);
+    git(&me, &["push", "-q", "origin", "refs/tags/w"]);
+    git(&me, &["fetch", "-q", "origin"]);
+    remove_worktree_and_branch(
+        &root,
+        wt.to_str().unwrap(),
+        false,
+        Some("w"),
+        Some(("origin", "w")),
+    )
+    .expect("remove the worktree, its branch and the remote branch");
+    let there = remote_refs(&area);
+    assert!(there.contains(&"refs/tags/w".to_string()), "{there:?}");
+    assert!(!there.contains(&"refs/heads/w".to_string()), "{there:?}");
 }

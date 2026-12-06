@@ -42,6 +42,9 @@ two-face = { workspace = true }
 image = { workspace = true }
 portable-pty = "0.9"
 vt100 = "0.18"
+# The trust question shows the format characters of a repository's value as escapes (bidi
+# overrides, zero-width spaces): the Unicode category of a character. egui's text already uses it.
+unicode-general-category = "1.1"
 
 [dev-dependencies]
 # egui-winit reads what window_state.rs writes (its tests).

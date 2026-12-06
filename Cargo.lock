@@ -1221,6 +1221,7 @@ dependencies = [
  "serde_json",
  "syntect",
  "two-face",
+ "unicode-general-category",
  "vt100",
  "which",
 ]

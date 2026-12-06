@@ -1314,7 +1314,7 @@ pub fn past_cancelling() {
     CANCEL.with(|current| *current.borrow_mut() = None);
 }
 
-fn current_cancel() -> Option<std::sync::Arc<AtomicBool>> {
+pub(crate) fn current_cancel() -> Option<std::sync::Arc<AtomicBool>> {
     CANCEL.with(|current| current.borrow().clone())
 }
 

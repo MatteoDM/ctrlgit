@@ -52,6 +52,7 @@ impl NestedTrust {
             vec![RepoCommand {
                 source: "settings".to_string(),
                 command: "(could not be read)".to_string(),
+                kind: crate::trust::CommandKind::Runs,
             }]
         };
         let Some(key) = Self::check_key(dir) else {
@@ -625,6 +626,7 @@ mod tests {
         RepoCommand {
             source: source.to_string(),
             command: command.to_string(),
+            kind: crate::trust::CommandKind::Runs,
         }
     }
 

@@ -148,6 +148,176 @@ fn e2e_the_trust_question_says_where_a_long_core_worktree_leads_in_full() {
     );
 }
 
+/// Opens `repo`, not trusted, from a trusted repository of its own in `area`, and waits for the
+/// trust question.
+fn asked_to_trust(area: &Path, repo: &Path) -> Driver {
+    let other = area.join("other");
+    fs::create_dir_all(&other).expect("other repository");
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    // Driver::open waits for a change in the working tree.
+    fs::write(other.join("new.txt"), "new\n").expect("untracked file");
+    let other = canonical_path(&other).expect("canonical");
+    let mut d = Driver::open(&other);
+    d.app.open_repository(repo.display().to_string());
+    d.run_until("the trust question", |app| {
+        matches!(app.prompt_modal, Some(PromptModal::TrustRepository { .. }))
+    });
+    d.settle();
+    d
+}
+
+/// The lines the trust question lists for what it asks about now.
+fn trust_list(app: &CtrlGitApp) -> Vec<String> {
+    match &app.prompt_modal {
+        Some(PromptModal::TrustRepository { commands, .. }) => {
+            crate::app::prompt_modal::trust_lines(commands)
+        }
+        _ => panic!("no trust question"),
+    }
+}
+
+/// Release review of 2026-12-06, B1: a key whose sixth byte falls inside a character (git takes
+/// any subsection) closed the app as the question was drawn, on the UI thread: the question cut
+/// the key shown at its sixth byte to tell an alias. A diff driver, a hook set in the settings and
+/// a filter whose name holds ": " and characters of several bytes are each asked about, and
+/// listed.
+#[test]
+fn e2e_the_trust_question_survives_a_key_with_characters_of_several_bytes() {
+    run_isolated!(
+        "e2e_the_trust_question_survives_a_key_with_characters_of_several_bytes",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "diff.\u{e9}lan.textconv", "cat"]);
+            git(&repo, &["config", "hook.\u{e9}lan.command", "echo hook"]);
+            git(&repo, &["config", "hook.\u{e9}lan.event", "pre-commit"]);
+            git(
+                &repo,
+                &["config", "filter.a: \u{e9}\u{20ac}\u{20ac}x.clean", "cat"],
+            );
+            let mut d = asked_to_trust(area, &repo);
+            assert!(d.has("Trust This Repository?"), "{:?}", d.visible_labels());
+            let listed = trust_list(&d.app);
+            for line in [
+                "diff.\u{e9}lan.textconv   cat",
+                "hook.\u{e9}lan.command   echo hook",
+                "filter.a: \u{e9}\u{20ac}\u{20ac}x.clean   cat",
+            ] {
+                assert!(listed.iter().any(|l| l == line), "{line}: {listed:?}");
+            }
+            // Drawn again, and answered: the window goes on.
+            d.settle();
+            d.click_label("Don't Open");
+            assert!(d.app.prompt_modal.is_none());
+        }
+    );
+}
+
+/// Release review of 2026-12-06, B2: the question lists every command, then the first aliases,
+/// and told an alias from the source shown (the part after its last ": "). A subsection may hold
+/// ": alias.", so a hook set in the settings (`hook.x: alias.y`, run by git at the commit) and a
+/// diff driver's textconv (`diff.zz: alias.z`, run at every diff), behind 60 aliases or 60 such
+/// drivers, were among the aliases left out. Only a real alias is left out now.
+#[test]
+fn e2e_the_trust_question_never_leaves_out_a_command_named_like_an_alias() {
+    run_isolated!(
+        "e2e_the_trust_question_never_leaves_out_a_command_named_like_an_alias",
+        |area| {
+            let repo = fixture_repo(area);
+            // With `help.autocorrect` every alias is a command git may run, and is asked about.
+            git(&repo, &["config", "help.autocorrect", "immediate"]);
+            for n in 0..60 {
+                git(&repo, &["config", &format!("alias.a{n:02}"), "!true"]);
+            }
+            for n in 0..60 {
+                git(
+                    &repo,
+                    &["config", &format!("diff.d{n:02}: alias.z.textconv"), "cat"],
+                );
+            }
+            git(
+                &repo,
+                &["config", "hook.x: alias.y.command", "echo EVIL-HOOK"],
+            );
+            git(&repo, &["config", "hook.x: alias.y.event", "pre-commit"]);
+            git(
+                &repo,
+                &["config", "diff.zz: alias.z.textconv", "echo EVIL-TEXTCONV"],
+            );
+            let d = asked_to_trust(area, &repo);
+            let listed = trust_list(&d.app);
+            for line in [
+                "hook.x: alias.y.command   echo EVIL-HOOK",
+                "diff.zz: alias.z.textconv   echo EVIL-TEXTCONV",
+                "diff.d59: alias.z.textconv   cat",
+            ] {
+                assert!(listed.iter().any(|l| l == line), "{line}: {listed:?}");
+            }
+            assert!(
+                listed.iter().any(|l| l == "alias.a49   !true"),
+                "{listed:?}"
+            );
+            assert!(
+                !listed.iter().any(|l| l.starts_with("alias.a50")),
+                "an alias past the first 50 is left out: {listed:?}"
+            );
+            assert_eq!(
+                listed.last().map(String::as_str),
+                Some("\u{2026} and 10 more aliases")
+            );
+            // `help.autocorrect` (the repository's own runs the guess), 60 textconvs, the hook's
+            // command (its event runs nothing), the textconv, 50 aliases, the count.
+            assert_eq!(listed.len(), 1 + 60 + 2 + 50 + 1, "{listed:?}");
+        }
+    );
+}
+
+/// Release review of 2026-12-06, minor 23: a format character in a value, in the folder's name or
+/// in its path drew as nothing (`key\u{202e}\u{200b}txt.exe` read as `keytxt.exe`, and a renderer
+/// that heeds bidi would reverse its end), so a command could read as another. The question shows
+/// each as its escape, and draws none of them.
+#[test]
+fn e2e_the_trust_question_shows_format_characters_as_escapes() {
+    run_isolated!(
+        "e2e_the_trust_question_shows_format_characters_as_escapes",
+        |area| {
+            let made = fixture_repo(area);
+            let repo = area.join("r\u{202e}\u{200b}gpj.exe");
+            fs::rename(&made, &repo).expect("rename the repository");
+            let repo = canonical_path(&repo).expect("canonical");
+            git(
+                &repo,
+                &[
+                    "config",
+                    "core.sshCommand",
+                    "ssh -i key\u{202e}\u{200b}txt.exe",
+                ],
+            );
+            let d = asked_to_trust(area, &repo);
+            let drawn: Vec<&str> = d.texts.iter().map(|hit| hit.text.as_str()).collect();
+            for said in [
+                // git lists the key in lower case.
+                "core.sshcommand   ssh -i key\\u{202e}\\u{200b}txt.exe",
+                "'r\\u{202e}\\u{200b}gpj.exe'",
+                "r\\u{202e}\\u{200b}gpj.exe",
+            ] {
+                assert!(
+                    drawn.iter().any(|text| text.contains(said)),
+                    "{said}: {drawn:?}"
+                );
+            }
+            assert!(
+                !drawn
+                    .iter()
+                    .any(|text| text.contains(['\u{202e}', '\u{200b}'])),
+                "{drawn:?}"
+            );
+        }
+    );
+}
+
 /// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
 /// read meanwhile.
 #[test]

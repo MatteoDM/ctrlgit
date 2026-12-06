@@ -43,7 +43,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   away the work inside submodules. **Its confirmation now says what goes**: it opens at once,
   reads the working tree in the background and then names the files the reset throws away (the
   first eight, and how many more) and whether they go to the bin or are lost for good (the bin
-  off, or a staged version whose file was deleted), or why the reset is refused;
+  off, or a staged version that no commit and no file on disk holds: its file deleted, edited
+  back to what `HEAD` has, or edited again since), or why the reset is refused;
   *Hard reset* turns on only once that is read, and stays off on a refusal. It says that *Undo*
   puts the commits back but not the changes thrown away. A file changed after the question that
   it did not name stops the reset with nothing touched (*changed since the question*). With the
@@ -172,10 +173,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the folder, and the untracked files were all still there. The same happened in a sparse
   checkout whose folders hold none of the last commit's files. Everything is discarded now, as
   `git reset --hard` and `git clean -fd` would do.
-- **Discarding a folder takes back the staged change of a file marked Assume Unchanged in it.**
-  The discard answered *Discarded* but left that staged change in place (`git diff --cached`
-  still listed the file). It now does what *Discard all changes* does: the staged change goes,
-  and the file keeps its local changes and its mark.
 - ***Deinitialize Submodule…* and *Delete This Submodule…* name a broken repository inside the
   submodule.** A folder in the submodule whose `.git` git cannot open (a half-copied clone) is
   shown by no list, and `git submodule deinit` deleted it with the submodule's folder, its history
@@ -185,9 +182,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A value with a line break can no longer pass for another line of *Trust This Repository?*.**
   The question drew a value of the repository's settings as it is, so a command with a line break
   in it showed its second half as one more line of the list. A line break or another control
-  character in a value, or in the repository's folder name, is now shown as its escape (`\n`,
-  `\u{7}`). The list also shows every command first and then the first 50 aliases and how many
-  more, instead of drawing thousands of lines for a repository with thousands of aliases.
+  character in a value, or in the repository's folder name or path, is now shown as its escape
+  (`\n`, `\u{7}`), and so is a character drawn as nothing (a bidi override such as `\u{202e}`, a
+  zero-width space `\u{200b}`, any format character, a variation selector), with which a command
+  could read as another. The list also shows every command first and then the first 50 aliases and
+  how many more, instead of drawing thousands of lines for a repository with thousands of aliases.
+  Only a setting of the `alias` section is counted as an alias: a hook or a diff driver whose name
+  only looks like one (`hook.x: alias.y`) is always listed with the commands.
 - **The pull requests of a private repository say to sign in to `gh` or `glab` when no token is
   set.** GitHub and GitLab answer *Not Found* (HTTP 404), not *Unauthorized*, to a request
   without a token for a private repository, and the PULL REQUESTS section then said only
@@ -204,6 +205,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The README no longer offers macOS packages.** The releases since v0.25.0 have no `.dmg`; the
   installation table listed them all the same. It now says there are no official builds for macOS
   for now, and how to build CtrlGit from the source there.
+- **Deleting a remote branch that is already gone there no longer deletes the remote's tag of its
+  name.** *Delete branch 'origin/b' on its remote* pushed the deletion of `b`, and when a colleague
+  had already deleted the branch (while `origin/b` was still listed here) git took the remote's tag
+  `b` for it and deleted the tag, a release tag named like a branch included, while the status bar
+  said the branch was deleted. The deletion now names the branch in full (`refs/heads/b`): the tag
+  stays, and `origin/b` is only forgotten here.
 
 ## [0.28.0] - 2026-12-03
 

@@ -2239,3 +2239,35 @@ Una pull con rebase resta di git. Restano come in git gli scambi cartella/file (
 dove un commit mette una cartella, o viceversa).
 
 Test: `tests/rebase_untracked_in_the_way.rs`.
+
+### 54. Hard Reset: una versione solo in stage con il file tornato com'è in `HEAD` (revisione della release del 06/12/2026, I1)
+
+`git add f`, poi `f` riportato su disco al contenuto di `HEAD`: la versione in stage la tiene solo
+l'indice, e `git reset --hard` la butta. La lettura del guard vedeva il lavoro da perdere con `git
+diff HEAD` (il disco contro `HEAD`, che qui non vede nulla) e a parte le versioni in stage senza
+file su disco: questa non cadeva in nessuna delle due, la domanda diceva "Nothing uncommitted is
+thrown away" e, a conferma spenta, il reset partiva. Il blob restava solo fra gli oggetti
+irraggiungibili. Ora `lost_staged` prende ogni versione in stage che nessun commit e nessun file su
+disco tiene, purché il commit di destinazione non abbia proprio quella versione (allora il reset la
+riscrive): il file sparito, tornato com'è in `HEAD`, o con un terzo contenuto (la contro-revisione:
+il Cestino prendeva quello, la versione in stage andava persa senza nome; anche con
+`diff.autoRefreshIndex=false`, che fa elencare a `git diff HEAD` un file solo toccato). Per
+quest'ultimo caso il contenuto su disco si legge (`ls-files --stage` e `hash-object`) solo per i file
+già nominati che hanno una versione in stage; dal minore 6 della stessa revisione è un `git diff` del
+disco contro l'indice (per contenuto, con `diff.autoRefreshIndex=true`), letto in parallelo con le
+altre tre letture del guard. Una voce di `git add -N` non tiene nulla e non è
+nominata. La domanda dice "which no commit and no file on disk holds", il reset a conferma spenta
+la rifiuta, uno chiesto senza nominarla si ferma (anche se la domanda nominava il file per il
+disco). Test:
+`a_staged_version_whose_file_is_back_at_head_is_named_and_not_lost_unasked`,
+`e2e_hard_reset_names_a_staged_version_whose_file_is_back_at_head`.
+
+### 55. Cancellare sul remoto un ramo già sparito cancellava il tag dello stesso nome (revisione della release del 06/12/2026, I3)
+
+*Delete branch 'origin/b' on its remote* lanciava `git push origin --delete b`. Con il ramo `b` già
+cancellato sul remoto (da un collega) e `origin/b` ancora qui, git 2.56 risolve `b` sul remoto come
+`refs/tags/b` e cancella il tag; con ramo e tag tutti e due rifiuta ("matches more than one"). Ora
+il push nomina `refs/heads/b`: il tag resta, e git dimentica solo `origin/b` qui ("deleting a
+non-existent ref", esce con 0). Gli altri push che cancellano nominavano già il ref per intero (il
+tag, `refs/tags/t`; il ramo di un worktree rimosso, `:refs/heads/b` con il lease). Test:
+`deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`, con un remoto `file://`.

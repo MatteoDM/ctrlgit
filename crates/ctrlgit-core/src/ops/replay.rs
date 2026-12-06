@@ -306,7 +306,7 @@ pub fn hard_reset_asked(
 pub fn hard_reset_unasked(root: &str, hash: &str) -> AppResult<Discarded> {
     let plan = super::working_tree_guard::plan_hard_reset(root, hash)?;
     let read = plan.preview();
-    // What is on disk, and what only the staging area holds (a file staged, then deleted).
+    // What is on disk, and the staged versions no commit and no file on disk holds.
     let mut would_go: Vec<String> = read.lost;
     would_go.extend(read.lost_staged);
     would_go.sort();

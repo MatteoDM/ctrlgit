@@ -815,6 +815,11 @@ pub fn unset_upstream(root: &str, branch: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Deletes `remote_branch` (`origin/b`, `refs/remotes/origin/b`) on its remote: `git push
+/// <remote> --delete refs/heads/<b>`. Named in full, as every push names a branch: with the
+/// branch gone from the remote (deleted by a colleague, still listed here) git took `b` for a
+/// tag `b` there and deleted it (release review of 2026-12-06, I3). Gone already, git only
+/// forgets `origin/b` here ("deleting a non-existent ref").
 pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
     not_an_option(remote_branch, "remote branch")?;
     let clean = remote_branch
@@ -829,7 +834,10 @@ pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
         (push_remote(root, Some(clean))?, clean)
     };
     if !branch.is_empty() {
-        git_exec(root, &["push", &remote, "--delete", branch])?;
+        git_exec(
+            root,
+            &["push", &remote, "--delete", &format!("refs/heads/{branch}")],
+        )?;
     }
     Ok(())
 }

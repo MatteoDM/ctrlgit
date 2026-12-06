@@ -795,6 +795,127 @@ fn a_staged_version_with_no_file_on_disk_is_named_and_not_lost_unasked() {
     assert!(bin().is_empty(), "nothing on disk to take");
 }
 
+/// Release review of 2026-12-06, I1: a version only the staging area holds whose file on disk is
+/// back to `HEAD`'s content (`git add f`, then `f` edited back) is thrown away by the reset, and
+/// no diff against `HEAD` sees it: the preview named nothing and the reset without a question
+/// ran. It is named apart (`lost_staged`), refused unasked, and stops an asked reset whose
+/// question did not name it. A reset to a commit that has that very version writes it back:
+/// nothing to name.
+#[test]
+fn a_staged_version_whose_file_is_back_at_head_is_named_and_not_lost_unasked() {
+    let repo = Repo::new(true);
+    repo.write("a.txt", "staged work\n");
+    let holds_it = repo.commit("holds the staged version");
+    repo.write("a.txt", "committed\n");
+    let target = repo.commit("target");
+    repo.write("b.txt", "head\n");
+    let head = repo.commit("head");
+    repo.write("a.txt", "staged work\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "committed\n");
+
+    for to in ["HEAD", target.as_str()] {
+        let shown = preview(&repo, to);
+        assert!(shown.lost.is_empty(), "{to}: {shown:?}");
+        assert_eq!(shown.lost_staged, ["a.txt"], "{to}");
+    }
+    let shown = preview(&repo, &holds_it);
+    assert!(shown.lost_staged.is_empty(), "{shown:?}");
+    let before = repo.state();
+
+    let why = refusal(hard_reset_unasked(repo.root(), "HEAD"));
+    assert!(
+        why.starts_with("Nothing was reset: it would throw away 'a.txt'"),
+        "{why}"
+    );
+    assert_eq!(repo.state(), before);
+
+    let why = refusal(hard_reset_asked(
+        repo.root(),
+        "HEAD",
+        &WorkingTreePreview::default(),
+    ));
+    assert!(
+        why.contains("changed since the question") && why.contains("'a.txt'"),
+        "{why}"
+    );
+    assert_eq!(repo.state(), before);
+
+    let shown = preview(&repo, "HEAD");
+    hard_reset_asked(repo.root(), "HEAD", &shown).expect("as asked");
+    assert_eq!(repo.head(), head);
+    assert_eq!(repo.read("a.txt").as_deref(), Some("committed\n"));
+    assert_eq!(repo.git(&["show", ":a.txt"]), "committed\n");
+    assert!(bin().is_empty(), "nothing on disk to take");
+}
+
+/// The counter-review of the release review's I1 (06/12/2026): a staged version whose file was
+/// edited again after `git add` is thrown away too, while the bin takes only what is on disk, and
+/// the question said the file went to the bin "as it is now" and nothing of its staged version;
+/// so with `diff.autoRefreshIndex=false`, where `git diff HEAD` lists a file back at `HEAD`'s
+/// content as changed. Both are named apart (`lost_staged`, besides `lost`); a question that named
+/// the file for its content on disk only no longer covers its staged version once the disk
+/// changes.
+#[test]
+fn a_staged_version_no_file_on_disk_holds_is_named() {
+    let repo = Repo::new(true);
+    repo.write("a.txt", "one\n");
+    repo.write("c.txt", "c committed\n");
+    repo.write("d.txt", "d committed\n");
+    repo.commit("head");
+    repo.write("a.txt", "staged\n");
+    repo.write("c.txt", "c staged\n");
+    repo.write("d.txt", "d staged\n");
+    repo.git(&["add", "a.txt", "c.txt", "d.txt"]);
+    repo.write("a.txt", "third\n");
+    repo.write("c.txt", "c committed\n");
+
+    let shown = preview(&repo, "HEAD");
+    assert_eq!(shown.lost, ["a.txt", "d.txt"], "{shown:?}");
+    assert_eq!(shown.lost_staged, ["a.txt", "c.txt"], "{shown:?}");
+    repo.git(&["config", "diff.autoRefreshIndex", "false"]);
+    let unrefreshed = preview(&repo, "HEAD");
+    assert_eq!(
+        unrefreshed.lost_staged,
+        ["a.txt", "c.txt"],
+        "{unrefreshed:?}"
+    );
+    repo.git(&["config", "--unset", "diff.autoRefreshIndex"]);
+    let before = repo.state();
+    let why = refusal(hard_reset_unasked(repo.root(), "HEAD"));
+    assert!(why.contains("'a.txt', 'c.txt', 'd.txt'"), "{why}");
+    assert_eq!(repo.state(), before);
+
+    // `d.txt` named for its content on disk, which was its staged version; edited since.
+    repo.write("d.txt", "d third\n");
+    let why = refusal(hard_reset_asked(repo.root(), "HEAD", &shown));
+    assert!(
+        why.contains("changed since the question") && why.contains("'d.txt'"),
+        "{why}"
+    );
+    assert_eq!(repo.git(&["show", ":d.txt"]), "d staged\n");
+}
+
+/// The same counter-review: an entry of `git add -N` holds nothing. Deleted, it is not named and
+/// does not stop the reset without a question (it was named lost, and refused).
+#[test]
+fn a_deleted_intent_to_add_entry_is_not_named_lost() {
+    let ita = Repo::new(true);
+    ita.write("a.txt", "one\n");
+    let head = ita.commit("head");
+    ita.write("n.txt", "new\n");
+    ita.git(&["add", "-N", "n.txt"]);
+    fs::remove_file(ita.path().join("n.txt")).expect("delete n.txt");
+    let shown = preview(&ita, "HEAD");
+    assert!(
+        shown.lost.is_empty() && shown.lost_staged.is_empty(),
+        "{shown:?}"
+    );
+    hard_reset_unasked(ita.root(), "HEAD").expect("nothing to lose");
+    assert_eq!(ita.head(), head);
+    assert!(ita.git(&["ls-files", "n.txt"]).is_empty());
+}
+
 /// A Hard Reset needs a commit: a name git does not know is refused, and so is one written like
 /// an option.
 #[test]
@@ -826,7 +947,8 @@ fn ops_reset_refuses_a_hard_reset() {
 }
 
 /// The reads a Hard Reset makes are few and do not grow with the files: a handful of git
-/// processes, whatever the size of the working tree.
+/// processes, whatever the size of the working tree. With in-process reads off (the setting, or
+/// `CTRLGIT_NO_INPROC`), the commit and `HEAD` are each one `git rev-parse` more, read twice.
 #[test]
 fn a_hard_reset_runs_a_handful_of_git_commands() {
     let repo = Repo::new(true);
@@ -848,7 +970,17 @@ fn a_hard_reset_runs_a_handful_of_git_commands() {
         .filter(|entry| entry.id > before && Path::new(&entry.repo_path) == repo.path())
         .map(|entry| entry.command)
         .collect();
-    assert!(commands.len() <= 8, "{commands:#?}");
+    let at_most = if ctrlgit_core::git::inproc::enabled() {
+        8
+    } else {
+        10
+    };
+    assert!(
+        commands.len() <= at_most,
+        "at most {at_most} git commands expected (in-process reads {}), {} run: {commands:#?}",
+        if at_most == 8 { "on" } else { "off" },
+        commands.len()
+    );
     assert!(
         commands
             .iter()
@@ -857,6 +989,27 @@ fn a_hard_reset_runs_a_handful_of_git_commands() {
         "{commands:#?}"
     );
     assert_eq!(bin().len(), 40);
+}
+
+/// Every test of this file again with in-process reads off (`CTRLGIT_NO_INPROC`, global to the
+/// process), in a child: the commit and `HEAD` are then read by git, the fallback of the reads
+/// the guard makes in process (release review of 2026-12-06, minor 6).
+#[test]
+fn every_test_also_without_in_process_reads() {
+    if std::env::var_os("CTRLGIT_NO_INPROC").is_some() {
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--skip", "every_test_also_without_in_process_reads"])
+        .env("CTRLGIT_NO_INPROC", "1")
+        .output()
+        .expect("run the tests in a child");
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && out.contains("test result: ok") && !out.contains(" 0 passed"),
+        "{out}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
 }
 
 /// A folder where the commit has a file named with a `:` at the top, which git reads as pathspec

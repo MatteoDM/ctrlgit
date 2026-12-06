@@ -100,7 +100,9 @@ literally (`--literal-pathspecs`): a top-level `:x` is pathspec magic otherwise.
 both entries (graph and reflog) reads the guard as a discard's does (`guarded_action`:
 `WorkingTreeAction::HardReset`): it opens with its text, names what goes (eight files, then how
 many more; `check_still` counts all of `lost` as named) and whether the bin takes it, a staged
-version with no file on disk apart (`lost_staged`, lost whatever the bin), or the refusal, and turns *Hard reset* on only once read; its answer runs
+version no commit and no file on disk holds apart (`lost_staged`, lost whatever the bin: its file gone from the disk, back to `HEAD`'s
+content, which no diff against `HEAD` sees, or with a third content, which the bin takes instead; not an entry of `git add -N`,
+nor when the commit has that version), or the refusal, and turns *Hard reset* on only once read; its answer runs
 `hard_reset_asked` with what it showed (*changed since the question* otherwise) in the dialog's
 repository. It says Undo puts the commits back, not the changes. With the question turned off the
 app runs `hard_reset_unasked` (an empty preview): refused, naming what would go and how to go on,
@@ -537,6 +539,13 @@ out (`branch_menu::leave_out_branches_checked_out_elsewhere`). Tests:
 `a_merge_preview_reads_the_branch_not_a_tag_of_its_name`,
 `a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`,
 `a_branch_checked_out_in_another_worktree_is_not_offered_to_merge_into_or_fast_forward`.
+
+**Deleting on the remote.** Every push that deletes names the ref in full: *Delete branch
+'origin/b' on its remote* (`ops::delete_remote_branch`) pushes `--delete refs/heads/b`, the
+remote tag `refs/tags/t` (`ops::delete_remote_tag`), the branch of a worktree removed with it
+`:refs/heads/b` with a lease (`ops::remove_worktree_and_branch`). `git push origin --delete b`
+with the branch gone from the remote takes its tag `b` and deletes it. Test:
+`deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`.
 
 **A remote branch beside a local branch of its name.** git takes a local branch `origin/b` for
 `origin/b` before the remote branch (only a warning for `merge`, `rebase`, `rev-parse`, `diff`;

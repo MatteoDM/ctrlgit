@@ -207,7 +207,7 @@ pub(crate) struct Guard<'r> {
     /// Of `lost`, the files whose deletion is staged but that are still in the folder, which a
     /// restore to `HEAD` writes over ([`WorkingTreePreview::written_over`]).
     written_over: Vec<String>,
-    /// What only the staging area holds, with no file on disk, that the action throws away
+    /// The staged versions the action throws away that no commit and no file on disk holds
     /// ([`WorkingTreePreview::lost_staged`]); a Hard Reset's only.
     lost_staged: Vec<String>,
     /// The files marked *Assume Unchanged* with a staged change under a folder restored to
@@ -4016,26 +4016,34 @@ pub(crate) struct HardResetPlan<'r> {
 /// Reads what `git reset --hard <commit>` would throw away in the repository at `root`, changing
 /// nothing ([`Guard::plan_a_hard_reset`]); a refusal is an [`AppError::Refused`] starting with
 /// "Nothing was reset". `commit` is anything git takes for a commit; the reset goes to the one
-/// it named when read. One `git rev-parse` more than the guard's read.
+/// it named when read. A full id (what the graph and the reflog pass) is read in process; any
+/// other name with one `git rev-parse` more than the guard's read.
 pub(crate) fn plan_hard_reset<'r>(root: &'r str, commit: &str) -> AppResult<HardResetPlan<'r>> {
     not_an_option(commit, "revision")?;
-    let id = git_exec(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{commit}^{{commit}}"),
-        ],
-    )
-    .ok()
-    .map(|id| id.trim().to_string())
-    .filter(|id| !id.is_empty())
-    .ok_or_else(|| {
-        AppError::Refused(format!(
-            "{NOTHING_RESET}: '{commit}' is not a commit of this repository."
-        ))
-    })?;
+    let in_process = (crate::git::inproc::enabled()
+        && crate::git::inproc_cache::is_object_id(commit))
+    .then(|| crate::git::inproc::resolve_commit(root, commit).ok())
+    .flatten();
+    let id = in_process
+        .or_else(|| {
+            git_exec(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{commit}^{{commit}}"),
+                ],
+            )
+            .ok()
+        })
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            AppError::Refused(format!(
+                "{NOTHING_RESET}: '{commit}' is not a commit of this repository."
+            ))
+        })?;
     let mut guard = Guard::new(root);
     let marked_written = guard.plan_a_hard_reset(&id)?;
     Ok(HardResetPlan {
@@ -4118,6 +4126,25 @@ impl HardResetPlan<'_> {
     }
 }
 
+/// Runs `read` so that the *Cancel* of the thread that started it (`cancel`, taken there) stops
+/// its git commands too: a read on a thread of its own does not see that thread's flag.
+fn cancelled_with<T>(
+    cancel: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    read: impl FnOnce() -> T,
+) -> T {
+    match cancel {
+        Some(cancel) => crate::git::exec::cancellable(cancel.clone(), read),
+        None => read(),
+    }
+}
+
+/// What a thread of a scope returned; its panic goes on in the thread that waits for it.
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 /// What `git reset --hard <commit>` would do in the repository at `root`, changing nothing
 /// ([`WorkingTreeAction::HardReset`](super::WorkingTreeAction::HardReset)).
 pub(crate) fn hard_reset_preview(root: &str, commit: &str) -> AppResult<WorkingTreePreview> {
@@ -4160,37 +4187,115 @@ impl Guard<'_> {
     /// and that hold the index's content, for git's own check before the bin
     /// ([`HardResetPlan::run`]).
     ///
-    /// Reads: one `git diff --raw HEAD` and one `git diff --cached --diff-filter=A HEAD` (against
-    /// the commit before the first one), one `git diff-index --cached <commit>`, the files
-    /// marked in process (or one `git ls-files -v`), and only when such files are on disk one `git
-    /// hash-object` of them; a `stat` per folder above the paths the commit writes, each once;
-    /// one `git ls-tree` only when something stands in its way.
+    /// Reads: `HEAD` in process (or one `git rev-parse`); then, at the same time, one `git diff
+    /// --raw HEAD`, one `git diff --cached --raw HEAD` (against the commit before the first one),
+    /// one `git diff-index --cached <commit>` and one `git diff` of the disk against the index:
+    /// four processes, which on Windows cost each its start more than what it reads (release
+    /// review of 2026-12-06, minor 6). The files marked in process (or one `git ls-files -v`),
+    /// and only when such files are on disk one `git ls-files --stage` and one `git hash-object`
+    /// of them; a `stat` per folder above the paths the commit writes, each once; one `git
+    /// ls-tree` only when something stands in its way.
     pub(crate) fn plan_a_hard_reset(&mut self, commit: &str) -> AppResult<Vec<String>> {
         let root = self.root;
         let bin = crate::trash::discards_go_to_trash();
         let everything = [".".to_string()];
         let meta = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).ok();
         let a_file_on_disk = |path: &str| meta(path).is_some_and(|meta| !meta.is_dir());
-        let has_head = git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+        let has_head = match crate::git::inproc::enabled()
+            .then(|| crate::git::inproc_state::head_commit(root))
+        {
+            Some(Ok(head)) => head.is_some(),
+            _ => git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok(),
+        };
+        // Before the first commit (an unborn branch) the commit itself is what holds a file: one
+        // of the index with its content is no work to lose (counter-review of phase 2a).
+        let base = if has_head { "HEAD" } else { commit };
+
+        // Where the index and the commit differ.
+        let against_commit = || {
+            git_exec(
+                root,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--raw",
+                    "-z",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    commit,
+                    "--",
+                ],
+            )
+        };
+        // The work no commit holds: what differs from `base` on disk.
+        let on_disk = || worktree_diff(root, Some(base), &everything, false);
+        // What the index has that `base` does not: `A` a file staged as new (or with `git add
+        // -N`), any other status but a deletion a staged version. One read for both.
+        let in_the_index = || {
+            git_exec(
+                root,
+                &[
+                    "diff",
+                    "--cached",
+                    "--raw",
+                    "-z",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--ignore-submodules=all",
+                    "--ita-visible-in-index",
+                    base,
+                ],
+            )
+        };
+        // The files whose content on disk is not the index's: git's own answer, by its stat data
+        // and, for a file only saved again or touched, by content, whatever the user's
+        // `diff.autoRefreshIndex` says (it may then refresh the index's stat data, as `git
+        // status` does; never its content). A file rewritten with the same size and time stamp
+        // passes for the index's, as with `git status` and the `git diff HEAD` above.
+        let not_the_index = || {
+            git_exec(
+                root,
+                &[
+                    "-c",
+                    "diff.autoRefreshIndex=true",
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    "--ignore-submodules=all",
+                ],
+            )
+        };
+        // The four reads, independent of each other, at once: each git process costs its start,
+        // ~50 ms on Windows whatever it reads, and the reset reads them all again before it runs
+        // (release review of 2026-12-06, minor 6: 15 processes one after the other against
+        // v0.28.0's one, 1 043 ms against 251 ms on 5 000 files). *Cancel* stops each of them,
+        // as it stops the commands of the thread that asked. A read that failed is read once more
+        // alone: a `git diff` that refreshes the index replaces it while another git opens it,
+        // which Git for Windows can refuse ("index file open failed: Permission denied").
+        let cancel = crate::git::exec::current_cancel();
+        let (out, head, staged, unstaged) = std::thread::scope(|scope| {
+            let against_commit_read = scope.spawn(|| cancelled_with(&cancel, against_commit));
+            let on_disk_read = scope.spawn(|| cancelled_with(&cancel, on_disk));
+            let in_the_index_read = scope.spawn(|| cancelled_with(&cancel, in_the_index));
+            let not_the_index_read = scope.spawn(|| cancelled_with(&cancel, not_the_index));
+            (
+                joined(against_commit_read),
+                joined(on_disk_read),
+                joined(in_the_index_read),
+                joined(not_the_index_read),
+            )
+        });
+        let out = out.or_else(|_| against_commit())?;
+        let head = head.or_else(|_| on_disk())?;
+        let staged = staged.or_else(|_| in_the_index())?;
+        let unstaged = unstaged.or_else(|_| not_the_index())?;
 
         // Where the index and the commit differ: `:<commit's mode> <index's mode> <ids> <status>`.
         let mut commit_has: HashMap<String, String> = HashMap::new();
         let mut commit_lacks: HashSet<String> = HashSet::new();
         let mut index_lacks: Vec<String> = Vec::new();
-        let out = git_exec(
-            root,
-            &[
-                "diff-index",
-                "--cached",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "--no-renames",
-                "--ignore-submodules=none",
-                commit,
-                "--",
-            ],
-        )?;
         let mut fields = out.split('\0');
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
             let mut parts = meta.trim_start_matches(':').split(' ');
@@ -4213,33 +4318,26 @@ impl Guard<'_> {
         // The work no commit holds: what differs from `HEAD` in the index or on disk (a file in
         // conflict, a file staged as new or with `git add -N` among them), or every file of the
         // index before the first commit.
-        // Before the first commit (an unborn branch) the commit itself is what holds a file: one
-        // of the index with its content is no work to lose (counter-review of phase 2a).
-        let base = if has_head { "HEAD" } else { commit };
-        let head = worktree_diff(root, Some(base), &everything, false)?;
-        // What the index has that `base` does not: `A` a file staged as new (or with `git add
-        // -N`), any other status but a deletion a staged version. One read for both.
-        let staged = git_exec(
-            root,
-            &[
-                "diff",
-                "--cached",
-                "--name-status",
-                "-z",
-                "--no-renames",
-                "--ignore-submodules=all",
-                "--ita-visible-in-index",
-                base,
-            ],
-        )?;
         let mut added: Vec<String> = Vec::new();
         let mut staged_versions: Vec<String> = Vec::new();
+        // `:<modes> <base's id> <index's id> <status>`, then the path.
         let mut fields = staged.split('\0');
-        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            let mut parts = meta.trim_start_matches(':').split(' ');
+            let (Some(index_id), Some(status)) = (parts.nth(3), parts.next()) else {
+                continue;
+            };
             if status.starts_with('A') {
                 added.push(path.to_string());
             }
-            if !status.starts_with('D') && !status.starts_with('U') && !path.is_empty() {
+            // An entry of `git add -N` holds nothing (git shows it as the empty blob, as it
+            // shows a file staged empty): no version of it to lose.
+            let holds_nothing = status.starts_with('A') && EMPTY_BLOBS.contains(&index_id);
+            if !status.starts_with('D')
+                && !status.starts_with('U')
+                && !path.is_empty()
+                && !holds_nothing
+            {
                 staged_versions.push(path.to_string());
             }
         }
@@ -4247,13 +4345,21 @@ impl Guard<'_> {
         lost.extend(head.changed.iter().chain(&head.unmerged).cloned());
         lost.extend(added.iter().cloned());
         lost.retain(|path| a_file_on_disk(path));
-        // A version only the index holds, its file gone from the disk (`git add f; rm f`): the
-        // reset throws it away and the bin has nothing to take. Named apart, so the question and
-        // the reset without a question see it (counter-review of phase 2b). A path in the way of
-        // nothing on disk: no `stat` more than one per such file.
+        // A version only the index holds, which the reset throws away and the bin does not take:
+        // its file gone from the disk (`git add f; rm f`, counter-review of phase 2b), back to
+        // `HEAD`'s content (`git add f`, then `f` edited back: no diff against `HEAD` sees it),
+        // or holding a third content, which the bin takes instead (release review of
+        // 2026-12-06, I1, and its counter-review). Named apart, so the question and the reset
+        // without a question see it; not when the commit has that version (the index is the
+        // commit's there), which the reset writes back. Whether the disk holds the staged
+        // version is the `git diff` of the disk against the index read above.
+        let written_by_the_commit =
+            |path: &String| commit_has.contains_key(path) || commit_lacks.contains(path);
+        let staged_elsewhere: HashSet<&str> = unstaged.split('\0').collect();
         let mut lost_staged: Vec<String> = staged_versions
             .into_iter()
-            .filter(|path| meta(path).is_none())
+            .filter(|path| written_by_the_commit(path))
+            .filter(|path| !lost.contains(path) || staged_elsewhere.contains(path.as_str()))
             .collect();
         lost_staged.sort();
 
@@ -4504,6 +4610,13 @@ impl Guard<'_> {
         Ok(marked_written)
     }
 }
+
+/// The empty blob's id, in a SHA-1 and in a SHA-256 repository: what an entry of `git add -N`
+/// shows in a diff of the index.
+const EMPTY_BLOBS: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
 
 /// The repositories in the folders above `paths` (from the top of `root`, strictly below it)
 /// that git would reach writing or deleting those files, as folders ending in `/`: one with a
