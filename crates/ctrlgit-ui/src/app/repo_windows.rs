@@ -365,6 +365,10 @@ impl CtrlGitApp {
             repo_work: _,
             local_result_rx: _,
             local_jobs_pending: _,
+            // By repository: the job's answer clears its entry, in whichever repository.
+            conflict_jobs: _,
+            // The refresh of the window's own repository.
+            refresh_quiet_epoch: _,
             commit_detail_tx: _,
             commit_detail_rx: _,
             commit_detail_request_id: _,

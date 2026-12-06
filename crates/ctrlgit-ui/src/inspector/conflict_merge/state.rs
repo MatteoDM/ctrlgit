@@ -65,6 +65,7 @@ impl ConflictEditorState {
             incoming_label: "Incoming (theirs)".to_string(),
             external_tool: None,
             external_running: false,
+            version_running: false,
             ai_off: false,
             file_position: None,
             pending_pane_y: None,
@@ -177,6 +178,19 @@ impl ConflictEditorState {
     /// leaving the editor would lose that work (the file on disk still has its conflict).
     pub fn has_unsaved_work(&self) -> bool {
         self.proposal != self.opened_proposal
+    }
+
+    /// The merge tool offers *Use current version* and *Use incoming version*: a file it cannot
+    /// merge by its lines (binary, a link, a submodule, not a regular file). The buttons and the
+    /// palette's commands alike.
+    pub fn offers_sides(&self) -> bool {
+        self.conflict_count() == 0 && self.versions.working_error.is_some()
+    }
+
+    /// The merge tool offers *Keep base version*: a file one side deleted or both added (no
+    /// conflict markers), with a base.
+    pub fn offers_base(&self) -> bool {
+        self.synthetic_conflict && self.versions.base.is_some()
     }
 
     pub fn conflict_count(&self) -> usize {

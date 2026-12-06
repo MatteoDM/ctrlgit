@@ -2734,3 +2734,399 @@ fn e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it() {
         },
     );
 }
+
+/// A merge stopped at a conflict on each binary file of `files`, which the merge tool offers
+/// *Use current/incoming version* for; each file then rewritten by hand (`<name> by hand`), so
+/// that keeping a side puts it in the bin first.
+fn binary_conflicts_repo(area: &Path, files: &[&str]) -> PathBuf {
+    binary_conflicts_repo_named(area, "binary-merge", files)
+}
+
+/// [`binary_conflicts_repo`] in the folder `name`.
+fn binary_conflicts_repo_named(area: &Path, name: &str, files: &[&str]) -> PathBuf {
+    let repo = area.join(name);
+    fs::create_dir_all(&repo).expect("create the repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    let write = |what: &str| {
+        for file in files {
+            fs::write(repo.join(file), format!("\0{file} {what}\n")).expect("write a file");
+        }
+    };
+    write("base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    write("incoming");
+    git(&repo, &["commit", "-qam", "incoming change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    write("current");
+    git(&repo, &["commit", "-qam", "current change"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at conflicts");
+    write("by hand");
+    canonical_path(&repo).expect("canonicalize the repository")
+}
+
+/// Opens `path`'s conflict in the merge tool, unless it is open already, and returns the label
+/// of its *Use incoming version* button.
+fn open_binary_conflict(d: &mut Driver, path: &str) -> String {
+    let open = |d: &Driver| {
+        d.app
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.path == path)
+    };
+    if !open(d) {
+        d.click_label(&format!("C {path}"));
+        d.settle();
+    }
+    assert!(open(d), "{path} is open: {:?}", d.visible_labels());
+    d.visible_labels()
+        .into_iter()
+        .find(|label| label.starts_with("Use incoming version"))
+        .unwrap_or_else(|| panic!("no side to use: {:?}", d.visible_labels()))
+}
+
+/// The conflicts' sides run in the repository's queue, off the window's thread (roadmap,
+/// "I lati di un conflitto e *Restart* girano sul thread della finestra"): while git works the
+/// window goes on with the buttons off, a second click says to wait instead of running again,
+/// and then the next conflict opens with the bin's note. The palette's command for the file
+/// open does the same on the last one, and the merge tool closes.
+#[test]
+fn e2e_a_side_runs_once_in_the_queue_and_opens_the_next_conflict() {
+    run_isolated!(
+        "e2e_a_side_runs_once_in_the_queue_and_opens_the_next_conflict",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            let repo = binary_conflicts_repo(area, &["a.bin", "b.bin"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            let incoming = open_binary_conflict(&mut d, "a.bin");
+            let context = d.app.palette_context();
+            assert_eq!(
+                PaletteCommand::UseIncomingVersionOfConflict.unavailable(&context),
+                None
+            );
+            assert!(
+                PaletteCommand::KeepBaseVersionOfConflict
+                    .unavailable(&context)
+                    .is_some_and(|why| why.contains("one side deleted")),
+                "no base to keep for a file both sides changed"
+            );
+            // Behind another tab the merge tool is not on screen: the palette keeps no side of it.
+            d.app.active_tab = AppTab::Compare;
+            assert!(
+                PaletteCommand::UseIncomingVersionOfConflict
+                    .unavailable(&d.app.palette_context())
+                    .is_some_and(|why| why.contains("open one first")),
+                "a side kept only of the file on screen"
+            );
+            d.app.active_tab = AppTab::Graph;
+            let root = d.app.repo_root.clone();
+            let before = last_git_command_id();
+
+            // The repository's writes held: the job waits in the queue, the window goes on.
+            let lock = d.app.repo_work.locks.of(&root);
+            let writing = lock.lock().expect("the write lock");
+            d.click_label(&incoming);
+            d.settle();
+            let running = "Using the incoming version of 'a.bin'";
+            assert_eq!(d.app.conflict_job_running(), Some(running));
+            assert!(
+                status_text(&d.app).starts_with(running),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(d.enabled(&incoming), Some(false), "the side waits");
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.path == "a.bin"),
+                "nothing moves before git is done"
+            );
+            // A second click: the button is off, and the same call says to wait.
+            d.click_label(&incoming);
+            d.app
+                .keep_conflict_version("a.bin".into(), KeptVersion::Incoming);
+            assert_eq!(
+                status_text(&d.app),
+                format!("Use this version: wait until '{running}' finishes")
+            );
+            assert_eq!(
+                PaletteCommand::UseIncomingVersionOfConflict.unavailable(&d.app.palette_context()),
+                Some("A conflict is being resolved or restarted: wait until it is written")
+            );
+            assert_eq!(d.app.local_jobs_pending, 1, "queued once");
+            drop(writing);
+
+            d.run_until("the next conflict to open, read again", |app| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.path == "b.bin")
+                    && jobs_and_their_refresh_done(app)
+            });
+            let bin = ctrlgit_core::trash::bin_name();
+            assert_eq!(
+                status_text(&d.app),
+                format!("Used incoming version for 'a.bin'; 'a.bin' as it was is in the {bin}")
+            );
+            assert_eq!(
+                fs::read(repo.join("a.bin")).expect("a.bin"),
+                b"\0a.bin incoming\n"
+            );
+            assert_eq!(binned_bytes(), vec![b"\0a.bin by hand\n".to_vec()]);
+            let theirs = git_commands_since(&repo, before)
+                .into_iter()
+                .filter(|command| command.contains("checkout --theirs"))
+                .count();
+            assert_eq!(theirs, 1, "one checkout for two clicks");
+            assert_eq!(d.app.conflict_job_running(), None);
+
+            // The palette, on the last conflict: the same, and the merge tool closes.
+            d.app
+                .execute_palette_command(PaletteCommand::UseIncomingVersionOfConflict);
+            d.run_until("the last conflict to be resolved", |app| {
+                app.inspector_state.conflict_editor.is_none()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+            });
+            assert_eq!(
+                status_text(&d.app),
+                format!("Used incoming version for 'b.bin'; 'b.bin' as it was is in the {bin}")
+            );
+            assert_eq!(
+                fs::read(repo.join("b.bin")).expect("b.bin"),
+                b"\0b.bin incoming\n"
+            );
+            assert_eq!(binned_bytes().len(), 2);
+            assert!(
+                PaletteCommand::UseCurrentVersionOfConflict
+                    .unavailable(&d.app.palette_context())
+                    .is_some_and(|why| why.contains("open one first")),
+                "with the merge tool closed the palette says why"
+            );
+        },
+    );
+}
+
+/// A side clicked, then another repository opened before git ran: the side is kept in its own
+/// repository, and nothing is opened or resolved in the one shown, whose conflict has the same
+/// name; the status bar says what was kept, and where.
+#[test]
+fn e2e_a_side_kept_after_switching_repository_stays_in_its_own() {
+    run_isolated!(
+        "e2e_a_side_kept_after_switching_repository_stays_in_its_own",
+        |area| {
+            let first = binary_conflicts_repo_named(area, "first-merge", &["a.bin"]);
+            let second = binary_conflicts_repo_named(area, "second-merge", &["a.bin"]);
+            let mut d = Driver::open(&first);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            let incoming = open_binary_conflict(&mut d, "a.bin");
+            let lock = d.app.repo_work.locks.of(&d.app.repo_root);
+            let writing = lock.lock().expect("the write lock");
+            d.click_label(&incoming);
+            d.settle();
+            assert_eq!(d.app.local_jobs_pending, 1);
+
+            let second_root = second.to_string_lossy().into_owned();
+            d.app.open_repository(second_root.clone());
+            d.run_until("the second repository", |app| {
+                app.repo_root == second_root && in_merge_with_conflicts(app) && !app.is_refreshing
+            });
+            d.settle();
+            let theirs = open_binary_conflict(&mut d, "a.bin");
+            assert_eq!(
+                d.enabled(&theirs),
+                Some(true),
+                "the job of the first repository holds no button here"
+            );
+            drop(writing);
+            d.run_until("the first repository's job", |app| {
+                app.local_jobs_pending == 0
+            });
+            d.settle();
+
+            assert_eq!(d.app.repo_root, second_root);
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.path == "a.bin"),
+                "the second repository's conflict stays open"
+            );
+            assert!(
+                has_unmerged_files(&second),
+                "nothing resolved in the second"
+            );
+            assert_eq!(
+                fs::read(second.join("a.bin")).expect("a.bin"),
+                b"\0a.bin by hand\n"
+            );
+            assert!(!has_unmerged_files(&first), "the side kept in the first");
+            assert_eq!(
+                fs::read(first.join("a.bin")).expect("a.bin"),
+                b"\0a.bin incoming\n"
+            );
+            let bin = ctrlgit_core::trash::bin_name();
+            assert_eq!(
+                status_text(&d.app),
+                format!(
+                    "Used incoming version for 'a.bin'; 'a.bin' as it was is in the {bin} (in first-merge)"
+                ),
+                "said with the repository it was kept in"
+            );
+
+            // Every conflict of the first restarted while the second is shown: the commit
+            // message kept for the first's banner goes, as the restart drops it there.
+            let first_root = first.to_string_lossy().into_owned();
+            d.app.operation_messages.insert(
+                first_root.clone(),
+                ("merge".into(), "edited".into(), String::new()),
+            );
+            d.app.restart_conflicts(&first_root, None);
+            d.run_until("the first repository's restart", |app| {
+                app.local_jobs_pending == 0
+            });
+            assert!(has_unmerged_files(&first), "the first's conflict is back");
+            assert!(
+                !d.app.operation_messages.contains_key(&first_root),
+                "the edited message does not come back with the conflicts"
+            );
+            assert!(
+                has_unmerged_files(&second),
+                "nothing restarted in the second"
+            );
+        },
+    );
+}
+
+/// git refuses a side (the file was resolved outside CtrlGit while the click waited): the status
+/// bar says why with `failed`, never a stop at conflicts, nothing opens after it, and the next
+/// click runs. A second *Restart* while one waits says to wait, and the bin turned off while it
+/// waits does not lose what its question said goes to the bin.
+#[test]
+fn e2e_a_side_git_refuses_is_said_and_restart_runs_once() {
+    run_isolated!(
+        "e2e_a_side_git_refuses_is_said_and_restart_runs_once",
+        |area| {
+            let repo = binary_conflicts_repo(area, &["a.bin", "b.bin"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            let incoming = open_binary_conflict(&mut d, "a.bin");
+            let root = d.app.repo_root.clone();
+            let lock = d.app.repo_work.locks.of(&root);
+            let writing = lock.lock().expect("the write lock");
+            d.click_label(&incoming);
+            d.settle();
+            git(&repo, &["add", "a.bin"]);
+            drop(writing);
+            d.run_until("the side's answer", |app| {
+                app.local_jobs_pending == 0 && app.conflict_job_running().is_none()
+            });
+            d.settle();
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Could not use selected conflict version: ")
+                    && status.contains("'a.bin' is not an unresolved conflict"),
+                "{status}"
+            );
+            // No follow-up after a failure: the next conflict is not opened (the merge tool
+            // closes by itself, as a.bin is no longer in conflict), and the next click runs.
+            assert!(
+                !d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.path == "b.bin"),
+                "nothing opened after a refusal"
+            );
+            assert!(
+                crate::modals::command_palette::PaletteCommand::RestartConflicts
+                    .unavailable(&d.app.palette_context())
+                    .is_none_or(|why| !why.contains("being resolved or restarted")),
+                "nothing waits any more"
+            );
+            assert_eq!(
+                fs::read(repo.join("a.bin")).expect("a.bin"),
+                b"\0a.bin by hand\n",
+                "nothing written"
+            );
+
+            // Restart, twice while the first waits: once.
+            d.app.refresh_state();
+            d.run_until("a.bin read as resolved", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            d.settle();
+            let writing = lock.lock().expect("the write lock");
+            d.app.restart_conflicts(&root, None);
+            d.app.restart_conflicts(&root, None);
+            assert_eq!(
+                status_text(&d.app),
+                "Restart conflict resolution: wait until 'Restarting conflict resolution' finishes"
+            );
+            assert_eq!(d.app.local_jobs_pending, 1, "queued once");
+            // The banner's button and the Resolved Files' one say to wait before their question.
+            for button in ["Restart Conflicts", "Restart conflicts"] {
+                d.app.status_message = None;
+                d.settle();
+                d.click_label(button);
+                d.settle();
+                assert!(
+                    d.app.prompt_modal.is_none(),
+                    "{button}: no question while one waits"
+                );
+                assert_eq!(
+                    status_text(&d.app),
+                    "Restart conflict resolution: wait until 'Restarting conflict resolution' finishes",
+                    "{button}"
+                );
+            }
+            assert_eq!(d.app.local_jobs_pending, 1, "still queued once");
+            // The bin turned off while the restart waits: it keeps the bin its question said.
+            d.app.config.discard_to_trash = false;
+            d.step(Vec::new());
+            assert!(!ctrlgit_core::trash::discards_go_to_trash());
+            drop(writing);
+            d.run_until("the conflicts to come back", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.len() == 2)
+                    && app.inspector_state.conflict_editor.is_some()
+            });
+            assert!(
+                status_text(&d.app).starts_with("Restarted conflict resolution for 2 file(s)"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                binned_bytes(),
+                vec![b"\0a.bin by hand\n".to_vec(), b"\0b.bin by hand\n".to_vec()],
+                "both files as they were, in the bin as asked"
+            );
+        },
+    );
+}

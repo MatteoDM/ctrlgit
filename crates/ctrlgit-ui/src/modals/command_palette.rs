@@ -117,6 +117,14 @@ pub struct PaletteContext {
     /// *Restart Conflicts* has something to put back, as the operation banner's button says
     /// (`CtrlGitApp::conflicts_restartable`).
     pub conflicts_restartable: bool,
+    /// The merge tool shows *Use current version* and *Use incoming version* for the file open
+    /// in it (`ConflictEditorState::offers_sides`), and *Keep base version*
+    /// (`offers_base`).
+    pub open_conflict_sides: bool,
+    pub open_conflict_base: bool,
+    /// The label of a conflict's version being kept, or of conflicts being restarted, in this
+    /// repository (`CtrlGitApp::conflict_job_running`): the next one waits for it.
+    pub conflict_job: Option<String>,
     /// A stash CtrlGit applied that git left in conflict can be taken back
     /// (`CtrlGitApp::undoable_stash_apply`).
     pub stash_apply_undoable: bool,
@@ -359,6 +367,12 @@ pub enum PaletteCommand {
     /// Every conflict of the operation (or of a stash applied) put back as git left it, after
     /// the question of the conflicts panel's *Restart Conflicts*.
     RestartConflicts,
+    /// The merge tool's *Use current version* for the file open in it.
+    UseCurrentVersionOfConflict,
+    /// The merge tool's *Use incoming version* for the file open in it.
+    UseIncomingVersionOfConflict,
+    /// The merge tool's *Keep base version* for the file open in it.
+    KeepBaseVersionOfConflict,
     UnmuteAllBranches,
     ViewLfsLocks,
     LfsPrune,
@@ -467,6 +481,9 @@ impl PaletteCommand {
         PaletteCommand::OpenComparisonInDiffTool,
         PaletteCommand::OpenConflictInMergeTool,
         PaletteCommand::RestartConflicts,
+        PaletteCommand::UseCurrentVersionOfConflict,
+        PaletteCommand::UseIncomingVersionOfConflict,
+        PaletteCommand::KeepBaseVersionOfConflict,
         PaletteCommand::EditFileShown,
         PaletteCommand::OpenFileShownInEditor,
         PaletteCommand::Undo,
@@ -810,6 +827,15 @@ impl PaletteCommand {
             PaletteCommand::OpenFileShownInEditor => "File: Open File Shown in External Editor",
             PaletteCommand::OpenConflictInMergeTool => "Git: Open Conflict in External Merge Tool",
             PaletteCommand::RestartConflicts => "Git: Restart Conflict Resolution…",
+            PaletteCommand::UseCurrentVersionOfConflict => {
+                "Git: Use Current Version of the Open Conflict"
+            }
+            PaletteCommand::UseIncomingVersionOfConflict => {
+                "Git: Use Incoming Version of the Open Conflict"
+            }
+            PaletteCommand::KeepBaseVersionOfConflict => {
+                "Git: Keep Base Version of the Open Conflict"
+            }
             PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
             PaletteCommand::LfsPrune => {
@@ -1117,6 +1143,24 @@ impl PaletteCommand {
             RestartConflicts if !c.conflicts_restartable => {
                 Some("Nothing resolved yet: no conflict to restart")
             }
+            UseCurrentVersionOfConflict | UseIncomingVersionOfConflict
+                if !c.open_conflict_sides =>
+            {
+                Some(
+                    "The merge tool offers the current and incoming versions for a binary file, a link or a submodule in conflict: open one first",
+                )
+            }
+            KeepBaseVersionOfConflict if !c.open_conflict_base => Some(
+                "The merge tool offers the base version for a file one side deleted: open one first",
+            ),
+            RestartConflicts
+            | UseCurrentVersionOfConflict
+            | UseIncomingVersionOfConflict
+            | KeepBaseVersionOfConflict
+                if c.conflict_job.is_some() =>
+            {
+                Some("A conflict is being resolved or restarted: wait until it is written")
+            }
             OpenConflictInMergeTool if c.merge_tool_missing => {
                 Some("No merge tool found: choose one in Settings → External Tools")
             }
@@ -1294,7 +1338,11 @@ impl PaletteCommand {
                 Codicon::DiffSplit
             }
             EditFileShown | OpenFileShownInEditor => Codicon::Edit,
-            OpenConflictInMergeTool | RestartConflicts => Codicon::GitMerge,
+            OpenConflictInMergeTool
+            | RestartConflicts
+            | UseCurrentVersionOfConflict
+            | UseIncomingVersionOfConflict
+            | KeepBaseVersionOfConflict => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
             EditSubmodule | AddNestedAsSubmodule => Codicon::Stack,
             OpenSubmodule => Codicon::Repo,
@@ -2098,6 +2146,9 @@ mod tests {
             dropping: false,
             has_conflicts: false,
             conflicts_restartable: true,
+            open_conflict_sides: true,
+            open_conflict_base: true,
+            conflict_job: None,
             stash_apply_undoable: false,
             has_hooks: true,
             hook_retry: Some("Retry without any hooks"),

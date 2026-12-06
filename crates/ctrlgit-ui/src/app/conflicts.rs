@@ -357,6 +357,7 @@ impl CtrlGitApp {
                                 .add(tinted_button("Restart Conflicts", warning()))
                                 .on_hover_text("Reset all conflicts of this commit back to their initial conflicted state")
                                 .clicked()
+                            && !self.conflict_job_waits(&self.repo_root.clone(), "Restart conflict resolution")
                         {
                             self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths: None });
                         }
@@ -574,54 +575,175 @@ impl CtrlGitApp {
     }
 
     /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
-    /// state and reopens the conflict merge editor.
+    /// state and reopens the conflict merge editor. In the repository's queue, as the other
+    /// writes: the window goes on while git puts the markers back (3 or 4 processes, each slow
+    /// under an antivirus); the follow-up opens the first conflict
+    /// (`after_conflicts_restarted`).
     pub(super) fn restart_conflicts(&mut self, root: &str, paths: Option<Vec<String>>) {
-        self.while_no_write(root, "Restart conflict resolution", |app| {
-            app.restart_conflicts_now(root, paths)
+        if self.conflict_job_waits(root, "Restart conflict resolution") {
+            return;
+        }
+        let label = match paths.as_deref() {
+            Some([path]) => format!("Restarting the conflict of '{path}'"),
+            _ => "Restarting conflict resolution".to_string(),
+        };
+        let first = std::sync::Arc::new(std::sync::OnceLock::new());
+        let found = first.clone();
+        // The question said the bin as it was when it was answered, which is now: the restart
+        // keeps that bin even if the setting is turned off before the job runs.
+        let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
+        let follow_up = JobFollowUp::ConflictsRestarted {
+            all: paths.is_none(),
+            first,
+        };
+        let queued = self.queue_local_job_in(root, &label, Some(follow_up), move |root| {
+            // As on the window's thread before: *Cancel* does not stop it halfway.
+            ctrlgit_core::git::exec::past_cancelling();
+            let restarted = ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                restart_conflict_resolution(root, paths.as_deref())
+            })
+            .map_err(|error| failed("Could not restart conflict resolution", error))?;
+            // Nothing was in conflict nor resolved: the editor, the banner's message and what
+            // is selected stay as they are (`found` unset).
+            if restarted.files == 0 {
+                return Ok("Nothing to restart: no conflict of this commit was resolved".into());
+            }
+            let _ = found.set(
+                get_unresolved_conflict_paths(root)
+                    .ok()
+                    .and_then(|unresolved| unresolved.into_iter().next()),
+            );
+            Ok(format!(
+                "Restarted conflict resolution for {} file(s){}",
+                restarted.files,
+                ctrlgit_core::ops::conflict_bin_note(&restarted.binned)
+            ))
         });
+        if queued {
+            self.conflict_jobs.insert(root.to_string(), label);
+        }
     }
 
-    fn restart_conflicts_now(&mut self, root: &str, paths: Option<Vec<String>>) {
-        let restart_all = paths.is_none();
-        match restart_conflict_resolution(root, paths.as_deref()) {
-            // Nothing was in conflict nor resolved: the editor, the banner's message and what
-            // is selected stay as they are.
-            Ok(restarted) if restarted.files == 0 => {
-                self.set_status("Nothing to restart: no conflict of this commit was resolved");
-            }
-            Ok(restarted) => {
-                if restart_all {
-                    self.inspector_state.operation_message_key = None;
-                }
-                self.inspector_state.conflict_editor = None;
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
-                self.last_auto_opened_conflict_key = None;
-                if let Ok(unresolved) = get_unresolved_conflict_paths(root)
-                    && let Some(first) = unresolved.first()
-                {
-                    self.open_conflict_file(FileChange {
-                        status: "C".to_string(),
-                        path: first.clone(),
-                        old_path: None,
-                    });
-                }
-                let said = format!(
-                    "Restarted conflict resolution for {} file(s){}",
-                    restarted.files,
-                    ctrlgit_core::ops::conflict_bin_note(&restarted.binned)
-                );
-                // Kept once the refresh lands, instead of "Repository refreshed": it says
-                // what the bin took.
-                self.status_after_refresh = Some(said.clone());
-                self.set_status(said);
-                self.refresh_state();
-            }
+    /// Conflicts were put back in `root`, the repository shown: the merge tool opens `first`,
+    /// the first file in conflict (`None` when the job found nothing restarted).
+    pub(super) fn after_conflicts_restarted(&mut self, all: bool, first: Option<Option<String>>) {
+        let Some(first) = first else {
+            return;
+        };
+        if all {
+            self.inspector_state.operation_message_key = None;
+        }
+        self.close_conflict_editor();
+        self.last_auto_opened_conflict_key = None;
+        if let Some(path) = first {
+            self.open_conflict_file(FileChange {
+                status: "C".to_string(),
+                path,
+                old_path: None,
+            });
+        }
+    }
+
+    /// Keeps a version of the file in conflict `path` of the repository shown: the merge tool's
+    /// *Use current/incoming version*, *Keep base version* and Save of a resolution that deletes
+    /// the file, and the palette's commands for the file open in it. In the repository's queue:
+    /// git compares, bins and writes with 2 to 5 processes, and the window goes on meanwhile;
+    /// the follow-up opens the next conflict (`after_conflict_kept`). One at a time: a second
+    /// click while it runs says to wait.
+    pub(crate) fn keep_conflict_version(&mut self, path: String, kept: KeptVersion) {
+        let root = self.repo_root.clone();
+        let what = match kept {
+            KeptVersion::Deletion { .. } => "Save",
+            _ => "Use this version",
+        };
+        if self.conflict_job_waits(&root, what) {
+            return;
+        }
+        let label = match kept {
+            KeptVersion::Deletion { .. } => format!("Resolving '{path}'"),
+            KeptVersion::Base => format!("Keeping the base version of '{path}'"),
+            _ => format!("Using the {} version of '{path}'", kept.name()),
+        };
+        let follow_up = JobFollowUp::ConflictKept { path: path.clone() };
+        // The bin as it was at the click, even if the setting is turned off before the job runs.
+        let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
+        let queued = self.queue_local_job_in(&root, &label, Some(follow_up), move |root| {
+            // As on the window's thread before: *Cancel* does not stop it halfway.
+            ctrlgit_core::git::exec::past_cancelling();
+            let kept_it =
+                ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || match kept {
+                    KeptVersion::Current => resolve_conflict_with_side(root, &path, true),
+                    KeptVersion::Incoming => resolve_conflict_with_side(root, &path, false),
+                    KeptVersion::Base => resolve_conflict_with_base(root, &path),
+                    KeptVersion::Deletion { use_current } => {
+                        resolve_conflict_with_side(root, &path, use_current)
+                    }
+                });
+            let binned = kept_it.map_err(|error| match kept {
+                KeptVersion::Deletion { .. } => failed("Could not save conflict resolution", error),
+                _ => failed("Could not use selected conflict version", error),
+            })?;
+            let note = ctrlgit_core::ops::conflict_bin_note(&binned);
+            Ok(match kept {
+                KeptVersion::Deletion { .. } => format!("Resolved '{path}'{note}"),
+                _ => format!("Used {} version for '{path}'{note}", kept.name()),
+            })
+        });
+        if queued {
+            self.conflict_jobs.insert(root, label);
+        }
+    }
+
+    /// Whether a conflict's version or a restart is queued or running in `root`: then the
+    /// status bar says to wait for it, and `what` does not run.
+    pub(super) fn conflict_job_waits(&mut self, root: &str, what: &str) -> bool {
+        let Some(running) = self.conflict_jobs.get(root) else {
+            return false;
+        };
+        let said = format!("{what}: wait until '{running}' finishes");
+        self.set_status(said);
+        true
+    }
+
+    /// The label of the conflict's version or restart queued or running in the repository
+    /// shown, if one is.
+    pub(crate) fn conflict_job_running(&self) -> Option<&str> {
+        self.conflict_jobs.get(&self.repo_root).map(String::as_str)
+    }
+
+    /// A conflict's version kept in the repository shown: when the merge tool still shows
+    /// `path`, the next conflict opens, or it closes after the last one. One opened since (the
+    /// user went on), or the merge tool closed, stays as it is.
+    pub(super) fn after_conflict_kept(&mut self, path: &str) {
+        let shown = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.path == path);
+        if !shown {
+            return;
+        }
+        let said = self
+            .status_message
+            .as_ref()
+            .map(|(message, _)| message.clone())
+            .unwrap_or_default();
+        match self.open_next_conflict(&[path.to_string()]) {
             Err(error) => {
-                if ctrlgit_core::ops::is_partly_done(&error.to_string()) {
-                    self.refresh_state();
+                self.set_status(format!(
+                    "{said}, but could not load the remaining conflicts: {error}"
+                ));
+            }
+            // The next file could not be opened ("Could not open conflict: …"): said after
+            // what was kept, which stays once the refresh lands.
+            Ok(()) => {
+                let now = self
+                    .status_message
+                    .as_ref()
+                    .map(|(message, _)| message.clone());
+                if let Some(now) = now.filter(|now| *now != said) {
+                    self.set_status(format!("{said}; {now}"));
                 }
-                self.set_status(failed("Could not restart conflict resolution", error));
             }
         }
     }
@@ -840,7 +962,7 @@ impl CtrlGitApp {
         Ok(())
     }
 
-    fn close_conflict_editor(&mut self) {
+    pub(super) fn close_conflict_editor(&mut self) {
         self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
@@ -1085,4 +1207,30 @@ pub(super) fn operation_step_of(repo: &RepoState) -> Option<String> {
         detail.and_then(|d| d.commit.as_deref()).unwrap_or(""),
         detail.and_then(|d| d.current_step),
     ))
+}
+
+/// Which version of a file in conflict [`CtrlGitApp::keep_conflict_version`] keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeptVersion {
+    /// The current side (stage 2, ours).
+    Current,
+    /// The incoming side (stage 3, theirs).
+    Incoming,
+    /// The common ancestor (stage 1).
+    Base,
+    /// Save of a resolution that deletes the file: the side that deleted it (`use_current`: the
+    /// current one).
+    Deletion { use_current: bool },
+}
+
+impl KeptVersion {
+    /// The version's name in the status bar ("Used incoming version for …").
+    fn name(self) -> &'static str {
+        match self {
+            KeptVersion::Current => "current",
+            KeptVersion::Incoming => "incoming",
+            KeptVersion::Base => "base",
+            KeptVersion::Deletion { .. } => "deleting",
+        }
+    }
 }
