@@ -2253,7 +2253,9 @@ riscrive): il file sparito, tornato com'è in `HEAD`, o con un terzo contenuto (
 il Cestino prendeva quello, la versione in stage andava persa senza nome; anche con
 `diff.autoRefreshIndex=false`, che fa elencare a `git diff HEAD` un file solo toccato). Per
 quest'ultimo caso il contenuto su disco si legge (`ls-files --stage` e `hash-object`) solo per i file
-già nominati che hanno una versione in stage. Una voce di `git add -N` non tiene nulla e non è
+già nominati che hanno una versione in stage; dal minore 6 della stessa revisione è un `git diff` del
+disco contro l'indice (per contenuto, con `diff.autoRefreshIndex=true`), letto in parallelo con le
+altre tre letture del guard. Una voce di `git add -N` non tiene nulla e non è
 nominata. La domanda dice "which no commit and no file on disk holds", il reset a conferma spenta
 la rifiuta, uno chiesto senza nominarla si ferma (anche se la domanda nominava il file per il
 disco). Test:

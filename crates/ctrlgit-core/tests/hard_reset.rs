@@ -947,7 +947,8 @@ fn ops_reset_refuses_a_hard_reset() {
 }
 
 /// The reads a Hard Reset makes are few and do not grow with the files: a handful of git
-/// processes, whatever the size of the working tree.
+/// processes, whatever the size of the working tree. With in-process reads off (the setting, or
+/// `CTRLGIT_NO_INPROC`), the commit and `HEAD` are each one `git rev-parse` more, read twice.
 #[test]
 fn a_hard_reset_runs_a_handful_of_git_commands() {
     let repo = Repo::new(true);
@@ -969,7 +970,17 @@ fn a_hard_reset_runs_a_handful_of_git_commands() {
         .filter(|entry| entry.id > before && Path::new(&entry.repo_path) == repo.path())
         .map(|entry| entry.command)
         .collect();
-    assert!(commands.len() <= 8, "{commands:#?}");
+    let at_most = if ctrlgit_core::git::inproc::enabled() {
+        8
+    } else {
+        10
+    };
+    assert!(
+        commands.len() <= at_most,
+        "at most {at_most} git commands expected (in-process reads {}), {} run: {commands:#?}",
+        if at_most == 8 { "on" } else { "off" },
+        commands.len()
+    );
     assert!(
         commands
             .iter()
@@ -978,6 +989,27 @@ fn a_hard_reset_runs_a_handful_of_git_commands() {
         "{commands:#?}"
     );
     assert_eq!(bin().len(), 40);
+}
+
+/// Every test of this file again with in-process reads off (`CTRLGIT_NO_INPROC`, global to the
+/// process), in a child: the commit and `HEAD` are then read by git, the fallback of the reads
+/// the guard makes in process (release review of 2026-12-06, minor 6).
+#[test]
+fn every_test_also_without_in_process_reads() {
+    if std::env::var_os("CTRLGIT_NO_INPROC").is_some() {
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--skip", "every_test_also_without_in_process_reads"])
+        .env("CTRLGIT_NO_INPROC", "1")
+        .output()
+        .expect("run the tests in a child");
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && out.contains("test result: ok") && !out.contains(" 0 passed"),
+        "{out}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
 }
 
 /// A folder where the commit has a file named with a `:` at the top, which git reads as pathspec
