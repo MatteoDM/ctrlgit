@@ -3,10 +3,11 @@
 //! files marked *Assume Unchanged*, ignored files) out of each of them (code review 2026-11-26,
 //! section 12, step 1 of the restructuring). This test reads the sources of `ctrlgit-core` and
 //! fails when one of those commands is written anywhere else, so that a new action can't skip
-//! the guard: `clean`, `restore`, `checkout … -- <paths>`, `stash push`, `submodule deinit`,
-//! `submodule update --checkout`, `reset --hard` (written so, or with its mode made by the code:
-//! `format!("--{mode}")`) as the arguments of a git command line (an array literal), and a call
-//! of `trash::move_to_trash`. `clippy.toml`'s `disallowed-methods` can't see the strings handed to
+//! the guard: `clean`, `restore`, `checkout … -- <paths>`, `checkout-index` (but with a
+//! `--prefix`, which writes elsewhere), `rm` (but `--cached` or a dry run), `stash push`,
+//! `submodule deinit`, `submodule update` (with `--checkout` or not: git checks each submodule
+//! out), `reset --hard` (written so, or with its mode made by the code: `format!("--{mode}")`) as
+//! the arguments of a git command line (an array literal), and a call of `trash::move_to_trash`. `clippy.toml`'s `disallowed-methods` can't see the strings handed to
 //! `git_exec`, hence a test.
 //!
 //! The exceptions are listed with their reasons ([`EXCEPTIONS`]): each names its file, a piece
@@ -20,34 +21,13 @@ use std::path::{Path, PathBuf};
 const GUARD: &str = "ops/working_tree_guard.rs";
 
 /// `(file, piece of the line, lines, why)`: the commands written outside the guard on purpose.
-const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
-    (
-        "ops/stash.rs",
-        r#"vec!["stash", "push"]"#,
-        1,
-        "Stash Changes… is the user's own `git stash push`, with the options chosen in its \
+const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[(
+    "ops/stash.rs",
+    r#"vec!["stash", "push"]"#,
+    1,
+    "Stash Changes… is the user's own `git stash push`, with the options chosen in its \
          dialog: it does what git does (code review 2026-11-26, C5: cited only)",
-    ),
-    (
-        "ops/conflict.rs",
-        r#""checkout", "--conflict=merge""#,
-        2,
-        "re-creating the conflict markers of files in conflict, which the user asked for: only \
-         unmerged files, named one by one",
-    ),
-    (
-        "ops/conflict.rs",
-        r#""checkout", "--stage="#,
-        2,
-        "taking one side of a file in conflict, which the user chose: only unmerged files",
-    ),
-    (
-        "ops/conflict.rs",
-        r#"&["checkout", side, "--", &literal_path]"#,
-        1,
-        "Use Ours / Use Theirs of one file in conflict, which the user chose",
-    ),
-];
+)];
 
 /// Every `.rs` file under `dir`.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -144,6 +124,9 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
         "\"deinit\"",
         "\"--checkout\"",
         "\"reset\"",
+        "\"checkout-index\"",
+        "\"rm\"",
+        "\"update\"",
     ] {
         for (at, _) in text.match_indices(word) {
             let Some(array) = enclosing_array(&text, at) else {
@@ -170,6 +153,19 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
                             })
                 }
                 "\"reset\"" => resets_the_working_tree(array, before),
+                // `git checkout-index --prefix=<folder>` writes the versions elsewhere (the
+                // merge tool's BASE, LOCAL and REMOTE), not over the working tree: the option
+                // itself, or the `prefix_arg` that holds it, not any name with "prefix" in it.
+                "\"checkout-index\"" => {
+                    !(array.contains("\"--prefix=") || array.contains("prefix_arg"))
+                }
+                // `git rm` deletes the file too, but with `--cached` (the index entry alone) or
+                // as a dry run (`-n`, `--dry-run`).
+                "\"rm\"" => !["\"--cached\"", "\"-n\"", "\"--dry-run\""]
+                    .iter()
+                    .any(|keeps| array.contains(keeps)),
+                // `git submodule update`, with any options: each submodule checked out again.
+                "\"update\"" => array.contains("\"submodule\""),
                 _ => true,
             };
             if rewrites {
@@ -357,9 +353,51 @@ fn the_scan_tells_a_rewrite_from_other_uses_of_the_same_words() {
     );
     assert_eq!(
         found(r#"git_exec(root, &["submodule", "update", "--init"])?;"#),
-        0
+        1
     );
     assert_eq!(found(r#"git_exec(root, &["checkout", branch])?;"#), 0);
+    // `checkout-index` over the working tree, not into a folder of its own.
+    assert_eq!(
+        found(r#"git_exec(root, &["checkout-index", "--stage=1", "--force", "--", path])?;"#),
+        1
+    );
+    assert_eq!(
+        found(
+            r#"git_exec(root, &["checkout-index", stage_arg.as_str(), prefix_arg.as_str(), "--", path])"#
+        ),
+        0
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["checkout-index", "--force", "--", prefix_path])?;"#),
+        1
+    );
+    // `rm` that deletes the file, not one of the index alone nor a dry run.
+    assert_eq!(found(r#"git_exec(root, &["rm", "-f", "--", &p])?;"#), 1);
+    assert_eq!(
+        found(r#"for (command, paths) in [(&["add"][..], add), (&["rm", "-f"][..], gone)] {"#),
+        1
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["rm", "--cached", "-f", "--", &p])?;"#),
+        0
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["rm", "-q", "-n", "--", &p]).is_err()"#),
+        0
+    );
+    assert_eq!(found(r#"if command == "rm" {"#), 0);
+    assert_eq!(found(r#"matches!(command, "add" | "rm" | "mv")"#), 0);
+    // `submodule update` in any form; not another `update`.
+    assert_eq!(found(r#"let mut args = vec!["submodule", "update"];"#), 1);
+    assert_eq!(
+        found(r#"git_exec(root, &["submodule", "update", "--init", "--remote", "--", p])?;"#),
+        1
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["update-index", "--add", "--cacheinfo", m, id, p])?;"#),
+        0
+    );
+    assert_eq!(found(r#"git_exec(root, &["remote", "update"])?;"#), 0);
     assert_eq!(found(r#"git_exec(root, &["stash", "pop", stash])?;"#), 0);
     assert_eq!(found(r#"("filter", true, "clean" | "smudge") => true,"#), 0);
     assert_eq!(found(r#"let tool = "checkout".to_string();"#), 0);

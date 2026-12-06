@@ -76,11 +76,27 @@ fn parse_stage_records(
     by_path
 }
 
+/// What [`restart_conflict_resolution`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestartedConflicts {
+    /// How many files were put back in conflict.
+    pub files: usize,
+    /// What the bin took first, as named (a folder ends in `/`): the files as they were, which
+    /// held none of the conflict's versions, and what stood where git wrote one. Empty with the
+    /// bin off.
+    pub binned: Vec<String>,
+}
+
 /// Restores conflicted files of the current commit/operation back to their initial unmerged state
 /// (including files already staged/marked resolved, via Git's `REUC` resolve-undo index records).
 /// When `paths` is `None`, resets every conflict of the current commit; otherwise resets only the
-/// requested `paths`. Returns how many files were reset.
-pub fn restart_conflict_resolution(root: &str, paths: Option<&[String]>) -> AppResult<usize> {
+/// requested `paths`. The files as they are now go to the bin first, with the bin on, when they
+/// hold none of the conflict's versions (the working tree's guard,
+/// `working_tree_guard::restart_conflicts`).
+pub fn restart_conflict_resolution(
+    root: &str,
+    paths: Option<&[String]>,
+) -> AppResult<RestartedConflicts> {
     let unmerged = if crate::git::inproc::enabled() {
         match crate::git::inproc::unmerged_stage_records(root) {
             Ok(records) => records,
@@ -116,54 +132,35 @@ pub fn restart_conflict_resolution(root: &str, paths: Option<&[String]>) -> AppR
         targets.retain(|p| wanted.contains(p.as_str()));
     }
     if targets.is_empty() {
-        return Ok(0);
+        return Ok(RestartedConflicts::default());
     }
 
     let target_list: Vec<String> = targets.iter().cloned().collect();
-    for batch in command_line_batches(&target_list) {
-        let batch_paths: Vec<String> = batch.iter().map(|p| format!(":(literal){p}")).collect();
-        if git_exec_paths(root, &["checkout", "--conflict=merge"], &batch_paths).is_ok() {
-            continue;
-        }
-        for (path, literal_path) in batch.iter().zip(&batch_paths) {
-            if git_exec_paths(
-                root,
-                &["checkout", "--conflict=merge"],
-                std::slice::from_ref(literal_path),
-            )
-            .is_ok()
-            {
-                continue;
-            }
-            // Modify/delete or add/add conflict where a stage is missing: restore stages from
-            // resolve-undo if the file was already staged/removed, then restore the working file.
-            if let Some(entries) = resolve_undo.get(path) {
-                let mut info = format!("0 0000000000000000000000000000000000000000\t{path}\n");
-                for (mode, hash, stage) in entries {
-                    info.push_str(&format!("{mode} {hash} {stage}\t{path}\n"));
-                }
-                git_exec_stdin(root, &["update-index", "--index-info"], &info)?;
-            }
-            let stages = resolve_undo.get(path).or_else(|| unmerged.get(path));
-            if let Some(entries) = stages {
-                let has_stage = |s: u8| entries.iter().any(|(_, _, stage)| *stage == s);
-                if has_stage(2) {
-                    let _ = git_exec_paths(
-                        root,
-                        &["checkout", "--stage=2"],
-                        std::slice::from_ref(literal_path),
-                    );
-                } else if has_stage(3) {
-                    let _ = git_exec_paths(
-                        root,
-                        &["checkout", "--stage=3"],
-                        std::slice::from_ref(literal_path),
-                    );
-                }
-            }
-        }
+    let binned =
+        super::working_tree_guard::restart_conflicts(root, &target_list, &unmerged, &resolve_undo)?;
+    Ok(RestartedConflicts {
+        files: targets.len(),
+        binned,
+    })
+}
+
+/// What the status bar adds after a conflict's side, base or restart when the bin took
+/// something first (`binned`, as named): `; 'f' as it was is in the Trash`; nothing otherwise.
+pub fn conflict_bin_note(binned: &[String]) -> String {
+    if binned.is_empty() {
+        return String::new();
     }
-    Ok(targets.len())
+    let names: Vec<&String> = binned.iter().collect();
+    let (it_was, is) = if names.len() == 1 {
+        ("it was", "is")
+    } else {
+        ("they were", "are")
+    };
+    format!(
+        "; {} as {it_was} {is} in the {}",
+        super::working_tree_guard::quoted_names(&names),
+        crate::trash::bin_name()
+    )
 }
 
 pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
@@ -317,90 +314,54 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     })
 }
 
-pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> AppResult<()> {
+/// Keeps the current side (`use_current`, stage 2) or the incoming one (stage 3) of the file in
+/// conflict `path`, and marks it resolved; when that side deleted the file, it is deleted. A
+/// submodule's side is its commit, checked out with `git submodule update`; the side that deletes
+/// a submodule is git's `rm`, which refuses while the submodule holds work. git writes over the
+/// file as it is: when it differs from the side kept, it goes to the bin first with the bin on
+/// (`working_tree_guard::keep_a_conflict_version`). Returns what the bin took, as named.
+pub fn resolve_conflict_with_side(
+    root: &str,
+    path: &str,
+    use_current: bool,
+) -> AppResult<Vec<String>> {
     let stage_entries = conflict_stage_entries(root, path)?;
     let stage = if use_current { 2 } else { 3 };
-    let literal_path = format!(":(literal){path}");
-    if let Some((mode, object_id)) = stage_entries.get(&stage) {
-        if mode == "160000" {
-            // Its update checks it out with `checkout -f` when it is not checked out: never over
-            // files of the user's in its folder (code review 2026-12-01b, C2).
-            super::submodule::refuse_files_where_git_checks_out(
-                root,
-                Some(&[path.to_string()]),
-                false,
-                false,
-            )?;
-            git_exec(
-                root,
-                &[
-                    "update-index",
-                    "--add",
-                    "--cacheinfo",
-                    "160000",
-                    object_id,
-                    path,
-                ],
-            )?;
-            let resolved = format!("The conflict of '{path}' is resolved with that commit.");
-            submodule_update_step(
-                root,
-                &["submodule", "update", "--", &literal_path],
-                Some(&resolved),
-            )?;
-            return Ok(());
-        }
-        let side = if use_current { "--ours" } else { "--theirs" };
-        git_exec(root, &["checkout", side, "--", &literal_path])?;
-        git_exec(root, &["add", "--", &literal_path])?;
-    } else {
-        git_exec(root, &["rm", "-f", "--", &literal_path])?;
+    if let Some((mode, object_id)) = stage_entries.get(&stage)
+        && mode == "160000"
+    {
+        super::working_tree_guard::keep_a_conflict_commit(root, path, object_id)?;
+        return Ok(Vec::new());
     }
-    Ok(())
+    // The side that deletes a submodule, its folder (or nothing) on disk: refused while it
+    // holds work. A file there (the other side made it one) is a file's side.
+    let a_file_on_disk = std::fs::symlink_metadata(std::path::Path::new(root).join(path))
+        .is_ok_and(|meta| !meta.is_dir());
+    if !stage_entries.contains_key(&stage)
+        && !a_file_on_disk
+        && stage_entries.values().any(|(mode, _)| mode == "160000")
+    {
+        super::working_tree_guard::remove_a_conflict_submodule(root, path)?;
+        return Ok(Vec::new());
+    }
+    super::working_tree_guard::keep_a_conflict_version(root, path, stage, stage_entries.get(&stage))
 }
 
 /// Keeps the common ancestor of a conflict, as a checkout would write it: `git checkout-index`
-/// applies the filters and the mode that writing out the blob would miss.
-pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<()> {
+/// applies the filters and the mode that writing out the blob would miss. The file as it is goes
+/// to the bin first, with the bin on, when it differs from the base. Returns what the bin took.
+pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<Vec<String>> {
     let stage_entries = conflict_stage_entries(root, path)?;
     let Some((mode, object_id)) = stage_entries.get(&1) else {
         return Err(AppError::General(format!(
             "'{path}' has no base version to keep."
         )));
     };
-    let literal_path = format!(":(literal){path}");
     if mode == "160000" {
-        super::submodule::refuse_files_where_git_checks_out(
-            root,
-            Some(&[path.to_string()]),
-            false,
-            false,
-        )?;
-        git_exec(
-            root,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                "160000",
-                object_id,
-                path,
-            ],
-        )?;
-        let resolved = format!("The conflict of '{path}' is resolved with that commit.");
-        submodule_update_step(
-            root,
-            &["submodule", "update", "--", &literal_path],
-            Some(&resolved),
-        )?;
-        return Ok(());
+        super::working_tree_guard::keep_a_conflict_commit(root, path, object_id)?;
+        return Ok(Vec::new());
     }
-    git_exec(
-        root,
-        &["checkout-index", "--stage=1", "--force", "--", path],
-    )?;
-    git_exec(root, &["add", "--", &literal_path])?;
-    Ok(())
+    super::working_tree_guard::keep_a_conflict_version(root, path, 1, stage_entries.get(&1))
 }
 
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
@@ -411,7 +372,9 @@ pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     if exists? {
         git_exec(root, &["add", "--", &literal_path])?;
     } else {
-        git_exec(root, &["rm", "-f", "--", &literal_path])?;
+        // Gone from the disk: only its index entry goes (`--cached`), so a file saved there in
+        // the meantime stays.
+        git_exec(root, &["rm", "--cached", "-f", "--", &literal_path])?;
     }
     Ok(())
 }
@@ -522,7 +485,8 @@ fn mark_conflicts_resolved_checked(
             Err(error) => failures.push((path, error)),
         }
     }
-    for (command, paths) in [(&["add"][..], add), (&["rm", "-f"][..], remove)] {
+    // A file gone from the disk: only its index entry goes, as in `mark_conflict_resolved`.
+    for (command, paths) in [(&["add"][..], add), (&["rm", "--cached", "-f"][..], remove)] {
         for batch in command_line_batches(&paths) {
             let literal = |path: &String| format!(":(literal){path}");
             let batch_paths: Vec<String> = batch.iter().map(literal).collect();

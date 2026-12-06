@@ -1316,6 +1316,10 @@ fn e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed() {
                 git_stdout(&repo, &["show", ":conflict.txt"]).contains("<<<<<<<"),
                 "staged as it is, like git add"
             );
+            // The outcome stays once the refresh lands, not "Repository refreshed".
+            d.run_until("the refresh", |app| !app.is_refreshing);
+            d.settle();
+            assert_eq!(status_text(&d.app), "Marked 1 file(s) as resolved");
         },
     );
 }
@@ -2574,6 +2578,159 @@ fn e2e_a_file_set_aside_whose_place_is_taken_is_said_as_a_warning() {
             );
             let kept = repo.join(".git/ctrlgit-set-aside/1/files/gen/f1");
             assert_eq!(fs::read_to_string(kept).unwrap(), "MY BUILD OUTPUT\n");
+        },
+    );
+}
+
+/// What the tests' bin holds: the bytes of each file moved there, sorted.
+fn binned_bytes() -> Vec<Vec<u8>> {
+    let mut found: Vec<Vec<u8>> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|operation| fs::read_dir(operation.path()).into_iter().flatten())
+        .flatten()
+        .map(|item| fs::read(item.path()).unwrap_or_default())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Phase 3 of the restructuring's residues: *Use incoming version* of a binary conflict whose
+/// file was changed since git left it. git writes over it (`checkout --theirs`); the file as it
+/// was goes to the bin first, and the status bar says so.
+#[test]
+fn e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin() {
+    run_isolated!(
+        "e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin",
+        |area| {
+            let repo = merge_conflict_repo_with(area, "\0base\n", "\0current\n", "\0incoming\n");
+            fs::write(repo.join("conflict.txt"), b"\0my own edit\n").expect("edit the file");
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let incoming = d
+                .visible_labels()
+                .into_iter()
+                .find(|label| label.starts_with("Use incoming version"))
+                .unwrap_or_else(|| panic!("no side to use: {:?}", d.visible_labels()));
+            d.click_label(&incoming);
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            assert_eq!(
+                fs::read(repo.join("conflict.txt")).expect("read the file"),
+                b"\0incoming\n"
+            );
+            assert_eq!(binned_bytes(), vec![b"\0my own edit\n".to_vec()]);
+            let bin = ctrlgit_core::trash::bin_name();
+            let status = status_text(&d.app);
+            assert_eq!(
+                status,
+                format!(
+                    "Used incoming version for 'conflict.txt'; 'conflict.txt' as it was is in \
+                     the {bin}"
+                )
+            );
+        },
+    );
+}
+
+/// Phase 3 of the restructuring's residues: *Restart Conflict Resolution* says where what was
+/// written to resolve the conflict goes, as the bin is: to the bin first, or lost with it off;
+/// confirmed with the bin on, the resolution (both sides, none of the conflict's versions) is
+/// in the bin and the status bar says so.
+#[test]
+fn e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it() {
+    run_isolated!(
+        "e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            if d.app.inspector_state.conflict_editor.is_none() {
+                d.click_label("C conflict.txt");
+                d.settle();
+            }
+            d.click_label("Take all of A");
+            d.click_label("Take all of B");
+            d.click_label("Save and mark resolved");
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            let resolved = fs::read(repo.join("conflict.txt")).expect("the resolution");
+            assert_eq!(resolved, b"before\ncurrent\nincoming\nafter\n");
+            let bin = ctrlgit_core::trash::bin_name();
+
+            // With the bin off, the question says the resolution is lost; Keep changes nothing.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Confirmations");
+            d.click_label(&format!("Move discarded files to the {bin}"));
+            assert!(!d.app.config.discard_to_trash);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            d.click_label("Restart conflicts");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::RestartConflictsConfirm { paths: None })
+            ));
+            let lost = format!(
+                "saved or marked resolved, is lost: Move discarded files to the {bin} is off"
+            );
+            assert!(
+                d.visible_labels().iter().any(|l| l.contains(&lost)),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Keep resolutions");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+
+            // With it on, the question says the bin; confirmed, the resolution is there.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Confirmations");
+            d.click_label(&format!("Move discarded files to the {bin}"));
+            assert!(d.app.config.discard_to_trash);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            // From the palette: the same question.
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::RestartConflicts,
+            );
+            d.settle();
+            let to_the_bin = format!("each file as it is on disk now goes to the {bin} first");
+            assert!(
+                d.visible_labels().iter().any(|l| l.contains(&to_the_bin)),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.assert_window_on_screen("Restart Conflicts", "with its question");
+            d.click_label("Put markers back");
+            d.run_until("the conflict to come back", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            assert_eq!(binned_bytes(), vec![resolved]);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Restarted conflict resolution for 1 file(s)")
+                    && status.ends_with(&format!("'conflict.txt' as it was is in the {bin}")),
+                "{status}"
+            );
+            let back = fs::read_to_string(repo.join("conflict.txt")).expect("the markers");
+            assert!(back.contains("<<<<<<<"), "{back}");
         },
     );
 }

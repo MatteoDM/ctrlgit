@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026; fase 3 fatta il 06/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -106,7 +106,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | 1c | **Le azioni ricevono la radice.** Le azioni dei dialoghi prendono la radice come argomento dove oggi leggono `self.repo_root` (`checkout_branch`, `handle_sidebar_action`, `handle_branch_action`…). Se Matteo lo vuole (domanda 6): un dialogo chiuso dal cambio di repository messo da parte per il ritorno. | fatta: le risposte dei dialoghi girano in una funzione sola, `run_dialog` in `app/dialog_runs.rs`, che riceve la radice data a `open_dialog` e la passa a ogni azione (23 risposte, 28 azioni con i sei pulsanti di *Edit Submodule*); i lavori, le letture e i dialoghi che aprono partono da quella (`queue_local_job_in`, `read_then_in`, `open_dialog(root, …)`…); `tests/dialog_actions_root.rs` segue le chiamate da `run_dialog` e vieta `self.repo_root` letto per agire. Nessuna azione agiva sul repository sbagliato. Domanda 6, risposta di Matteo: no, il dialogo chiuso dal cambio resta chiuso e la barra di stato lo dice; la parte opzionale non si fa. |
 | 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | fatta: `Guard::plan_a_hard_reset` legge l'insieme (provato di nuovo con Git 2.56, con quattro cose che il piano non diceva: sotto) e `HardResetPlan` lo esegue con `check_asked`, `bin_planned`, `finish`; `ops::hard_reset` e `ops::hard_reset_asked`, `WorkingTreeAction::HardReset`; perso è il lavoro che nessun commit tiene; un repository di mezzo (anche uno in cui git scriverebbe i file del commit) e un file marcato con modifiche che il commit cambia fanno rifiutare prima; `-c submodule.recurse=false`; `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard` e il modo fatto con `format!("--…")` (visto fallire), eccezioni 4 (6 righe), invariate; grafo e reflog passano da `run_destructive` con la conferma di oggi e l'errore come i discard; 19 test core, un e2e, `HardReset` nel generatore. |
 | 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | fatta: `guarded_action` dà `WorkingTreeAction::HardReset`, e la conferma dei due ingressi (grafo e reflog; nella palette l'Hard Reset non c'è) si apre con il testo e si completa con la lettura su un thread, come quella dei discard: nomina i file che vanno (otto, uno per riga, poi quanti altri), se vanno nel Cestino o sono persi a Cestino spento, ciò che resta e perché, oppure il rifiuto; *Hard reset* si accende alla lettura e resta spento su un rifiuto. La risposta chiama `hard_reset_asked` con l'anteprima mostrata, nel repository del dialogo; a conferma spenta `hard_reset_unasked` (l'anteprima vuota) rifiuta se qualcosa andrebbe perso, e la barra di stato nomina i file e dice come andare avanti; l'errore passa da `failed()`. Il testo dice che *Undo* rimette i commit e non le modifiche. Dalla contro-revisione: una versione solo in stage con il file cancellato è ora letta (`lost_staged`), nominata e rifiutata a conferma spenta. Due test core, un test unitario, cinque e2e nuovi, un passo nei nomi lunghi. |
-| 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | da fare |
+| 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | fatta: `keep_a_conflict_version` e `restart_conflicts` in `working_tree_guard.rs`: il file com'è va nel Cestino (a Cestino acceso, senza domanda) quando il suo contenuto, letto come git lo salva (`hash-object`, con i filtri), non è il lato tenuto, per *Restart* nessuna versione del conflitto; ciò che sta dove git scrive il file (una cartella, un file al posto di una cartella del percorso) va nel Cestino, un repository lì fa rifiutare, a Cestino spento ogni cosa di mezzo fa rifiutare; a Cestino spento il lato scrive sopra come git; la barra di stato dice cosa ha preso il Cestino, la domanda di *Restart* dice il vero (Cestino o perso) ed entra nella palette. `update_submodules` è l'unico punto di `submodule update`; il divieto vede `checkout-index`, `rm` senza `--cached`, `submodule update` (eccezioni da 4, 6 righe, a 1). Tre difetti trovati e corretti (sotto); dalle due contro-revisioni, il lato che cancella un sottomodulo legge prima la sua cartella e rifiuta se dentro c'è lavoro (modifiche, non tracciati, ignorati, un repository), poi `git rm` senza `-f`; un link al posto di una cartella del percorso fa rifiutare, un file uguale byte per byte a una versione non va nel Cestino, *Restart* nella palette solo con qualcosa da rimettere. 24 test core, 2 e2e e due test UI. |
 | 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | da fare |
 | 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | da fare |
 | 6 | **Chiusura.** Generatore con molti casi, suite completa, la voce di *Alta priorità* della roadmap chiusa o ridotta a ciò che resta, i punti da provare su Windows nella sezione 2 della roadmap. | da fare |
@@ -614,3 +614,220 @@ della roadmap): `open_repository_now` le azzera al cambio, test
   prima di ogni clic, ma con "The reset can't run:"; dopo un rifiuto vero (barra di stato,
   conferma spenta, "changed since the question") resta "Nothing was reset: …". E "(3 files): They
   go to the Trash…" diventa due frasi: "(3 files). They go to the Trash…".
+
+### Decisioni prese per la fase 3 (06/12/2026)
+
+- **Base.** Il worktree partiva da `main` a `28e5c3a1`, come chiesto.
+- **Cosa fanno git e gli altri** (`git-semantics`). `git checkout --ours/--theirs -- f`, `git
+  checkout-index --stage=1 --force -- f` e `git rm -f -- f` scrivono sopra (o cancellano) il file
+  com'è, senza dire niente. Client K (*Accept Current/Incoming*) cambia il buffer dell'editor, che
+  Ctrl+Z e la Local History riportano indietro; Client A, Client B e Client F scrivono sopra. CtrlGit
+  fa di più (il Cestino) e lo dice nella barra di stato, senza domanda (Matteo, domanda 2).
+- **Provato con Git 2.56, ciò che il piano non diceva.** `checkout --theirs`, `checkout-index
+  --force` e `checkout --conflict=merge` cancellano anche una **cartella al posto del file** con
+  tutto ciò che contiene, **un repository annidato con la sua storia** compreso, e un **file dove va
+  una cartella del percorso**; un link al posto del file è sostituito (il suo bersaglio resta); `rm
+  -f` rifiuta una cartella ("Is a directory"); `git checkout --stage=2` non esiste (`unknown
+  option`).
+- **Forma.** Nel guard: `keep_a_conflict_version(root, path, stage, chosen)` (i tre lati e quello
+  che cancella), `restart_conflicts(root, targets, unmerged, resolve_undo)` (i comandi di *Restart*,
+  spostati da `conflict.rs` con le loro letture rimaste là), entrambe con `Guard::plan_conflict_files`
+  (che riempie `lost`, `aside` e `to_bin`), poi `bin_planned` e i comandi dentro `finish`, come la 2a.
+  Nessuna domanda, quindi niente `check_asked` (la domanda di *Restart* è a testo, non un'anteprima).
+  `conflict.rs` tiene l'API: `resolve_conflict_with_side` e `resolve_conflict_with_base` restituiscono
+  ciò che il Cestino ha preso (`Vec<String>`), `restart_conflict_resolution` un `RestartedConflicts {
+  files, binned }`; `conflict_bin_note` scrive la coda del messaggio ("; 'f' as it was is in the
+  Trash").
+- **Il confronto.** Con il contenuto del lato, mai con i marcatori: `git hash-object --stdin-paths`
+  del file (con i filtri e le fini di riga di `.gitattributes`, come `git add`) contro l'id del lato;
+  un link si confronta solo con un lato che è un link (il bersaglio con `hash-object --stdin
+  --no-filters`), un file solo con un lato che non lo è; un nome che `--stdin-paths` non legge (a
+  capo, virgolette in testa) conta come diverso. Per i lati il confronto è con **il lato scelto**,
+  alla lettera della decisione: un file rimasto con i marcatori che git ha scritto va nel Cestino
+  anche lui (non si leggono i marcatori per dire che è intatto), e così uno che ha il contenuto
+  dell'altro lato. Per *Restart*, che non scrive un lato, il file va nel Cestino quando non è
+  **nessuna** delle versioni del conflitto (stage e resolve-undo): quelle restano da riprendere con i
+  lati. Un processo `hash-object` per clic (uno in più per un link), anche a Cestino spento.
+- **Ciò che sta dove git scrive il file** (`in_the_way`, la regola dei restore): una cartella di
+  sole cartelle non perde niente; una con un repository fa rifiutare, Cestino o no ("CtrlGit does
+  not delete repositories"); altrimenti va nel Cestino intera (nominata `f/` in `aside`). Il lato
+  che cancella non scrive, e git rifiuta da sé una cartella.
+- **Cestino spento** (decisione di questa fase, con `git-semantics`): il lato scrive sopra il file
+  come git e come oggi, e il messaggio non promette nessun Cestino; *Restart* idem, e la sua domanda
+  dice che il lavoro si perde ("… is lost: Move discarded files to the Trash is off in Settings →
+  Confirmations"). Ciò che sta **di mezzo** invece (una cartella, un file al posto di una cartella)
+  fa rifiutare, con la frase che dice cosa spostare o di accendere il Cestino: è la regola del
+  guard per i restore ("with the bin off it stays and is named"), e nessuna domanda l'ha nominato.
+- **La domanda di *Restart*** è scritta da `restart_conflicts_question` con il Cestino com'è nel
+  frame del clic: la risposta gira subito sul thread della finestra (`while_no_write`), quindi non
+  serve `with_the_bin_as_asked`. Con il Cestino acceso: "… goes to the Trash first: each file as it
+  is now, unless it is exactly one side's version or the base, which stay to pick again."
+- **`submodule update` nel guard.** `update_submodules(root, SubmoduleUpdate { paths, init, remote,
+  recursive, after })` fa sempre prima `refuse_files_where_git_checks_out`: *Update Submodules*,
+  l'aggiornamento dopo un checkout, quello dal remoto e il lato di un sottomodulo in conflitto
+  (`keep_a_conflict_commit`, che controlla, registra con `update-index --cacheinfo` e aggiorna)
+  passano da lì; `put_submodules_back` (`--checkout`) c'era già. Anche `git rm -f` di *Delete
+  Submodule* entra nel guard (`remove_submodule_entry`), come `deinit` nella U5. Il checkout dentro
+  un sottomodulo scrive sopra i suoi file ignorati dove il commit ha un file: è la classe 3 (domanda
+  7), resta come git.
+- **Il divieto** (`tests/working_tree_rewrites.rs`) guadagna `"checkout-index"` (non con
+  `--prefix=` o il `prefix_arg` che lo tiene: il merge tool scrive BASE/LOCAL/REMOTE in una
+  cartella sua; un nome qualunque con "prefix" non basta più, dalla contro-revisione), `"rm"` (non con
+  `--cached`, `-n`, `--dry-run`) e `"update"` in un array con `"submodule"` (ogni `submodule
+  update`, non solo `--checkout`). **Visto fallire**: con `conflict.rs` e `submodule.rs` di prima,
+  15 righe fuori dal guard. **Eccezioni: da 4 (6 righe) a 1 (1 riga)**, resta solo *Stash
+  Changes…* (fase 4). *Mark resolved* di un file sparito dal disco passa da `rm -f` a `rm --cached
+  -f` (stesso effetto, e un file salvato lì nel frattempo resta), invece di un'eccezione.
+- **Tre difetti trovati e corretti per strada**, ognuno con un test:
+  1. *Restart* di un conflitto modifica/cancella già risolto chiamava `git checkout --stage=2`, che
+     non esiste: falliva in silenzio e il file restava cancellato. Ora `checkout-index --stage=N
+     --force` con il lato che ha il file, come lo lascia il merge;
+  2. il messaggio dell'esito (*Used … version for …*, *Resolved …*, *Restarted …*) era sostituito da
+     "Repository refreshed" all'arrivo della rilettura: ora resta (`status_after_refresh`, come
+     *Mark resolved*);
+  3. il lato di un sottomodulo il cui checkout git fermava (modifiche dentro) diceva solo l'errore di
+     git, con il conflitto già risolto nell'indice: ora `PartlyDone`, "resolved with that commit,
+     but git did not check it out…".
+- **Palette** (`feature-completeness`): *Git: Restart Conflict Resolution…*, che apre la stessa
+  domanda del pulsante (non disponibile senza operazione né conflitti: "No conflicts to restart").
+  I comandi per i lati del file aperto nel merge tool sono in roadmap (*Bassa priorità*, "I lati di
+  un conflitto nella palette"). La descrizione dell'impostazione *Move discarded files to the
+  Trash* nomina ora Hard Reset, i lati e *Restart*.
+- **Generatore.** Nessuna azione nuova: gli stati di `random_repos` hanno conflitti solo da uno
+  stash applicato (`StashConflict`, un file scritto per ultimo, senza niente di mezzo), quindi
+  un'azione dei lati vedrebbe sempre lo stesso caso (il file con i marcatori, nel Cestino); i casi
+  che contano (cartella, repository, file al posto di una cartella, link, filtri, binario, Cestino
+  spento, modifica/cancella, sottomodulo) sono test fissi in `tests/conflict_sides.rs`.
+- **Test.** Core `tests/conflict_sides.rs` (24, sei dalle contro-revisioni: il lato che
+  cancella un sottomodulo con lavoro dentro e pulito, lo stesso quando il lato che l'ha cancellato
+  è quello corrente (file sciolti, un repository, un ignorato, pulito; visto fallire senza la
+  lettura della cartella), un link scritto come file con `core.symlinks=false`, un link al posto di una cartella del
+  percorso, un file CRLF uguale byte per byte al lato, *Restart* di un modifica/cancella insieme a
+  un file con i due lati; quello CRLF visto fallire senza la correzione): un lato su una risoluzione a metà, sui marcatori di
+  git, su un file che è già il lato (binario), un binario con l'altro lato, Cestino spento, la base,
+  il lato che cancella (acceso e spento), il lato che tiene il file com'è, i filtri (`eol=crlf`),
+  cartella di mezzo (acceso e spento), repository di mezzo (tutti e tre i lati, acceso e spento),
+  file al posto di una cartella (acceso e spento), un link (solo Unix), *Restart* (una risoluzione e
+  un lato, acceso e spento; un file cancellato; un repository e una cartella di mezzo), la nota, il
+  sottomodulo. In `test_conflict_ops.rs` il test di *Restart* ora guarda anche il file. e2e
+  (`conflicts.rs`): `e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin`,
+  `e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it` (domanda a Cestino spento e
+  acceso, dal pulsante e dalla palette, il file nel Cestino, il messaggio); in
+  `e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed` il messaggio di *Mark
+  resolved* dopo la rilettura; nella palette
+  `restart_conflicts_is_offered_only_with_something_to_put_back`.
+- **Prestazioni.** Nessuna lettura per frame: tutto al clic, come prima. In più per clic, solo a
+  Cestino acceso: un `git hash-object` (uno per link; un secondo, senza filtri, solo per i file
+  che differiscono dopo il primo) e un `stat` per cartella del percorso; il `rev-parse
+  --show-toplevel` e i due `stat` dei lock solo quando il Cestino prende qualcosa: *Use incoming
+  version* passa da 2 processi (`checkout`, `add`) a 3 (`hash-object` in più) quando il file è già
+  il lato, a 5 quando il Cestino lo prende (contati nella prova nella finestra: `hash-object`,
+  `rev-parse`, `checkout --theirs`, `add`, più il secondo `hash-object` quando il primo differisce);
+  a Cestino spento nessun processo in più. *Restart* di un file da 2 (`ls-files --resolve-undo`,
+  `checkout --conflict=merge`) a 3–4; con N conflitti, i file senza i due lati (modifica/cancella,
+  sottomodulo) vanno subito uno per uno e gli altri restano in lotti, invece di far fallire il
+  lotto intero e rifare ogni file con il suo processo (prima della contro-revisione: N+3). Le
+  azioni giravano già sul thread della finestra (`while_no_write`), e così restano: spostarle su un lavoro cambia tutti i seguiti del
+  merge tool, ed è in roadmap (*Bassa priorità*, "I lati di un conflitto e *Restart* girano sul
+  thread della finestra").
+- **Contro-revisione** (06/12/2026, un agente nuovo con il diff e l'intento, riproducendo con Git
+  2.56 a mano). Confermati e corretti:
+  1. **Perdita di dati**: il lato che cancella un sottomodulo in un conflitto modifica/cancella
+     passava da `keep_a_conflict_version` e faceva `git rm -f`, che toglieva la cartella del
+     sottomodulo con le modifiche e i file non tracciati, senza Cestino. Ora
+     `remove_a_conflict_submodule`: `git rm` senza `-f`, come git, che rifiuta finché il
+     sottomodulo ha lavoro ("has local modifications", anche per i soli non tracciati, provato) e
+     lo toglie pulito (la storia resta in `.git/modules`); il rifiuto dice cosa fare.
+  2. **Perdita fuori dal repository e messaggio falso**: una cartella del percorso sostituita da un
+     link verso un'altra cartella faceva cancellare a `git rm -f` il file di là, mentre la barra di
+     stato diceva che era nel Cestino (il Cestino non passa i link, e il file veniva tolto dalla
+     lista in silenzio). Ora un link al posto di una cartella del percorso fa rifiutare ogni lato e
+     *Restart*, Cestino o no; e il risultato nomina ciò che il Cestino ha preso, non il piano.
+  3. **Rumore nel Cestino**: con `text=auto` (o `core.autocrlf`) e versioni salvate con CRLF, `git
+     hash-object` con i filtri dà un id diverso dalla versione, mentre `git add` tiene il CRLF; un
+     file già uguale al lato finiva nel Cestino. Ora i file che differiscono si confrontano anche
+     senza filtri, con tutte le versioni (anche un link scritto come file con
+     `core.symlinks=false`): byte per byte uguale a una versione, niente da perdere.
+  4. **La palette offriva *Restart* dove il pulsante no**, e con niente da rimettere diceva
+     "Restarted conflict resolution for 1 file(s)" e cancellava il messaggio scritto nel banner.
+     Ora una regola sola (`conflicts_restartable`) per il pulsante e la palette, e con zero file
+     "Nothing to restart…" senza toccare niente.
+  5. **Processi**: un modifica/cancella faceva fallire il lotto di `checkout --conflict=merge` e
+     rifare ogni file da solo; ora diviso prima (sopra, *Prestazioni*). A Cestino spento niente
+     `hash-object`: nessuno legge il risultato.
+  6. **Errori a metà di *Restart***: un errore dopo che dei file sono tornati in conflitto è ora
+     `PartlyDone` e li nomina (la finestra rilegge lo stato).
+  7. **La domanda di *Restart* prometteva troppo**: una risoluzione messa in stage e poi cambiata
+     sul disco perde la versione in stage, come con git (`checkout -m` ricostruisce l'indice). La
+     domanda ora promette solo il file su disco: "… is replaced: each file as it is on disk now goes
+     to the Trash first, unless …". **Limite che resta**, come per l'Hard Reset.
+  8. **Nomi**: una cartella nel Cestino è nominata con la `/` finale (era senza); un errore di
+     `open_next_conflict` dopo un lato non è più coperto dal messaggio del lato alla rilettura.
+  9. **Il divieto**: l'eccezione di `checkout-index` guardava "prefix" in qualunque nome, ora solo
+     `--prefix=` o `prefix_arg`. Non corretti qui, in roadmap (*Bassa priorità*, "Il divieto vede
+     solo gli array letterali, e due `apply` scrivono fuori dal guard"): un comando costruito a
+     pezzi sfugge al divieto (nessuno oggi), e `apply --reverse` e `stash apply` scrivono fuori dal
+     guard (git rifiuta da sé sopra le modifiche).
+
+  Tenuto dalla revisione: nomi strani (spazi, unicode, `-` iniziale, `:`, glob, tab, `\`),
+  resolve-undo vecchio (git lo svuota al passo successivo), *Restart* di un sottomodulo (resta come
+  git), le cose di mezzo, `eol=crlf`, il Cestino che rifiuta o un lock (niente parte), gli errori
+  dopo il Cestino (`PartlyDone`).
+- ***Mark all resolved*** (visto nella prova nella finestra): il suo messaggio era coperto da
+  "Repository refreshed" come quello dei lati; ora resta (`status_after_refresh`).
+- **Prova nella finestra vera** (06/12/2026, Xvfb `:99`, build debug del worktree,
+  `CTRLGIT_CONFIG_DIR` e il Cestino, `XDG_DATA_HOME`, in una cartella di prova, un repository usa e
+  getta con un merge in conflitto su `a.txt` e `logo.bin`): `a.txt` risolto a mano a metà (il primo
+  blocco scritto a mano, il secondo con i marcatori), `logo.bin` riscritto a mano. Nel merge tool
+  *Use incoming version* su `logo.bin`: il registro dei comandi mostra `hash-object --stdin-paths`,
+  `rev-parse --show-toplevel`, `checkout --theirs`, `add`; il file scritto a mano è nel Cestino e
+  il registro dei messaggi dice "Used incoming version for 'logo.bin'; 'logo.bin' as it was is in
+  the Trash". Poi `a.txt` finito a mano, *Mark all resolved*, e dalla palette *Git: Restart
+  Conflict Resolution…*: la domanda dice il Cestino ("… goes to the Trash first: each file as it
+  is now, unless …", il testo di prima della correzione 7); *Put markers back*:
+  `ls-files --resolve-undo`, `hash-object`, un solo `checkout --conflict=merge` per i due file;
+  `a.txt` scritto a mano nel Cestino, `logo.bin` (era il lato incoming) no; i due file di nuovo in
+  conflitto; "Restarted conflict resolution for 2 file(s); 'a.txt' as it was is in the Trash".
+  L'avviso di git "Cannot merge binary files" resta nella console come avviso (uscita 0). Le
+  correzioni della contro-revisione sono venute dopo questa prova e sono tenute dai test.
+- **Seconda contro-revisione** (06/12/2026, un altro agente nuovo sulle correzioni, con Git 2.56 a
+  mano). Confermati e corretti:
+  1. **Perdita di dati, ancora**: `git rm` senza `-f` controlla il lavoro del sottomodulo solo
+     quando il lato corrente (stage 2) è il sottomodulo (`check_local_mod` in `builtin/rm.c`);
+     quando il lato corrente è quello che l'ha cancellato (un rebase su un ramo che l'ha tolto,
+     un merge su quel ramo) cancella la cartella con tutto, anche un repository con commit unici.
+     Ora `remove_a_conflict_submodule` legge prima la cartella: un `.git` cartella (repository
+     non assorbito) fa rifiutare; file senza un checkout fanno rifiutare; un checkout con
+     `git status --porcelain --untracked-files=all --ignored` non vuoto fa rifiutare; poi `git rm`.
+  2. **Gli ignorati dentro un sottomodulo pulito** se ne andavano con `git rm` (git li ignora): ora
+     fanno rifiutare anche loro (`--ignored`), come dice la frase.
+  3. **Un link scritto come file** (`core.symlinks=false`, il default di Windows) con solo versioni
+     link finiva sempre nel Cestino: ora passa dal confronto byte per byte.
+  4. **Instradamento**: un file sul disco dove il sottomodulo stava (l'altro lato l'ha reso un
+     file) è il lato di un file (nel Cestino, poi `rm -f`), non di un sottomodulo. Gli altri
+     rifiuti di `git rm` (un `.gitmodules` cambiato e non in stage, un nome che git non trova)
+     restano l'errore di git, con "Could not use selected conflict version".
+  5. **Limite che resta**: `conflicts_restartable` è la regola del pulsante di prima della fase
+     (qualcosa in stage o modificato nell'editor); durante un merge i file uniti senza conflitto
+     sono già in stage, quindi *Restart* è offerto anche prima di aver risolto qualcosa, e un file
+     ancora con i marcatori di git va nel Cestino (`checkout --conflict=merge` scrive le etichette
+     "ours"/"theirs", non "HEAD"/il ramo: i byte differiscono). Niente si perde, è rumore nel
+     Cestino. In roadmap (*Bassa priorità*, "*Restart* offerto prima di aver risolto qualcosa").
+- **Seconda prova nella finestra, dopo le correzioni** (06/12/2026, stessa preparazione): un merge
+  in cui il lato corrente ha tolto il sottomodulo `lib` e l'altro l'ha aggiornato, con un checkout
+  di `lib` e un `notes.txt` mio dentro (il caso che la seconda contro-revisione aveva visto
+  cancellare). *Use current version*: un solo `git status --porcelain --untracked-files=all
+  --ignored` in `lib`, nessun `git rm`; il messaggio "Could not use selected conflict version:
+  Nothing was changed: the submodule 'lib' holds changes, untracked or ignored files, …";
+  `notes.txt` al suo posto, il conflitto ancora aperto. Tolto `notes.txt`, di nuovo: `git rm -q
+  -- :(literal)lib`, la cartella tolta, la storia in `.git/modules/lib`, "Used current version for
+  'lib'".
+- **Verify** (06/12/2026, sul codice finale, dopo le due contro-revisioni): `fmt --check` pulito;
+  `clippy --workspace --all-targets -D warnings` pulito; suite Linux completa 2928 passati, 0
+  falliti, 35 ignorati (118 binari); suite Windows (`scripts/win.sh test`) 2819 passati, 0
+  falliti, 36 ignorati (119 binari, 37 minuti) e `win.sh clippy` pulito; clippy per
+  `aarch64-apple-darwin` e `x86_64-pc-windows-msvc` (toolchain di `~/.cache/ctrlgit-cross`)
+  puliti. I due test dei sottomoduli noti per essere instabili
+  (`e2e_a_submodule_update_cancelled_halfway_names_what_it_left`,
+  `e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on`) sono passati su Linux e su
+  Windows.

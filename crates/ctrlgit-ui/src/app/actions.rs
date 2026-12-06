@@ -815,6 +815,7 @@ impl CtrlGitApp {
             dropping: self.drop_in_progress(),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
+            conflicts_restartable: self.conflicts_restartable(),
             stash_apply_undoable: self.undoable_stash_apply().is_some(),
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
             hook_retry: self.hook_retry_offered(),
@@ -1799,6 +1800,11 @@ impl CtrlGitApp {
                     self.launch_merge_tool(path);
                 }
             }
+            // The question of the conflicts panel's *Restart Conflicts*, for every conflict.
+            PaletteCommand::RestartConflicts => self.open_dialog(
+                self.repo_root.clone(),
+                PromptModal::RestartConflictsConfirm { paths: None },
+            ),
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();
                 self.muted_tags.clear();

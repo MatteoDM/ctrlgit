@@ -251,19 +251,7 @@ impl CtrlGitApp {
             .as_deref()
             .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
         let step_label = crate::inspector::operation_panel::operation_step_label(repo);
-        // A step a hook stopped that was never in conflict: its staged files are the commit's
-        // changes, and nothing was resolved to restart.
-        let never_conflicted = crate::inspector::operation_panel::stopped_by_hook_without_conflicts(
-            &self.inspector_state,
-            repo,
-        );
-        let can_restart = !never_conflicted
-            && (!repo.working.staged.is_empty()
-                || self
-                    .inspector_state
-                    .conflict_editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.has_unsaved_work()));
+        let can_restart = self.conflicts_restartable();
         let dropping = self.drop_in_progress();
         let title = match operation.as_deref() {
             Some("rebase") if dropping => "Drop in progress",
@@ -522,12 +510,17 @@ impl CtrlGitApp {
             .collect();
         let resolved = paths.len() - failures.len() - with_markers_left.len();
         let all_resolved = failures.is_empty() && with_markers_left.is_empty();
-        if all_resolved {
-            self.set_status(format!("Marked {resolved} file(s) as resolved"));
-        } else if failures.is_empty() {
-            self.set_status(format!(
-                "Marked {resolved} file(s) as resolved; conflict markers remain in the others"
-            ));
+        if failures.is_empty() {
+            let said = if all_resolved {
+                format!("Marked {resolved} file(s) as resolved")
+            } else {
+                format!(
+                    "Marked {resolved} file(s) as resolved; conflict markers remain in the others"
+                )
+            };
+            // Kept once the refresh lands, instead of "Repository refreshed".
+            self.status_after_refresh = Some(said.clone());
+            self.set_status(said);
         } else {
             self.set_status(format!(
                 "Could not mark as resolved: {}",
@@ -556,6 +549,30 @@ impl CtrlGitApp {
         self.refresh_state();
     }
 
+    /// Whether *Restart Conflicts* has something to put back: conflicts or an operation, and
+    /// something resolved (staged) or edited in the merge editor. A step a hook stopped that was
+    /// never in conflict has none: its staged files are the commit's changes. The banner's button
+    /// and the palette's command alike.
+    pub(super) fn conflicts_restartable(&self) -> bool {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return false;
+        };
+        if repo.conflict_files.is_empty() && repo.operation.is_none() {
+            return false;
+        }
+        let never_conflicted = crate::inspector::operation_panel::stopped_by_hook_without_conflicts(
+            &self.inspector_state,
+            repo,
+        );
+        !never_conflicted
+            && (!repo.working.staged.is_empty()
+                || self
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.has_unsaved_work()))
+    }
+
     /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
     /// state and reopens the conflict merge editor.
     pub(super) fn restart_conflicts(&mut self, root: &str, paths: Option<Vec<String>>) {
@@ -567,7 +584,12 @@ impl CtrlGitApp {
     fn restart_conflicts_now(&mut self, root: &str, paths: Option<Vec<String>>) {
         let restart_all = paths.is_none();
         match restart_conflict_resolution(root, paths.as_deref()) {
-            Ok(count) => {
+            // Nothing was in conflict nor resolved: the editor, the banner's message and what
+            // is selected stay as they are.
+            Ok(restarted) if restarted.files == 0 => {
+                self.set_status("Nothing to restart: no conflict of this commit was resolved");
+            }
+            Ok(restarted) => {
                 if restart_all {
                     self.inspector_state.operation_message_key = None;
                 }
@@ -584,14 +606,22 @@ impl CtrlGitApp {
                         old_path: None,
                     });
                 }
-                self.set_status(format!(
-                    "Restarted conflict resolution for {} file(s)",
-                    count.max(1)
-                ));
+                let said = format!(
+                    "Restarted conflict resolution for {} file(s){}",
+                    restarted.files,
+                    ctrlgit_core::ops::conflict_bin_note(&restarted.binned)
+                );
+                // Kept once the refresh lands, instead of "Repository refreshed": it says
+                // what the bin took.
+                self.status_after_refresh = Some(said.clone());
+                self.set_status(said);
                 self.refresh_state();
             }
             Err(error) => {
-                self.set_status(format!("Could not restart conflict resolution: {error}"));
+                if ctrlgit_core::ops::is_partly_done(&error.to_string()) {
+                    self.refresh_state();
+                }
+                self.set_status(failed("Could not restart conflict resolution", error));
             }
         }
     }
