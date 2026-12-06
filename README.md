@@ -258,7 +258,6 @@ Download the file for your system from the [latest release](https://github.com/M
 |---|---|---|
 | **Windows** (x64) | `ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` | Run it and keep **Install for me only**: it installs into `%LOCALAPPDATA%\Programs\CtrlGit` with a Start menu entry and an uninstall entry under *Installed apps*, and **needs no administrator rights**. *Install for all users* puts it in `Program Files` and asks for them. It also adds **Open in CtrlGit** to Explorer's context menu of folders (a task you can untick; for every user with *Install for all users*). Silent installs: `/VERYSILENT /CURRENTUSER` (or `/ALLUSERS`; `/TASKS=""` leaves the menu out). |
 | Windows, portable | `ctrlgit-vX.Y.Z-windows-x86_64-portable.zip` | Unzip anywhere and run `ctrlgit.exe`; nothing is installed. |
-| **macOS** (Apple Silicon / Intel) | `ctrlgit-vX.Y.Z-macos-arm64.dmg` / `-macos-x86_64.dmg` | Open it and drag **CtrlGit** onto *Applications* (or into `~/Applications`, which needs no administrator password). |
 | **Debian / Ubuntu** | `ctrlgit-vX.Y.Z-linux-<arch>.deb` | `sudo apt install ./ctrlgit-vX.Y.Z-linux-x86_64.deb` |
 | **Fedora / openSUSE** | `ctrlgit-vX.Y.Z-linux-<arch>.rpm` | `sudo dnf install ./ctrlgit-vX.Y.Z-linux-x86_64.rpm` |
 | **Arch Linux** | `ctrlgit-vX.Y.Z-linux-<arch>.pkg.tar.zst` | `sudo pacman -U ctrlgit-vX.Y.Z-linux-x86_64.pkg.tar.zst` |
@@ -266,9 +265,14 @@ Download the file for your system from the [latest release](https://github.com/M
 
 Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/usr/bin` with a menu entry and icon.
 
-**First launch warnings.** The Windows installer and the macOS app are not signed with a paid certificate yet:
-- Windows SmartScreen may show *Windows protected your PC*: click **More info → Run anyway**.
-- macOS says the app cannot be checked, and offers only *Done* and *Move to Trash*: click **Done**, open *System Settings → Privacy & Security*, and under *Security* click **Open Anyway** next to CtrlGit (once; macOS 15 and later). On macOS 14 and earlier, right-click **CtrlGit** in *Applications* and choose **Open** instead. From a terminal, `xattr -dr com.apple.quarantine /Applications/CtrlGit.app` does the same.
+**macOS.** There are no official builds for macOS for now: the releases are built without a Mac, and
+have no `.dmg`. CtrlGit runs on macOS (Apple Silicon and Intel) all the same: build it from the
+source, as [Building & Running](#-building--running) says (the Xcode Command Line Tools give the
+compiler, `xcode-select --install`); with [cargo-about](https://github.com/EmbarkStudios/cargo-about)
+installed, `scripts/package.sh` also makes `CtrlGit.app` and a `.dmg` of it in `dist/`.
+
+**First launch warnings.** The Windows installer is not signed with a paid certificate yet: Windows
+SmartScreen may show *Windows protected your PC*: click **More info → Run anyway**.
 
 ## 🚀 Building & Running
 
@@ -323,7 +327,8 @@ Tags containing a `-` (for example `v0.3.0-rc.1`) are published as prereleases.
 The tag must match the Cargo version, otherwise the release stops before building. The workflow publishes
 a GitHub release with the files listed under [Installation](#-installation) and a `SHA256SUMS.txt`:
 - Windows: the Inno Setup installer built from `packaging/windows/ctrlgit.iss` and a portable zip
-- macOS: a `.dmg` per architecture with `CtrlGit.app` (ad-hoc signed, not notarized)
+- macOS: a `.dmg` per architecture with `CtrlGit.app` (ad-hoc signed, not notarized); the releases
+  built locally while GitHub Actions is unavailable have none (see [Installation](#-installation))
 - Linux: `.deb`, `.rpm`, `.pkg.tar.zst` (from `packaging/linux/nfpm.yaml`) and `.AppImage`, per architecture
 
 Every package ships `THIRD_PARTY_LICENSES.txt` next to `LICENSE`: the license notices of the crates

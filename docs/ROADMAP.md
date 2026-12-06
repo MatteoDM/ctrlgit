@@ -959,7 +959,8 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 ## 4. Test e infrastruttura
 
 Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si fanno in locale
-(skill `release`, *Release without Actions*) e non si producono gli installer macOS.
+(skill `release`, *Release without Actions*) e non si producono gli installer macOS: il `README.md`
+lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg` va aggiornato.
 
 - [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): `CTRLGIT_CONFIG_DIR` non isola
   il portachiavi, su nessun sistema: il servizio è sempre `CtrlGit` (`credential_cache.rs`), e

@@ -201,6 +201,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   shown.** Rows picked with `Ctrl+Click` or `Shift+Click` stayed picked in the next repository
   when it had rows of the same names (`main`, `stash@{0}`), and `Delete` there offered to delete
   them.
+- **The README no longer offers macOS packages.** The releases since v0.25.0 have no `.dmg`; the
+  installation table listed them all the same. It now says there are no official builds for macOS
+  for now, and how to build CtrlGit from the source there.
 
 ## [0.28.0] - 2026-12-03
 
