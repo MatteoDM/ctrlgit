@@ -6,29 +6,28 @@ use super::*;
 /// records: `git submodule update` without `--init`, so a submodule left out on purpose (a large
 /// optional one) is not cloned.
 pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResult<()> {
-    refuse_files_where_git_checks_out(root, None, false, recursive)?;
-    let mut args = vec!["submodule", "update"];
-    if recursive {
-        args.push("--recursive");
-    }
-    submodule_update_step(root, &args, None)?;
+    super::working_tree_guard::update_submodules(
+        root,
+        super::working_tree_guard::SubmoduleUpdate {
+            recursive,
+            ..Default::default()
+        },
+    )?;
     Ok(())
 }
 
 /// `git submodule update --init [--recursive] [-- <paths>]`, each path a `:(literal)` pathspec:
 /// a submodule at `lib[1]` is not a pattern that also updates `lib1`.
 pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
-    refuse_files_where_git_checks_out(root, paths, true, recursive)?;
-    let mut args = vec!["submodule", "update", "--init"];
-    if recursive {
-        args.push("--recursive");
-    }
-    let literal = paths.map(literal_pathspecs).unwrap_or_default();
-    if paths.is_some() {
-        args.push("--");
-        args.extend(literal.iter().map(String::as_str));
-    }
-    submodule_update_step(root, &args, None)?;
+    super::working_tree_guard::update_submodules(
+        root,
+        super::working_tree_guard::SubmoduleUpdate {
+            paths,
+            init: true,
+            recursive,
+            ..Default::default()
+        },
+    )?;
     Ok(())
 }
 
@@ -417,15 +416,16 @@ pub fn sync_submodules(root: &str, paths: Option<&[String]>, recursive: bool) ->
 /// shows the submodule as changed, to commit when wanted.
 pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> AppResult<()> {
     not_an_option(path, "submodule path")?;
-    refuse_files_where_git_checks_out(root, Some(&[path.to_string()]), true, recursive)?;
-    let mut args = vec!["submodule", "update", "--init", "--remote"];
-    if recursive {
-        args.push("--recursive");
-    }
-    args.push("--");
-    let path = literal(path);
-    args.push(&path);
-    submodule_update_step(root, &args, None)?;
+    super::working_tree_guard::update_submodules(
+        root,
+        super::working_tree_guard::SubmoduleUpdate {
+            paths: Some(&[path.to_string()]),
+            init: true,
+            remote: true,
+            recursive,
+            after: None,
+        },
+    )?;
     Ok(())
 }
 
@@ -3100,8 +3100,8 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
              which git rm would refuse after its folder is emptied. Stage or discard them first."
         )));
     }
-    // Literal: `deinit -f` and `rm -f` of `lib[1]` as a pattern also took `lib1` and its work.
-    let pathspec = literal(path);
+    // Literal (`deinit_submodule`, `remove_submodule_entry`): `deinit -f` and `rm -f` of `lib[1]`
+    // as a pattern also took `lib1` and its work.
     // Not checked out, what its folder holds is deleted by `git rm -f`: in the bin first when
     // discards go there, as its confirmation said (code review 2026-12-01, C4).
     // Checked out, what `deinit -f` deletes for good goes there first too (code review
@@ -3117,7 +3117,7 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
         super::working_tree_guard::deinit_submodule(root, path, true)
             .map_err(|error| after_binning(&binned, error))?;
     }
-    git_exec(root, &["rm", "-f", "-q", "--", &pathspec])
+    super::working_tree_guard::remove_submodule_entry(root, path)
         .map_err(|error| after_binning(&binned, error))?;
     // What git leaves of it: `git rm` keeps the section of `.gitmodules` of a name with `]`
     // (`lib[1]`), and `deinit` its settings in `.git/config`; a submodule never checked out had

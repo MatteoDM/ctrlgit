@@ -431,6 +431,35 @@ refused with a sentence. The external merge tool gets its BASE, LOCAL and REMOTE
 `the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding`. Tests: `keeping_the_base_goes_through_the_filters_and_keeps_the_mode`,
 `a_conflict_without_a_base_refuses_to_keep_it`, `e2e_a_file_one_side_deleted_keeps_its_base_version`.
 
+**Keeping a side, the base, or starting over.** *Use current/incoming version*, *Keep base
+version*, the side that deletes the file and *Restart Conflict Resolution* go through the
+working tree's guard (`working_tree_guard::keep_a_conflict_version`, `restart_conflicts`); the
+source test sees `checkout-index` (but with `--prefix`), `rm` (but `--cached` or a dry run) and
+`submodule update`, and lets none of them outside it. git writes over the file as it is, a
+resolution half done by hand too: with the bin on it goes there first when its content (`git
+hash-object`, through the filters, then without them: bytes that are a version as it is have
+nothing to lose; a link's target apart) is not the version kept, for
+*Restart* not any version of the conflict (stages or resolve-undo); never compared by its
+markers, which labels, `merge.conflictStyle`, rerere, `-X` and filters make unreliable. No
+question (Matteo, 2026-12-05): the status bar says what the bin took
+(`ops::conflict_bin_note`, kept past the refresh with `status_after_refresh`). What git deletes
+to write the file (a folder there with all it holds, a file where one of its folders goes) is
+binned too; a repository there refuses it, bin or not, and with the bin off anything else there
+refuses it; a link where one of its folders goes refuses it, bin or not (git writes or deletes
+through it). With the bin off the side is written over the file, as git does. A submodule's side
+is `keep_a_conflict_commit` (checked, recorded, `git submodule update`): nothing binned, and a
+checkout git stops is `PartlyDone`, the commit recorded; the side that deletes a submodule
+(`remove_a_conflict_submodule`) reads its folder first and refuses a `.git` folder, files without
+a checkout, or a checkout whose `git status --untracked-files=all --ignored` is not empty, then
+`git rm` without `-f`, never `rm -f`: `git rm` checks the submodule's work only when the current
+side (stage 2) is the submodule, and deletes the folder whole when the current side deleted it.
+*Restart* is offered (banner and palette alike, `conflicts_restartable`) only with something
+staged or edited. A file one side deleted is restarted
+with `checkout-index --stage=N --force` (`git checkout` has no `--stage=`). A file gone from the
+disk is marked resolved with `git rm --cached`. Tests: `tests/conflict_sides.rs`,
+`e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin`,
+`e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it`.
+
 **AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
 for that file, every time (`PromptModal::ResolveWithAi`), never on a thread of the UI, and with
 only the conflicts still open. `ai::prepare_conflicts` decides everything before asking: one

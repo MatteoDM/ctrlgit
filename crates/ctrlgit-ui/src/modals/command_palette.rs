@@ -114,6 +114,9 @@ pub struct PaletteContext {
     /// The rebase in progress is a drop of commits from the graph: the commands say "Drop".
     pub dropping: bool,
     pub has_conflicts: bool,
+    /// *Restart Conflicts* has something to put back, as the operation banner's button says
+    /// (`CtrlGitApp::conflicts_restartable`).
+    pub conflicts_restartable: bool,
     /// A stash CtrlGit applied that git left in conflict can be taken back
     /// (`CtrlGitApp::undoable_stash_apply`).
     pub stash_apply_undoable: bool,
@@ -353,6 +356,9 @@ pub enum PaletteCommand {
     /// The working-tree file on screen, in the external editor of Settings.
     OpenFileShownInEditor,
     OpenConflictInMergeTool,
+    /// Every conflict of the operation (or of a stash applied) put back as git left it, after
+    /// the question of the conflicts panel's *Restart Conflicts*.
+    RestartConflicts,
     UnmuteAllBranches,
     ViewLfsLocks,
     LfsPrune,
@@ -460,6 +466,7 @@ impl PaletteCommand {
         PaletteCommand::OpenCommitInDiffTool,
         PaletteCommand::OpenComparisonInDiffTool,
         PaletteCommand::OpenConflictInMergeTool,
+        PaletteCommand::RestartConflicts,
         PaletteCommand::EditFileShown,
         PaletteCommand::OpenFileShownInEditor,
         PaletteCommand::Undo,
@@ -802,6 +809,7 @@ impl PaletteCommand {
             PaletteCommand::EditFileShown => "File: Edit File Shown in CtrlGit",
             PaletteCommand::OpenFileShownInEditor => "File: Open File Shown in External Editor",
             PaletteCommand::OpenConflictInMergeTool => "Git: Open Conflict in External Merge Tool",
+            PaletteCommand::RestartConflicts => "Git: Restart Conflict Resolution…",
             PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
             PaletteCommand::LfsPrune => {
@@ -1103,6 +1111,12 @@ impl PaletteCommand {
                 "The diff tool compares files, not folders: choose another one in Settings → External Tools",
             ),
             OpenConflictInMergeTool if !c.has_conflicts => Some("No conflicts to resolve"),
+            RestartConflicts if !in_operation && !c.has_conflicts => {
+                Some("No conflicts to restart")
+            }
+            RestartConflicts if !c.conflicts_restartable => {
+                Some("Nothing resolved yet: no conflict to restart")
+            }
             OpenConflictInMergeTool if c.merge_tool_missing => {
                 Some("No merge tool found: choose one in Settings → External Tools")
             }
@@ -1280,7 +1294,7 @@ impl PaletteCommand {
                 Codicon::DiffSplit
             }
             EditFileShown | OpenFileShownInEditor => Codicon::Edit,
-            OpenConflictInMergeTool => Codicon::GitMerge,
+            OpenConflictInMergeTool | RestartConflicts => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
             EditSubmodule | AddNestedAsSubmodule => Codicon::Stack,
             OpenSubmodule => Codicon::Repo,
@@ -2083,6 +2097,7 @@ mod tests {
             operation: Some("rebase".to_string()),
             dropping: false,
             has_conflicts: false,
+            conflicts_restartable: true,
             stash_apply_undoable: false,
             has_hooks: true,
             hook_retry: Some("Retry without any hooks"),
@@ -2309,6 +2324,33 @@ mod tests {
         }
         // `ALL` has every variant: the icon match is exhaustive, and so is this count.
         assert_eq!(PaletteCommand::ALL.len(), listed.len());
+    }
+
+    /// *Restart Conflict Resolution* is offered where the banner's button is: with conflicts or
+    /// an operation, and something resolved or edited to put back (counter-review of phase 3).
+    #[test]
+    fn restart_conflicts_is_offered_only_with_something_to_put_back() {
+        let mut nothing_resolved = everything();
+        nothing_resolved.has_conflicts = true;
+        nothing_resolved.conflicts_restartable = false;
+        assert_eq!(
+            PaletteCommand::RestartConflicts.unavailable(&nothing_resolved),
+            Some("Nothing resolved yet: no conflict to restart")
+        );
+        let mut idle = everything();
+        idle.operation = None;
+        idle.has_conflicts = false;
+        idle.conflicts_restartable = false;
+        assert_eq!(
+            PaletteCommand::RestartConflicts.unavailable(&idle),
+            Some("No conflicts to restart")
+        );
+        let mut resolved = nothing_resolved.clone();
+        resolved.conflicts_restartable = true;
+        assert_eq!(
+            PaletteCommand::RestartConflicts.unavailable(&resolved),
+            None
+        );
     }
 
     /// Every command can run somewhere, and none is offered where it would only fail.

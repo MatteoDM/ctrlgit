@@ -458,6 +458,46 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **I lati di un conflitto e *Restart* girano sul thread della finestra** (06/12/2026, fase 3
+  del piano dei residui). *Use current/incoming version*, *Keep base version*, il lato che cancella
+  e *Restart Conflict Resolution* lanciano git al clic dentro `while_no_write`, come prima della
+  fase; la fase 3 aggiunge un `git hash-object` (più `rev-parse --show-toplevel` quando il Cestino
+  prende qualcosa): da 2 a 3–4 processi per clic, e così per *Restart* di un file. Su Windows
+  con l'antivirus ogni processo pesa, e la finestra si ferma per quel tempo. **Fatto quando** questi
+  clic passano da `queue_local_job_in` con un seguito che apre il conflitto successivo (o chiude il
+  merge tool), e gli e2e del merge tool aspettano il lavoro invece di leggere subito.
+
+- [ ] **I lati di un conflitto nella palette** (06/12/2026, fase 3 del piano dei residui). *Use
+  current version*, *Use incoming version* e *Keep base version* sono pulsanti del merge tool
+  (per un file binario, un link, un sottomodulo, un file cancellato da un lato) e non hanno un
+  comando della palette, anche se hanno un bersaglio senza mouse: il file aperto nel merge tool.
+  La fase 3 ha aggiunto solo *Git: Restart Conflict Resolution…*, la cui conferma cambiava.
+  **Fatto quando** la palette ha *Git: Use Current Version of the Open Conflict*, *… Incoming …*
+  e *Git: Keep Base Version of the Open Conflict*, disponibili quando il merge tool mostra quei
+  pulsanti (con il perché altrimenti), che chiamano lo stesso codice dei pulsanti, con un e2e.
+
+- [ ] ***Restart* offerto prima di aver risolto qualcosa** (06/12/2026, seconda contro-revisione
+  della fase 3 del piano dei residui). Il pulsante *Restart Conflicts* e il comando della palette si
+  accendono quando c'è qualcosa in stage o di modificato nell'editor; durante un merge i file uniti
+  senza conflitto sono già in stage, quindi si accendono subito, e *Put markers back* manda nel
+  Cestino anche i file mai toccati, perché `checkout --conflict=merge` scrive le etichette
+  "ours"/"theirs" e non quelle del merge ("HEAD", il ramo). Niente si perde: è rumore nel Cestino.
+  **Fatto quando** la regola guarda ciò che *Restart* rimette davvero (un file in resolve-undo, un
+  file in conflitto cambiato dopo il merge, il lavoro nell'editor) e un file in conflitto mai
+  toccato non va nel Cestino, con un e2e che lo vede.
+
+- [ ] **Il divieto vede solo gli array letterali, e due `apply` scrivono fuori dal guard**
+  (06/12/2026, contro-revisione della fase 3 del piano dei residui). `tests/working_tree_rewrites.rs`
+  cerca le parole proibite dentro un array letterale: un comando costruito a pezzi (`vec!["submodule"]`
+  e poi `push("update")`) o con la parola in una variabile gli sfugge; oggi nessuno lo fa, ma niente
+  lo impedisce. E `git apply --reverse` (`ops/patch.rs`) e `git stash apply` (`ops/stash.rs`)
+  scrivono nei file della cartella fuori da `working_tree_guard.rs`: git rifiuta da sé dove
+  scriverebbe sopra modifiche non salvate, quindi non è una perdita nota, ma il divieto non li
+  nomina. **Fatto quando** il divieto rifiuta anche un comando git il cui primo argomento non è
+  letterale fuori da un elenco scritto di funzioni ammesse, e per `apply` e `stash apply` c'è una
+  decisione scritta (nel guard, o nel divieto come eccezione con il perché), con un test che lo
+  vede fallire.
+
 - [ ] **Rami tenuti da un rebase con `--update-refs` in un altro worktree** (05/12/2026, provato con
   git 2.56). Oltre al ramo in rebase o in bisect, che CtrlGit ora tratta come checked out là
   (`gitdir::held_branch_in`), git conta come in uso anche i rami di `rebase-merge/update-refs` del

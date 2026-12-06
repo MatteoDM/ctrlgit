@@ -781,7 +781,7 @@ fn restart_conflict_resolution_restores_staged_three_way_and_delete_modify_confl
 
     let count = ctrlgit_core::ops::restart_conflict_resolution(root, None)
         .expect("restart conflict resolution");
-    assert_eq!(count, 1);
+    assert_eq!(count.files, 1);
     assert_eq!(
         get_unresolved_conflict_paths(root).expect("list unresolved after restart"),
         vec!["conflict.txt".to_string()]
@@ -805,7 +805,7 @@ fn restart_conflict_resolution_restores_staged_three_way_and_delete_modify_confl
     );
     let dm_count = ctrlgit_core::ops::restart_conflict_resolution(dm_root, None)
         .expect("restart delete/modify conflict");
-    assert_eq!(dm_count, 1);
+    assert_eq!(dm_count.files, 1);
     assert_eq!(
         get_unresolved_conflict_paths(dm_root).expect("unresolved after restart"),
         vec!["conflict.txt".to_string()]
@@ -813,6 +813,12 @@ fn restart_conflict_resolution_restores_staged_three_way_and_delete_modify_confl
     let versions = get_conflict_versions(dm_root, "conflict.txt").expect("versions after restart");
     assert!(versions.current.is_none());
     assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));
+    // The side that has the file is back on disk, as git's merge left it (`git checkout` has no
+    // `--stage=`: it used to fail unnoticed and leave the file deleted).
+    assert_eq!(
+        std::fs::read_to_string(dm_repo.path().join("conflict.txt")).expect("the file is back"),
+        "incoming\n"
+    );
 }
 
 #[test]

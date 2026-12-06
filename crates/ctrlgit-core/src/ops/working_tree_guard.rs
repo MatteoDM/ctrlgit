@@ -4793,6 +4793,592 @@ pub(crate) fn put_submodules_back(root: &str, pathspecs: &[String]) -> AppResult
     super::partial::submodule_update_step(root, &args, None)
 }
 
+/// What a `git submodule update` of [`update_submodules`] does.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SubmoduleUpdate<'a> {
+    /// The submodules (paths from the top, made `:(literal)` here), or every one.
+    pub(crate) paths: Option<&'a [String]>,
+    /// `--init`: a submodule not initialized yet is cloned and checked out too.
+    pub(crate) init: bool,
+    /// `--remote`: to the tip of the branch each one tracks, not the commit recorded.
+    pub(crate) remote: bool,
+    /// `--recursive`: the submodules inside them too.
+    pub(crate) recursive: bool,
+    /// Added to the message when git could not update some files ([`submodule_update_step`]).
+    ///
+    /// [`submodule_update_step`]: super::partial::submodule_update_step
+    pub(crate) after: Option<&'a str>,
+}
+
+/// `git submodule update [--init] [--remote] [--recursive] [-- <paths>]` in `root`, the one place
+/// it runs but [`put_submodules_back`] (the restructuring's residues, phase 3): *Update
+/// Submodules*, the update after a checkout, the one from the remote, the submodule side of a
+/// conflict. git checks each submodule out at its commit with `checkout -f` when it was not
+/// checked out (writing over any file of the user's in its folder, with no word): refused before
+/// git runs when such a folder holds anything
+/// ([`super::submodule::refuse_files_where_git_checks_out`], code review 2026-12-01b, C2). In a
+/// submodule checked out, git's checkout refuses to write over changed or untracked files
+/// (`would be overwritten`) and says the files it could not update
+/// ([`super::partial::submodule_update_step`]); like any checkout it writes over an ignored file
+/// where the commit has one, as git does (the plan's question 7).
+pub(crate) fn update_submodules(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
+    super::submodule::refuse_files_where_git_checks_out(root, how.paths, how.init, how.recursive)?;
+    run_submodule_update(root, how)
+}
+
+/// The commit `object_id` kept for the submodule in conflict at `path` (its side or its base):
+/// refused first when checking it out would write over files of the user's in its folder
+/// (code review 2026-12-01b, C2), then recorded in the index (`git update-index --cacheinfo`)
+/// and checked out ([`update_submodules`]). Nothing of the user's is binned: git's checkout in
+/// a submodule checked out refuses to write over its changed and untracked files, and says them.
+pub(crate) fn keep_a_conflict_commit(root: &str, path: &str, object_id: &str) -> AppResult<()> {
+    let paths = [path.to_string()];
+    super::submodule::refuse_files_where_git_checks_out(root, Some(&paths), false, false)?;
+    git_exec(
+        root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            object_id,
+            path,
+        ],
+    )?;
+    let resolved = format!("The conflict of '{path}' is resolved with that commit.");
+    run_submodule_update(
+        root,
+        SubmoduleUpdate {
+            paths: Some(&paths),
+            after: Some(&resolved),
+            ..Default::default()
+        },
+    )
+    .map_err(|error| match error {
+        AppError::PartlyDone(message) => AppError::PartlyDone(message),
+        // git refused the checkout (changes inside it the commit would overwrite): they stay,
+        // and the commit is recorded all the same.
+        error => AppError::PartlyDone(format!(
+            "The conflict of '{path}' is resolved with that commit, but git did not check it out \
+             in the submodule, which stays where it was with its work: {}",
+            git_message(&error).trim()
+        )),
+    })?;
+    Ok(())
+}
+
+/// The command of [`update_submodules`], its check done.
+fn run_submodule_update(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
+    let literal = how.paths.map(literal_pathspecs).unwrap_or_default();
+    let mut args = vec!["submodule", "update"];
+    if how.init {
+        args.push("--init");
+    }
+    if how.remote {
+        args.push("--remote");
+    }
+    if how.recursive {
+        args.push("--recursive");
+    }
+    if how.paths.is_some() {
+        args.push("--");
+        args.extend(literal.iter().map(String::as_str));
+    }
+    super::partial::submodule_update_step(root, &args, how.after)
+}
+
+/// `git rm -f -q -- :(literal)<path>` of the submodule at `path` that *Delete Submodule* takes out
+/// of the index and of its folder, the one place it runs: its work is in the bin first when the
+/// bin is on, as its confirmation says (`deinit -f` emptied a submodule checked out; one never
+/// checked out had its files binned, `bin_not_checked_out`).
+pub(crate) fn remove_submodule_entry(root: &str, path: &str) -> AppResult<()> {
+    let pathspec = format!(":(literal){path}");
+    git_exec(root, &["rm", "-f", "-q", "--", &pathspec]).map(|_| ())
+}
+
+/// The side of the conflict of the submodule at `path` that deletes it. `git rm` without `-f`
+/// checks the submodule's work only when the current side (stage 2) is the submodule: when the
+/// current side is the one that deleted it (a rebase onto a branch that removed it, say), git
+/// deletes the folder with all it holds. So the folder is read first: a Git repository in it (a
+/// `.git` folder, not absorbed) refuses the side, bin or not (CtrlGit never deletes one); files
+/// there without a checkout of the submodule refuse it; a checkout with changes, untracked or
+/// ignored files (`git status --porcelain --untracked-files=all --ignored`, in the submodule)
+/// refuses it. Then `git rm`, which takes the folder out with nothing of the user's in it (the
+/// submodule's history stays in `.git/modules`); a refusal of git's of its own ("has local
+/// modifications") is said the same way. Nothing goes to the bin. Reads: a `stat` of `.git`, a
+/// walk of the folder; one `git status` when it holds a checkout; then one `git rm`.
+pub(crate) fn remove_a_conflict_submodule(root: &str, path: &str) -> AppResult<()> {
+    let folder = Path::new(root).join(path);
+    let dot_git = std::fs::symlink_metadata(folder.join(".git")).ok();
+    if dot_git.as_ref().is_some_and(|meta| meta.is_dir()) {
+        return Err(AppError::Refused(format!(
+            "{NOTHING_CHANGED}: the submodule '{path}' has its Git repository in its folder \
+             ('{path}/.git'), which deleting the submodule would delete with its history; \
+             CtrlGit does not delete repositories. Move the folder out of the way, or keep the \
+             side that has it, then try again."
+        )));
+    }
+    let holds_work = |folder: &Path| -> bool {
+        if !holds_anything_but_folders(folder) {
+            return false;
+        }
+        // Files and no checkout of the submodule: all of them would go.
+        if !dot_git.as_ref().is_some_and(|meta| meta.is_file()) {
+            return true;
+        }
+        let Some(inside) = folder.to_str() else {
+            return true;
+        };
+        git_exec(
+            inside,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+                "--ignore-submodules=none",
+            ],
+        )
+        .map_or(true, |listed| !listed.trim().is_empty())
+    };
+    let refused = || {
+        AppError::Refused(format!(
+            "{NOTHING_CHANGED}: the submodule '{path}' holds changes, untracked or ignored files, \
+             which deleting it would lose. Commit, stash or move them in the submodule, or keep \
+             the side that has it, then try again."
+        ))
+    };
+    if holds_work(&folder) {
+        return Err(refused());
+    }
+    let pathspec = format!(":(literal){path}");
+    git_exec(root, &["rm", "-q", "--", &pathspec])
+        .map(|_| ())
+        .map_err(|error| {
+            if git_message(&error).contains("local modifications") {
+                refused()
+            } else {
+                error
+            }
+        })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conflicts: keeping a side or the base, and starting over (the restructuring's residues, phase
+// 3).
+// ---------------------------------------------------------------------------------------------
+
+/// What a refusal of a side, the base or the delete side of a conflict starts with.
+const NOTHING_CHANGED: &str = "Nothing was changed";
+
+/// What a refusal of *Restart Conflict Resolution* starts with.
+const NOTHING_RESTARTED: &str = "Nothing was restarted";
+
+/// The versions of a file in the index, each `(mode, object id, stage)`, as `git ls-files
+/// --stage` (or `--resolve-undo`) lists them.
+pub(crate) type StageRecords = Vec<(String, String, u8)>;
+
+/// Keeps one version of the file in conflict `path` (from the top) in the repository at `root`:
+/// the one of stage `stage` (2 ours, `git checkout --ours`; 3 theirs, `--theirs`; 1 the base,
+/// `git checkout-index --stage=1 --force`, which applies the filters and the mode as a checkout
+/// does), then `git add`; or, when that stage has no file (`chosen` is `None`: that side deleted
+/// it), `git rm -f`. Not a submodule's: its side is taken by its caller. git writes over (or
+/// deletes) the file as it is, a resolution half done by hand too: when it differs from the
+/// version kept (compared by content, as git stores it, never by its conflict markers, which
+/// labels, `merge.conflictStyle`, rerere, `-X` and the filters make unreliable) it goes to the
+/// bin first, with the bin on, and is lost as with git otherwise. What git deletes to write the
+/// file goes there too: a folder at its place with all it holds, a file or a link where a folder
+/// of its path goes ([`in_the_way`]); a repository there refuses it, bin or not (CtrlGit never
+/// deletes one), and so does anything else there with the bin off: no question named it; a link
+/// where a folder of its path is refuses it too (git would write, or delete, through it). Returns
+/// what the bin took, as named (a folder ends in `/`).
+///
+/// Reads: a `stat` of the file and of each folder above it; with the bin on, one `git
+/// hash-object` of the file when it is there (a link's target hashed apart), and one more
+/// without the filters when it differs.
+pub(crate) fn keep_a_conflict_version(
+    root: &str,
+    path: &str,
+    stage: u8,
+    chosen: Option<&(String, String)>,
+) -> AppResult<Vec<String>> {
+    let mut guard = Guard::new(root);
+    let versions: Vec<(String, String)> = chosen.cloned().into_iter().collect();
+    guard.plan_conflict_files(
+        &[(path.to_string(), versions)],
+        chosen.is_some(),
+        NOTHING_CHANGED,
+    )?;
+    let literal_path = format!(":(literal){path}");
+    let result = (|| {
+        guard.bin_planned(NOTHING_CHANGED)?;
+        match (chosen, stage) {
+            (None, _) => {
+                git_exec(root, &["rm", "-f", "--", &literal_path])?;
+                return Ok(());
+            }
+            (Some(_), 2) => git_exec(root, &["checkout", "--ours", "--", &literal_path])?,
+            (Some(_), 3) => git_exec(root, &["checkout", "--theirs", "--", &literal_path])?,
+            (Some(_), stage) => {
+                let stage = format!("--stage={stage}");
+                git_exec(root, &["checkout-index", &stage, "--force", "--", path])?
+            }
+        };
+        git_exec(root, &["add", "--", &literal_path])?;
+        Ok(())
+    })();
+    guard.finish(result)?;
+    Ok(guard.binned_as_named())
+}
+
+/// Puts the conflicts of `targets` (paths from the top) back as git first left them: `git
+/// checkout --conflict=merge` writes each file again with its conflict markers, after the
+/// versions are put back in the index from `resolve_undo` (`git ls-files --resolve-undo`) for a
+/// file already marked resolved; a file a side deleted (no three versions to merge) gets the
+/// side that has it, with `git checkout-index --stage=N --force`, as git's merge leaves it. The
+/// file as it is now is lost then: it goes to the bin first, with the bin on, unless it holds one
+/// of the versions of the conflict (`unmerged`, `resolve_undo`), which *Use Ours*, *Use Theirs*
+/// and *Use Base* give back; what stands where git writes a file is binned or refuses it, as for
+/// a side ([`keep_a_conflict_version`]). A submodule's conflict is left as git leaves it. Returns
+/// what the bin took, as named (a folder ends in `/`). git failing after a file is back is an
+/// [`AppError::PartlyDone`] that names the files back.
+///
+/// Reads: a `stat` per file and per folder above it; with the bin on, one `git hash-object
+/// --stdin-paths` for the files on disk (one more without the filters for those that differ,
+/// one per link).
+pub(crate) fn restart_conflicts(
+    root: &str,
+    targets: &[String],
+    unmerged: &std::collections::BTreeMap<String, StageRecords>,
+    resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
+) -> AppResult<Vec<String>> {
+    let versions_of = |path: &String| -> Vec<(String, String)> {
+        unmerged
+            .get(path)
+            .into_iter()
+            .chain(resolve_undo.get(path))
+            .flatten()
+            .map(|(mode, id, _)| (mode.clone(), id.clone()))
+            .collect()
+    };
+    let files: Vec<(String, Vec<(String, String)>)> = targets
+        .iter()
+        .map(|path| (path.clone(), versions_of(path)))
+        // A submodule's conflict: no file of the user's is written over.
+        .filter(|(_, versions)| !versions.iter().any(|(mode, _)| mode == "160000"))
+        .collect();
+    let mut guard = Guard::new(root);
+    guard.plan_conflict_files(&files, true, NOTHING_RESTARTED)?;
+    let result = (|| {
+        guard.bin_planned(NOTHING_RESTARTED)?;
+        put_conflicts_back(root, targets, unmerged, resolve_undo)
+    })();
+    guard.finish(result)?;
+    Ok(guard.binned_as_named())
+}
+
+/// The commands of [`restart_conflicts`], in as few as fit: the files with both sides (and no
+/// submodule) in batches of `git checkout --conflict=merge`, which refuses a whole batch for one
+/// file without them; the others, and a batch git still refuses, file by file, a file it refuses
+/// alone put back as git's merge left it. git failing once a file is back is an
+/// [`AppError::PartlyDone`] naming those back.
+fn put_conflicts_back(
+    root: &str,
+    targets: &[String],
+    unmerged: &std::collections::BTreeMap<String, StageRecords>,
+    resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
+) -> AppResult<()> {
+    let stages_of = |path: &String| {
+        unmerged
+            .get(path)
+            .into_iter()
+            .chain(resolve_undo.get(path))
+            .flatten()
+    };
+    let (merged, alone): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|path| {
+        let has = |wanted: u8| stages_of(path).any(|(_, _, stage)| *stage == wanted);
+        has(2) && has(3) && !stages_of(path).any(|(mode, _, _)| mode == "160000")
+    });
+    let mut back: Vec<&String> = Vec::new();
+    let mut one_by_one: Vec<&String> = alone.iter().collect();
+    for batch in command_line_batches(&merged) {
+        let batch_paths: Vec<String> = batch.iter().map(|p| format!(":(literal){p}")).collect();
+        if git_exec_paths(root, &["checkout", "--conflict=merge"], &batch_paths).is_ok() {
+            back.extend(batch);
+        } else {
+            one_by_one.extend(batch);
+        }
+    }
+    for path in one_by_one {
+        put_one_conflict_back(root, path, unmerged, resolve_undo).map_err(|error| {
+            if back.is_empty() {
+                return error;
+            }
+            AppError::PartlyDone(format!(
+                "The conflicts of {} are back, then git failed on '{path}': {}",
+                quoted_names(&back),
+                git_message(&error).trim()
+            ))
+        })?;
+        back.push(path);
+    }
+    Ok(())
+}
+
+/// One file of [`put_conflicts_back`]: `git checkout --conflict=merge`, or, for a file a side
+/// deleted (or a submodule), its versions put back in the index from `resolve_undo` and the side
+/// that has it written, as git's merge leaves it.
+fn put_one_conflict_back(
+    root: &str,
+    path: &String,
+    unmerged: &std::collections::BTreeMap<String, StageRecords>,
+    resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
+) -> AppResult<()> {
+    let literal_path = format!(":(literal){path}");
+    if git_exec_paths(
+        root,
+        &["checkout", "--conflict=merge"],
+        std::slice::from_ref(&literal_path),
+    )
+    .is_ok()
+    {
+        return Ok(());
+    }
+    // Modify/delete or add/add conflict where a stage is missing: restore stages from
+    // resolve-undo if the file was already staged/removed, then restore the working file.
+    if let Some(entries) = resolve_undo.get(path) {
+        let mut info = format!("0 0000000000000000000000000000000000000000\t{path}\n");
+        for (mode, hash, stage) in entries {
+            info.push_str(&format!("{mode} {hash} {stage}\t{path}\n"));
+        }
+        git_exec_stdin(root, &["update-index", "--index-info"], &info)?;
+    }
+    let stages = resolve_undo.get(path).or_else(|| unmerged.get(path));
+    if let Some(entries) = stages {
+        let has_stage = |s: u8| entries.iter().any(|(_, _, stage)| *stage == s);
+        // The side that has the file, as git's merge leaves it ("Version HEAD of 'f' left in
+        // tree"). `checkout-index`: `git checkout` has no `--stage=` (it went unnoticed, the
+        // file stayed as it was).
+        let side = [2u8, 3].into_iter().find(|stage| has_stage(*stage));
+        if let Some(side) = side {
+            let stage = format!("--stage={side}");
+            git_exec(root, &["checkout-index", &stage, "--force", "--", path])?;
+        }
+    }
+    Ok(())
+}
+
+impl Guard<'_> {
+    /// What writing (`writes`) or deleting the files in conflict `files` (paths from the top,
+    /// each with the versions it may be written with as `(mode, id)`) throws away, read before
+    /// anything is touched ([`keep_a_conflict_version`], [`restart_conflicts`]): a file (or a
+    /// link) on disk whose content is none of its versions, compared as git stores it (`git
+    /// hash-object` applies the attributes' filters, as `git add` does; a link's target is
+    /// hashed apart, and a link is never a file's version nor the reverse), goes to the bin first
+    /// with the bin on. When the files are written, what stands where git writes one
+    /// ([`in_the_way`]) too: a folder holding only folders loses nothing; one holding a
+    /// repository refuses the action; with the bin off anything else there refuses it too,
+    /// rather than git deleting what no one asked about. A link where a folder of a file's path
+    /// is refuses it, bin or not: git would write or delete through it, or delete the link, and
+    /// the bin takes nothing beyond a link. Refusals start with `nothing_done`. With the bin
+    /// off, git's way: the files are not compared, nothing reads them.
+    fn plan_conflict_files(
+        &mut self,
+        files: &[(String, Vec<(String, String)>)],
+        writes: bool,
+        nothing_done: &str,
+    ) -> AppResult<()> {
+        let root = self.root;
+        let bin = crate::trash::discards_go_to_trash();
+        let mut looked: HashSet<&str> = HashSet::new();
+        for (file, _) in files {
+            for (at, _) in file.match_indices('/') {
+                let folder = &file[..at];
+                if !looked.insert(folder) {
+                    continue;
+                }
+                let is_link = std::fs::symlink_metadata(Path::new(root).join(folder))
+                    .is_ok_and(|meta| meta.file_type().is_symlink());
+                if is_link {
+                    return Err(AppError::Refused(format!(
+                        "{nothing_done}: '{folder}' is a link now, where git expects the folder \
+                         of '{file}', and git would write or delete through it, or delete the \
+                         link. Move it out of the way, then try again."
+                    )));
+                }
+            }
+        }
+        if writes {
+            let paths: Vec<(&str, bool)> = files
+                .iter()
+                .map(|(path, _)| (path.as_str(), false))
+                .collect();
+            for way in in_the_way(root, &paths) {
+                let named = match &way {
+                    InTheWay::Folder { file } => {
+                        let folder = Path::new(root).join(file);
+                        if !holds_anything_but_folders(&folder) {
+                            continue;
+                        }
+                        if holds_a_repository_at(&folder) {
+                            return Err(AppError::Refused(format!(
+                                "{nothing_done}: '{file}/' is a folder now, where git writes the \
+                                 file '{file}', and it holds a Git repository, which writing the \
+                                 file would delete with its history; CtrlGit does not delete \
+                                 repositories. Move the folder out of the way, then try again."
+                            )));
+                        }
+                        format!("{file}/")
+                    }
+                    InTheWay::File { at, file } => {
+                        if !bin {
+                            return Err(AppError::Refused(format!(
+                                "{nothing_done}: '{at}' is a file now, where git makes the \
+                                 folder of '{file}', and git would delete it. Move it out of the \
+                                 way, or turn on Move discarded files to the {} in Settings, \
+                                 then try again.",
+                                crate::trash::bin_name()
+                            )));
+                        }
+                        at.clone()
+                    }
+                };
+                if !bin {
+                    return Err(AppError::Refused(format!(
+                        "{nothing_done}: '{named}' is a folder now, where git writes a file, and \
+                         git would delete it with all it holds. Move it out of the way, or turn \
+                         on Move discarded files to the {} in Settings, then try again.",
+                        crate::trash::bin_name()
+                    )));
+                }
+                self.lost.insert(named.clone());
+                self.aside.push(named.clone());
+                self.to_bin.push(named.trim_end_matches('/').to_string());
+            }
+        }
+        if bin {
+            let differing = differing_from_versions(root, files)?;
+            self.lost.extend(differing.iter().cloned());
+            self.to_bin.extend(differing);
+        }
+        self.to_bin.sort();
+        self.to_bin.dedup();
+        Ok(())
+    }
+
+    /// What the bin took ([`Guard::bin_planned`]), as named: a folder ends in `/`.
+    fn binned_as_named(&self) -> Vec<String> {
+        if !self.binned {
+            return Vec::new();
+        }
+        self.to_bin
+            .iter()
+            .map(|path| {
+                let folder = format!("{path}/");
+                if self.aside.contains(&folder) {
+                    folder
+                } else {
+                    path.clone()
+                }
+            })
+            .collect()
+    }
+}
+
+/// Of `files` (paths from the top, each with its versions as `(mode, id)`), those on disk as a
+/// file or a link whose content is none of their versions (a link compared only with versions
+/// that are links, a file only with those that are not), sorted. A folder, or nothing, is not
+/// among them. One `git hash-object --stdin-paths` for the files (with the attributes' filters,
+/// as git stores them), then one with `--no-filters` for those that differ: a file whose bytes
+/// are a version as it is has nothing to lose (`git add` keeps a version's CRLF that the filters
+/// would turn into LF, reading the index, which `hash-object` does not; a link checked out as a
+/// file with `core.symlinks=false` holds its target); one `git hash-object --stdin --no-filters`
+/// per link; a name `hash-object --stdin-paths` can't read as written (a line break, a leading
+/// quote), or a link whose target is not UTF-8, counts as differing.
+fn differing_from_versions(
+    root: &str,
+    files: &[(String, Vec<(String, String)>)],
+) -> AppResult<Vec<String>> {
+    let mut differing = Vec::new();
+    let mut regular: Vec<(&String, &Vec<(String, String)>)> = Vec::new();
+    for (path, versions) in files {
+        let Ok(meta) = std::fs::symlink_metadata(Path::new(root).join(path)) else {
+            continue;
+        };
+        if meta.is_dir() {
+            continue;
+        }
+        let ids = |link: bool| -> Vec<&str> {
+            versions
+                .iter()
+                .filter(|(mode, _)| (mode == "120000") == link)
+                .map(|(_, id)| id.as_str())
+                .collect()
+        };
+        if meta.file_type().is_symlink() {
+            let ids = ids(true);
+            let target = std::fs::read_link(Path::new(root).join(path))
+                .ok()
+                .and_then(|target| target.to_str().map(|t| t.replace('\\', "/")));
+            let same = match (ids.is_empty(), target) {
+                (false, Some(target)) => {
+                    let id =
+                        git_exec_stdin(root, &["hash-object", "--stdin", "--no-filters"], &target)?;
+                    ids.contains(&id.trim())
+                }
+                _ => false,
+            };
+            if !same {
+                differing.push(path.clone());
+            }
+        } else if versions.is_empty() || path.contains(['\n', '\r']) || path.starts_with('"') {
+            differing.push(path.clone());
+        } else {
+            regular.push((path, versions));
+        }
+    }
+    if !regular.is_empty() {
+        let mut input = regular
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        input.push('\n');
+        let hashed = git_exec_stdin(root, &["hash-object", "--stdin-paths"], &input)?;
+        let filtered_apart: Vec<(&String, &Vec<(String, String)>)> = regular
+            .into_iter()
+            .zip(hashed.lines())
+            .filter(|((_, versions), id)| {
+                !versions
+                    .iter()
+                    .any(|(mode, version)| mode != "120000" && version == id.trim())
+            })
+            .map(|(file, _)| file)
+            .collect();
+        if !filtered_apart.is_empty() {
+            let mut input = filtered_apart
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            input.push('\n');
+            let raw = git_exec_stdin(
+                root,
+                &["hash-object", "--no-filters", "--stdin-paths"],
+                &input,
+            )?;
+            for ((path, versions), id) in filtered_apart.into_iter().zip(raw.lines()) {
+                if !versions.iter().any(|(_, version)| version == id.trim()) {
+                    differing.push(path.clone());
+                }
+            }
+        }
+    }
+    differing.sort();
+    differing.dedup();
+    Ok(differing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::move_to_bin;

@@ -2271,3 +2271,30 @@ il push nomina `refs/heads/b`: il tag resta, e git dimentica solo `origin/b` qui
 non-existent ref", esce con 0). Gli altri push che cancellano nominavano già il ref per intero (il
 tag, `refs/tags/t`; il ramo di un worktree rimosso, `:refs/heads/b` con il lease). Test:
 `deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`, con un remoto `file://`.
+
+### 56. I lati di un conflitto scrivevano sopra il file senza Cestino (piano dei residui, fase 3, 06/12/2026)
+
+*Use current/incoming version* (`git checkout --ours/--theirs`), *Keep base version* (`git
+checkout-index --stage=1 --force`) e il lato che cancella (`git rm -f`) scrivevano sopra il file
+com'era, anche una risoluzione fatta a mano a metà, e niente andava nel Cestino; *Restart Conflict
+Resolution* chiedeva e diceva che il lavoro si perde. Provato con Git 2.56: `checkout --theirs` e
+`checkout-index --force` cancellano anche una cartella al posto del file, con tutto ciò che
+contiene, **anche un repository annidato con la sua storia**, e un file dove va una cartella del
+percorso; `checkout --conflict=merge` di *Restart* fa lo stesso; `rm -f` rifiuta una cartella. Ora
+passano dal guard: il file va nel Cestino prima (a Cestino acceso) quando il suo contenuto, letto
+come git lo salva (`hash-object`, con i filtri), non è il lato tenuto (per *Restart*: nessuna
+versione del conflitto); ciò che sta dove git scrive va nel Cestino, un repository lì fa rifiutare,
+e a Cestino spento ogni cosa di mezzo fa rifiutare. A Cestino spento il lato scrive sopra il file
+come git. Trovati per strada: *Restart* di un file cancellato da un lato chiamava `git checkout
+--stage=2`, un'opzione che `git checkout` non ha (fallita in silenzio: il file restava
+cancellato), ora `checkout-index --stage=N --force`; il messaggio dell'esito era sostituito da
+"Repository refreshed"; il lato di un sottomodulo il cui checkout git fermava diceva solo l'errore
+di git, con il conflitto già risolto nell'indice. Dalla contro-revisione: il lato che cancella un
+sottomodulo faceva `git rm -f`, che toglieva il lavoro dentro il sottomodulo per sempre; ora `git
+rm` senza `-f`, come git, che rifiuta finché c'è lavoro (anche solo file non tracciati). Un link
+al posto di una cartella del percorso fa rifiutare (`git rm -f` cancellava il file dall'altra
+parte del link). Un file uguale byte per byte a una versione non va nel Cestino (`hash-object`
+con i filtri non legge l'indice come `git add`). Test: `tests/conflict_sides.rs`,
+`restart_conflict_resolution_restores_staged_three_way_and_delete_modify_conflicts`,
+`e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin`,
+`e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it`.

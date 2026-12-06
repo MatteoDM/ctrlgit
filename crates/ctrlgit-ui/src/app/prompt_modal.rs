@@ -1542,6 +1542,27 @@ fn undo_note() -> String {
     }
 }
 
+/// The question of *Restart Conflict Resolution* for `what` (a file, "3 files", every conflict):
+/// where what was written to resolve them goes, as the bin is now (it runs at the click, on the
+/// window's thread, with the setting the question showed). The guard bins a file unless it is
+/// one of the conflict's versions (`working_tree_guard::restart_conflicts`).
+pub(crate) fn restart_conflicts_question(what: &str) -> String {
+    let bin = ctrlgit_core::trash::bin_name();
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        format!(
+            "Put the conflict markers back in {what}? What you wrote or picked to resolve them \
+             is replaced: each file as it is on disk now goes to the {bin} first, unless it is \
+             exactly one side's version or the base, which stay to pick again."
+        )
+    } else {
+        format!(
+            "Put the conflict markers back in {what}? What you wrote or picked to resolve them, \
+             saved or marked resolved, is lost: Move discarded files to the {bin} is off in \
+             Settings → Confirmations."
+        )
+    }
+}
+
 /// Where a Hard Reset's question says the changes it throws away go: [`undo_note`] with the bin
 /// on (a refusal of the bin takes it out again, as for a discard), lost for good with it off.
 fn hard_reset_bin_note() -> String {
@@ -3196,11 +3217,11 @@ pub(super) fn render_prompt_modal(
                             Some(paths) => format!("{} files", paths.len()),
                             None => "every conflicted file of this commit".to_string(),
                         };
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Put the conflict markers back in {what}? What you wrote or picked to resolve them, saved or marked resolved, is lost."
-                            ))
-                            .color(text_secondary()),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(restart_conflicts_question(&what)).color(text_secondary()),
+                            )
+                            .wrap(),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {

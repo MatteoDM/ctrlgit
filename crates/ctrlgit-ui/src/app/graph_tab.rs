@@ -519,14 +519,21 @@ impl CtrlGitApp {
                         // None: the repository was busy, and the status bar says so.
                         if let Some((result, version)) = resolved {
                         match result {
-                            Ok(()) => {
+                            Ok(binned) => {
+                                let said = format!(
+                                    "Used {version} version for '{}'{}",
+                                    file.path,
+                                    ctrlgit_core::ops::conflict_bin_note(&binned)
+                                );
+                                // Kept once the refresh lands, instead of "Repository
+                                // refreshed": it says what the bin took.
+                                self.status_after_refresh = Some(said.clone());
                                 self.refresh_state();
-                                self.set_status(format!("Used {version} version for '{}'", file.path));
+                                self.set_status(said.clone());
                                 if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
-                                    self.set_status(format!(
-                                        "Resolved '{}', but could not load the remaining conflicts: {}",
-                                        file.path, error
-                                    ));
+                                    let said = format!("{said}, but could not load the remaining conflicts: {error}");
+                                    self.status_after_refresh = Some(said.clone());
+                                    self.set_status(said);
                                 }
                             }
                             Err(error) => {
@@ -557,17 +564,23 @@ impl CtrlGitApp {
                                         &file.path,
                                         &editor.proposal,
                                         LineEnding::from_setting(&self.config.editor_line_ending),
-                                    ),
+                                    )
+                                    .map(|()| Vec::new()),
                                 };
                                 match resolution_result {
-                                    Ok(()) => {
+                                    Ok(binned) => {
+                                        let said = format!(
+                                            "Resolved '{}'{}",
+                                            file.path,
+                                            ctrlgit_core::ops::conflict_bin_note(&binned)
+                                        );
+                                        self.status_after_refresh = Some(said.clone());
                                         self.refresh_state();
-                                        self.set_status(format!("Resolved '{}'", file.path));
+                                        self.set_status(said.clone());
                                         if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
-                                            self.set_status(format!(
-                                                "Resolved '{}', but could not load the remaining conflicts: {}",
-                                                file.path, error
-                                            ));
+                                            let said = format!("{said}, but could not load the remaining conflicts: {error}");
+                                            self.status_after_refresh = Some(said.clone());
+                                            self.set_status(said);
                                         }
                                     }
                                     Err(error) => {

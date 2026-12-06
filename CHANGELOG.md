@@ -12,7 +12,41 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **Keeping one side of a conflict puts the file as it was in the bin first.** *Use current
+  version*, *Use incoming version*, *Keep base version* and the side that deletes the file wrote
+  over (or deleted) the file as it was, a resolution half done by hand included, as git does.
+  With *Move discarded files to the bin* on, a file that is not already the version kept now
+  goes to the bin first, and the status bar says so (*Used incoming version for 'logo.png';
+  'logo.png' as it was is in the Trash*). The file is compared by its content, as git stores
+  it, never by its conflict markers. A folder where the file goes, which git deletes with all it
+  holds, goes to the bin too; a Git repository there is refused, and with the bin off so is
+  anything else there. With the bin off the side is written over the file as before.
+- ***Restart Conflict Resolution* puts what was written to resolve the conflicts in the bin
+  first**, and its question says so; with the bin off it still says the work is lost. A file
+  that holds exactly one side's version or the base stays out of the bin: the sides are there to
+  pick again. It is also in the command palette: *Git: Restart Conflict Resolution…*.
+
 ### Fixed
+- ***Restart Conflict Resolution* of a file one side deleted brings the file back.** After a
+  modify/delete conflict was resolved by deleting the file, restarting it put the conflict back
+  in git but left the file deleted; it is now written as git's merge left it, with the side that
+  has it.
+- **The status bar keeps saying how a conflict was resolved.** *Used incoming version for '…'*,
+  *Resolved '…'* and *Restarted conflict resolution…* were replaced by *Repository refreshed*
+  a moment later.
+- **A submodule side of a conflict that git could not check out says the conflict is
+  resolved.** When changes inside the submodule stopped its checkout, the status bar showed only
+  git's error, though the commit was recorded and the conflict resolved; it now says both.
+- **The side that deletes a submodule in conflict no longer deletes the work inside it.** It ran
+  `git rm -f`, which took the submodule's folder with its changes, untracked and ignored files
+  for good. Its folder is now read first: the side is refused while the submodule holds changes,
+  untracked or ignored files, or a Git repository of its own, and the status bar says what to do;
+  a clean submodule goes, its history kept.
+- ***Restart Conflict Resolution* is offered in the command palette only where the banner's
+  button is** (something staged or edited), and says *Nothing to restart* instead of restarting
+  "1 file" when there was nothing.
+- ***Mark all resolved* keeps its outcome in the status bar** instead of *Repository refreshed*.
 - **A squash after a conflict no longer keeps git's comments in the commit message.** In an
   interactive rebase stopped on a conflict, with a commit set to *Squash* further down the plan,
   *Continue Rebase* wrote the combined commit with git's comment lines as its message

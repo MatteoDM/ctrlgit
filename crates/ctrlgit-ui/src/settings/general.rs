@@ -69,7 +69,7 @@ pub(super) fn render_confirmations_section(
                         "Move discarded files to the {}",
                         ctrlgit_core::trash::bin_name()
                     ),
-                    "A discard of files puts what it throws away (the changed and untracked files) in the system's bin first, where you can restore them. A discard of selected lines does not",
+                    "A discard of files puts what it throws away (the changed and untracked files) in the system's bin first, where you can restore them, and so do a Hard Reset, keeping one side of a conflict and restarting conflicts (the file as it was). A discard of selected lines does not",
                     &mut config.discard_to_trash,
                 );
                 ui.add_space(4.0);
