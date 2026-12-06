@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-06
+
 ### Changed
 - The documentation and the *Show leading/trailing whitespace differences* tooltip describe
   CtrlGit's behaviour on its own, without comparing it with other git clients.
@@ -4347,7 +4349,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.26.0...v0.27.0
