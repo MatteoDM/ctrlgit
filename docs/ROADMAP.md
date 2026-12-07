@@ -105,7 +105,25 @@ Tra parentesi, i client che ce l'hanno.
   index sui repository grandi, sempre con il monitor spento — era rimandata alla fase 7 di quella
   revisione (passata sul PC aziendale), chiusa il 21/11/2026 senza passata: non ha più un posto
   dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
-  binario di prova, da ricreare come dice la fase 7).
+  binario di prova, da ricreare come dice la fase 7). Dal 07/12/2026 la misura del PC aziendale passa
+  dal *Performance Report* (voce qui sotto).
+
+- [ ] ***Performance Report*: misurare CtrlGit sul PC di lavoro** (scelto da Matteo il 07/12/2026 per
+  la 0.31; [`reviews/PROPOSTA_CRITERI_1_0.md`](reviews/PROPOSTA_CRITERI_1_0.md), criterio 3). Sul PC di
+  lavoro, con l'antivirus aziendale, non c'è Claude, e sul nodo Windows la protezione in tempo reale di
+  Defender resta spenta: senza questo comando il costo dell'antivirus non si misura. **Fatto quando**:
+  - un comando dell'app (palette, menu *Help*) misura sul repository aperto:
+    - l'apertura fino al grafo disegnato;
+    - la rilettura dello stato con il lettore in-process e con `git status`;
+    - i frame più lenti dello scorrimento del grafo e delle liste;
+    - il blocco della finestra su stage, discard di un file e apertura di un diff, su un file scelto
+      dal comando senza toccare il lavoro dell'utente;
+  - aggiunge al rapporto il numero di file tracciati, la versione di git, il sistema e l'antivirus
+    attivo;
+  - copia il rapporto negli appunti come testo breve, che Matteo incolla in una sessione;
+  - non cambia niente nel repository: un test lo prova;
+  - segue la skill `feature-completeness`, la guida per l'utente lo spiega, e c'è la voce nel
+    `CHANGELOG.md`.
 
 ### Media priorità
 
