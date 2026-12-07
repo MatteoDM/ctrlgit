@@ -39,8 +39,11 @@
 //! `CTRLGIT_INVARIANT_VERBOSE=1` prints each case's rows, preview and result. A case in four is
 //! built in a sparse checkout (`random_repos::Sparse`, code review 2026-12-01b, A2), drawn apart
 //! from the rest: `CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed before 2026-12-01b the case
-//! it stood for. The two tests of the
-//! generator itself build no repository and stay in the normal run.
+//! it stood for. Half the committed files replaced by a folder with a repository get the
+//! repository at their very path instead (`random_repos::Change::BecameRepository`, phase 6 of
+//! the restructuring's residues), drawn apart too: `CTRLGIT_INVARIANT_AT_THE_FILE=off` gives a
+//! seed printed before 2026-12-07 the case it stood for. The tests of the generator itself
+//! build no repository, but the seeds of the classes fixed, and stay in the normal run.
 
 mod common;
 #[path = "common/random_repos.rs"]
@@ -209,6 +212,41 @@ const KNOWN: &[Known] = &[
                             "would be overwritten by checkout:\n\t{}\n",
                             element.path()
                         ))
+                })
+        },
+    },
+    // A committed file replaced by a repository at its very path (phase 6 of the restructuring's
+    // residues, the shape it taught the generator): `git status` lists ` T f`, the app's own
+    // list, read in process, ` D f` and `?? f/`. Nothing is lost by it (the discards of either
+    // row keep the repository: `discard_in_the_way.rs`); the list is not git's. Every row that
+    // differs must be one of those, of such a file.
+    Known {
+        name: "the-apps-list-shows-a-repository-at-a-files-path-as-deleted-and-untracked",
+        matches: |case, violation| {
+            let paths: Vec<String> = case
+                .elements
+                .iter()
+                .filter(|element| {
+                    matches!(
+                        element.kind,
+                        Kind::Tracked {
+                            change: random_repos::Change::BecameRepository,
+                            ..
+                        }
+                    )
+                })
+                .map(Element::path)
+                .collect();
+            // The rows are quoted in the detail: every other piece is one.
+            let rows: Vec<&str> = violation.detail.split('"').skip(1).step_by(2).collect();
+            violation.invariant == "app-list-differs-from-git-status"
+                && !rows.is_empty()
+                && rows.iter().all(|row| {
+                    paths.iter().any(|path| {
+                        *row == format!("unstaged T {path} None")
+                            || *row == format!("unstaged D {path} None")
+                            || *row == format!("unstaged ? {path}/ None")
+                    })
                 })
         },
     },

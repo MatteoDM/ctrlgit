@@ -141,6 +141,12 @@ fn unstaged_rows(repo: &Path) -> Vec<FileChange> {
         .collect()
 }
 
+/// The unstaged rows of the app's own list (`repo::working_status`), as the window shows them.
+fn app_unstaged_rows(repo: &Path) -> Vec<FileChange> {
+    let text = ctrlgit_core::repo::working_status(repo.to_str().unwrap()).expect("the list");
+    ctrlgit_core::git::parse::parse_status(&text).unstaged
+}
+
 /// Code review 2026-11-26, section 13, R1: a tracked file become a folder holding a repository
 /// is never deleted, by any way that writes the file back, the bin on or off: it stays, and the
 /// message says why (a refusal when nothing else went).
@@ -255,6 +261,55 @@ fn the_autostash_is_refused_over_a_file_become_a_folder_holding_a_repository() {
     assert!(message.contains("'a/'"), "{message}");
     assert_eq!(git(&repo, &["stash", "list"]), "");
     assert_eq!(fs::read_to_string(repo.join("f.txt")).unwrap(), "mine\n");
+}
+
+/// The same with the repository at the very path of the committed file (` T a`, found by phase
+/// 5 of the restructuring's leftovers): the stash's `reset --hard` would delete it with its
+/// history. Refused before it runs, with the bin on and off, and nothing moves.
+#[test]
+fn the_autostash_is_refused_over_a_repository_at_the_path_of_a_committed_file() {
+    let _lock = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("autostash_at_the_file");
+        let repo = area.0.join("repo");
+        init(&repo);
+        commit_file(&repo, "a", "committed file\n");
+        commit_file(&repo, "f.txt", "base\n");
+        git(&repo, &["checkout", "-q", "-b", "other"]);
+        commit_file(&repo, "f.txt", "other\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        write(&repo, "f.txt", "mine\n");
+        fs::remove_file(repo.join("a")).unwrap();
+        let nested = repo.join("a");
+        init(&nested);
+        commit_file(&nested, "n.txt", "history\n");
+        assert!(git(&repo, &["status", "--porcelain=v1"]).contains(" T a"));
+        let root = repo.to_str().unwrap().to_string();
+        let result = ctrlgit_core::ops::checkout_with_autostash(&root, "other", || {
+            let out = common::git()
+                .args(["checkout", "-q", "other"])
+                .current_dir(&root)
+                .output()
+                .map_err(|e| AppError::General(e.to_string()))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(AppError::GitError(
+                    String::from_utf8_lossy(&out.stderr).to_string(),
+                ))
+            }
+        });
+        assert!(repo.join("a/.git").is_dir(), "bin {bin}: {result:?}");
+        assert_eq!(git(&nested, &["log", "--format=%s"]), "n.txt\n");
+        let Err(AppError::Refused(message)) = &result else {
+            panic!("bin {bin}: not refused: {result:?}");
+        };
+        assert!(message.contains("'a/'"), "{message}");
+        assert_eq!(git(&repo, &["stash", "list"]), "");
+        assert_eq!(fs::read_to_string(repo.join("f.txt")).unwrap(), "mine\n");
+        assert!(in_the_bin().is_empty(), "bin {bin}: {:?}", in_the_bin());
+    }
 }
 
 /// R1 without a repository: with the bin on the folder goes there first, whole, the file is
@@ -487,4 +542,283 @@ fn a_file_in_conflict_is_not_binned_before_git_refuses_it() {
         said.contains("'c.txt'") && said.contains("conflict"),
         "{said}"
     );
+}
+
+/// How the committed file a repository replaces was committed (`git diff --raw HEAD` then says
+/// `:<mode> 160000 … T`).
+#[derive(Debug, Clone, Copy)]
+enum Committed {
+    File,
+    Executable,
+    Link,
+}
+
+/// A repository whose committed file `c/e0.txt` (of `committed`'s kind) is a repository of the
+/// user's now, at the very path, with a commit (`rm c/e0.txt; git clone … c/e0.txt`): `git
+/// status` lists ` T c/e0.txt`. `other.txt` is changed, `c/keep.txt` is not.
+fn file_become_repository(dir: &Path, committed: Committed) -> PathBuf {
+    let repo = dir.join("repo");
+    init(&repo);
+    commit_file(&repo, "c/keep.txt", "kept\n");
+    match committed {
+        Committed::File => commit_file(&repo, "c/e0.txt", "committed file\n"),
+        Committed::Executable => {
+            write(&repo, "c/e0.txt", "#!/bin/sh\n");
+            git(&repo, &["add", "--", "c/e0.txt"]);
+            git(&repo, &["update-index", "--chmod=+x", "--", "c/e0.txt"]);
+            git(&repo, &["commit", "-qm", "c/e0.txt"]);
+        }
+        Committed::Link => {
+            // Committed as a link, never made on disk (Windows may not make one).
+            write(&repo, "target.txt", "keep.txt");
+            let id = git(&repo, &["hash-object", "-w", "--", "target.txt"]);
+            fs::remove_file(repo.join("target.txt")).unwrap();
+            git(
+                &repo,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("120000,{},c/e0.txt", id.trim()),
+                ],
+            );
+            git(&repo, &["commit", "-qm", "c/e0.txt"]);
+        }
+    }
+    commit_file(&repo, "other.txt", "other\n");
+    let _ = fs::remove_file(repo.join("c/e0.txt"));
+    let nested = repo.join("c/e0.txt");
+    init(&nested);
+    commit_file(&nested, "n.txt", "history\n");
+    write(&repo, "other.txt", "changed\n");
+    let status = git(&repo, &["status", "--porcelain=v1"]);
+    assert!(status.contains(" T c/e0.txt"), "{committed:?}: {status}");
+    repo
+}
+
+/// Found by phase 5 of the restructuring's leftovers (roadmap, 07/12/2026): a committed file (a
+/// file, an executable, a link) replaced by a repository at its very path, which `git diff`
+/// lists as `:100644 160000 … T`, is kept and named as any repository in a folder where git has
+/// a file, by every way that writes the file back, the bin on and off; the confirmation names
+/// it too. It was deleted with its history by all but the row's discard with the bin off.
+#[test]
+fn a_file_become_a_repository_at_its_path_is_never_deleted() {
+    use ctrlgit_core::ops::{KeptWhy, WorkingTreeAction, working_tree_preview};
+    let _lock = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    type Way = fn(&str) -> ctrlgit_core::AppResult<()>;
+    type Action = fn(&Path) -> WorkingTreeAction;
+    fn file() -> Vec<String> {
+        vec!["c/e0.txt".to_string()]
+    }
+    fn folder() -> Vec<String> {
+        vec!["c".to_string()]
+    }
+    let ways: [(&str, Way, Action); 10] = [
+        (
+            "Discard (row, unstaged)",
+            |root| ctrlgit_core::ops::discard_unstaged_files(root, &file()).map(|_| ()),
+            |_| WorkingTreeAction::DiscardUnstagedFiles(file()),
+        ),
+        (
+            "Discard (row, to HEAD)",
+            |root| ctrlgit_core::ops::discard_files(root, &file()),
+            |_| WorkingTreeAction::DiscardFiles(file()),
+        ),
+        (
+            "Discard All Unstaged",
+            |root| {
+                let rows = unstaged_rows(Path::new(root));
+                ctrlgit_core::ops::discard_unstaged_changes(root, &rows).map(|_| ())
+            },
+            |repo| WorkingTreeAction::DiscardUnstagedChanges(unstaged_rows(repo)),
+        ),
+        // The app's own list (read in process) shows ` D c/e0.txt` and `?? c/e0.txt/` where
+        // git shows ` T c/e0.txt`: its rows, as the window passes them.
+        (
+            "Discard All Unstaged (the app's rows)",
+            |root| {
+                let rows = app_unstaged_rows(Path::new(root));
+                ctrlgit_core::ops::discard_unstaged_changes(root, &rows).map(|_| ())
+            },
+            |repo| WorkingTreeAction::DiscardUnstagedChanges(app_unstaged_rows(repo)),
+        ),
+        (
+            "Discard (the app's untracked row)",
+            |root| {
+                ctrlgit_core::ops::discard_unstaged_files(root, &["c/e0.txt/".to_string()])
+                    .map(|_| ())
+            },
+            |_| WorkingTreeAction::DiscardUnstagedFiles(vec!["c/e0.txt/".to_string()]),
+        ),
+        (
+            "Discard all",
+            |root| ctrlgit_core::ops::discard_all(root).map(|_| ()),
+            |_| WorkingTreeAction::DiscardAll,
+        ),
+        (
+            "Discard folder (to HEAD)",
+            |root| ctrlgit_core::ops::discard_files(root, &folder()),
+            |_| WorkingTreeAction::DiscardFiles(folder()),
+        ),
+        (
+            "Discard folder (unstaged)",
+            |root| ctrlgit_core::ops::discard_unstaged_files(root, &folder()).map(|_| ()),
+            |_| WorkingTreeAction::DiscardUnstagedFiles(folder()),
+        ),
+        (
+            "Restore from HEAD",
+            |root| {
+                ctrlgit_core::ops::restore_file_from(root, "HEAD", "c/e0.txt", false).map(|_| ())
+            },
+            |_| WorkingTreeAction::Restore {
+                rev: "HEAD".to_string(),
+                paths: file(),
+                remove_if_absent: false,
+            },
+        ),
+        (
+            "Restore files from HEAD",
+            |root| ctrlgit_core::ops::restore_files_from(root, "HEAD", &file(), false).map(|_| ()),
+            |_| WorkingTreeAction::Restore {
+                rev: "HEAD".to_string(),
+                paths: file(),
+                remove_if_absent: false,
+            },
+        ),
+    ];
+    for committed in [Committed::File, Committed::Executable, Committed::Link] {
+        for bin in [false, true] {
+            for (name, way, action) in ways {
+                ctrlgit_core::trash::set_discard_to_trash(bin);
+                let area = Area::new("repository_at_the_file");
+                let repo = file_become_repository(&area.0, committed);
+                let root = repo.to_str().unwrap();
+                let what = format!("{name}, {committed:?}, bin {bin}");
+                let preview = working_tree_preview(root, &action(&repo)).expect("the preview");
+                assert!(
+                    !preview.loses("c/e0.txt/n.txt") && !preview.loses("c/e0.txt/"),
+                    "{what}: the confirmation says the repository goes: {preview:?}"
+                );
+                assert!(
+                    preview.refusal.as_deref().is_some_and(|why| {
+                        why.contains("'c/e0.txt/'") && why.contains("Git repository")
+                    }) || preview.kept.iter().any(|kept| {
+                        kept.path.trim_end_matches('/') == "c/e0.txt"
+                            && matches!(kept.why, KeptWhy::InTheWayRepository | KeptWhy::Repository)
+                    }),
+                    "{what}: the confirmation does not name the repository: {preview:?}"
+                );
+                let result = way(root);
+                assert!(
+                    repo.join("c/e0.txt/.git").is_dir() && repo.join("c/e0.txt/n.txt").is_file(),
+                    "{what}: the repository at 'c/e0.txt' was deleted: {result:?}"
+                );
+                assert_eq!(
+                    git(&repo.join("c/e0.txt"), &["log", "--format=%s"]),
+                    "n.txt\n",
+                    "{what}: its history"
+                );
+                assert!(!binned("n.txt"), "{what}: the repository went to the bin");
+                let said = message(&result);
+                assert!(
+                    said.contains("'c/e0.txt/'") && said.contains("Git repository"),
+                    "{what}: the message does not say why 'c/e0.txt/' stayed: {result:?}"
+                );
+                assert_eq!(
+                    fs::read_to_string(repo.join("c/keep.txt")).unwrap(),
+                    "kept\n",
+                    "{what}"
+                );
+                if name.starts_with("Discard all") || name.starts_with("Discard All Unstaged") {
+                    assert_eq!(
+                        fs::read_to_string(repo.join("other.txt")).unwrap(),
+                        "other\n",
+                        "{what}"
+                    );
+                    assert!(
+                        matches!(result, Err(AppError::PartlyDone(_))),
+                        "{what}: {result:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(result, Err(AppError::Refused(_))),
+                        "{what}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same repository staged (`git add` of the clone, git's "embedded git repository": `git
+/// status` lists `T  c/e0.txt`, the index a gitlink where `HEAD` has a file): a discard back to
+/// `HEAD` writes the file over it. The staged row's discard with the bin off deleted it while its
+/// confirmation said the submodule stays (the counter-review of phase 6); every way back to
+/// `HEAD` keeps it now and names it once, as a repository in git's way.
+#[test]
+fn a_staged_repository_at_the_path_of_a_committed_file_is_never_deleted() {
+    use ctrlgit_core::ops::{KeptWhy, WorkingTreeAction, working_tree_preview};
+    let _lock = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    type Way = fn(&str) -> ctrlgit_core::AppResult<()>;
+    let ways: [(&str, Way, WorkingTreeAction); 3] = [
+        (
+            "Discard (staged row)",
+            |root| ctrlgit_core::ops::discard_files(root, &["c/e0.txt".to_string()]),
+            WorkingTreeAction::DiscardFiles(vec!["c/e0.txt".to_string()]),
+        ),
+        (
+            "Discard folder (to HEAD)",
+            |root| ctrlgit_core::ops::discard_files(root, &["c".to_string()]),
+            WorkingTreeAction::DiscardFiles(vec!["c".to_string()]),
+        ),
+        (
+            "Discard all",
+            |root| ctrlgit_core::ops::discard_all(root).map(|_| ()),
+            WorkingTreeAction::DiscardAll,
+        ),
+    ];
+    for bin in [false, true] {
+        for (name, way, action) in &ways {
+            ctrlgit_core::trash::set_discard_to_trash(bin);
+            let area = Area::new("staged_repository_at_the_file");
+            let repo = file_become_repository(&area.0, Committed::File);
+            git(&repo, &["add", "--", "c/e0.txt"]);
+            assert!(git(&repo, &["status", "--porcelain=v1"]).contains("T  c/e0.txt"));
+            let root = repo.to_str().unwrap();
+            let what = format!("{name}, bin {bin}");
+            let preview = working_tree_preview(root, action).expect("the preview");
+            let named: Vec<&KeptWhy> = preview
+                .kept
+                .iter()
+                .filter(|kept| kept.path.trim_end_matches('/') == "c/e0.txt")
+                .map(|kept| &kept.why)
+                .collect();
+            // Refused when nothing else goes, named once otherwise; never as a submodule kept.
+            let refused = preview
+                .refusal
+                .as_deref()
+                .is_some_and(|why| why.contains("'c/e0.txt/'") && why.contains("Git repository"));
+            assert!(
+                (refused && named.is_empty()) || named == vec![&KeptWhy::InTheWayRepository],
+                "{what}: {preview:?}"
+            );
+            assert!(!preview.loses("c/e0.txt/n.txt"), "{what}: {preview:?}");
+            let result = way(root);
+            assert!(
+                repo.join("c/e0.txt/.git").is_dir() && repo.join("c/e0.txt/n.txt").is_file(),
+                "{what}: the repository at 'c/e0.txt' was deleted: {result:?}"
+            );
+            assert_eq!(
+                git(&repo.join("c/e0.txt"), &["log", "--format=%s"]),
+                "n.txt\n",
+                "{what}"
+            );
+            assert!(!binned("n.txt"), "{what}: the repository went to the bin");
+            let said = message(&result);
+            assert!(
+                said.contains("'c/e0.txt/'") && said.contains("Git repository"),
+                "{what}: {result:?}"
+            );
+        }
+    }
 }

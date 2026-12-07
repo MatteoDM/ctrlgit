@@ -516,6 +516,58 @@ fn a_hard_reset_is_refused_by_a_repository_in_its_way() {
     }
 }
 
+/// A file `HEAD` and the commit both have, replaced by a repository at its very path (` T lib`,
+/// `git diff` `:100644 160000`): `git reset --hard` deletes the repository with its history to
+/// write the file (Git 2.56). Refused, to `HEAD` and to an older commit, with the bin on or off
+/// (found by phase 5 of the restructuring's leftovers: the reset went on).
+#[test]
+fn a_hard_reset_is_refused_by_a_repository_where_head_has_the_file() {
+    for bin_on in [true, false] {
+        for to_head in [true, false] {
+            let repo = Repo::new(bin_on);
+            repo.write("lib", "the committed file\n");
+            repo.write("keep.txt", "committed\n");
+            let older = repo.commit("older");
+            repo.write("keep.txt", "committed again\n");
+            let head = repo.commit("head");
+            fs::remove_file(repo.path().join("lib")).expect("rm lib");
+            let dir = repo.path().join("lib");
+            fs::create_dir_all(&dir).expect("a folder");
+            git(&dir, &["init", "-q", "-b", "main"]);
+            fs::write(dir.join("x.txt"), "its own x\n").expect("a file");
+            git(&dir, &["add", "x.txt"]);
+            git(
+                &dir,
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "commit",
+                    "-qm",
+                    "its history",
+                ],
+            );
+            assert!(repo.git(&["status", "--porcelain=v1"]).contains(" T lib"));
+            repo.write("keep.txt", "changed\n");
+            let before = repo.state();
+            let commit = if to_head { head.clone() } else { older };
+            let what = format!("to HEAD {to_head}, bin {bin_on}");
+
+            let shown = preview(&repo, &commit);
+            let why = shown.refusal.clone().unwrap_or_default();
+            assert!(
+                why.starts_with("Nothing was reset:") && why.contains("'lib/'"),
+                "{what}: {shown:#?}"
+            );
+            assert_eq!(refusal(hard_reset(repo.root(), &commit)), why, "{what}");
+            assert_eq!(repo.state(), before, "{what}: nothing touched");
+            assert!(bin().is_empty(), "{what}");
+            assert_eq!(repo.head(), head, "{what}");
+        }
+    }
+}
+
 /// A submodule (or an embedded repository) where the commit has a file: git would delete its
 /// working tree, the repository of an embedded one with it.
 #[test]

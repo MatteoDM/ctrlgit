@@ -29,11 +29,15 @@ Review e piano chiusi il 01/12/2026: [`reviews/CODE_REVIEW_2026-12-01.md`](revie
 fasi 1–5 e 4b del suo piano fatte (la 4b: due difetti nati dall'unione delle fasi parallele), i suoi test
 esplorativi in [`reviews/CODE_REVIEW_2026-12-01_tests/`](reviews/CODE_REVIEW_2026-12-01_tests/README.md); con lei
 si chiude [`reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) (passi 2
-e 4 della ristrutturazione). Ciò che resta di tutti e due: la voce della ristrutturazione in *Alta priorità*,
-*Punti aperti della review 2026-12-01* in *Bassa priorità* e la voce Windows e macOS della sezione 2. Nessun
-piano aperto allora; ora c'è
-[`reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md)
-(dal 04/12/2026).
+e 4 della ristrutturazione). Ciò che resta di tutti e due: *Residui della ristrutturazione* e *Punti aperti
+della review 2026-12-01* in *Bassa priorità* e la voce Windows e macOS della sezione 2.
+
+Piano chiuso il 07/12/2026:
+[`reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md) (fasi 1a–6,
+dal 04/12/2026), con cui si chiude la voce di *Alta priorità* "Ristrutturazione: le protezioni in un punto
+solo" (passi 1–4, review 2026-11-26, sezione 12): ciò che resta è in *Residui della ristrutturazione*
+(*Bassa priorità*), nelle voci del generatore e dell'autostash che la citano e nella voce Windows del
+piano (sezione 2).
 
 Review chiusa il 27/11/2026: [`reviews/CODE_REVIEW_2026-11-26.md`](reviews/CODE_REVIEW_2026-11-26.md),
 fasi 1–8 e 5b del piano fatte (con i passi 1 e 3 della ristrutturazione); i suoi test esplorativi sono in
@@ -66,144 +70,6 @@ Client H e Client I. Ogni voce qui sotto è stata cercata nel codice e nel `CHAN
 Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
-
-- [ ] **Un repository dove c'era un file committato è cancellato dai discard** (trovato il
-  07/12/2026 dalla fase 5 del piano
-  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), lasciato fuori
-  perché fuori dal suo perimetro). Un file committato `c/e0.txt` sostituito da un repository allo
-  stesso percorso (`rm c/e0.txt; git clone … c/e0.txt`, o un link committato sostituito da un
-  clone): `git status` dà ` T c/e0.txt` e `git diff --raw HEAD` la riga `:100644 160000 … T`, che
-  `worktree_diff` (`ops/working_tree_guard.rs`) salta (`new == "160000"` → `continue`). Così il
-  guard non vede che lì git rimette un file, non tiene il repository e `git restore` lo cancella
-  con tutta la storia, senza nominarlo e senza Cestino. Provato con Git 2.56 il 07/12/2026: il
-  repository sparisce con *Discard* della riga a Cestino acceso, con *Discard all* della lista
-  delle modifiche non in stage e con *Discard all changes*, a Cestino acceso e spento, e con il
-  discard verso `HEAD` della cartella (API); solo *Discard* della riga a Cestino spento lo tiene
-  (la riga data esattamente passa da `in_the_way`). Il generatore non ha questa forma (il suo
-  `BecameFolderWithRepository` mette il repository in `<file>/repo/`). **Fatto quando** una voce
-  `100644`/`100755`/`120000` → `160000` del diff è trattata come un file che git rimette dove sta
-  una cartella con un repository (tenuta e nominata, come `'c/e0.txt/' stayed: … it holds a Git
-  repository`), con un test core per ognuna delle quattro strade a Cestino acceso e spento, e il
-  generatore ha la forma del repository al percorso del file.
-
-- [ ] **Ristrutturazione: le protezioni in un punto solo** (review 2026-11-26, sezione 12; chiesta
-  da Matteo il 27/11/2026, che ha scelto i passi 1 e 3 prima della release 0.25.0, come fasi 2 e 4
-  del piano di quella review, e i passi 2 e 4 dopo). Le review continuano a trovare lo
-  stesso difetto in un posto diverso, perché ogni strada reimplementa le sue protezioni: dei 6
-  critici della review del 26/11 tre sono in codice di prima, due sono la regola dei repository
-  rotti data ai discard e non all'autostash e a *Put Back* (C5, C6), e la passata avversaria ha
-  trovato un dialogo che agisce sul repository aperto dopo (A3), perché solo quattro tipi di
-  dialogo si chiudono al cambio di repository. Quattro passi, ognuno un piano a fasi, tutti fatti;
-  i loro *Resta* della working tree e dei dialoghi sono nel piano
-  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md) (proposto il
-  04/12/2026; **stato al 05/12/2026: fasi 1a e 1b fatte, 1c in corso**):
-  1. **Un solo modulo per ciò che cancella o riscrive la working tree** (`clean`, `restore -- .`,
-     `checkout -- .`, `stash push -u`, *Put Back*, *Undo Stash Apply*, `deinit`, il Cestino): riceve
-     cosa si vuole scartare, calcola cosa andrebbe perso e tiene, in un posto, repository annidati,
-     embedded, rotti e bare, file *assume-unchanged*, ignorati, sottomoduli, worktree; la conferma e
-     il messaggio finale vengono dalla stessa lettura. `clippy.toml` (`disallowed-methods`, o un
-     test che cerca le chiamate) vieta quei comandi fuori dal modulo, così una strada nuova non lo
-     salta. Prima della release, come fase 2 del piano della review del 26/11.
-     **Fatto il 27/11/2026 (fase 2)**: il modulo è `ops/working_tree_guard.rs` (un `Guard` per
-     azione: repository rotti e bare tenuti fuori da `clean` e dal Cestino e nominati, la visita
-     senza le cartelle ignorate, i file *assume-unchanged* esclusi da `restore`/`checkout` di una
-     cartella o di `.`, `--no-recurse-submodules`, il Cestino che nomina ciò che ha preso,
-     "(in the Trash)" solo se vero; l'autostash rifiutato con il motivo quando lo stash
-     distruggerebbe ciò che non salva); ci passano tutti i discard di `ops/index.rs`, *Put Back*,
-     l'autostash, *Undo Stash Apply*, `ops/restore.rs`. Il divieto è
-     `tests/working_tree_rewrites.rs` (un test che legge i sorgenti), il primo test di invarianti
-     `tests/discard_invariants.rs`. **Fatto il 27/11/2026 (fase 5b, unione dell'ondata 1)**: anche
-     `deinit`, il Cestino del clone di *Delete Submodule…* e `submodule update --checkout` sono nel
-     modulo, il divieto li vede e le sue eccezioni hanno un conteggio; il Cestino si rifiuta quando
-     git lavora su un'altra cartella (`core.worktree`); "(in the Trash)" anche nei messaggi di
-     successo solo se vero (`ops::Discarded`). **Fatto il 27/11/2026 (fase 9a, controllo prima
-     della release, R1–R10)**: nel modulo anche ciò che sta dove un restore scrive un file (una
-     cartella dove git ha un file, un file dove ha una cartella: `in_the_way`, la regola che aveva
-     solo *Undo Stash Apply*, ora usata da ogni strada), un controllo unico prima che git o il
-     Cestino tocchino qualcosa (`Guard::before_discarding`, `Guard::before_a_restore`: nomi non
-     UTF-8, un conflitto che git rifiuterebbe, un altro git al lavoro, esclusioni che non stanno su
-     una riga di comando), un errore dopo il Cestino che dice dove sono i file (`Guard::finish`), i
-     bare danneggiati tenuti e quelli committati restaurati, il gitlink letto dall'indice. **Fatto il 30/11/2026 (fase 2 del piano
-     [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md))**: il
-     guard è leggibile in anticipo (`ops::working_tree_preview`, senza effetti, anche con il
-     Cestino acceso) per ogni discard, *Discard All*, l'autostash, *Put Back*, *Undo Stash
-     Apply*, il restore, *Discard Submodule Changes* e `deinit`; la conferma dei discard si apre
-     con la lista dello schermo e si completa con quella lettura (il pulsante si accende quando
-     arriva); il discard rilegge prima del primo comando e si ferma se perderebbe ciò che la
-     domanda non nominava; il messaggio finale viene dalla stessa lettura; l'anteprima di
-     *Discard Submodule Changes* non elenca più i file di un repository rotto o bare che tiene.
-     **Resta**: *Stash Changes…* dell'utente con i non tracciati (eccezione nel divieto) fa ciò che
-     fa git, cioè cancella un repository rotto o bare in una cartella non tracciata e sovrascrive
-     un file *assume-unchanged* senza salvarlo: Matteo ha deciso il 30/11/2026 di chiedere, nominando
-     cosa perderebbe (voce "Fiducia oltre il controllo all'apertura" in *Bassa priorità*); `reset
-     --hard` (*Hard Reset*) e i lati di un conflitto (`checkout --ours`) non passano dal modulo;
-     `git submodule update` senza `--checkout` (le azioni dell'utente, il lato di un conflitto di
-     sottomodulo) nemmeno (*Deinitialize*, anche con *Force*, legge e nomina prima ciò che perde,
-     un repository incorporato non tracciato compreso, e lo mette nel Cestino dal 02/12/2026:
-     review 2026-12-01b, M2); il restore e *Undo
-     Stash Apply* hanno l'anteprima ma la loro conferma resta la loro (`uncommitted_paths`, il
-     piano dell'undo); `git/inproc.rs` legge il `gitdir:` di un annidato con `trim`, git solo senza i fine riga.
-  2. **Fiducia a lista bianca**, ridotto il 30/11/2026: la tabella completa delle chiavi che
-     eseguono comandi (con `git help --config` come pavimento), l'ambiente di git pulito
-     (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` ereditati) e `safe.bareRepository`: fase 1 del
-     piano [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md),
-     *fatta il 30/11/2026* (anche `GIT_CONFIG` tolto all'avvio, e un push verso un repository arrivato
-     con quello aperto conta come comando). Le letture git dentro un sottomodulo o un annidato con un
-     `.git` rotto sono dentro `refusing_bare_repositories` dal 01/12/2026 (fase 4 del piano; quelle
-     in processo, gix, no: il ramo gix di *Tolto dal piano*). L'avvio su una cartella che non è la
-     radice di un repository, che saltava il controllo di fiducia: il 01/12/2026 (`438761a`,
-     `d1d423c`) la cartella data o quella corrente risale al repository che la contiene, ma la review
-     2026-12-01b (C1) ha trovato che `git rev-parse` dava una radice senza `.git` suo (`core.worktree`
-     di un repository sopra, una sottocartella di uno con `core.bare`), aperta senza domanda; chiuso
-     il 02/12/2026 (`af0e2b2`): la radice si trova su disco, senza git, e ha sempre un `.git` suo, con
-     la sua domanda; fuori da un repository si apre la schermata iniziale. **Resta, basso**:
-     un remote locale scritto `~utente/x` che porta dentro il working tree non conta come "questo
-     repository" (git espande `~`; serve conoscere il percorso, sezione *Fase 1, fatta* del piano).
-     **Resta, in *Bassa priorità*** (voce "Fiducia oltre il controllo all'apertura"): annullare a
-     ogni comando le chiavi che eseguono per un repository non fidato, e `--end-of-options` per ogni
-     argomento che viene dalla config o da `.gitmodules` con un controllo che lo fa rispettare.
-     **Completato dalla review 2026-12-01 (fase 1)**: il controllo legge ciò che git usa davvero
-     (un `.git` che git non prende fa chiedere e git non usa mai il repository sopra; i gitlink
-     senza `.gitmodules` e le Git directory sotto `modules/`; `help.autocorrect` effettivo;
-     `core.hooksPath` globale relativo; i file di `.git` letti senza aspettare una FIFO).
-  3. **Dialoghi legati al loro repository** — *fatto il 27/11/2026* (fase 4 del piano della review
-     del 26/11): il dialogo a schermo e quelli in coda portano la radice in cui si sono aperti
-     (`prompt_modal_root`, `pending_modal` con la radice, `bind_dialog`); un cambio di repository
-     chiude il dialogo dell'altro di qualunque tipo e scarta quelli in coda; ciò che un dialogo
-     restituisce (`DialogRun`) è scartato se la sua radice non è più quella mostrata; la cartella di
-     *Ctrl+O*, il repository aperto da un job e la risposta della fiducia aspettano che il dialogo
-     si chiuda; una risposta letta su un thread vede il dialogo messo da parte (`dialog_open`), una
-     lettura che chiede si fa una alla volta (`read_once_then`) e la stessa domanda non si fa due
-     volte; *Quit CtrlGit?* e le altre domande prima di lasciare un repository mettono da parte il
-     dialogo e lo ridanno su *Stay*. **Non fatto**: le azioni non ricevono la radice del dialogo
-     come argomento (girano su `self.repo_root`, uguale alla radice del dialogo per costruzione e
-     controllata dopo il disegno); un dialogo chiuso dal cambio di repository non si rimette da
-     parte per il ritorno (si chiude, e la barra di stato lo nomina); i dialoghi aperti assegnando
-     `prompt_modal` direttamente sono legati al primo `bind_dialog`, non nel punto in cui si aprono
-     (un tipo `OpenDialog` che renda impossibile aprirli senza radice resta da fare).
-     **Fatto anche il 27/11/2026 (fase 9b, R11–R14 del controllo prima della release)**: i menu e
-     le finestre dell'app sono nel modello: il menu del trascinamento di un ramo porta la radice e
-     conta in `dialog_on_top`; `close_what_is_about_the_repository_left` chiude e nomina dialoghi,
-     quel menu, la palette e la sua scelta, *Create Pull Request*, *Search Code*, *Range-Diff*,
-     *Sparse Checkout* e i popup di egui; le letture `read_once_then` sono per repository; la
-     scelta di un selettore va solo al dialogo che l'ha chiesta (radice e numero, anche messo da
-     parte); le domande del repository lasciato sono nominate anche quando nessun altro lo
-     sostituisce subito. **Resta**: ogni finestra nuova va aggiunta a mano a quella funzione (non
-     c'è un tipo comune "finestra con radice" che lo imponga).
-  4. **Test di invarianti generati** (stesso piano, fasi 2, 3, 4): repository fatti a caso con annidati, rotti, bare,
-     sottomoduli spostati e nascosti, file *assume-unchanged*, ignorati e in stage; ogni discard,
-     stash, checkout con autostash e *Put Back*, con il Cestino acceso e spento; l'invariante è che
-     nessun repository e nessuna modifica non elencata nella conferma vada persa, e che il messaggio
-     dica ciò che è successo. Trova la classe, non l'esempio. **Fatto il 01/12/2026** (fasi 3 e 4
-     del piano, chiuso con la review 2026-12-01): `tests/discard_invariants_generated.rs`, fuori
-     dalla suite normale (`#[ignore]`, a mano con `CTRLGIT_INVARIANT_CASES`); le classi che trova e
-     non sono corrette sono in *Bassa priorità*.
-
-  Il passo 4 c'è dal 01/12/2026, quindi le funzioni nuove su sottomoduli e repository annidati non sono
-  più ferme. Resta la regola delle fasi in parallelo, che non toccano gli stessi file del core
-  (`ops/index.rs`, `ops/submodule.rs`, `trust.rs`, `ops/working_tree_guard.rs`), e della contro-revisione
-  dell'unione: le unioni del 26/11 hanno prodotto due difetti che nessuna delle due fasi vedeva, e
-  quella del 01/12 altri due (F1, F2 della review).
 
 - [ ] **Dipendenza dalla versione di git del guard** (approvata da Matteo il 06/12/2026, da fare
   dopo la release di quel giorno). Il guard dell'Hard Reset, dei discard e del rebase che mette da
@@ -637,8 +503,10 @@ Pull request e CI (dallo stesso piano):
   *Fase 3: com'è andata*. Le classi 6, 8 e 9 sono chiuse dalla fase 5 (ridotta) del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026: i
   loro filtri sono tolti e i loro semi sono il test `the_seeds_of_the_classes_fixed_stay_fixed`
-  (*Fase 5: com'è andata*). Restano tre filtri; nelle 12 000 prove della fase 5 la 3 è uscita 11
-  volte, la 4 mai, la 5 due. Il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
+  (*Fase 5: com'è andata*). Restano tre filtri (più quello della voce "La lista dell'app mostra un
+  repository al percorso di un file…"); nelle 12 000 prove della fase 5 la 3 è uscita 11 volte, la
+  4 mai, la 5 due; nelle 24 000 della fase 6 (due corse da 12 000, 07/12/2026) la 3 20 volte, la 4
+  6, la 5 4. Il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
   CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_KNOWN=fail` (comando in `docs/DEVELOPMENT.md`):
   - 3, `checkout-writes-over-an-ignored-file-the-target-has` (`0x5b7317ce61feb`): il checkout
     (anche dopo l'autostash) scrive sopra un file ignorato dell'utente dove il ramo ha un file. Fa
@@ -678,6 +546,66 @@ Pull request e CI (dallo stesso piano):
   **Fatto quando** si decide se il messaggio deve nominarli tutti (una lista lunga nella barra di
   stato) o se l'invariante accetta "and N more" quando la conferma li ha nominati, e il seme è un
   test fisso.
+- [ ] **Residui della ristrutturazione** (la voce "Ristrutturazione: le protezioni in un punto
+  solo", chiusa il 07/12/2026 con il piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md); i passi 1–4 e
+  le loro fasi sono nei piani [della review del 26/11](reviews/CODE_REVIEW_2026-11-26.md),
+  [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) e in quello
+  dei residui). Ciò che nessuna fase ha preso, tutto basso:
+  - **il restore e *Undo Stash Apply* hanno la loro conferma** (`uncommitted_paths`, il piano
+    dell'undo), non quella dei discard, anche se leggono l'anteprima del guard: unirle è estetica
+    (*Fuori dal piano* dei residui). **Fatto quando** la loro domanda viene da
+    `working_tree_preview` come quella dei discard (ciò che va, il Cestino, ciò che resta e perché),
+    con un e2e per ciascuna;
+  - **`git/inproc.rs` legge il `gitdir:` di un annidato (e `commondir`) con `trim`**, git toglie
+    solo i fine riga: decide solo se lo stato va a git per reftable/SHA-256. **Fatto quando** legge
+    come git (solo `\n` e `\r\n` finali) con un test su un `gitdir:` con spazi in coda;
+  - **un remote locale scritto `~utente/x`** che porta dentro il working tree non conta come "questo
+    repository" per la fiducia (git espande `~`). **Fatto quando** `~` e `~utente` sono espansi
+    come fa git, con un test;
+  - **`worktree remove --force`** (`worktree.rs`) cancella un worktree collegato con tutto
+    (modifiche, non tracciati, ignorati, repository annidati) fuori dal guard: è ciò che l'utente
+    chiede con *Force*, e il dialogo lo dice. **Fatto quando** Matteo decide se il dialogo debba
+    nominare i repository annidati dentro (lettura del guard) o se resta così, e la voce va nei
+    *Limiti noti*.
+- [ ] **La lista dell'app mostra un repository al percorso di un file come cancellato e non
+  tracciato** (trovato il 07/12/2026 dalla fase 6 del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), insegnando al
+  generatore quella forma). Un file committato sostituito da un repository con un commit allo stesso
+  percorso: `git status` dà ` T f`, la lettura in processo (gix, `repo::working_status`) ` D f` e
+  `?? f/` (senza `?? f/` se la cartella è ignorata). Niente si perde: i discard di ognuna delle due
+  righe tengono il repository e lo nominano (`tests/discard_in_the_way.rs`, anche con le righe
+  dell'app), ma la lista non è quella di git e la riga `?? f/` invita a fare *Stage* di un
+  repository come cartella. Il filtro `the-apps-list-shows-a-repository-at-a-files-path-as-deleted-and-untracked`
+  di `KNOWN` lo tiene fuori dalla corsa (452 e 303 violazioni nelle due corse da 12 000 casi della
+  fase 6, tutte di questa forma; la forma in stage, `T  f`, git e l'app la danno uguale).
+  **Fatto quando** la lettura in processo dà ` T f` come git (o ripiega su git per quel percorso),
+  il filtro è tolto e un seme è un test fisso.
+- [ ] **Un repository al percorso di un file: ciò che resta** (contro-revisione della fase 6 del
+  piano [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md),
+  07/12/2026; niente si perde):
+  - in un checkout sparse con il file fuori dal cono, un repository messo al suo percorso fa
+    rifiutare *Hard Reset* e gli stash, ma git lì non lo cancella (`unable to unlink … Is a
+    directory`): un rifiuto di troppo. **Fatto quando** il guard sa che git salta un percorso fuori
+    dal cono marcato *Skip Worktree* (o la voce si chiude come prudenza voluta), con un test;
+  - *Discard Submodule Changes* con un file del sottomodulo sostituito da un repository lo tiene ma
+    lo dice due volte ("… is a repository of its own…" e "'sub/f/' stayed: …"). **Fatto quando** lo
+    dice una volta, con un test;
+  - una cartella committata `d/` sostituita da un clone messo in stage come gitlink (`git rm -r
+    --cached d; git add d`: `AM d`, `D  d/x.txt`): il discard verso `HEAD` della cartella e
+    *Discard all changes* scrivono il `d/x.txt` di `HEAD` dentro il clone, sopra la sua modifica
+    (il `.git` resta). La conferma lo nomina perso (o nel Cestino), ma dice anche `d/` tenuto come
+    sottomodulo: contraddittoria. *Hard Reset* lì rifiuta. **Fatto quando** la conferma non dice
+    tenuto ciò in cui git scrive (o il discard rifiuta come l'*Hard Reset*), con un test.
+- [ ] **Generatore: "fatto in parte" accanto a un sottomodulo dal `.git` rotto** (trovato il
+  07/12/2026 dalle corse lunghe della fase 6, c'era già alla base: provato con il guard della base).
+  *Discard All Unstaged* a Cestino spento, con un sottomodulo spostato dal `.git` rotto non dato
+  (git status rifiuta, la lista è quella dell'app) e un repository che resta: niente cambia ma il
+  messaggio dice *Discarded the other changes, but …* (invariante `partly-but-nothing-changed`, la
+  classe 8 per un'altra strada). Semi `0xe81c2b163a26dcc4` (elementi `2,3`: un repository bare in
+  `a/b/`) e `0xf743afaa16111cc4` (elementi `0,1`: un file diventato cartella con un repository).
+  Visto 2 volte in 24 000 casi. **Fatto quando** quel discard dice *Nothing was discarded* e i semi
+  sono un test fisso.
 - [ ] **Generatore: nessun invariante per un file detto perso che resta** (trovato il 07/12/2026
   dalla fase 5). Un file *Assume Unchanged* con una modifica in stage, dato con la sua riga e con
   la cartella in un discard verso `HEAD` (solo API), era detto perso e restava com'era; il
@@ -1026,17 +954,24 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
   sotto. Su macOS nulla di
   quella review è stato provato a run time (solo clippy): vale la sezione *macOS* qui sotto.
 
-- [ ] **Hard Reset nel guard (fase 2a di `reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`,
-  `38d7471f`)**: provato solo su Linux (suite completa) e con clippy per Windows. Da provare:
-  - la suite core `tests/hard_reset.rs` e il generatore (11 casi di default, l'undicesimo è un
-    Hard Reset); in particolare
-    `a_touched_marked_file_the_commit_changes_is_refused_before_the_bin_takes_anything`, che
-    conta sul rifiuto di git per i tempi di un file *Skip Worktree* solo risalvato: Git for
-    Windows confronta lo stat in un altro modo (niente inode, `core.trustctime`), e il test
-    potrebbe fallire perché git non rifiuta (al più un test da sistemare: il reset non perderebbe
-    niente);
-  - nella finestra vera, il Cestino di Windows con una cartella messa da parte intera (una
-    cartella dove il commit ha un file): i test usano sempre il Cestino finto.
+- [ ] **Windows: il piano dei residui della ristrutturazione**
+  ([`reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), fasi
+  1a–6, chiuso il 07/12/2026). Fatto sul nodo Windows con `scripts/win.sh`: la suite completa a ogni
+  fase dalla 3 (anche `tests/hard_reset.rs`, con
+  `a_touched_marked_file_the_commit_changes_is_refused_before_the_bin_takes_anything`, e i test
+  nuovi della fase 6: alla chiusura 2855 passati, 0 falliti, 38 ignorati), clippy, la misura della
+  lettura degli stash (fase 4) e il generatore con i suoi 11 casi di default (passato, 44 s). I test usano sempre il Cestino finto: resta da
+  provare **nella finestra vera, con il Cestino di Windows** (`win.sh shot`, repository usa e getta):
+  - *Hard Reset* (grafo e reflog) che mette nel Cestino una cartella intera dove il commit ha un file
+    (fase 2a/2b);
+  - *Use current/incoming version*, *Keep base version* e *Restart Conflict Resolution* che mettono
+    nel Cestino il file com'era (fase 3), anche un link scritto come file (`core.symlinks=false`);
+  - *Stash Anyway* del pull con autostash e di uno stash dell'albero intero, con la cartella di
+    mezzo nel Cestino (fase 4);
+  - la domanda di un discard che nomina il file ignorato dove git rimette una cartella, e il file nel
+    Cestino dopo (fase 5, classe 9);
+  - un repository clonato al percorso di un file committato: la riga ` D` e la riga `?? f/` della
+    lista, il discard che lo tiene e lo nomina, *Hard Reset* e lo stash rifiutati (fase 6).
 - [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
   (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
   l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase

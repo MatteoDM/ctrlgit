@@ -110,6 +110,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   holding a submodule whose only other change is a file in git's way kept with the bin off, said
   *Discarded the other changes, but …* though nothing had changed; it now says *Nothing was
   discarded: …*, with the same reasons.
+- **A Git repository put where a committed file was is no longer deleted with its history.** A
+  committed file (or link) replaced by a repository at its very path (the file deleted, then a
+  clone made with its name; git lists it as ` T a`) was deleted, history and all, by *Discard*
+  of its row with the bin on, *Discard All Unstaged*, *Discard all changes*, a *Hard Reset*, a
+  stash of the whole working tree and the checkout's autostash, which put the file back over it;
+  once staged (`git add` of the clone), by the discard of its staged row with the bin off, whose
+  confirmation said it stayed as a submodule. Every discard now keeps it and names it once, in
+  the confirmation and after (*'a/' stayed: it is a folder where git has a file, and it holds a
+  Git repository…*), as any folder holding a repository where git has a file; the *Hard Reset*,
+  the stash and the autostashes are refused over it, saying why.
 - **The command palette finds the repository's files once its `>` is taken away.** Opened with
   Ctrl+Shift+P, then with the `>` deleted, it searched the file list of the last Ctrl+P, which
   missed the files added since, or none in a repository where Ctrl+P was never used (*No matching

@@ -119,7 +119,9 @@ Writing new tests is covered by the [`write-tests`](../.claude/skills/write-test
 repositories from a seed (`tests/common/random_repos.rs`) and holds every discard, restore,
 *Put Back*, *Undo Stash Apply*, autostash, submodule action and Hard Reset to its preview and to
 `git status` (the Hard Reset in one case in ten, drawn apart: `CTRLGIT_INVARIANT_RESET=off` gives
-a seed printed before 2026-12-05 the action it stood for).
+a seed printed before 2026-12-05 the action it stood for; half the committed files replaced by a
+folder with a repository get the repository at their very path instead, drawn apart too:
+`CTRLGIT_INVARIANT_AT_THE_FILE=off` gives a seed printed before 2026-12-07 the case it stood for).
 It is out of the normal run (`#[ignore]`): run it by hand **before a release** and **after any
 change to the guard** (`crates/ctrlgit-core/src/ops/working_tree_guard.rs`,
 `working_tree_preview.rs`) **or to the discards** (the actions above, in `ops/index.rs`,
