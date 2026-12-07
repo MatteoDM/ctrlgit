@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-07
+
 ### Added
 - **The sides of the conflict open in the merge tool are in the command palette**: *Git: Use
   Current Version of the Open Conflict*, *Git: Use Incoming Version of the Open Conflict* and
@@ -4482,7 +4484,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.27.0...v0.28.0
