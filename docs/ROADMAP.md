@@ -127,6 +127,13 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Media priorità
 
+- [ ] **La documentazione per la 1.0** (chiesta da Matteo il 07/12/2026;
+  [`reviews/PROPOSTA_CRITERI_1_0.md`](reviews/PROPOSTA_CRITERI_1_0.md), criterio 10). La guida per
+  l'utente è cresciuta per aggiunte (225 paragrafi oltre i 400 caratteri, il più lungo di 6 700), il
+  README mescola presentazione e configurazione, ARCHITECTURE e DEVELOPMENT vanno controllati dopo la
+  ristrutturazione, e `docs/reviews/` è pubblico. **Fatto quando** è vero il "Fatto quando" del
+  criterio 10. Si fa durante il periodo d'uso senza funzionalità nuove (criterio 7).
+
 - [ ] **Merge, *Rebase onto* e fast-forward con l'autostash della configurazione cancellano senza
   domanda** ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I2; prima nella voce dell'autostash qui sotto, dalla
   contro-revisione della fase 4; nei *Known issues* del CHANGELOG della 0.30.0; non è una regressione).

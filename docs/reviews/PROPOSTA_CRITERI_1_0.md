@@ -188,6 +188,43 @@ Due strade più economiche, da controllare dopo la 1.0:
 La voce "Firma del codice" della sezione 4 resta aperta. Copre anche l'app macOS, fuori dalla 1.0
 (criterio 6).
 
+### 10. Una documentazione da prodotto
+
+Aggiunto il 07/12/2026 su richiesta di Matteo. Oggi la documentazione è il punto più indietro rispetto
+al codice:
+- **La guida per l'utente** (`docs/USER_GUIDE.md`, 962 righe) è cresciuta per aggiunte a ogni
+  modifica, e si legge come un CHANGELOG:
+  - 225 paragrafi superano i 400 caratteri, e il più lungo ne ha 6 700;
+  - i casi limite sono spiegati più dei flussi base;
+  - alcune parti sono nella sezione sbagliata: la fiducia nei repository che eseguono comandi sta sotto
+    *Multi-Repository Tabs*.
+- **Il README** (519 righe) mescola la presentazione con le chiavi di `config.json` e un elenco di
+  funzionalità di un centinaio di righe.
+- **ARCHITECTURE e DEVELOPMENT** vanno controllati contro il codice dopo la ristrutturazione: il guard,
+  la coda dei lavori, `open_dialog`.
+- **`docs/reviews/`** (6,8 MB, circa 21 000 righe di documenti di lavoro in italiano e 65 file di test
+  esplorativi) è pubblico nel repository.
+
+Il `CHANGELOG.md` resta il registro dettagliato: la guida non lo ripete.
+
+**Fatto quando:**
+- **La guida per l'utente è riscritta per compiti**: primi passi, il lavoro di tutti i giorni, storia e
+  grafo, conflitti, remoti e PR, sicurezza (le domande prima di cancellare, il Cestino), repository
+  grandi e Windows, impostazioni. Paragrafi corti; i casi limite vanno nel CHANGELOG o in una sezione
+  *Dettagli* in fondo.
+- **La guida contiene** i limiti noti (sezione 3 della roadmap), la nota su SmartScreen (criterio 9), i
+  servizi in *Preview* (criterio 5) e le piattaforme (criterio 6).
+- **Il README è corto**: cos'è CtrlGit, uno screenshot, l'installazione e i link. La configurazione passa
+  nella guida.
+- **ARCHITECTURE e DEVELOPMENT** sono controllati contro il codice, con una contro-revisione.
+- **Un test controlla** che ogni comando della palette sia nominato nella guida, accanto ai test di
+  `feature-completeness`.
+- **C'è una decisione di Matteo su `docs/reviews/`**: resta com'è, va in un archivio (un ramo o una
+  cartella fuori dal pacchetto), oppure resta solo l'indice.
+
+**Quando**: durante il periodo d'uso senza funzionalità nuove (criterio 7). Se la scriviamo prima, va
+riscritta a ogni cambio.
+
 ## Cosa non ferma la 1.0
 
 - Le voci di *Media* e *Bassa priorità* che non sono nominate nei criteri 1–4: casi limite di repository
@@ -210,7 +247,8 @@ La voce "Firma del codice" della sezione 4 resta aperta. Copre anche l'app macOS
      (criterio 5);
    - la guida per SmartScreen (criterio 9);
    - da qui, niente funzionalità nuove.
-4. **Periodo d'uso** (criterio 7), con le sole correzioni, e la revisione completa (criterio 8).
+4. **Periodo d'uso** (criterio 7), con le sole correzioni, la documentazione (criterio 10) e la revisione
+   completa (criterio 8).
 5. **1.0.0**.
 
 ## Decisioni di Matteo (07/12/2026)
@@ -229,3 +267,4 @@ La voce "Firma del codice" della sezione 4 resta aperta. Copre anche l'app macOS
    DevOps e Bitbucket?
 3. Le **soglie di prestazioni** del criterio 3: vanno bene o le cambiamo?
 4. Il **periodo d'uso**: 3 settimane, con le ultime 2 pulite, ti sembra giusto?
+5. **`docs/reviews/`**: resta pubblico com'è, va in un archivio, o resta solo l'indice (criterio 10)?
