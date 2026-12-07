@@ -1443,7 +1443,7 @@ impl CtrlGitApp {
                             self.active_tab = AppTab::Compare;
                         }
                         GraphAction::StashChanges => {
-                            self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("CtrlGit quick stash")).map_err(|e| e.to_string()));
+                            self.quick_stash();
                         }
                         GraphAction::StashStaged => {
                             self.run_git_action_async("Stash staged changes", |root| stash_push(&root, None, true, Some("CtrlGit staged stash")).map_err(|e| e.to_string()));

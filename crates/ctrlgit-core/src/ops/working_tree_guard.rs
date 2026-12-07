@@ -4020,6 +4020,285 @@ pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// git's own autostash: `git pull --autostash`, `git rebase --autostash`.
+// ---------------------------------------------------------------------------------------------
+
+/// The paths of `HEAD` that the `git reset --hard` of git's own autostash writes and that may
+/// find something in their way (`true` with a gitlink): the deleted files, those of another type
+/// (a gitlink whose folder is a file now), those in conflict. One `git diff`; nothing without a
+/// commit (git has no autostash then).
+fn written_by_git_autostash(root: &str) -> AppResult<Vec<(String, bool)>> {
+    match worktree_diff(root, Some("HEAD"), &[".".to_string()], true) {
+        Ok(diff) => Ok(written_by(&diff, Conflicts::Restored)),
+        Err(error) => {
+            if git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+                return Ok(Vec::new());
+            }
+            Err(error)
+        }
+    }
+}
+
+impl Guard<'_> {
+    /// What git's own autostash deletes without saving it (`git pull --autostash`, `git rebase
+    /// --autostash`, the restructuring's residues, phase 4), read before git or the bin touch
+    /// anything. git saves the changes of the tracked files with `git stash create`, never an
+    /// untracked or ignored file nor a repository, then runs `git reset --hard`, which deletes
+    /// what stands where `HEAD` has a file ([`in_the_way`], as Git 2.56 does it): a folder
+    /// where it has a file, with all it holds (untracked and ignored files, a repository with
+    /// its history); a file or a link where it has a folder, or a submodule. A folder holding
+    /// only folders loses nothing. An untracked file where `HEAD` has a file is never touched
+    /// (git refuses: "would be overwritten by reset"), nor are the untracked files elsewhere,
+    /// the changes of a file marked *Assume Unchanged* or a broken repository in an untracked
+    /// folder: unlike the checkout's `stash push --include-untracked`
+    /// ([`autostash_refusal`]), git's autostash cleans nothing.
+    ///
+    /// `written`: the paths the reset writes ([`written_by_git_autostash`]), or those the list
+    /// of changes shows deleted or of another type. A repository in the way is refused, starting
+    /// with `nothing_done`: the bin does not take repositories, and CtrlGit does not delete
+    /// them. The rest is lost; with the bin on it goes there first ([`Guard::bin_planned`]).
+    /// A `stat` per path and per folder above it, each once, and a walk of a folder in the way.
+    pub(crate) fn plan_git_autostash(
+        &mut self,
+        written: &[(String, bool)],
+        nothing_done: &str,
+    ) -> AppResult<()> {
+        let root = self.root;
+        let (mut repositories, aside) = in_the_way_of_a_reset(root, written);
+        if !repositories.is_empty() {
+            repositories.sort();
+            let names: Vec<&String> = repositories.iter().collect();
+            let (holds, it, its) = if names.len() == 1 {
+                ("holds a Git repository", "it", "its")
+            } else {
+                ("hold Git repositories", "them", "their")
+            };
+            return Err(AppError::Refused(format!(
+                "{nothing_done}: {} {holds}, where the last commit has a file. git's autostash \
+                 would delete {it} with {its} history (it saves your changes, then resets the \
+                 working tree, and it never saves a repository); CtrlGit does not delete \
+                 repositories, and the {} does not take them. Move {it} out of this \
+                 repository's folder, or commit or stash your changes yourself, then try again.",
+                quoted_names(&names),
+                crate::trash::bin_name()
+            )));
+        }
+        self.plan_lost_to_the_bin(aside, Vec::new(), nothing_done)
+    }
+
+    /// What a stash of the whole working tree deletes without saving it (`git stash push`,
+    /// with `include_untracked` `--include-untracked`; the restructuring's residues, phase 4),
+    /// read before git or the bin touch anything; as Git 2.56 does it:
+    ///
+    /// - with the untracked files, what [`autostash_refusal`] reads: a folder where the last
+    ///   commit has a file that holds an ignored file or a repository, an ignored file where it
+    ///   has a folder, a file where a submodule goes ([`what_the_stash_would_delete`]), and a
+    ///   broken or bare repository in an untracked folder the stash cleans
+    ///   ([`kept_repositories`]);
+    /// - without them, what git's own autostash deletes ([`Guard::plan_git_autostash`]): what
+    ///   stands where the last commit has a file, untracked files too, which this stash does
+    ///   not save;
+    /// - either way, the changes of a file marked *Assume Unchanged*, which the stash skips and
+    ///   its `reset --hard` writes over.
+    ///
+    /// A repository is refused, starting with `nothing_done`; the rest is lost, and with the bin
+    /// on goes there first (a file marked *Assume Unchanged* whole: the reset then writes the
+    /// index's version back, the mark stays). A stash of paths (`stash push -- <paths>`) runs
+    /// `checkout` and `clean` of those paths, which stop with an error over what is in the way
+    /// and lose nothing of the above: not read. Reads, with the untracked files: one `git
+    /// ls-files --others --directory`, one `git diff`, one `git ls-files` per thing in the way;
+    /// without: one `git diff`; the files marked in process, and one `git hash-object` of them.
+    pub(crate) fn plan_a_stash(
+        &mut self,
+        include_untracked: bool,
+        nothing_done: &str,
+    ) -> AppResult<()> {
+        let root = self.root;
+        let (mut repositories, mut aside) = if include_untracked {
+            let mut repositories = Vec::new();
+            let mut aside = Vec::new();
+            for path in what_the_stash_would_delete(root)? {
+                let folder = path.strip_suffix('/');
+                if folder.is_some_and(|folder| holds_a_repository_at(&Path::new(root).join(folder)))
+                {
+                    repositories.push(path);
+                } else {
+                    aside.push(path);
+                }
+            }
+            repositories.extend(
+                kept_repositories(root, &[".".to_string()])?
+                    .into_iter()
+                    .map(|kept| kept.path),
+            );
+            (repositories, aside)
+        } else {
+            in_the_way_of_a_reset(root, &written_by_git_autostash(root)?)
+        };
+        if !repositories.is_empty() {
+            repositories.sort();
+            repositories.dedup();
+            let names: Vec<&String> = repositories.iter().collect();
+            let (holds, it, its) = if names.len() == 1 {
+                ("holds a Git repository", "it", "its")
+            } else {
+                ("hold Git repositories", "them", "their")
+            };
+            return Err(AppError::Refused(format!(
+                "{nothing_done}: {} {holds} that the stash would delete with {its} history (in a \
+                 folder where the last commit has a file, or broken or bare in an untracked \
+                 folder the stash cleans); CtrlGit does not delete repositories, and the {} does \
+                 not take them. Move {it} out of this repository's folder, then stash again.",
+                quoted_names(&names),
+                crate::trash::bin_name()
+            )));
+        }
+        aside.sort();
+        aside.dedup();
+        let assumed = assumed_with_changes(root)?;
+        self.plan_lost_to_the_bin(aside, assumed, nothing_done)
+    }
+
+    /// Plans what an action of git's that takes no paths loses: `aside`, what stands where git
+    /// writes a file (a folder ends in `/`), and `files`, other files it writes over; with the
+    /// bin on, all of it goes there first ([`Guard::bin_planned`]).
+    fn plan_lost_to_the_bin(
+        &mut self,
+        mut aside: Vec<String>,
+        files: Vec<String>,
+        nothing_done: &str,
+    ) -> AppResult<()> {
+        let root = self.root;
+        aside.sort();
+        aside.dedup();
+        if crate::trash::discards_go_to_trash() && (!aside.is_empty() || !files.is_empty()) {
+            let mut binned: Vec<String> = aside
+                .iter()
+                .map(|path| path.trim_end_matches('/').to_string())
+                .chain(files.iter().cloned())
+                .collect();
+            binned.sort();
+            binned.dedup();
+            refuse_binned_names_not_utf8(root, &binned, &HashSet::new(), nothing_done)?;
+            drop_nested(&mut binned);
+            self.to_bin = binned;
+            self.aside = aside.clone();
+        }
+        self.lost.extend(aside);
+        self.lost.extend(files);
+        self.looked = true;
+        Ok(())
+    }
+}
+
+/// What stands where a `git reset --hard` to `HEAD` writes `written` ([`in_the_way`]) and goes
+/// with it: the repositories (a folder ending in `/`), and the rest. A folder holding only
+/// folders loses nothing.
+fn in_the_way_of_a_reset(root: &str, written: &[(String, bool)]) -> (Vec<String>, Vec<String>) {
+    let files: Vec<(&str, bool)> = written
+        .iter()
+        .map(|(path, gitlink)| (path.as_str(), *gitlink))
+        .collect();
+    let mut repositories: Vec<String> = Vec::new();
+    let mut aside: Vec<String> = Vec::new();
+    for way in in_the_way(root, &files) {
+        match way {
+            InTheWay::Folder { file } => {
+                let dir = Path::new(root).join(&file);
+                if !holds_anything_but_folders(&dir) {
+                    continue;
+                }
+                if holds_a_repository_at(&dir) {
+                    repositories.push(format!("{file}/"));
+                } else {
+                    aside.push(format!("{file}/"));
+                }
+            }
+            InTheWay::File { at, .. } => aside.push(at),
+        }
+    }
+    (repositories, aside)
+}
+
+/// What git's own autostash would delete in the repository at `root`, changing nothing
+/// ([`Guard::plan_git_autostash`]); a repository in its way is the preview's refusal. `written`:
+/// the paths the list of changes shows deleted or of another type (`true` with a gitlink), which
+/// costs no git process; `None` reads them (one `git diff`).
+pub(crate) fn git_autostash_preview(
+    root: &str,
+    written: Option<&[(String, bool)]>,
+    nothing_done: &str,
+) -> AppResult<WorkingTreePreview> {
+    let read;
+    let written = match written {
+        Some(written) => written,
+        None => {
+            read = written_by_git_autostash(root)?;
+            &read
+        }
+    };
+    let mut guard = Guard::new(root);
+    match guard.plan_git_autostash(written, nothing_done) {
+        Ok(()) => Ok(guard.preview()),
+        Err(AppError::Refused(why)) => Ok(WorkingTreePreview::refused(why)),
+        Err(error) => Err(error),
+    }
+}
+
+/// *Stash Anyway* of the question that showed `shown`: what git's autostash would delete, read
+/// again before the first command (one `git diff`), refused when it would now lose what the
+/// question did not name ([`Guard::check_asked`]); then the bin takes it, with the bin as the
+/// question said ([`crate::trash::with_the_bin_as_asked`]). Returns what the bin took, as
+/// named (a folder ending in `/`); the action that runs the autostash comes after.
+pub(crate) fn git_autostash_asked(
+    root: &str,
+    shown: &WorkingTreePreview,
+    nothing_done: &str,
+) -> AppResult<Vec<String>> {
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        let written = written_by_git_autostash(root)?;
+        let mut guard = Guard::new(root);
+        guard.plan_git_autostash(&written, nothing_done)?;
+        guard.check_asked(Some(shown), nothing_done)?;
+        guard.bin_planned(nothing_done)?;
+        Ok(guard.binned_as_named())
+    })
+}
+
+/// What a stash of the whole working tree would delete in the repository at `root`, changing
+/// nothing ([`Guard::plan_a_stash`]); a repository in its way is the preview's refusal.
+pub(crate) fn stash_preview(
+    root: &str,
+    include_untracked: bool,
+    nothing_done: &str,
+) -> AppResult<WorkingTreePreview> {
+    let mut guard = Guard::new(root);
+    match guard.plan_a_stash(include_untracked, nothing_done) {
+        Ok(()) => Ok(guard.preview()),
+        Err(AppError::Refused(why)) => Ok(WorkingTreePreview::refused(why)),
+        Err(error) => Err(error),
+    }
+}
+
+/// *Stash Anyway* of the question that showed `shown` ([`stash_preview`]), before the stash: the
+/// same read again, refused when it would now lose what the question did not name; then the bin
+/// takes what goes, with the bin as the question said. Returns what the bin took, as named.
+pub(crate) fn stash_asked(
+    root: &str,
+    include_untracked: bool,
+    shown: &WorkingTreePreview,
+    nothing_done: &str,
+) -> AppResult<Vec<String>> {
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        let mut guard = Guard::new(root);
+        guard.plan_a_stash(include_untracked, nothing_done)?;
+        guard.check_asked(Some(shown), nothing_done)?;
+        guard.bin_planned(nothing_done)?;
+        Ok(guard.binned_as_named())
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Hard Reset: `git reset --hard <commit>`.
 // ---------------------------------------------------------------------------------------------
 

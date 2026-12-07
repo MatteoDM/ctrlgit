@@ -611,7 +611,7 @@ pub fn working_tree_preview(
 /// ([`crate::trash::why_the_bin_would_not_keep_them`]): the action would stop at the bin with
 /// nothing touched, and its question says so before the click instead of promising the bin
 /// (Windows verification of 2026-12-02).
-fn refused_by_the_bin(root: &str, preview: WorkingTreePreview) -> WorkingTreePreview {
+pub(crate) fn refused_by_the_bin(root: &str, preview: WorkingTreePreview) -> WorkingTreePreview {
     if preview.refusal.is_some() || preview.to_trash.is_empty() {
         return preview;
     }

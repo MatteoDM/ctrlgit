@@ -163,7 +163,7 @@ pub(super) fn render_general_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Pull with autostash (--autostash)",
-                    "Automatically stash dirty working tree changes before rebase and restore them after pull finishes",
+                    "Automatically stash dirty working tree changes before rebase and restore them after pull finishes. When git's autostash would delete a file it does not save (an untracked or ignored file where the last commit has a file), the pull asks first",
                     &mut config.pull_autostash,
                 );
             },

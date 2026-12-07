@@ -26,7 +26,10 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[(
     r#"vec!["stash", "push"]"#,
     1,
     "Stash Changes… is the user's own `git stash push`, with the options chosen in its \
-         dialog: it does what git does (code review 2026-11-26, C5: cited only)",
+         dialog: it does what git does (code review 2026-11-26, C5: cited only). A stash of the \
+         whole tree is asked about first when its reset would delete something it does not save \
+         (`stash_preview`, `stash_asked`: the restructuring's residues, phase 4); one of paths or \
+         of the staged changes loses nothing (Git 2.56)",
 )];
 
 /// Every `.rs` file under `dir`.

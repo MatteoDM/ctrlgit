@@ -1,0 +1,659 @@
+//! git's own autostash, and the user's stash of the whole working tree, through the working
+//! tree's guard (phase 4 of
+//! `docs/reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`): `git pull --autostash` and `git rebase
+//! --autostash` save the changes of the tracked files with `git stash create` and run `git reset
+//! --hard`, which deletes what stands where the last commit has a file, unsaved. The question
+//! names it ([`git_autostash_preview`]); *Stash Anyway* reads again and puts it in the bin first
+//! ([`git_autostash_asked`]); a repository there is refused. `git stash push` (with and without
+//! `--include-untracked`) resets the same way and also writes over the changes of a file marked
+//! *Assume Unchanged* ([`stash_preview`], [`stash_asked`]). Each case checked against Git 2.56
+//! by hand first. Tests never reach the system's bin: a folder of their own
+//! ([`ctrlgit_core::trash::stand_in_folder`]).
+
+mod common;
+
+use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget};
+use ctrlgit_core::ops::{
+    PullMode, PullOptions, WorkingTreePreview, git_autostash_asked, git_autostash_preview, pull,
+    pull_autostashes, stash_asked, stash_preview, stash_push_with_options,
+};
+use ctrlgit_core::{AppError, clear_git_command_log, get_git_command_log};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The bin's switch, its stand-in folder and the command log are one for the process: the tests
+/// take turns.
+static BIN: Mutex<()> = Mutex::new(());
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+const NOTHING: &str = "Nothing was pulled";
+
+/// A repository `up` with `a.txt`, `x` (a file), `d/f.txt` and a `.gitignore` of `*.log`, and
+/// its clone `down`, one commit behind (`up` changed `a.txt` again), with a change to
+/// `notes.txt` (a tracked change: git's autostash runs). The bin as the test asks, empty.
+struct Pair {
+    dir: PathBuf,
+    down: PathBuf,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Pair {
+    fn new(bin: bool) -> Self {
+        let turn = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_git_autostash_{}_{nanos}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create the folder");
+        let dir = ctrlgit_core::git::discover::canonical_path(&dir).expect("canonical");
+        let up = dir.join("up");
+        fs::create_dir_all(&up).expect("up");
+        git(&up, &["init", "-q", "-b", "main"]);
+        configure(&up);
+        write(&up, "a.txt", "a\n");
+        write(&up, "notes.txt", "notes\n");
+        write(&up, "x", "x\n");
+        write(&up, "d/f.txt", "f\n");
+        write(&up, ".gitignore", "*.log\n");
+        git(&up, &["add", "-A"]);
+        git(&up, &["commit", "-q", "-m", "one"]);
+        git(&dir, &["clone", "-q", "up", "down"]);
+        let down = dir.join("down");
+        configure(&down);
+        write(&up, "a.txt", "a\nb\n");
+        git(&up, &["commit", "-q", "-am", "two"]);
+        write(&down, "notes.txt", "notes\nmine\n");
+        Self {
+            dir,
+            down,
+            _turn: turn,
+        }
+    }
+
+    fn root(&self) -> &str {
+        self.down.to_str().expect("UTF-8")
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        write(&self.down, path, content);
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        fs::symlink_metadata(self.down.join(path)).is_ok()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(&self.down, args)
+    }
+
+    /// `git pull --no-rebase --autostash`, as CtrlGit runs it.
+    fn pull(&self) -> ctrlgit_core::AppResult<()> {
+        pull(
+            self.root(),
+            PullMode::Merge,
+            PullOptions {
+                autostash: true,
+                prune: false,
+            },
+        )
+    }
+
+    fn pulled(&self) -> bool {
+        fs::read_to_string(self.down.join("a.txt")).is_ok_and(|text| text == "a\nb\n")
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        ctrlgit_core::trash::set_discard_to_trash(false);
+    }
+}
+
+fn configure(root: &Path) {
+    for (key, value) in [
+        ("user.name", "CtrlGit Tests"),
+        ("user.email", "tests@example.invalid"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+        ("maintenance.auto", "false"),
+        ("gc.auto", "0"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+}
+
+fn write(root: &Path, path: &str, content: &str) {
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().expect("a parent")).expect("create folders");
+    fs::write(file, content).expect("write a file");
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = common::git()
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} in {}: {}",
+        root.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// What the tests' bin holds, by the name each item had (`<n>-<name>` in a numbered folder): a
+/// file's content, or a folder's files under `<name>/`.
+fn bin() -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    for operation in fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for item in fs::read_dir(operation.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let file = item.file_name().to_string_lossy().into_owned();
+            let name = file
+                .split_once('-')
+                .map_or(file.clone(), |(_, rest)| rest.to_string());
+            let mut pending = vec![(item.path(), name)];
+            while let Some((path, name)) = pending.pop() {
+                if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                    for inner in fs::read_dir(&path).into_iter().flatten().flatten() {
+                        pending.push((
+                            inner.path(),
+                            format!("{name}/{}", inner.file_name().to_string_lossy()),
+                        ));
+                    }
+                } else {
+                    found.insert(name, fs::read_to_string(&path).unwrap_or_default());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The preview from what the list of changes shows (`git status`): the deleted paths, and those
+/// of another type, as the window passes them.
+fn preview_from_the_list(pair: &Pair) -> WorkingTreePreview {
+    let status = pair.git(&["status", "--porcelain=v1", "-z"]);
+    let mut written = Vec::new();
+    for entry in status.split('\0') {
+        let bytes = entry.as_bytes();
+        if bytes.len() > 3 && (bytes[..2].contains(&b'D') || bytes[..2].contains(&b'T')) {
+            written.push((entry[3..].to_string(), false));
+        }
+    }
+    clear_git_command_log();
+    let preview = git_autostash_preview(pair.root(), Some(&written), NOTHING).expect("preview");
+    assert!(
+        get_git_command_log().is_empty(),
+        "the preview from the list runs no git: {:?}",
+        get_git_command_log()
+    );
+    // The same as the preview that reads with git, in one `git diff`.
+    clear_git_command_log();
+    let read = git_autostash_preview(pair.root(), None, NOTHING).expect("preview read");
+    assert_eq!(get_git_command_log().len(), 1, "one git diff");
+    assert_eq!(read, preview, "read with git or from the list: the same");
+    preview
+}
+
+/// An ignored file in a folder where the last commit has a file: git's reset deletes the folder
+/// with it (Git 2.56: "LOST"). Named; *Stash Anyway* puts the folder in the bin, and the pull
+/// goes on.
+#[test]
+fn an_ignored_file_where_the_commit_has_a_file_goes_to_the_bin_first() {
+    let pair = Pair::new(true);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/keep.log", "secret\n");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview.refusal, None);
+    assert_eq!(preview.lost, vec!["x/keep.log".to_string()]);
+    assert_eq!(preview.aside, vec!["x/".to_string()]);
+    assert_eq!(preview.to_trash, vec!["x".to_string()]);
+
+    let binned = git_autostash_asked(pair.root(), &preview, NOTHING).expect("stash anyway");
+    assert_eq!(binned, vec!["x/".to_string()]);
+    assert_eq!(
+        bin().get("x/keep.log").map(String::as_str),
+        Some("secret\n")
+    );
+    assert!(!pair.exists("x/keep.log"));
+    pair.pull().expect("the pull goes on");
+    assert!(pair.pulled());
+    assert_eq!(
+        fs::read_to_string(pair.down.join("notes.txt")).expect("notes"),
+        "notes\nmine\n",
+        "the autostash put the changes back"
+    );
+}
+
+/// With the bin off the question says it is lost, *Stash Anyway* takes nothing and git deletes
+/// it, as the question said.
+#[test]
+fn with_the_bin_off_stash_anyway_loses_what_the_question_named() {
+    let pair = Pair::new(false);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/keep.log", "secret\n");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview.lost, vec!["x/keep.log".to_string()]);
+    assert!(preview.to_trash.is_empty() && preview.aside.is_empty());
+
+    let binned = git_autostash_asked(pair.root(), &preview, NOTHING).expect("stash anyway");
+    assert!(binned.is_empty());
+    assert!(bin().is_empty());
+    pair.pull().expect("the pull");
+    assert!(pair.pulled());
+    assert!(!pair.exists("x/keep.log"), "git deleted it, as named");
+}
+
+/// A repository in a folder where the last commit has a file: git deletes it with its history.
+/// Refused, bin or not: the bin does not take repositories.
+#[test]
+fn a_nested_repository_where_the_commit_has_a_file_is_refused() {
+    for bin_on in [true, false] {
+        let pair = Pair::new(bin_on);
+        fs::remove_file(pair.down.join("x")).expect("rm x");
+        pair.write("x/n.txt", "n\n");
+        git(&pair.down.join("x"), &["init", "-q"]);
+        let preview = preview_from_the_list(&pair);
+        let refusal = preview.refusal.clone().expect("refused");
+        assert!(
+            refusal.starts_with("Nothing was pulled: 'x/' holds a Git repository"),
+            "{refusal}"
+        );
+        assert!(preview.lost.is_empty() && preview.to_trash.is_empty());
+        match git_autostash_asked(pair.root(), &preview, NOTHING) {
+            Err(AppError::Refused(why)) => assert_eq!(why, refusal),
+            other => panic!("refused expected, got {other:?}"),
+        }
+        assert!(pair.exists("x/.git") && pair.exists("x/n.txt"));
+        assert!(bin().is_empty());
+    }
+}
+
+/// An untracked file in such a folder, and an untracked file where the last commit has a
+/// folder: `git stash create` saves neither, the reset deletes both (Git 2.56). A folder of
+/// empty folders loses nothing.
+#[test]
+fn untracked_files_in_the_way_go_to_the_bin_and_empty_folders_are_nothing() {
+    let pair = Pair::new(true);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/u.txt", "untracked\n");
+    fs::remove_dir_all(pair.down.join("d")).expect("rm d");
+    pair.write("d", "a file where a folder goes\n");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview.aside, vec!["d".to_string(), "x/".to_string()]);
+    assert_eq!(preview.lost, vec!["d".to_string(), "x/u.txt".to_string()]);
+    let binned = git_autostash_asked(pair.root(), &preview, NOTHING).expect("stash anyway");
+    assert_eq!(binned, vec!["d".to_string(), "x/".to_string()]);
+    assert_eq!(
+        bin().get("d").map(String::as_str),
+        Some("a file where a folder goes\n")
+    );
+    assert_eq!(
+        bin().get("x/u.txt").map(String::as_str),
+        Some("untracked\n")
+    );
+    pair.pull().expect("the pull");
+    assert!(pair.pulled());
+    drop(pair);
+
+    let pair = Pair::new(true);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    fs::create_dir_all(pair.down.join("x/a/b")).expect("folders");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview, WorkingTreePreview::default(), "nothing to ask");
+}
+
+/// A change to a file marked *Assume Unchanged*: git's autostash keeps it (unlike the checkout's
+/// `stash push -u`), so nothing is asked, and it is there after the pull.
+#[test]
+fn an_assume_unchanged_change_is_kept_and_nothing_is_asked() {
+    let pair = Pair::new(true);
+    pair.git(&["update-index", "--assume-unchanged", "x"]);
+    pair.write("x", "my local x\n");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview, WorkingTreePreview::default());
+    pair.pull().expect("the pull");
+    assert!(pair.pulled());
+    assert_eq!(
+        fs::read_to_string(pair.down.join("x")).expect("x"),
+        "my local x\n"
+    );
+}
+
+/// Untracked and ignored files out of the way, a broken repository in an untracked folder, a
+/// file deleted with nothing in its place: git's autostash touches none of them. No question.
+#[test]
+fn nothing_lost_means_no_question() {
+    let pair = Pair::new(true);
+    pair.write("new.txt", "untracked\n");
+    pair.write("build.log", "ignored\n");
+    pair.write("junk/r/.git", "gitdir: nowhere\n");
+    pair.write("junk/r/f", "j\n");
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview, WorkingTreePreview::default());
+    pair.pull().expect("the pull");
+    assert!(pair.pulled());
+    for path in ["new.txt", "build.log", "junk/r/.git", "junk/r/f"] {
+        assert!(pair.exists(path), "{path} stays");
+    }
+}
+
+/// What came after the question and would go too refuses *Stash Anyway*, before the bin.
+#[test]
+fn what_changed_since_the_question_refuses_stash_anyway() {
+    let pair = Pair::new(true);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/keep.log", "secret\n");
+    let preview = preview_from_the_list(&pair);
+    fs::remove_dir_all(pair.down.join("d")).expect("rm d");
+    pair.write("d", "new since\n");
+    match git_autostash_asked(pair.root(), &preview, NOTHING) {
+        Err(AppError::Refused(why)) => assert!(
+            why.starts_with("Nothing was pulled: the working tree changed since the question")
+                && why.contains("'d'"),
+            "{why}"
+        ),
+        other => panic!("refused expected, got {other:?}"),
+    }
+    assert!(bin().is_empty());
+    assert!(pair.exists("x/keep.log") && pair.exists("d"));
+}
+
+/// The interactive rebase (`git rebase -i --autostash`) deletes the same; after *Stash Anyway*
+/// the folder is in the bin and the rebase runs.
+#[test]
+fn a_rebase_with_autostash_after_stash_anyway() {
+    let pair = Pair::new(true);
+    pair.git(&["commit", "-q", "--allow-empty", "-m", "e1"]);
+    pair.git(&["commit", "-q", "--allow-empty", "-m", "e2"]);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/keep.log", "secret\n");
+    let preview = preview_from_the_list(&pair);
+    assert_eq!(preview.aside, vec!["x/".to_string()]);
+    git_autostash_asked(pair.root(), &preview, "Nothing was rebased").expect("stash anyway");
+    let hashes: Vec<String> = pair
+        .git(&["rev-list", "--reverse", "HEAD~2..HEAD"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let steps: Vec<PlanStep> = hashes
+        .iter()
+        .map(|hash| PlanStep {
+            hash: hash.clone(),
+            action: RebaseAction::Pick,
+            message: None,
+            exec: None,
+        })
+        .collect();
+    let base = pair.git(&["rev-parse", "HEAD~2"]).trim().to_string();
+    ctrlgit_core::interactive_rebase::run_interactive_rebase(
+        pair.root(),
+        &RebaseTarget::Branch { base: Some(base) },
+        &steps,
+    )
+    .expect("the rebase");
+    assert_eq!(
+        bin().get("x/keep.log").map(String::as_str),
+        Some("secret\n")
+    );
+    assert_eq!(
+        fs::read_to_string(pair.down.join("notes.txt")).expect("notes"),
+        "notes\nmine\n"
+    );
+}
+
+const NOT_STASHED: &str = "Nothing was stashed";
+
+/// `git stash push [--include-untracked]` of everything, as the quick stashes run it.
+fn stash(pair: &Pair, untracked: bool) -> ctrlgit_core::AppResult<()> {
+    stash_push_with_options(pair.root(), None, false, untracked, Some("test"))
+}
+
+/// A stash with the untracked files: an ignored file in a folder where the last commit has a
+/// file and a change to a file marked *Assume Unchanged* are lost (Git 2.56); *Stash Anyway*
+/// puts both in the bin first, and the stash keeps the rest. The marked file is back as the
+/// index has it, still marked.
+#[test]
+fn a_stash_with_the_untracked_files_bins_what_it_would_delete() {
+    let pair = Pair::new(true);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/keep.log", "secret\n");
+    pair.git(&["update-index", "--assume-unchanged", "a.txt"]);
+    pair.write("a.txt", "my local a\n");
+    pair.write("free.txt", "untracked, saved by the stash\n");
+    let preview = stash_preview(pair.root(), true, NOT_STASHED).expect("preview");
+    assert_eq!(preview.refusal, None);
+    assert_eq!(
+        preview.lost,
+        vec!["a.txt".to_string(), "x/keep.log".to_string()]
+    );
+    assert_eq!(preview.to_trash, vec!["a.txt".to_string(), "x".to_string()]);
+    let binned = stash_asked(pair.root(), true, &preview, NOT_STASHED).expect("stash anyway");
+    assert_eq!(binned, vec!["a.txt".to_string(), "x/".to_string()]);
+    stash(&pair, true).expect("the stash");
+    assert_eq!(
+        bin().get("x/keep.log").map(String::as_str),
+        Some("secret\n")
+    );
+    assert_eq!(bin().get("a.txt").map(String::as_str), Some("my local a\n"));
+    assert_eq!(
+        fs::read_to_string(pair.down.join("a.txt")).expect("a"),
+        "a\n",
+        "the index's version, written back by the stash's reset"
+    );
+    assert!(pair.git(&["ls-files", "-v", "a.txt"]).starts_with("h "));
+    assert!(!pair.exists("free.txt"), "stashed");
+    pair.git(&["stash", "pop", "-q"]);
+    assert!(pair.exists("free.txt"));
+}
+
+/// Without the untracked files, the stash's reset also deletes an untracked file in such a
+/// folder: named and binned. With the bin off, named as lost and gone after the stash.
+#[test]
+fn a_stash_without_the_untracked_files_names_them_too() {
+    for bin_on in [true, false] {
+        let pair = Pair::new(bin_on);
+        fs::remove_file(pair.down.join("x")).expect("rm x");
+        pair.write("x/u.txt", "untracked\n");
+        let preview = stash_preview(pair.root(), false, NOT_STASHED).expect("preview");
+        assert_eq!(preview.lost, vec!["x/u.txt".to_string()]);
+        // With the untracked files the stash saves it: nothing to ask.
+        let with_untracked = stash_preview(pair.root(), true, NOT_STASHED).expect("preview");
+        assert_eq!(with_untracked, WorkingTreePreview::default());
+        let binned = stash_asked(pair.root(), false, &preview, NOT_STASHED).expect("anyway");
+        stash(&pair, false).expect("the stash");
+        if bin_on {
+            assert_eq!(binned, vec!["x/".to_string()]);
+            assert_eq!(
+                bin().get("x/u.txt").map(String::as_str),
+                Some("untracked\n")
+            );
+        } else {
+            assert!(binned.is_empty() && bin().is_empty());
+        }
+        assert!(!pair.exists("x/u.txt"));
+    }
+}
+
+/// A repository the stash would delete: in a folder where the last commit has a file, or broken
+/// in an untracked folder the stash with the untracked files cleans. Refused, bin or not.
+#[test]
+fn a_stash_that_would_delete_a_repository_is_refused() {
+    for bin_on in [true, false] {
+        let pair = Pair::new(bin_on);
+        fs::remove_file(pair.down.join("x")).expect("rm x");
+        pair.write("x/n.txt", "n\n");
+        git(&pair.down.join("x"), &["init", "-q"]);
+        for untracked in [true, false] {
+            let preview = stash_preview(pair.root(), untracked, NOT_STASHED).expect("preview");
+            let refusal = preview.refusal.clone().expect("refused");
+            assert!(
+                refusal.starts_with("Nothing was stashed: 'x/' holds a Git repository"),
+                "{refusal}"
+            );
+            assert!(matches!(
+                stash_asked(pair.root(), untracked, &preview, NOT_STASHED),
+                Err(AppError::Refused(_))
+            ));
+        }
+        assert!(pair.exists("x/.git"));
+        drop(pair);
+
+        let pair = Pair::new(bin_on);
+        pair.write("junk/r/.git", "gitdir: nowhere\n");
+        pair.write("junk/r/f", "j\n");
+        let preview = stash_preview(pair.root(), true, NOT_STASHED).expect("preview");
+        assert!(
+            preview
+                .refusal
+                .as_deref()
+                .is_some_and(|why| why.contains("'junk/r/'")),
+            "{preview:?}"
+        );
+        // Without the untracked files nothing is cleaned: it stays, nothing to ask.
+        let preview = stash_preview(pair.root(), false, NOT_STASHED).expect("preview");
+        assert_eq!(preview, WorkingTreePreview::default());
+    }
+}
+
+/// Untracked and ignored files out of the way, a file deleted with nothing in its place:
+/// nothing is lost, nothing is asked.
+#[test]
+fn a_stash_that_loses_nothing_asks_nothing() {
+    let pair = Pair::new(true);
+    pair.write("new.txt", "untracked\n");
+    pair.write("build.log", "ignored\n");
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    for untracked in [true, false] {
+        clear_git_command_log();
+        let preview = stash_preview(pair.root(), untracked, NOT_STASHED).expect("preview");
+        assert_eq!(
+            preview,
+            WorkingTreePreview::default(),
+            "untracked: {untracked}"
+        );
+        // What the look costs before every stash of the whole tree (measured on Windows: the
+        // restructuring's residues, phase 4): with the untracked files, what `git clean` would
+        // take and the repositories among them; without, one `git diff`. The index is read
+        // in-process for files marked Assume Unchanged (one more process only with some).
+        let log = get_git_command_log();
+        assert_eq!(
+            log.len(),
+            if untracked { 2 } else { 1 },
+            "untracked: {untracked}: {log:?}"
+        );
+    }
+    stash(&pair, true).expect("the stash");
+    assert!(pair.exists("build.log"));
+}
+
+/// With *Pull with autostash* off, git autostashes all the same when its configuration says so
+/// (the counter-review of phase 4; each row proved with Git 2.56, in a configuration of its own,
+/// by an ignored file deleted or kept): a pull that rebases follows `rebase.autoStash`, one that
+/// merges `merge.autoStash`; a fast-forward only pull and one in git's own mode rebase when
+/// `branch.<name>.rebase`, else `pull.rebase`, says so, and merge otherwise (`pull.ff = only`
+/// too). Read without a git process. `pull.rebase` is always set here: the machine's own git
+/// configuration may set it.
+#[test]
+fn a_pull_without_the_setting_autostashes_as_the_git_configuration_says() {
+    let pair = Pair::new(true);
+    let off = PullOptions::default();
+    let on = PullOptions {
+        autostash: true,
+        ..off
+    };
+    let set = |pairs: &[(&str, &str)]| {
+        for key in ["pull.ff", "branch.main.rebase"] {
+            let _ = std::process::Command::new("git")
+                .args(["config", "--unset-all", key])
+                .current_dir(&pair.down)
+                .output();
+        }
+        pair.git(&["config", "rebase.autoStash", "false"]);
+        pair.git(&["config", "merge.autoStash", "false"]);
+        pair.git(&["config", "pull.rebase", "false"]);
+        for (key, value) in pairs {
+            pair.git(&["config", key, value]);
+        }
+    };
+    let root = pair.root();
+    set(&[]);
+    for mode in [
+        PullMode::GitConfig,
+        PullMode::Merge,
+        PullMode::Rebase,
+        PullMode::FastForwardOnly,
+    ] {
+        assert!(pull_autostashes(root, mode, on), "{mode:?}");
+        assert!(!pull_autostashes(root, mode, off), "{mode:?}");
+    }
+    set(&[("rebase.autoStash", "true")]);
+    assert!(pull_autostashes(root, PullMode::Rebase, off));
+    assert!(!pull_autostashes(root, PullMode::FastForwardOnly, off));
+    assert!(!pull_autostashes(root, PullMode::Merge, off));
+    assert!(
+        !pull_autostashes(root, PullMode::GitConfig, off),
+        "git merges"
+    );
+    set(&[("merge.autoStash", "true")]);
+    assert!(pull_autostashes(root, PullMode::Merge, off));
+    assert!(pull_autostashes(root, PullMode::FastForwardOnly, off));
+    assert!(pull_autostashes(root, PullMode::GitConfig, off));
+    assert!(!pull_autostashes(root, PullMode::Rebase, off));
+
+    // The rebase setting that applies.
+    set(&[("rebase.autoStash", "true"), ("pull.rebase", "true")]);
+    assert!(pull_autostashes(root, PullMode::GitConfig, off));
+    assert!(pull_autostashes(root, PullMode::FastForwardOnly, off));
+    assert!(!pull_autostashes(root, PullMode::Merge, off));
+    set(&[("merge.autoStash", "true"), ("pull.rebase", "true")]);
+    assert!(!pull_autostashes(root, PullMode::GitConfig, off));
+    assert!(!pull_autostashes(root, PullMode::FastForwardOnly, off));
+    set(&[("merge.autoStash", "true"), ("pull.ff", "only")]);
+    assert!(pull_autostashes(root, PullMode::GitConfig, off));
+    set(&[("rebase.autoStash", "true"), ("pull.ff", "only")]);
+    assert!(!pull_autostashes(root, PullMode::GitConfig, off));
+    set(&[
+        ("rebase.autoStash", "true"),
+        ("pull.rebase", "true"),
+        ("branch.main.rebase", "false"),
+    ]);
+    assert!(
+        !pull_autostashes(root, PullMode::GitConfig, off),
+        "the branch's own wins"
+    );
+    set(&[("rebase.autoStash", "true"), ("branch.main.rebase", "true")]);
+    assert!(pull_autostashes(root, PullMode::GitConfig, off));
+
+    clear_git_command_log();
+    pull_autostashes(root, PullMode::GitConfig, off);
+    assert!(
+        get_git_command_log().is_empty(),
+        "read in process: {:?}",
+        get_git_command_log()
+    );
+}

@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026; fase 3 fatta il 06/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026; fase 3 fatta il 06/12/2026; fase 4 fatta il 07/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -107,7 +107,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | 2a | **Hard Reset nel guard, core.** Una funzione del guard per `reset --hard`: legge l'insieme provato qui sopra; i file (modifiche, nuovi in stage, `add -N`, *Assume Unchanged*, non tracciati e ignorati di mezzo, i file in conflitto) nel Cestino prima del reset a Cestino acceso; un repository di mezzo, sano o rotto, fa rifiutare il reset (il Cestino non prende repository); *Skip Worktree* rifiutato prima, con il perché; `submodule.recurse` spento per il reset. `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard`. Test core e un'azione nuova nel generatore. | fatta: `Guard::plan_a_hard_reset` legge l'insieme (provato di nuovo con Git 2.56, con quattro cose che il piano non diceva: sotto) e `HardResetPlan` lo esegue con `check_asked`, `bin_planned`, `finish`; `ops::hard_reset` e `ops::hard_reset_asked`, `WorkingTreeAction::HardReset`; perso è il lavoro che nessun commit tiene; un repository di mezzo (anche uno in cui git scriverebbe i file del commit) e un file marcato con modifiche che il commit cambia fanno rifiutare prima; `-c submodule.recurse=false`; `ops::reset` rifiuta `"hard"`; il divieto vede `reset --hard` e il modo fatto con `format!("--…")` (visto fallire), eccezioni 4 (6 righe), invariate; grafo e reflog passano da `run_destructive` con la conferma di oggi e l'errore come i discard; 19 test core, un e2e, `HardReset` nel generatore. |
 | 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | fatta: `guarded_action` dà `WorkingTreeAction::HardReset`, e la conferma dei due ingressi (grafo e reflog; nella palette l'Hard Reset non c'è) si apre con il testo e si completa con la lettura su un thread, come quella dei discard: nomina i file che vanno (otto, uno per riga, poi quanti altri), se vanno nel Cestino o sono persi a Cestino spento, ciò che resta e perché, oppure il rifiuto; *Hard reset* si accende alla lettura e resta spento su un rifiuto. La risposta chiama `hard_reset_asked` con l'anteprima mostrata, nel repository del dialogo; a conferma spenta `hard_reset_unasked` (l'anteprima vuota) rifiuta se qualcosa andrebbe perso, e la barra di stato nomina i file e dice come andare avanti; l'errore passa da `failed()`. Il testo dice che *Undo* rimette i commit e non le modifiche. Dalla contro-revisione: una versione solo in stage con il file cancellato è ora letta (`lost_staged`), nominata e rifiutata a conferma spenta. Due test core, un test unitario, cinque e2e nuovi, un passo nei nomi lunghi. |
 | 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | fatta: `keep_a_conflict_version` e `restart_conflicts` in `working_tree_guard.rs`: il file com'è va nel Cestino (a Cestino acceso, senza domanda) quando il suo contenuto, letto come git lo salva (`hash-object`, con i filtri), non è il lato tenuto, per *Restart* nessuna versione del conflitto; ciò che sta dove git scrive il file (una cartella, un file al posto di una cartella del percorso) va nel Cestino, un repository lì fa rifiutare, a Cestino spento ogni cosa di mezzo fa rifiutare; a Cestino spento il lato scrive sopra come git; la barra di stato dice cosa ha preso il Cestino, la domanda di *Restart* dice il vero (Cestino o perso) ed entra nella palette. `update_submodules` è l'unico punto di `submodule update`; il divieto vede `checkout-index`, `rm` senza `--cached`, `submodule update` (eccezioni da 4, 6 righe, a 1). Tre difetti trovati e corretti (sotto); dalle due contro-revisioni, il lato che cancella un sottomodulo legge prima la sua cartella e rifiuta se dentro c'è lavoro (modifiche, non tracciati, ignorati, un repository), poi `git rm` senza `-f`; un link al posto di una cartella del percorso fa rifiutare, un file uguale byte per byte a una versione non va nel Cestino, *Restart* nella palette solo con qualcosa da rimettere. 24 test core, 2 e2e e due test UI. |
-| 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | da fare, **ridotta** il 07/12/2026 (*Rivalutazione delle fasi 4 e 5*): autostash sì, stash dell'utente solo se la lettura costa poco su Windows |
+| 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | fatta (07/12/2026, ridotta): il pull, il rebase dell'editor, il drop che rigioca, squash e fixup con l'autostash di git chiedono quando il reset cancellerebbe qualcosa (letto dalla lista a schermo: nessun processo in più), *Stash Anyway* nel Cestino; gli stash dell'utente dell'albero intero chiedono anche loro (lettura di 1–2 processi, +14% / +9% su Windows); vedi *Decisioni prese per la fase 4* |
 | 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | da fare, **ridotta** il 07/12/2026 (*Rivalutazione delle fasi 4 e 5*): classi 8 e 9; la 5 e la 6 restano in roadmap |
 | 6 | **Chiusura.** Generatore con molti casi, suite completa, la voce di *Alta priorità* della roadmap chiusa o ridotta a ciò che resta, i punti da provare su Windows nella sezione 2 della roadmap. | da fare |
 
@@ -849,3 +849,191 @@ l'antivirus. Dopo la fase 3, Matteo ha scelto di farle **ridotte**:
   (`e2e_a_submodule_update_cancelled_halfway_names_what_it_left`,
   `e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on`) sono passati su Linux e su
   Windows.
+
+### Decisioni prese per la fase 4 (07/12/2026)
+
+Fase fatta senza Matteo (pieni poteri alla regia fino alla 0.30.0): le decisioni segnate **da
+rivedere con Matteo** sono state prese nel modo più prudente (niente perso, niente processi in
+più) e si possono cambiare.
+
+- **Base.** Il worktree è stato portato a `main` a `dc6e7e7c` (`git merge --ff-only main`, come
+  chiesto dalla regia): il commit dei lati di un conflitto in coda e di `exec.rs` che non
+  interroga più ogni 20 ms. Le misure sono fatte da lì.
+- **La premessa del piano non era esatta.** Il pull e il rebase con autostash **non** passano da
+  `autostash_refusal` (solo il checkout con autostash lo fa): usano l'autostash di git
+  (`pull --autostash`, `rebase -i --autostash`), senza nessuna lettura prima. Quindi "la lettura
+  c'è già" non vale: andava trovata una lettura che non costasse processi.
+- **Cosa fa git (2.56, provato a mano).** L'autostash di git è `stash create` più `reset --hard`:
+  salva solo le modifiche ai file tracciati, poi il reset **cancella** ciò che sta dove l'ultimo
+  commit ha un file (una cartella fatta al posto di un file cancellato, con dentro file ignorati,
+  non tracciati o un repository annidato con la sua storia) e un file non tracciato o ignorato
+  dove il commit ha una cartella. Una cartella di sole cartelle non perde niente. L'autostash di
+  git **tiene** le modifiche di un file *Assume Unchanged*, i non tracciati altrove, un repository
+  rotto in una cartella non tracciata, e rifiuta da sé un non tracciato al posto di un file del
+  commit ("would be overwritten by reset"). Un link al posto di una cartella fa fallire
+  l'autostash senza toccare niente.
+  Lo stash dell'utente dell'albero intero: `git stash push` (senza `-u`) perde un repository
+  annidato, i file ignorati e non tracciati in una cartella dove il commit ha un file, e le
+  modifiche *Assume Unchanged*; `stash push -u` perde il repository annidato di mezzo, i file
+  ignorati di mezzo, le modifiche *Assume Unchanged* e un repository rotto in una cartella non
+  tracciata (pulita dallo stash); i non tracciati di mezzo li salva. Gli stash di percorsi (`stash
+  push [-u] -- paths`) e `--staged` non perdono niente in questi casi (si fermano con un errore):
+  restano senza domanda. Un file *Assume Unchanged* messo nel Cestino: il reset dello stash
+  riscrive la versione di `HEAD`, il segno resta, e il pop va.
+- **Forma, core.** In `working_tree_guard.rs`, sezione "git's own autostash":
+  `Guard::plan_git_autostash` (ciò che il reset scriverebbe, da `in_the_way_of_a_reset`; un
+  repository di mezzo fa rifiutare, il resto va in `aside` e nel Cestino) e
+  `Guard::plan_a_stash(include_untracked)` (con `-u` `what_the_stash_would_delete` più
+  `kept_repositories`, senza `-u` lo stesso insieme del reset; poi `assumed_with_changes`).
+  Anteprime `git_autostash_preview` / `stash_preview`, e le esecuzioni dopo *Stash Anyway*
+  `git_autostash_asked` / `stash_asked`: rileggono, `check_asked` (rifiuta se qualcosa è cambiato
+  dalla domanda), `bin_planned`, e restituiscono ciò che il Cestino ha preso, per il messaggio.
+  API pubbliche in `ops/remote.rs` e `ops/stash.rs`.
+- **Forma, UI.** `app/git_autostash.rs`: `GitAutostashRun` (il lavoro, ciò che fa e "Nothing was
+  …", `Resets::GitAutostash` o `Resets::Stash`), `ask_git_autostash_then`, la domanda
+  `PromptModal::GitAutostashConfirm` (*Autostash Would Delete Files*, o *Autostash Can't Run* con
+  il pulsante spento quando un repository è di mezzo), `DialogRun::GitAutostash` e
+  `DialogRun::GitAutostashAsked`. Passano da lì: il pull (barra, palette, *Pull From*, il *Pull* di
+  *Push Rejected* e di *Replace the Remote Branch*), il rebase dell'editor interattivo (anche il
+  cherry-pick dell'editor), il drop che rigioca dei commit (non quello che fa `reset --keep`),
+  squash e fixup; e gli stash dell'utente dell'albero intero: *Stash* della barra, *Quick stash
+  all changes*, *Stash Changes* del grafo, *Stash Changes…* senza *staged only* né file scelti.
+- **Processi contati, prima e dopo.**
+  - Pull / rebase / drop / squash / fixup con autostash: prima, il solo comando git. Dopo,
+    **nessun processo in più** quando la lista a schermo non ha file cancellati né cambiati di tipo
+    (il caso di tutti i giorni): niente lettura e niente domanda. Con un file `D` nella lista, la
+    lettura è una `lstat` per percorso e per cartella sopra, su un thread, **zero processi git**;
+    con un `T` che non è un sottomodulo noto, un `git diff`. Dopo *Stash Anyway*, un `git diff`
+    (la rilettura) e un `rev-parse --show-toplevel` (lo spostamento nel Cestino): solo quando
+    l'utente ha risposto. Un test core lo controlla (`preview_from_the_list`: 0 processi dalla
+    lista, 1 rileggendo, stesso risultato).
+  - Stash dell'utente dell'albero intero: prima, `git stash push`. Dopo, **2 processi** prima
+    (`git diff` e `git ls-files --others`) con *Include untracked*, **1** (`git diff`) senza; uno in
+    più per cartella di mezzo con `-u` (`ls-files --ignored` su quella cartella) e uno con dei file
+    *Assume Unchanged* (`hash-object`). Il test `a_stash_that_loses_nothing_asks_nothing` li conta.
+- **La misura su Windows** (nodo Windows, build release, Git for Windows, `bench_stash_read`,
+  `#[ignore]`; mediana di 9 giri, il primo scartato; 50 file modificati e 20 non tracciati per giro;
+  lettura = quella dello stash `-u` dell'albero intero, 2 processi):
+
+  | File tracciati | Lettura | `stash_push` di CtrlGit | `git stash push -u` |
+  |---|---|---|---|
+  | 5 001 | 147,4 ms | 1,1 s (la lettura aggiunge il 14%) | 969,8 ms (+15%) |
+  | 50 001 | 235,0 ms | 2,6 s (+9%) | 2,7 s (+9%) |
+
+  Linux (500 file): lettura 6,4 ms, stash 27 ms. **Decisione**: la regola diceva "al più il 15% circa
+  o meno di 50 ms di mediana": siamo al 14–15% sul repository medio e al 9% su quello grande, quindi
+  **gli stash dell'utente chiedono anche loro**. La lettura gira su un thread, la finestra non si
+  ferma; lo stash parte dopo (il tempo in più si vede come attesa prima dello stash).
+- **Da rivedere con Matteo:**
+  1. **La lettura del pull viene dalla lista a schermo.** Un file cancellato dopo l'ultima lettura
+     della lista (fino all'intervallo di aggiornamento, 5 s di default) non è visto, e il pull parte
+     senza domanda come prima. È il prezzo di zero processi in più; la regola del piano ("nessun
+     processo in più") l'ha decisa. Voce nella roadmap.
+  2. **Lo stash senza *Include untracked*** (solo *Stash Changes…* con la casella tolta) chiede
+     anche lui: perde più cose dello stash `-u` (anche i non tracciati di mezzo).
+  3. **Gli stash di percorsi e `--staged` restano senza domanda**: provato che non perdono niente.
+  4. **Il checkout con autostash resta com'è**: rifiuta con il motivo (`autostash_refusal`) invece
+     di chiedere. Non era nel piano ridotto; voce nella roadmap.
+  5. **Il rebase dell'editor interattivo**: l'editor si chiude prima della domanda, quindi *Cancel*
+     perde il piano modificato (si riapre l'editor). Tenerlo aperto voleva dire spostare tutta
+     l'esecuzione dell'editor; voce nella roadmap.
+  6. **Il pull della barra dopo *Stash Anyway*** gira come lavoro in coda del repository (come i
+     dialoghi), non come l'azione git della barra: il messaggio dice ciò che il Cestino ha preso.
+     Senza domanda resta l'azione di prima, identica.
+  7. **Un file *Assume Unchanged*** va nel Cestino intero (il file com'è), non solo la modifica.
+  8. **Cestino spento**: la domanda dice che i file "would be lost for good" e *Stash Anyway* li
+     perde, come git; il pulsante è rosso invece che arancione.
+  9. **Una cartella di mezzo va nel Cestino intera**, anche con lo stash `-u`: i non tracciati che
+     lo stash avrebbe salvato dentro quella cartella vanno nel Cestino con lei (si riprendono da
+     lì), perché il Cestino prende la cartella e non i singoli file.
+  10. **Un `T` della lista che non è un sottomodulo noto** (un gitlink incorporato, un link) si
+      legge con un `git diff` prima di decidere: un processo, solo in quel caso.
+- **Il divieto** (`tests/working_tree_rewrites.rs`): nessuna riga nuova fuori dal guard (lo stash e
+  l'autostash restano comandi di `stash.rs` / `remote.rs` / `interactive_rebase.rs`, che il
+  divieto non elenca); l'eccezione di *Stash Changes…* resta per lo stash di percorsi e `--staged`.
+- **Test.** Core `tests/git_autostash.rs` (12): file ignorato dove il commit ha un file (nel
+  Cestino, poi il pull); Cestino spento (*Stash Anyway* perde ciò che la domanda ha nominato);
+  repository annidato rifiutato, Cestino o no; non tracciati di mezzo nel Cestino e cartelle vuote
+  niente; *Assume Unchanged* tenuto dall'autostash di git, nessuna domanda; niente di perso, nessuna
+  domanda; qualcosa cambiato dalla domanda fa rifiutare *Stash Anyway*; un rebase con autostash dopo
+  *Stash Anyway*; lo stash `-u` che mette nel Cestino ciò che cancellerebbe; lo stash senza `-u`
+  che nomina anche i non tracciati; lo stash che cancellerebbe un repository rifiutato; lo stash
+  che non perde niente non chiede (e i processi contati). Il benchmark `bench_stash_read`
+  (`#[ignore]`). UI: 3 test unitari della domanda e della lista; e2e `e2e_tests/autostash.rs` (3):
+  il pull (domanda, *Cancel* che non tocca niente, *Stash Anyway* nel Cestino e il pull fatto), il
+  drop (un repository di mezzo rifiutato con il pulsante spento, poi un ignorato nel Cestino e il
+  drop fatto), lo stash della barra (*Assume Unchanged*: domanda, *Cancel*, *Stash Anyway*; poi uno
+  stash che non perde niente, senza domanda).
+- **Prova nella finestra vera** (07/12/2026, Xvfb `:99`, build debug del worktree,
+  `CTRLGIT_CONFIG_DIR` e `XDG_DATA_HOME` nella cartella di lavoro della sessione, un `origin` nudo e
+  due cloni usa e getta; *Pull with autostash* acceso, il pulsante della barra su *Pull*): nel
+  clone, `x` (file del commit) cancellato e al suo posto la cartella `x/` con `build.log`, ignorato
+  da `*.log`; un commit da tirare. Il clic su *Pull* apre *Autostash Would Delete Files*, che nomina
+  `x/build.log` e dice che va nel Cestino: **nessun processo git** tra il clic e la domanda (la
+  traccia non ha righe nuove). *Stash Anyway*: `git diff --raw … --diff-filter=DTU HEAD` (la
+  rilettura), `rev-parse --show-toplevel` (il Cestino), poi `git pull --autostash --prune`; il
+  ramo è al commit tirato, `x` di nuovo cancellato (l'autostash l'ha rimesso), `x/build.log` nel
+  Cestino (`Trash/files/x/build.log`), la barra di stato dice *Pull completed; 'x/' is in the
+  Trash*. Vista lì e corretta: la domanda del pull diceva "(or turn Assume Unchanged off)", che
+  vale solo per gli stash dell'utente (l'autostash di git tiene quei file); ora solo per loro.
+- **Contro-revisione** (07/12/2026, un agente nuovo con il diff e l'intento, riproducendo con Git
+  2.56 e con un piccolo crate di prova che chiama le funzioni del core). Confermati e corretti:
+  1. **`rebase.autoStash` / `merge.autoStash` facevano saltare la domanda**: con *Pull with
+     autostash* spento il pull partiva senza leggere, ma git fa l'autostash lo stesso se la sua
+     configurazione lo dice (provato: `a/x.log` sparito). Ora ogni pull (barra, palette, *Pull
+     From*, *Push Rejected*) passa dalla domanda (`GitAutostashRun::pull`): senza file cancellati
+     nella lista niente lettura, come prima; con, la lettura sul thread guarda prima la
+     configurazione in-process (`ops::pull_autostashes`, gix: nessun processo) e chiede solo se git
+     farà l'autostash. La regola, provata a mano con Git 2.56 in una configurazione isolata (12
+     combinazioni): il pull che fa merge segue `merge.autoStash`, quello che fa rebase
+     `rebase.autoStash`; il *fast-forward only* e il modo di git seguono `rebase.autoStash` solo se
+     `branch.<ramo>.rebase` (o, senza, `pull.rebase`) dice rebase, altrimenti `merge.autoStash`
+     (anche con `pull.ff = only`). La seconda contro-revisione aveva visto il *fast-forward only*
+     seguire `rebase.autoStash`: era il `pull.rebase true` della configurazione globale di questo
+     nodo, che il test core ora mette sempre a mano. Test core (13 casi della regola, zero
+     processi) ed e2e: `rebase.autoStash` acceso chiede, spento no (e git rifiuta il pull da sé,
+     niente perso).
+  2. **Un sottomodulo tolto dall'indice** (`git rm --cached sub`: `D sub` in stage, `sub/` non
+     tracciata) era rifiutato come repository di mezzo, ma git lo tiene: ora un `D` (o il vecchio
+     nome di un `R`) che è un sottomodulo noto o un repository annidato della lista si legge con
+     `git diff`, che sa che era un gitlink. Anche un sottomodulo con `ignore = all` (tolto dalla
+     lista) che è diventato un file si legge con git (una `stat` per sottomodulo nascosto, al
+     clic). Test unitario.
+  3. **Uno stash che non salva niente** (solo un file *Assume Unchanged* cambiato, che git non
+     vede): chiedeva, e *Stash Anyway* metteva il file nel Cestino prima di uno stash che non
+     faceva niente ("No local changes to save"), lasciando il file tracciato sparito dal disco.
+     Ora, se la lista non ha niente che lo stash salverebbe, niente domanda e niente Cestino
+     (`the_stash_saves_something`). Test e2e e unitario.
+  4. **La domanda poteva sostituire un dialogo aperto mentre la lettura girava**: ora passa da
+     `offer_modal` (aspetta che si chiuda, e non chiede due volte la stessa cosa). Dalla seconda
+     contro-revisione: `offer_modal` riconosce i doppioni dal `Debug`, che per due squash di
+     coppie diverse era lo stesso; ogni richiesta ha ora un suo numero (`GitAutostashRun::id`).
+  5. **Testi**: il titolo per gli stash dell'utente è *Stash Would Delete Files* / *Stash Can't
+     Run*; il pulsante spento non dice più sempre "A Git repository is in the way" (il rifiuto
+     può essere del Cestino).
+  Lasciati, nella roadmap (*L'autostash che chiede: ciò che la fase 4 ha lasciato*): *Rebase
+  onto*, il merge e i fast-forward che seguono `rebase.autoStash` / `merge.autoStash` senza
+  domanda (fuori dal piano ridotto, che diceva pull e rebase con autostash); il pull già
+  aggiornato che chiede e mette nel Cestino per niente (git non fa l'autostash se non c'è niente
+  da tirare, ma CtrlGit lo sa solo dopo il fetch), e i controlli del lavoro (ramo non più
+  attivo, operazione in corso, conflitti) che arrivano dopo il Cestino (il messaggio dice cosa ha
+  preso); un cambio di scheda durante la lettura che lascia cadere l'azione senza dirlo; i falsi
+  positivi bassi (una cancellazione in stage con non tracciati al suo posto, che git rifiuta da
+  sé; file in stage dentro la cartella di mezzo, salvati dall'indice dello stash; con `-u` i non
+  tracciati della cartella di mezzo, che lo stash salverebbe: la decisione 9); un file
+  *Assume Unchanged* diventato cartella, nominato come `a` invece dei suoi file (a Cestino
+  spento un file salvato lì dopo la domanda non è visto dalla rilettura).
+- **Seconda contro-revisione** (07/12/2026, lo stesso agente sulle correzioni): 2–5 confermate; la
+  1 da rifare per il *fast-forward only* e il modo di git, rifatta come detto sopra (la sua tabella
+  veniva dalla configurazione globale del nodo, ricontrollata a mano in una isolata).
+- **Seconda prova nella finestra, sul codice finale** (07/12/2026, stessa preparazione, repository
+  rifatti): stessa domanda, ora senza "(or turn Assume Unchanged off)"; nessun processo git tra il
+  clic e la domanda; *Stash Anyway*: `git diff` (rilettura), `rev-parse --show-toplevel` (Cestino),
+  poi il pull; ramo al commit tirato, `x/build.log` nel Cestino, *Pull completed; 'x/' is in the
+  Trash*.
+- **Verify** (07/12/2026, sul codice finale, dopo le due contro-revisioni): `fmt --check` pulito;
+  clippy `-D warnings` pulito su Linux e su Windows (`win.sh clippy`); suite Linux 2951 passati,
+  0 falliti, 37 ignorati (120 binari); suite Windows (`win.sh test`) 2842 passati, 0 falliti, 38
+  ignorati (121 binari); clippy incrociato per `aarch64-apple-darwin` e `x86_64-pc-windows-msvc`
+  (toolchain di `~/.cache/ctrlgit-cross`) pulito. Il divieto (`working_tree_rewrites`) e i test
+  dei dialoghi e della palette verdi nella suite.

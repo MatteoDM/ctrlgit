@@ -369,6 +369,33 @@ fn stash_save_job(
     })
 }
 
+/// [`stash_save_job`], as the dialog runs it: a stash of the whole working tree (not of paths,
+/// nor of the staged changes) is asked about first when it would delete something
+/// (`app/git_autostash.rs`).
+fn stash_save_run(
+    message: &str,
+    staged_only: bool,
+    include_untracked: bool,
+    paths: Option<Vec<String>>,
+) -> Option<DialogRun> {
+    if staged_only || paths.is_some() {
+        return DialogRun::job(stash_save_job(
+            message,
+            staged_only,
+            include_untracked,
+            paths,
+        ));
+    }
+    let message = Some(message.trim().to_string()).filter(|m| !m.is_empty());
+    Some(DialogRun::GitAutostash(
+        git_autostash::GitAutostashRun::stash("Stashing", include_untracked, move |root| {
+            stash_push_with_options(root, None, false, include_untracked, message.as_deref())
+                .map(|_| "Saved changes to stash".to_string())
+                .map_err(|e| failed("Stash save failed", e))
+        }),
+    ))
+}
+
 /// `git branch -d`; see [`JobFollowUp::DeleteBranch`].
 fn delete_branch_job(name: &str) -> Option<QueuedJob> {
     let name = name.to_string();
@@ -3136,17 +3163,11 @@ impl CtrlGitApp {
                             "Working tree is clean: nothing to stash"
                         });
                     if stash_button.clone().clicked() {
-                        self.run_git_action_async("Stash", |root| {
-                            stash_push(&root, None, false, Some("CtrlGit quick stash"))
-                                .map_err(|error| error.to_string())
-                        });
+                        self.quick_stash();
                     }
                     crate::popup::context_menu(&stash_button, "toolbar-stash", |ui| {
                         if ui.button("Quick stash all changes").clicked() {
-                            self.run_git_action_async("Stash", |root| {
-                                stash_push(&root, None, false, Some("CtrlGit quick stash"))
-                                    .map_err(|error| error.to_string())
-                            });
+                            self.quick_stash();
                             crate::popup::close(ui);
                         }
                         if ui.button("Stash with message / options…").clicked() {
@@ -3765,32 +3786,50 @@ impl CtrlGitApp {
             } => Some(branch.clone()),
             _ => None,
         };
-        self.queue_retryable_job(label, move |root| {
-            if let Some(branch) = check_out.as_deref() {
-                // Nothing is checked out for a plan that no longer fits.
-                match ctrlgit_core::interactive_rebase::onto_plan_out_of_date(root, &target, &steps) {
-                    Ok(None) => {}
-                    Ok(Some(problem)) => return Err(format!("{label} failed: {problem}")),
-                    Err(error) => return Err(failed(&format!("{label} failed"), error)),
-                }
-                let checked_out = ctrlgit_core::ops::checked_out(root);
-                if checked_out.branch.as_deref() != Some(branch) {
-                    actions::check_out_first(root, branch, "rebase")?;
-                    // The rebase acts on the branch just checked out.
-                    hooks::acts_on_what_is_checked_out_now(root);
-                }
+        let (what, nothing_done) = match editor.kind {
+            RebaseEditorKind::CherryPick { .. } => ("cherry-pick", "Nothing was cherry-picked"),
+            RebaseEditorKind::Branch { .. } | RebaseEditorKind::Onto { .. } => {
+                ("rebase", "Nothing was rebased")
             }
-            match run_interactive_rebase(root, &target, &steps) {
-            Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
-                "{label} completed.{}",
-                branch_tools::stacked_note(&moved)
-            )),
-            Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
-                "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
-            )),
-            Err(error) => Err(failed(&format!("{label} failed"), error)),
-            }
-        });
+        };
+        // `git rebase -i --autostash`: asked about first when git's autostash would delete
+        // something (`app/git_autostash.rs`).
+        let root = self.repo_root.clone();
+        let run = git_autostash::GitAutostashRun::new(
+            label,
+            what,
+            nothing_done,
+            true,
+            move |root| {
+                if let Some(branch) = check_out.as_deref() {
+                    // Nothing is checked out for a plan that no longer fits.
+                    match ctrlgit_core::interactive_rebase::onto_plan_out_of_date(
+                        root, &target, &steps,
+                    ) {
+                        Ok(None) => {}
+                        Ok(Some(problem)) => return Err(format!("{label} failed: {problem}")),
+                        Err(error) => return Err(failed(&format!("{label} failed"), error)),
+                    }
+                    let checked_out = ctrlgit_core::ops::checked_out(root);
+                    if checked_out.branch.as_deref() != Some(branch) {
+                        actions::check_out_first(root, branch, "rebase")?;
+                        // The rebase acts on the branch just checked out.
+                        hooks::acts_on_what_is_checked_out_now(root);
+                    }
+                }
+                match run_interactive_rebase(root, &target, &steps) {
+                    Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
+                        "{label} completed.{}",
+                        branch_tools::stacked_note(&moved)
+                    )),
+                    Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
+                        "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
+                    )),
+                    Err(error) => Err(failed(&format!("{label} failed"), error)),
+                }
+            },
+        );
+        self.queue_asking_git_autostash(&root, run);
     }
 
     /// Whether the left sidebar should be shown in the current view. During conflict resolution in
@@ -7309,6 +7348,7 @@ mod create_pull_request;
 mod dialog_runs;
 mod diffs;
 mod external_tools;
+mod git_autostash;
 mod git_check;
 mod git_view;
 mod graph_search;
