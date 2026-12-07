@@ -2125,3 +2125,106 @@ fn another_git_at_work_refuses_a_sparse_discard_before_any_mark_changes() {
     );
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
+
+/// Class 9 of the invariant generator (`an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row`,
+/// seed `0xdef67a5356d58fd`), Matteo's answer of 05/12/2026: a committed folder (`out/`) the user
+/// replaced with a file the repository ignores. The list shows the folder's files deleted and
+/// nothing of the file; with the bin on, a discard of them (each discard of the app, *Discard all
+/// changes*) puts the file in the bin first, as git would delete it to put the folder back. The
+/// question now says it is an ignored file no list shows, where before it said only that it
+/// stood in git's way; an untracked file there, which the list shows, is said as before.
+#[test]
+fn an_ignored_file_where_git_puts_back_a_folder_is_named_as_ignored() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let bin = ctrlgit_core::trash::bin_name();
+    let ignored_said = format!(
+        "'out' is an ignored file where git puts back a folder, and no list of changes shows \
+         it: it goes to the {bin} first."
+    );
+    let rows = vec!["out/x.txt".to_string(), "out/y.txt".to_string()];
+    for action in [
+        WorkingTreeAction::DiscardAll,
+        WorkingTreeAction::DiscardUnstagedFiles(rows.clone()),
+        WorkingTreeAction::DiscardFiles(rows.clone()),
+        WorkingTreeAction::DiscardUnstagedChanges(
+            rows.iter()
+                .map(|path| FileChange {
+                    status: "D".into(),
+                    path: path.clone(),
+                    old_path: None,
+                })
+                .collect(),
+        ),
+    ] {
+        for ignored in [true, false] {
+            let area = Area::new("ignored_in_the_way");
+            let repo = area.0.join("repo");
+            init(&repo);
+            write(
+                &repo,
+                ".gitignore",
+                if ignored { "out\n" } else { "*.log\n" },
+            );
+            write(&repo, "out/x.txt", "x\n");
+            write(&repo, "out/y.txt", "y\n");
+            git(&repo, &["add", "-f", "."]);
+            git(&repo, &["commit", "-qm", "base"]);
+            fs::remove_dir_all(repo.join("out")).unwrap();
+            write(&repo, "out", "the user's own file\n");
+            let root = repo.to_str().unwrap();
+            let preview = working_tree_preview(root, &action).unwrap();
+            let note = preview.note().unwrap_or_default();
+            assert!(preview.loses("out"), "{action:?}: {preview:#?}");
+            if ignored {
+                assert_eq!(preview.aside, ["out"], "{action:?}: {preview:#?}");
+                assert_eq!(preview.aside_ignored, ["out"], "{action:?}: {preview:#?}");
+                assert!(
+                    note.contains(&ignored_said) && !note.contains("'out' stands"),
+                    "{action:?}: {note}"
+                );
+            } else {
+                // Untracked, a row of the list: the clean of *Discard all changes* takes it as
+                // such; a discard of the deleted rows alone puts it aside, said as before.
+                assert!(preview.aside_ignored.is_empty(), "{action:?}: {preview:#?}");
+                assert!(!note.contains("ignored file"), "{action:?}: {note}");
+                if !preview.aside.is_empty() {
+                    assert!(
+                        note.contains(&format!(
+                            "'out' stands where git puts back what it has, and goes to the {bin} \
+                             first."
+                        )),
+                        "{action:?}: {note}"
+                    );
+                }
+            }
+            let before = snapshot(&repo);
+            let done = match &action {
+                WorkingTreeAction::DiscardAll => {
+                    ctrlgit_core::ops::discard_all_asked(root, &preview).map(|_| ())
+                }
+                WorkingTreeAction::DiscardUnstagedFiles(paths) => {
+                    ctrlgit_core::ops::discard_unstaged_files_asked(root, paths, &preview)
+                        .map(|_| ())
+                }
+                WorkingTreeAction::DiscardFiles(paths) => {
+                    ctrlgit_core::ops::discard_files_asked(root, paths, &preview)
+                }
+                WorkingTreeAction::DiscardUnstagedChanges(files) => {
+                    ctrlgit_core::ops::discard_unstaged_changes_asked(root, files, &preview)
+                        .map(|_| ())
+                }
+                _ => unreachable!(),
+            };
+            assert!(done.is_ok(), "{action:?}: {done:?}");
+            lost_only_what_it_named("ignored in the way", &before, &repo, &preview);
+            assert_eq!(fs::read_to_string(repo.join("out/x.txt")).unwrap(), "x\n");
+            assert!(
+                binned_contents().contains(&b"the user's own file\n".to_vec()),
+                "{action:?}: not in the bin"
+            );
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}

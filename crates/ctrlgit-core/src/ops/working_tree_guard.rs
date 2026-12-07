@@ -193,8 +193,20 @@ pub(crate) struct Guard<'r> {
     /// ([`Guard::plan_discarding`], [`Guard::plan_a_restore`]); a restore not told so looks
     /// at the paths it is given exactly itself, and keeps out what it finds.
     looked: bool,
-    /// Whether a restore ran a command.
+    /// Whether a restore changed anything: it ran a command on a path that reaches what it
+    /// changes ([`Guard::reaching`]).
     restored: bool,
+    /// Of the paths of the restore [`Guard::plan_discarding`] read (as `plain` gives them, without
+    /// a `/` at the end, `.` for the whole tree), those under which it changes something: a file
+    /// the diff lists, one it writes back, a file given exactly, one marked *Assume Unchanged*
+    /// whose staged change goes, none of them kept or in the way. `None` without a plan: a
+    /// restore that runs then counts as one that changed something. A folder holding only what
+    /// stays, or a submodule, changes nothing (class 8 of the generator: "Discarded the other
+    /// changes" when nothing was).
+    reaching: Option<HashSet<String>>,
+    /// Of `aside`, the files the repository's ignore rules ignore, where git puts back a folder:
+    /// no list of changes ever shows them ([`WorkingTreePreview::aside_ignored`]).
+    aside_ignored: Vec<String>,
     /// Whether a folder with a `.git` is a gitlink of the index, asked once each (R9).
     gitlinks: HashMap<String, bool>,
     /// The files marked *Skip Worktree* (not by a sparse checkout), read with `assumed`.
@@ -240,6 +252,8 @@ impl<'r> Guard<'r> {
             aside: Vec::new(),
             looked: false,
             restored: false,
+            reaching: None,
+            aside_ignored: Vec::new(),
             gitlinks: HashMap::new(),
             skipped: None,
             lost: BTreeSet::new(),
@@ -401,7 +415,9 @@ impl<'r> Guard<'r> {
         &self.aside
     }
 
-    /// Whether a restore ran: a restore of paths all kept out runs nothing.
+    /// Whether a restore changed anything: a restore of paths all kept out runs nothing, and one
+    /// of paths that hold only what stays (a folder where git has a file, a submodule) changes
+    /// nothing ([`Guard::reaching`]).
     pub(crate) fn restored(&self) -> bool {
         self.restored
     }
@@ -733,6 +749,31 @@ impl<'r> Guard<'r> {
         // A row given with its folder is found twice: by its path and by the folder's diff.
         written_over.dedup();
         self.written_over = written_over;
+        // Which paths of the restore reach something it changes, for its end to say whether it
+        // discarded anything (class 8 of the generator): no git process, a few lookups per file.
+        // A gitlink counts only when its folder is gone, which the restore puts back (one
+        // `lstat` per gitlink written); one whose folder is there it leaves as it is.
+        if let Some(tracked) = &tracked {
+            let root = self.root;
+            let changes = changed
+                .iter()
+                .map(String::as_str)
+                .chain(
+                    written
+                        .iter()
+                        .filter(|(file, gitlink)| {
+                            !gitlink
+                                || !std::fs::symlink_metadata(Path::new(root).join(file))
+                                    .is_ok_and(|meta| meta.is_dir())
+                        })
+                        .map(|(file, _)| *file),
+                )
+                .chain(exact_files.iter().map(String::as_str))
+                .chain(self.assumed_staged.iter().map(String::as_str))
+                .filter(|path| !self.leaves(path));
+            let reaching = reaching_pathspecs(tracked.pathspecs, changes);
+            self.reaching = Some(reaching);
+        }
         if bin {
             let mut files = changed;
             files.extend(added);
@@ -830,6 +871,7 @@ impl<'r> Guard<'r> {
             lost,
             to_trash: self.to_bin.clone(),
             aside: self.aside.clone(),
+            aside_ignored: self.aside_ignored.clone(),
             written_over: self.written_over.clone(),
             lost_staged: self.lost_staged.clone(),
             assumed_staged: {
@@ -975,6 +1017,8 @@ impl<'r> Guard<'r> {
             cleaned
         };
         let bin = crate::trash::discards_go_to_trash();
+        // The files where git puts back a folder that go to the bin, to ask which are ignored.
+        let mut files_aside: Vec<String> = Vec::new();
         for way in ways {
             if cleaned.contains(way.path()) || self.in_kept(way.path()) {
                 continue;
@@ -999,10 +1043,32 @@ impl<'r> Guard<'r> {
                     InTheWay::File { at, .. } => at.clone(),
                 };
                 if !self.aside.contains(&named) {
+                    if matches!(way, InTheWay::File { .. }) {
+                        files_aside.push(named.clone());
+                    }
                     self.aside.push(named);
                 }
             }
         }
+        // An ignored file there is in no list of changes: the confirmation says it is one
+        // (class 9 of the generator, Matteo's answer of 05/12/2026). One `git ls-files` per
+        // command line, only when such a file goes to the bin.
+        for batch in command_line_batches(&literal_pathspecs(&files_aside)) {
+            let mut args = vec![
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+            ];
+            args.extend(batch.iter().map(String::as_str));
+            // The pathspecs are files: git lists each, or nothing.
+            self.aside_ignored
+                .extend(nul_separated(&git_exec(self.root, &args)?));
+        }
+        self.aside_ignored.sort_unstable();
+        self.aside_ignored.dedup();
         Ok(())
     }
 
@@ -1243,7 +1309,7 @@ impl<'r> Guard<'r> {
         if pathspecs.is_empty() {
             return Ok(());
         }
-        self.restored = true;
+        self.restored |= self.changes_anything(how, pathspecs);
         let folders: Vec<String> = pathspecs
             .iter()
             .filter(|pathspec| self.covers_others(pathspec))
@@ -1256,6 +1322,12 @@ impl<'r> Guard<'r> {
         }
         self.refuse_assumed_not_utf8(&folders, "Nothing was restored")?;
         let mut assumed = self.assumed.clone().unwrap_or_default();
+        // A file marked Assume Unchanged given by itself as well as under a folder goes as given
+        // (the plan names it lost): git's exclusion would win over its own pathspec, and the
+        // restore would leave it as it is (the long run of phase 5).
+        for pathspec in pathspecs {
+            assumed.remove(plain(pathspec));
+        }
         // The kept repositories and what stood in the way go out as the files marked Assume
         // Unchanged do: a folder's exclusion leaves out everything under it, a file's the file.
         assumed.extend(
@@ -1287,6 +1359,54 @@ impl<'r> Guard<'r> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the restore of `pathspecs` (what is kept out of it already taken out) changes
+    /// anything, asked before it runs: without a plan, yes; else when one of them reaches what
+    /// the plan read it changes ([`Guard::reaching`]). A restore from a revision writes the index
+    /// too, and a staged change whose file holds the revision's version again is in no diff of
+    /// the working tree: for paths that reach nothing else, one `git diff --cached` (a folder
+    /// given through the API, or a gitlink staged at another commit, which the restore takes
+    /// back). A read that fails counts as a change, as before.
+    fn changes_anything(&self, how: Restore<'_>, pathspecs: &[String]) -> bool {
+        let Some(reaching) = &self.reaching else {
+            return true;
+        };
+        if pathspecs
+            .iter()
+            .any(|pathspec| reaching.contains(path_of(pathspec)))
+        {
+            return true;
+        }
+        let Restore::From(rev) = how else {
+            return false;
+        };
+        for batch in command_line_batches(pathspecs) {
+            let mut args = vec![
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                // A gitlink staged at another commit is taken back too.
+                "--ignore-submodules=dirty",
+                rev,
+                "--",
+            ];
+            args.extend(batch.iter().map(String::as_str));
+            match git_exec(self.root, &args) {
+                Ok(out) => {
+                    if nul_separated(&out).iter().any(|path| !self.leaves(path)) {
+                        return true;
+                    }
+                }
+                Err(error) => {
+                    log::warn!("could not read the staged changes a restore takes back: {error}");
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// `git clean` of `pathspecs` as `how` says, the kept repositories and what stood in the way
@@ -1513,6 +1633,39 @@ impl<'r> Guard<'r> {
 /// `pathspec` without its `:(literal)` prefix.
 fn plain(pathspec: &str) -> &str {
     pathspec.strip_prefix(":(literal)").unwrap_or(pathspec)
+}
+
+/// The path of a pathspec as [`Guard::reaching`] holds it: without `:(literal)` and a `/` at the
+/// end, `.` for the whole tree.
+fn path_of(pathspec: &str) -> &str {
+    let path = plain(pathspec).trim_end_matches('/');
+    if path.is_empty() { "." } else { path }
+}
+
+/// Of `pathspecs`, the paths (as [`Guard::reaching`] holds them) that are one of `changes` or a
+/// folder above one: a lookup per folder above each change, stopping once every path is found.
+fn reaching_pathspecs<'a>(
+    pathspecs: &[String],
+    changes: impl Iterator<Item = &'a str>,
+) -> HashSet<String> {
+    let given: HashSet<&str> = pathspecs.iter().map(|pathspec| path_of(pathspec)).collect();
+    let mut reaching = HashSet::new();
+    for change in changes {
+        if given.contains(".") {
+            reaching.insert(".".to_string());
+        }
+        let change = change.trim_end_matches('/');
+        let folders = change.match_indices('/').map(|(at, _)| &change[..at]);
+        for path in std::iter::once(change).chain(folders) {
+            if given.contains(path) {
+                reaching.insert(path.to_string());
+            }
+        }
+        if reaching.len() == given.len() {
+            break;
+        }
+    }
+    reaching
 }
 
 /// The `paths` (from the top) that are gitlinks of the revision `rev`: one `git ls-tree`, its

@@ -108,7 +108,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | 2b | **Hard Reset nel guard, UI.** La conferma dei due ingressi si apre con il testo e si completa con la lettura su un thread (ciò che va, ciò che va nel Cestino, ciò che fa rifiutare); il pulsante si accende quando arriva; con `confirm_hard_reset` spento, la rilettura prima del primo comando (`check_asked`) e il rifiuto senza domanda; il testo dice che *Undo* rimette i commit ma non le modifiche; l'errore passa da `failed()`. e2e della conferma. | fatta: `guarded_action` dà `WorkingTreeAction::HardReset`, e la conferma dei due ingressi (grafo e reflog; nella palette l'Hard Reset non c'è) si apre con il testo e si completa con la lettura su un thread, come quella dei discard: nomina i file che vanno (otto, uno per riga, poi quanti altri), se vanno nel Cestino o sono persi a Cestino spento, ciò che resta e perché, oppure il rifiuto; *Hard reset* si accende alla lettura e resta spento su un rifiuto. La risposta chiama `hard_reset_asked` con l'anteprima mostrata, nel repository del dialogo; a conferma spenta `hard_reset_unasked` (l'anteprima vuota) rifiuta se qualcosa andrebbe perso, e la barra di stato nomina i file e dice come andare avanti; l'errore passa da `failed()`. Il testo dice che *Undo* rimette i commit e non le modifiche. Dalla contro-revisione: una versione solo in stage con il file cancellato è ora letta (`lost_staged`), nominata e rifiutata a conferma spenta. Due test core, un test unitario, cinque e2e nuovi, un passo nei nomi lunghi. |
 | 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | fatta: `keep_a_conflict_version` e `restart_conflicts` in `working_tree_guard.rs`: il file com'è va nel Cestino (a Cestino acceso, senza domanda) quando il suo contenuto, letto come git lo salva (`hash-object`, con i filtri), non è il lato tenuto, per *Restart* nessuna versione del conflitto; ciò che sta dove git scrive il file (una cartella, un file al posto di una cartella del percorso) va nel Cestino, un repository lì fa rifiutare, a Cestino spento ogni cosa di mezzo fa rifiutare; a Cestino spento il lato scrive sopra come git; la barra di stato dice cosa ha preso il Cestino, la domanda di *Restart* dice il vero (Cestino o perso) ed entra nella palette. `update_submodules` è l'unico punto di `submodule update`; il divieto vede `checkout-index`, `rm` senza `--cached`, `submodule update` (eccezioni da 4, 6 righe, a 1). Tre difetti trovati e corretti (sotto); dalle due contro-revisioni, il lato che cancella un sottomodulo legge prima la sua cartella e rifiuta se dentro c'è lavoro (modifiche, non tracciati, ignorati, un repository), poi `git rm` senza `-f`; un link al posto di una cartella del percorso fa rifiutare, un file uguale byte per byte a una versione non va nel Cestino, *Restart* nella palette solo con qualcosa da rimettere. 24 test core, 2 e2e e due test UI. |
 | 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | fatta (07/12/2026, ridotta): il pull, il rebase dell'editor, il drop che rigioca, squash e fixup con l'autostash di git chiedono quando il reset cancellerebbe qualcosa (letto dalla lista a schermo: nessun processo in più), *Stash Anyway* nel Cestino; gli stash dell'utente dell'albero intero chiedono anche loro (lettura di 1–2 processi, +14% / +9% su Windows); vedi *Decisioni prese per la fase 4* |
-| 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | da fare, **ridotta** il 07/12/2026 (*Rivalutazione delle fasi 4 e 5*): classi 8 e 9; la 5 e la 6 restano in roadmap |
+| 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | fatta (07/12/2026, ridotta): classe 8 (un discard in cui tutto resta dice *Nothing was discarded*: il restore conta solo se tocca una modifica vera, e la lettura delle cartelle con un gitlink non conta ciò che resta) e classe 9 (la conferma dice che il file di mezzo è ignorato e che nessuna lista lo mostra); la 6 era già sparita con `4875dd2c`, tolta anche lei; quattro semi come test fisso; la 5 resta in roadmap; vedi *Fase 5: com'è andata* |
 | 6 | **Chiusura.** Generatore con molti casi, suite completa, la voce di *Alta priorità* della roadmap chiusa o ridotta a ciò che resta, i punti da provare su Windows nella sezione 2 della roadmap. | da fare |
 
 ## Fuori dal piano, e perché
@@ -1037,3 +1037,99 @@ più) e si possono cambiare.
   ignorati (121 binari); clippy incrociato per `aarch64-apple-darwin` e `x86_64-pc-windows-msvc`
   (toolchain di `~/.cache/ctrlgit-cross`) pulito. Il divieto (`working_tree_rewrites`) e i test
   dei dialoghi e della palette verdi nella suite.
+
+### Fase 5: com'è andata (07/12/2026)
+
+Fase fatta senza Matteo (pieni poteri alla regia), ridotta come deciso in *Rivalutazione delle
+fasi 4 e 5*: classi 8 e 9, la 6 controllata, la 5 lasciata.
+
+- **Base.** Worktree a `9e467f44` (il merge della fase 4).
+- **Classe 6: sparita con `4875dd2c`.** Prima di toccare il codice, il suo seme
+  (`0x5ce97caccce26332`, elementi `2,4`) passava con `CTRLGIT_INVARIANT_KNOWN=fail`, con e senza
+  `CTRLGIT_INVARIANT_SPARSE=off`, e una corsa di 2 400 casi (4 semi × 600, `0x5A01`–`0x5A04`, binario
+  della base) non l'ha mai vista: `without_assumed_that_go` del minore 10 toglie dai tenuti i file
+  *Assume Unchanged* che vanno. Filtro tolto, seme fra i test fissi. La corsa lunga ha però trovato
+  una sua variante (sotto, `0x22e5493e832a8a92`), che il filtro della 6 non prendeva e c'era già
+  alla base: corretta.
+- **Classe 8 (*Nothing was discarded*).** Il restore contava come "qualcosa scartato" appena
+  girava un comando. Ora `Guard::restore` lo conta solo se i suoi pathspec raggiungono una modifica
+  che il piano ha letto e che non resta (`reaching`, calcolato in `plan_discarding` dai file
+  cambiati, scritti, dati esattamente e *Assume Unchanged* con modifiche in stage, tolto ciò che
+  `leaves`); per un restore da una revisione che non raggiunge niente, un `git diff --cached` (solo
+  in quel caso: un file in stage tornato uguale a `HEAD`, un gitlink in stage a un altro commit)
+  dice se l'indice cambia. Una lettura che fallisce conta come cambiamento, come prima. Poi la
+  corsa lunga ha trovato la stessa classe per un'altra strada: la lettura delle cartelle che
+  contengono un gitlink (`changed_besides_gitlinks`, `index.rs`) contava anche ciò che resta (una
+  cartella committata diventata file, tenuta a Cestino spento): ora gira dopo il piano e salta ciò
+  che `leaves`. Nessun processo in più nel caso comune: il `diff --cached` gira solo quando un
+  restore non raggiunge niente di letto.
+- **Classe 9 (domanda 8).** `sort_in_the_way` raccoglie i file di mezzo che vanno da parte e li
+  passa a un `git ls-files --others --ignored --exclude-standard` (un processo per blocco, solo a
+  Cestino acceso e solo quando c'è un file di mezzo); quelli ignorati vanno in
+  `WorkingTreePreview::aside_ignored`, e `note_besides` dice *'out' is an ignored file where git
+  puts back a folder, and no list of changes shows it: it goes to the Trash first.* (plurale con
+  *are ignored files … they go*). Il generatore ha un invariante nuovo,
+  `ignored-in-gits-way-not-said`: un ignorato cambiato che sta dove git rimette una cartella deve
+  essere in `aside_ignored`.
+- **Variante della 6, trovata dalla corsa lunga** (`0x22e5493e832a8a92`, elementi `4,5,7`, solo
+  API): un file *Assume Unchanged* con una modifica in stage, cambiato ancora, dato con la riga e
+  con la cartella in un discard verso `HEAD`: il piano lo diceva perso, ma l'esclusione della
+  cartella (`:(exclude,literal)`) vinceva sul suo pathspec e il restore lo lasciava com'era. Ora
+  `Guard::restore` non esclude un file dato da sé. Il generatore lo ha visto solo perché un
+  repository tenuto faceva dire "fatto in parte": manca un invariante "detto perso e rimasto",
+  voce nuova nella roadmap.
+- **Semi come test fissi** (`the_seeds_of_the_classes_fixed_stay_fixed`, non ignorato, 0,5 s):
+  classe 6 `0x5ce97caccce26332` [2,4] e `0x22e5493e832a8a92` [4,5,7]; classe 8 `0x812aaa4377cc131`
+  [0,3], `0x45ff9af761f711d6` [1] e `0xf53069fae3594ec6` [1,6]; classe 9 `0xdef67a5356d58fd` [0].
+  Ogni seme controlla anche di rappresentare ancora la sua classe (se il generatore cambia, il test
+  lo dice) e come finisce l'azione.
+- **Numeri del generatore** (`CTRLGIT_INVARIANT_KNOWN=fail`, build debug, processi in parallelo
+  sui 6 core del nodo Linux):
+
+  | Corsa | Casi | Tempo | Classe 3 | 4 | 5 | 6 | 8 | 9 | Nuove |
+  |---|---|---|---|---|---|---|---|---|---|
+  | Base (`9e467f44`), filtri 6/8/9 presenti | 2 400 (4 × 600) | 84 s | 3 | 0 | 1 | 0 | 4 | 13 | — |
+  | Dopo le classi 8 e 9 | 6 000 (6 × 1 000) | 184 s | 5 | 0 | 2 | 0 | 0 | 0 | 1 (`0xf530…`, classe 8 per un'altra strada) |
+  | Dopo la correzione di `changed_besides_gitlinks` e della contro-revisione | 12 000 (12 × 1 000) | 358 s | 11 | 0 | 2 | 0 | 0 | 0 | 2 (`0x22e5…`, variante della 6; `0xdfa7…`, sotto) |
+  | Codice finale | 3 600 (6 × 600) | 97 s | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+  Le due "nuove" dell'ultima corsa lunga c'erano già alla base (provate con il binario della
+  base). `0xdfa74a250c4279c1` (elementi `0,1,3,4,5`, `kept-repository-not-said` in *Discard all
+  changes*): cinque repository rotti tenuti, il messaggio ne nomina quattro e "and 1 more"; non è di
+  questa fase, voce nuova nella roadmap.
+- **Lasciato fuori, nella roadmap con il suo "Fatto quando":** la classe 5 (scelta di Matteo), la 3
+  (comportamento di git voluto) e la 4; un repository dove c'era un file committato è cancellato
+  dai discard (*Alta priorità*: ` T` da file a gitlink, saltato da `worktree_diff`; trovato
+  scrivendo i test della classe 8, c'era già alla base, provato rimettendo il codice della base);
+  il generatore che non nomina un repository riassunto in "and N more"; il generatore senza
+  l'invariante "detto perso e rimasto".
+- **Test.** Core (`tests/discard_invariants.rs`): tutto resta → *Nothing was discarded* (due
+  strade); una cartella che riprende solo una modifica in stage → *Discarded the other changes*; un
+  gitlink in stage a un altro commit ripreso → *Discarded the other changes*, Cestino acceso e
+  spento; una cartella con un gitlink il cui solo cambiamento resta → *Nothing was discarded*, per
+  le due strade; il file *Assume Unchanged* dato due volte torna a `HEAD`, Cestino acceso e spento.
+  `tests/working_tree_preview.rs`: il file ignorato di mezzo nominato come ignorato in quattro
+  azioni, ignorato e no. E2e (`e2e_tests/changes.rs`): la domanda del discard nomina il file
+  ignorato dove git rimette una cartella, e dopo il discard il file è nel Cestino. Prove di
+  mutazione: ogni correzione tolta da sola fa fallire almeno un test nuovo.
+- **Contro-revisione** (07/12/2026, un agente nuovo con il solo diff, riproducendo in una copia):
+  1. **Confermato e corretto:** un gitlink in stage a un altro commit, che il discard verso `HEAD`
+     riprende, faceva dire *Nothing was discarded* (il ripiego `diff --cached` saltava i gitlink e
+     usava `--ignore-submodules=all`); ora `=dirty` e nessun filtro. Test nuovo, Cestino acceso e
+     spento. Solo API (la lista dell'app passa da `Restore::Worktree`).
+  2. **Seconda passata sulle correzioni** (il filtro `leaves` di `changed_besides_gitlinks`, il file
+     *Assume Unchanged* dato due volte): nessun difetto. Ha trovato un problema che c'era già alla
+     base, identico byte per byte: un file *Assume Unchanged* e *Skip Worktree* dato con la riga e
+     con la cartella fa fallire `git restore` dopo aver scritto la cartella (solo API). È la
+     classe 4: aggiunto alla sua voce della roadmap.
+- **La suite ha preso una regressione mia**: `a_gitlink_restored_or_unstaged_is_something_discarded`
+  (`tests/nested_repositories.rs`) è fallito alla prima suite completa: un sottomodulo con la
+  cartella cancellata, che il restore della lista rimette, non era in `reaching` (i gitlink ne
+  erano tutti fuori), e il discard diceva *Nothing was discarded*. Ora un gitlink scritto conta
+  quando la sua cartella non c'è (una `lstat` per gitlink scritto). Il test, che c'era già, la
+  copre; generatore rifatto dopo (3 600 casi, 97 s: solo la classe 3, 3 volte).
+- **Verify** (07/12/2026, sul codice finale, dopo la contro-revisione): `fmt --check` pulito;
+  clippy `-D warnings` pulito su Linux e su Windows (`win.sh clippy`); suite Linux 2959 passati,
+  0 falliti, 37 ignorati (120 binari); suite Windows (`win.sh test`) 2850 passati, 0 falliti, 38
+  ignorati (121 binari); clippy incrociato per `aarch64-apple-darwin` e `x86_64-pc-windows-msvc`
+  (toolchain di `~/.cache/ctrlgit-cross`) pulito.

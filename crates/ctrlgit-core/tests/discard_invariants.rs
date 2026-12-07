@@ -2283,3 +2283,247 @@ fn a_folder_discard_bins_a_skip_worktree_file_with_a_staged_change() {
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
+
+/// Runs the discard of files `action` as its confirmation does, with the preview it read.
+fn discard_asked(root: &Path, action: &WorkingTreeAction) -> ctrlgit_core::AppResult<()> {
+    let preview = preview_of(root, action);
+    let root = root.to_str().unwrap();
+    match action {
+        WorkingTreeAction::DiscardFiles(paths) => {
+            ctrlgit_core::ops::discard_files_asked(root, paths, &preview)
+        }
+        WorkingTreeAction::DiscardUnstagedFiles(paths) => {
+            ctrlgit_core::ops::discard_unstaged_files_asked(root, paths, &preview).map(|_| ())
+        }
+        other => panic!("not a discard of files: {other:?}"),
+    }
+}
+
+/// Class 8 of the invariant generator (`everything-stayed-said-as-the-other-changes-discarded`,
+/// seeds `0x812aaa4377cc131` and `0x45ff9af761f711d6`): a discard whose every change stays said
+/// *Discarded the other changes*. Its restore counted as something discarded as soon as it ran a
+/// command, though its paths reached only what stays: a folder holding nothing but a file become
+/// a folder with a repository (back to `HEAD`, through the API), or a file become a folder of the
+/// user's, kept with the bin off, beside an embedded repository at another commit (a discard of
+/// the unstaged rows, as the list gives them). Now *Nothing was discarded*, and nothing changes.
+#[test]
+fn a_discard_whose_every_change_stays_says_nothing_was_discarded() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("everything_stays");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "c/e0.txt", "committed\n");
+    commit_file(&parent, "a/e0.txt", "committed\n");
+    let emb = parent.join("a/e3");
+    init(&emb);
+    commit_file(&emb, "one.txt", "one\n");
+    git(&parent, &["add", "a/e3"]);
+    git(&parent, &["commit", "-qm", "embedded"]);
+    commit_file(&emb, "two.txt", "two\n");
+    // `c/e0.txt` become a folder with a repository in it; `a/e0.txt` a folder of the user's
+    // files.
+    fs::remove_file(parent.join("c/e0.txt")).unwrap();
+    let nested = parent.join("c/e0.txt/repo");
+    init(&nested);
+    commit_file(&nested, "n.txt", "n\n");
+    fs::remove_file(parent.join("a/e0.txt")).unwrap();
+    write(&parent, "a/e0.txt/notes.txt", "the user's notes\n");
+    let before = snapshot(&parent);
+    let index_before = git(&parent, &["ls-files", "-s"]);
+    for action in [
+        WorkingTreeAction::DiscardFiles(vec!["c/".to_string()]),
+        WorkingTreeAction::DiscardUnstagedFiles(vec!["a/e0.txt".to_string(), "a/e3".to_string()]),
+    ] {
+        let message = match discard_asked(&parent, &action) {
+            Err(AppError::Refused(message)) => message,
+            other => panic!("{action:?}: not refused: {other:?}"),
+        };
+        assert!(
+            message.starts_with("Nothing was discarded") && !message.contains("Discarded"),
+            "{action:?}: {message}"
+        );
+        assert_eq!(snapshot(&parent), before, "{action:?}: something changed");
+        assert_eq!(
+            git(&parent, &["ls-files", "-s"]),
+            index_before,
+            "{action:?}"
+        );
+    }
+}
+
+/// The other side of the fix above: a folder discarded back to `HEAD` whose only change besides
+/// what stays is staged, its file holding `HEAD`'s version again (`git add`, then edited back),
+/// which no diff of the working tree lists. The restore takes the staged change back: *Discarded
+/// the other changes*, not *Nothing was discarded*.
+#[test]
+fn a_folder_discard_that_takes_back_only_a_staged_change_says_it_discarded() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("only_staged");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "d/f.txt", "committed\n");
+    commit_file(&parent, "d/g.txt", "committed\n");
+    write(&parent, "d/f.txt", "staged\n");
+    git(&parent, &["add", "d/f.txt"]);
+    write(&parent, "d/f.txt", "committed\n");
+    fs::remove_file(parent.join("d/g.txt")).unwrap();
+    let nested = parent.join("d/g.txt/repo");
+    init(&nested);
+    commit_file(&nested, "n.txt", "n\n");
+    let action = WorkingTreeAction::DiscardFiles(vec!["d/".to_string()]);
+    let message = match discard_asked(&parent, &action) {
+        Err(AppError::PartlyDone(message)) => message,
+        other => panic!("not done in part: {other:?}"),
+    };
+    assert!(
+        message.starts_with("Discarded the other changes") && message.contains("'d/g.txt/'"),
+        "{message}"
+    );
+    assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        fs::read_to_string(nested.join("n.txt")).unwrap(),
+        "n\n",
+        "the repository stays"
+    );
+}
+
+/// Class 8 again (seed `0xf53069fae3594ec6`, found by the long run of phase 5): a folder that
+/// holds a gitlink is read by `git status` to tell whether its discard takes anything back
+/// besides the gitlink, and that read counted what stays too, here a committed folder become a
+/// file of the user's, kept with the bin off. Both discards of the folder change nothing: *Nothing
+/// was discarded*.
+#[test]
+fn a_folder_with_a_gitlink_whose_only_change_stays_says_nothing_was_discarded() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("gitlink_folder_stays");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "a/e6/x.txt", "committed\n");
+    let emb = parent.join("a/emb");
+    init(&emb);
+    commit_file(&emb, "one.txt", "one\n");
+    git(&parent, &["add", "a/emb"]);
+    git(&parent, &["commit", "-qm", "embedded"]);
+    fs::remove_dir_all(parent.join("a/e6")).unwrap();
+    write(&parent, "a/e6", "the user's own file\n");
+    let before = snapshot(&parent);
+    let index_before = git(&parent, &["ls-files", "-s"]);
+    for action in [
+        WorkingTreeAction::DiscardFiles(vec!["a/".to_string()]),
+        WorkingTreeAction::DiscardUnstagedFiles(vec!["a/".to_string()]),
+    ] {
+        let message = match discard_asked(&parent, &action) {
+            Err(AppError::Refused(message)) => message,
+            other => panic!("{action:?}: not refused: {other:?}"),
+        };
+        assert!(
+            message.starts_with("Nothing was discarded") && message.contains("'a/e6'"),
+            "{action:?}: {message}"
+        );
+        assert_eq!(snapshot(&parent), before, "{action:?}: something changed");
+        assert_eq!(
+            git(&parent, &["ls-files", "-s"]),
+            index_before,
+            "{action:?}"
+        );
+    }
+}
+
+/// An embedded repository whose new commit is staged: a discard back to `HEAD` takes that commit
+/// back in the index (the repository stays as it is), and says it discarded something, never
+/// *Nothing was discarded*. Found by the counter-review of phase 5.
+#[test]
+fn a_discard_that_takes_back_a_staged_commit_of_an_embedded_repository_says_it_discarded() {
+    let _bin = one_at_a_time();
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("staged_gitlink");
+        let parent = area.0.join("parent");
+        init(&parent);
+        commit_file(&parent, "f.txt", "f\n");
+        let emb = parent.join("emb");
+        init(&emb);
+        commit_file(&emb, "one.txt", "one\n");
+        git(&parent, &["add", "emb"]);
+        git(&parent, &["commit", "-qm", "embedded"]);
+        let committed = git(&parent, &["ls-tree", "HEAD", "emb"]);
+        commit_file(&emb, "two.txt", "two\n");
+        git(&parent, &["add", "emb"]);
+        let action = WorkingTreeAction::DiscardFiles(vec!["emb".to_string()]);
+        let message = match discard_asked(&parent, &action) {
+            Err(AppError::PartlyDone(message)) => message,
+            other => panic!("bin {bin}: not done in part: {other:?}"),
+        };
+        assert!(
+            message.starts_with("Discarded the other changes") && message.contains("'emb'"),
+            "bin {bin}: {message}"
+        );
+        assert_eq!(
+            git(&parent, &["diff", "--cached", "--name-only"]),
+            "",
+            "bin {bin}: the staged commit is taken back ({committed})"
+        );
+        assert_eq!(
+            fs::read_to_string(emb.join("two.txt")).unwrap(),
+            "two\n",
+            "bin {bin}: the repository stays"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Seed `0x22e5493e832a8a92` of the long run of phase 5 (the shape of class 6): a file marked
+/// Assume Unchanged with a staged change, changed again, given by its row and by its folder in a
+/// discard back to `HEAD` (API only). The plan names it lost, and since `4875dd2c` no longer kept;
+/// but the folder's exclusion of the marked file won over its own pathspec, and the restore left
+/// it as it was: the discard said done and changed nothing. Now it goes back to `HEAD`, from the
+/// index too, with the bin on or off.
+#[test]
+fn an_assumed_file_given_by_its_row_and_its_folder_goes_back_to_head() {
+    let _bin = one_at_a_time();
+    for bin in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let area = Area::new("assumed_twice");
+        let parent = area.0.join("parent");
+        init(&parent);
+        commit_file(&parent, "c/e7.txt", "committed\n");
+        write(&parent, "c/e7.txt", "staged\n");
+        git(&parent, &["add", "c/e7.txt"]);
+        git(&parent, &["update-index", "--assume-unchanged", "c/e7.txt"]);
+        write(&parent, "c/e7.txt", "changed again\n");
+        write(&parent, "c/e5.txt", "untracked\n");
+        let action =
+            WorkingTreeAction::DiscardFiles(vec!["c/e7.txt".to_string(), "c/".to_string()]);
+        let preview = preview_of(&parent, &action);
+        let named = if bin {
+            &preview.to_trash
+        } else {
+            &preview.lost
+        };
+        assert!(
+            named.iter().any(|path| path == "c/e7.txt")
+                && !preview.kept.iter().any(|kept| kept.path == "c/e7.txt"),
+            "bin {bin}: {preview:#?}"
+        );
+        discard_asked(&parent, &action).unwrap_or_else(|error| panic!("bin {bin}: {error:?}"));
+        assert_eq!(
+            fs::read_to_string(parent.join("c/e7.txt")).unwrap(),
+            "committed\n",
+            "bin {bin}"
+        );
+        assert_eq!(
+            git(&parent, &["diff", "--cached", "--name-only"]),
+            "",
+            "bin {bin}"
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("c/e5.txt")).unwrap(),
+            "untracked\n",
+            "bin {bin}: the untracked file stays"
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
