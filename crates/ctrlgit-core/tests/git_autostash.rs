@@ -45,6 +45,7 @@ struct Pair {
 impl Pair {
     fn new(bin: bool) -> Self {
         let turn = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        isolate_the_git_configuration();
         ctrlgit_core::trash::set_discard_to_trash(bin);
         let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
         let nanos = SystemTime::now()
@@ -113,6 +114,29 @@ impl Pair {
     fn pulled(&self) -> bool {
         fs::read_to_string(self.down.join("a.txt")).is_ok_and(|text| text == "a\nb\n")
     }
+}
+
+/// CtrlGit's own git and its in-process reads take neither the machine's system nor its global
+/// configuration, as the tests' `git` does ([`common::isolated`]): a `pull.autoStash` or
+/// `merge.autoStash` of the user's would change what these tests expect (the counter-review of
+/// the release review of 0.30.1's fixes). Set once, by the first test to take its turn.
+fn isolate_the_git_configuration() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let probe = common::git();
+        let empty = probe
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_CONFIG_GLOBAL")
+            .and_then(|(_, value)| value.map(PathBuf::from))
+            .expect("the tests' empty global configuration");
+        // SAFETY: called with the turn taken (`BIN`), before this test starts any git or
+        // thread; every other test of this binary waits for the turn, and none reads the
+        // environment before it.
+        unsafe {
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            std::env::set_var("GIT_CONFIG_GLOBAL", empty);
+        }
+    });
 }
 
 impl Drop for Pair {
@@ -883,4 +907,191 @@ fn a_merge_autostashes_as_the_branch_options_and_merge_ff_say() {
     x_made_a_folder(&pair);
     ctrlgit_core::ops::merge(root, "side").expect("a fast-forward");
     assert!(!pair.exists("x/build.log"), "git's autostash deleted it");
+}
+
+/// The gits a pull's autostash is checked with: the one on PATH, and those of
+/// `~/.cache/ctrlgit-gits/<version>/bin` when this machine has them (the Linux node keeps 2.35.8
+/// and 2.56.0 there, built from their sources), each by its path.
+fn gits_to_check() -> Vec<Option<PathBuf>> {
+    let mut gits = vec![None];
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(cache) = home.map(|home| PathBuf::from(home).join(".cache").join("ctrlgit-gits")) {
+        for version in ["2.35.8", "2.56.0"] {
+            let git = cache.join(version).join("bin").join("git");
+            if git.is_file() {
+                gits.push(Some(git));
+            }
+        }
+    }
+    gits
+}
+
+/// CtrlGit's git set to one of [`gits_to_check`] for as long as it lives (the tests of this file
+/// take turns: [`Pair`]).
+struct GitUnderTest;
+
+impl GitUnderTest {
+    fn set(git: Option<&Path>) -> Self {
+        ctrlgit_core::git::exec::set_git_executable(git);
+        Self
+    }
+}
+
+impl Drop for GitUnderTest {
+    fn drop(&mut self) {
+        ctrlgit_core::git::exec::set_git_executable(None);
+    }
+}
+
+/// The release review of 0.30.1, I1 and minor 2: `pull.autoStash`, set either way, decides a
+/// pull's autostash alone with Git 2.51 and later (`git pull` passes `--autostash` or
+/// `--no-autostash` to the merge and the rebase it runs, after the branch's `mergeOptions`);
+/// older gits ignore it. Without it, a pull that merges autostashes as `git merge` would:
+/// `merge.autoStash`, then `--[no-]autostash` in `branch.<name>.mergeOptions`; one that rebases
+/// as `rebase.autoStash` says, as before. Each case with every git of [`gits_to_check`]: what
+/// CtrlGit answers, and what that git's pull then does to `x/build.log` (deleted exactly when
+/// it autostashes). No git process for the answer, the version being known.
+#[test]
+fn a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git() {
+    let pair = Pair::new(false);
+    let root = pair.root();
+    let off = PullOptions::default();
+    let mine = pair.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let set = |pairs: &[(&str, &str)]| {
+        for key in [
+            "pull.autoStash",
+            "pull.ff",
+            "branch.main.rebase",
+            "branch.main.mergeOptions",
+        ] {
+            let _ = common::git()
+                .args(["config", "--unset-all", key])
+                .current_dir(&pair.down)
+                .output();
+        }
+        pair.git(&["config", "rebase.autoStash", "false"]);
+        pair.git(&["config", "merge.autoStash", "false"]);
+        pair.git(&["config", "pull.rebase", "false"]);
+        for (key, value) in pairs {
+            pair.git(&["config", key, value]);
+        }
+    };
+    // What the git under test does: the pull in `mode` from where `down` started, and whether
+    // it deleted `x/build.log`.
+    let git_deletes = |mode: PullMode| -> bool {
+        pair.git(&["reset", "-q", "--keep", &mine]);
+        x_made_a_folder(&pair);
+        let pulled = pull(root, mode, off);
+        let lost = !pair.exists("x/build.log");
+        let _ = fs::remove_dir_all(pair.down.join("x"));
+        // A pull that rebases without the autostash refuses the changes; one that merges goes.
+        if lost || !matches!(mode, PullMode::Rebase) {
+            assert!(pulled.is_ok() && pair.pulled(), "{mode:?}: {pulled:?}");
+        }
+        lost
+    };
+
+    for git in gits_to_check() {
+        let _git = GitUnderTest::set(git.as_deref());
+        let version = ctrlgit_core::ops::git_version(root).expect("the git's version");
+        let knows = (version.0, version.1) >= ctrlgit_core::ops::PULL_AUTOSTASH_GIT;
+        let named = format!("git {version:?} ({git:?})");
+        eprintln!("checking with {named}");
+        let check = |pairs: &[(&str, &str)], mode: PullMode, expected: bool| {
+            set(pairs);
+            clear_git_command_log();
+            let asks = pull_autostashes(root, mode, off);
+            assert!(
+                get_git_command_log().is_empty(),
+                "{named} {pairs:?}: read in process: {:?}",
+                get_git_command_log()
+            );
+            assert_eq!(asks, expected, "{named} {pairs:?} {mode:?}: CtrlGit asks");
+            assert_eq!(
+                git_deletes(mode),
+                expected,
+                "{named} {pairs:?} {mode:?}: git's autostash deletes"
+            );
+        };
+
+        // I1: pull.autoStash alone turns it on, in all three kinds of pull.
+        for mode in [PullMode::GitConfig, PullMode::Merge, PullMode::Rebase] {
+            check(&[("pull.autoStash", "true")], mode, knows);
+        }
+        // ... and off over merge.autoStash and rebase.autoStash.
+        check(
+            &[("pull.autoStash", "false"), ("merge.autoStash", "true")],
+            PullMode::Merge,
+            !knows,
+        );
+        check(
+            &[("pull.autoStash", "false"), ("merge.autoStash", "true")],
+            PullMode::GitConfig,
+            !knows,
+        );
+        // Minor 2: the branch's mergeOptions in a pull that merges, and not in one that rebases.
+        check(
+            &[("branch.main.mergeOptions", "--autostash")],
+            PullMode::Merge,
+            true,
+        );
+        check(
+            &[("branch.main.mergeOptions", "--autostash")],
+            PullMode::GitConfig,
+            true,
+        );
+        check(
+            &[("branch.main.mergeOptions", "--autostash")],
+            PullMode::Rebase,
+            false,
+        );
+        check(
+            &[
+                ("merge.autoStash", "true"),
+                ("branch.main.mergeOptions", "--no-autostash"),
+            ],
+            PullMode::Merge,
+            false,
+        );
+        // pull.autoStash comes after the branch's options (git pull's --[no-]autostash does).
+        check(
+            &[
+                ("pull.autoStash", "false"),
+                ("branch.main.mergeOptions", "--autostash"),
+            ],
+            PullMode::Merge,
+            !knows,
+        );
+        check(
+            &[
+                ("pull.autoStash", "true"),
+                ("branch.main.mergeOptions", "--no-autostash"),
+            ],
+            PullMode::Merge,
+            knows,
+        );
+        // A pull that rebases, as before: rebase.autoStash, unless pull.autoStash says
+        // otherwise. Git 2.35.8 does not autostash a rebasing pull that only fast-forwards (the
+        // release review of 0.30.1, minor 13), so what git does is checked with Git 2.51 and
+        // later only.
+        set(&[("rebase.autoStash", "true")]);
+        assert!(pull_autostashes(root, PullMode::Rebase, off), "{named}");
+        assert!(!pull_autostashes(root, PullMode::Merge, off), "{named}");
+        set(&[("pull.autoStash", "false"), ("rebase.autoStash", "true")]);
+        assert_eq!(
+            pull_autostashes(root, PullMode::Rebase, off),
+            !knows,
+            "{named}"
+        );
+        if knows {
+            check(&[("rebase.autoStash", "true")], PullMode::Rebase, true);
+            check(
+                &[("pull.autoStash", "false"), ("rebase.autoStash", "true")],
+                PullMode::Rebase,
+                false,
+            );
+        }
+        set(&[]);
+        assert!(!pull_autostashes(root, PullMode::GitConfig, off), "{named}");
+    }
 }

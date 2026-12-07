@@ -187,3 +187,44 @@ Nessuno.
   probabile il minore 4).
 - `GIT_CONFIG_COUNT`/`GIT_CONFIG_PARAMETERS`, `safe.directory`, la configurazione "portable" di Git for Windows,
   `submodule.<x>.update=merge|rebase` con l'autostash del submodule.
+
+## Correzioni del 07/12/2026
+
+Decise da Matteo prima della 0.30.1: I1, il minore 2 e il minore 1. Gli altri minori (3–19) sono in
+[`ROADMAP.md`](../ROADMAP.md), voce *L'autostash della configurazione e I3: ciò che la revisione della 0.30.1 ha
+lasciato*, ognuno con il suo *Fatto quando*.
+
+- **I1, `pull.autoStash`.** `ops::pull_autostashes` (`crates/ctrlgit-core/src/ops/remote.rs`) legge prima
+  `pull.autoStash` (`ops::pull_autostash_setting`): se è impostato, vero o falso, e la versione di git è almeno
+  2.51 (`PULL_AUTOSTASH_GIT`), decide lui; altrimenti la regola di prima. La versione è quella già in cache dal
+  controllo della finestra (`ops::git_version`), chiesta solo con `pull.autoStash` impostato: 0 processi git in
+  più. Con una versione sconosciuta `pull.autoStash=true` conta e `false` no (meglio una domanda in più che un
+  file perso).
+- **Minore 2, il pull che fa merge e le `branch.<b>.mergeOptions`.** Senza `pull.autoStash`, un pull che fa merge
+  usa ciò che `git merge` leggerebbe (`ops::merge_autostash_on`: `merge.autoStash`, poi l'ultimo
+  `--[no-]autostash` delle `mergeOptions`); uno che fa rebase resta su `rebase.autoStash`. Provato con git vero
+  2.35.8 e 2.56.0: con 2.56 `pull.autoStash=false` vince anche su `--autostash` nelle `mergeOptions` (`git pull`
+  passa `--no-autostash` a `git merge`, dopo le opzioni del ramo) e `pull.autoStash=true` su `--no-autostash`; con
+  2.35.8 `pull.autoStash` è ignorato e le `mergeOptions` decidono. `merge_settings` è divisa in tre funzioni, così
+  `merge.ff` si legge solo con l'autostash acceso (un processo in meno con "Git only", minore 11). Tolta dalla
+  roadmap la voce "il pull e le `branch.<b>.mergeOptions`".
+- **Minore 1, ".;" dopo *Stash Anyway*.** `with_the_bin_note` (`crates/ctrlgit-ui/src/app/git_autostash.rs`) toglie
+  il punto finale del messaggio come già quello dell'errore, prima della nota sul Cestino. Corregge anche *Interactive rebase
+  completed.;* (minore 13 della revisione del 07/12 in roadmap: resta da scrivere il suo e2e).
+- **Minore 7, la frase sui processi di I3** in [`REVISIONE_RELEASE_2026-12-07.md`](REVISIONE_RELEASE_2026-12-07.md)
+  corretta (due processi su *Apply file from stash*, uno su *Apply Patch*).
+- **Test.** Core: `a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git`
+  (`crates/ctrlgit-core/tests/git_autostash.rs`), con il git del PATH e, dove ci sono, 2.35.8 e 2.56.0 di
+  `~/.cache/ctrlgit-gits`: per ogni caso ciò che CtrlGit risponde, senza processi git, e ciò che il pull di quel git
+  fa a `x/build.log`; fallisce senza la correzione. e2e (`e2e_tests/autostash_config.rs`):
+  `e2e_a_pull_with_pull_autostash_asks_first` e `e2e_a_pull_without_the_autostash_settings_starts_no_git_process_first`;
+  `stashed_anyway` controlla che il messaggio non abbia ".;" (merge, rebase, fast-forward, checkout). Unitario:
+  `the_bin_note_follows_the_last_word_of_the_message`.
+- **Contro-revisione** (un subagente indipendente: diff, `builtin/pull.c` di 2.56, git vero 2.35.8 e 2.56.0, la
+  correzione tolta in una copia). Nessun difetto nelle tre correzioni; la divisione di `merge_settings` tiene
+  l'ordine di git. Confermati e corretti: i test core dipendevano dalla configurazione globale della macchina (con
+  `pull.autoStash=true` nel globale due test fallivano; ora `git_autostash.rs` isola `GIT_CONFIG_GLOBAL` e
+  `GIT_CONFIG_NOSYSTEM` per tutto il processo); con "Git only" il pull lancia più processi (fino a 7 nel modo di
+  git): detto nel CHANGELOG ("con le letture in processo") e nella voce del minore 11 in roadmap. Accolti due
+  rilievi minori: la versione sconosciuta (sopra) e la frase della guida sul pull *Fast-forward only* che fa
+  rebase. In roadmap: la domanda del pull che non nomina l'impostazione (era così anche prima).

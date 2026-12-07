@@ -153,16 +153,29 @@ pub fn pull_args(root: &str, mode: PullMode, options: PullOptions) -> Vec<String
     args
 }
 
+/// The git that first reads `pull.autoStash` (2.51): set, either way, it decides the autostash
+/// of `git pull` alone, and `merge.autoStash`, `rebase.autoStash` and the branch's
+/// `mergeOptions` count no more (`builtin/pull.c` passes `--autostash` or `--no-autostash` to
+/// the merge and the rebase it runs). Older ones ignore it.
+pub const PULL_AUTOSTASH_GIT: (u32, u32) = (2, 51);
+
 /// Whether a pull in `mode` with `options` runs git's autostash: `--autostash` (the setting),
-/// or, without it, the git configuration (the counter-review of phase 4 of the restructuring's
-/// residues, each case proved with Git 2.56 in a configuration of its own): a pull that rebases
-/// follows `rebase.autoStash`, one that merges `merge.autoStash`. A fast-forward only pull, and
-/// one in git's own mode, rebase when the rebase setting that applies says so
-/// (`branch.<name>.rebase`, else `pull.rebase`, as [`pull_args`] reads it), and merge otherwise,
-/// `pull.ff = only` included. Read in process when possible: no git process.
+/// or, without it, the git configuration as `git pull` reads it (each case proved with Git 2.35.8
+/// and 2.56). First `pull.autoStash`, when it is set and the git CtrlGit runs knows it
+/// ([`PULL_AUTOSTASH_GIT`]; the release review of 0.30.1, I1). Then a pull that rebases follows
+/// `rebase.autoStash`, and one that merges what `git merge` reads: `merge.autoStash`, then
+/// `--autostash` or `--no-autostash` in `branch.<name>.mergeOptions` ([`merge_autostash_on`];
+/// minor 2 of that review). A fast-forward only pull, and one in git's own mode, rebase when the
+/// rebase setting that applies says so (`branch.<name>.rebase`, else `pull.rebase`, as
+/// [`pull_args`] reads it), and merge otherwise, `pull.ff = only` included. Read in process
+/// when possible: no git process. The git's version is the one the window's git check read;
+/// asked only with `pull.autoStash` set.
 pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> bool {
     if options.autostash {
         return true;
+    }
+    if let Some(on) = pull_autostash_setting(root) {
+        return on;
     }
     let text = |key: &str| config_text(root, key);
     let rebases = match mode {
@@ -181,14 +194,26 @@ pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> boo
                 })
         }
     };
-    setting_autostashes(
-        root,
-        if rebases {
-            AutostashSetting::Rebase
-        } else {
-            AutostashSetting::Merge
-        },
-    )
+    if rebases {
+        setting_autostashes(root, AutostashSetting::Rebase)
+    } else {
+        merge_autostash_on(root, None)
+    }
+}
+
+/// The key of `pull.autoStash`, as git's documentation names it.
+pub const PULL_AUTOSTASH_KEY: &str = "pull.autoStash";
+
+/// `pull.autoStash` of the repository at `root`, when it is set and the git CtrlGit runs reads
+/// it ([`PULL_AUTOSTASH_GIT`]). With a git whose version is unknown, `true` counts (asking when
+/// git may not autostash costs a question) and `false` does not (not asking when it may would
+/// cost the files).
+pub fn pull_autostash_setting(root: &str) -> Option<bool> {
+    let on = super::config_bool(root, PULL_AUTOSTASH_KEY)?;
+    match super::git_version(root) {
+        Some((major, minor, _)) => ((major, minor) >= PULL_AUTOSTASH_GIT).then_some(on),
+        None => on.then_some(true),
+    }
 }
 
 /// The setting of git's configuration that turns its autostash on for a command run without
@@ -236,10 +261,11 @@ pub fn merge_autostashes(
     into: Option<&str>,
     fast_forward_only: bool,
 ) -> bool {
-    let (on, ff_only) = merge_settings(root, into, fast_forward_only);
-    if !on {
+    let options = branch_merge_options(root, into);
+    if !merge_options_autostash(root, options.as_deref()) {
         return false;
     }
+    let ff_only = merge_ff_only(root, options.as_deref(), fast_forward_only);
     let target = super::branch_revision(root, target);
     let into = match into {
         Some(branch) => super::branch_revision(root, branch),
@@ -260,37 +286,52 @@ pub fn merge_autostashes(
 
 /// Whether `git merge` into `into` (the branch checked out when `None`) runs with its autostash
 /// on, as the configuration and the branch's `mergeOptions` say, wherever the branches point:
-/// what a merge known only later (a pull request's, after its fetch) is asked about with. In
-/// process when possible.
+/// what a merge known only later (a pull request's, after its fetch) and a pull that merges are
+/// asked about with. In process when possible.
 pub fn merge_autostash_on(root: &str, into: Option<&str>) -> bool {
-    merge_settings(root, into, false).0
+    merge_options_autostash(root, branch_merge_options(root, into).as_deref())
 }
 
-/// `merge.autoStash` and `merge.ff=only` (git reads `only` as written), then
-/// `branch.<into>.mergeOptions`, which come after them, then the command line's `--ff-only`
-/// (`fast_forward_only`): whether the autostash is on and whether only a fast-forward is done.
-fn merge_settings(root: &str, into: Option<&str>, fast_forward_only: bool) -> (bool, bool) {
-    let mut on = setting_autostashes(root, AutostashSetting::Merge);
-    let mut ff_only =
-        fast_forward_only || config_text(root, "merge.ff").is_some_and(|value| value == "only");
+/// `branch.<into>.mergeOptions` (the branch checked out when `into` is `None`), which
+/// `git merge` reads after the rest of its configuration and before its command line.
+fn branch_merge_options(root: &str, into: Option<&str>) -> Option<String> {
     let branch = match into {
         Some(branch) => Some(branch.to_string()),
         None => super::current_branch_name(root),
     };
-    if let Some(options) =
-        branch.and_then(|branch| config_text(root, &format!("branch.{branch}.mergeOptions")))
-    {
-        for option in options.split_whitespace() {
-            match option {
-                "--autostash" => on = true,
-                "--no-autostash" => on = false,
-                "--ff-only" if !fast_forward_only => ff_only = true,
-                "--ff" | "--no-ff" if !fast_forward_only => ff_only = false,
-                _ => {}
-            }
+    branch.and_then(|branch| config_text(root, &format!("branch.{branch}.mergeOptions")))
+}
+
+/// `merge.autoStash`, then the last `--autostash` or `--no-autostash` of the branch's
+/// `options`: whether `git merge` autostashes.
+fn merge_options_autostash(root: &str, options: Option<&str>) -> bool {
+    let mut on = setting_autostashes(root, AutostashSetting::Merge);
+    for option in options.unwrap_or_default().split_whitespace() {
+        match option {
+            "--autostash" => on = true,
+            "--no-autostash" => on = false,
+            _ => {}
         }
     }
-    (on, ff_only)
+    on
+}
+
+/// `merge.ff=only` (git reads `only` as written), then the branch's `options`, which come after
+/// it, then the command line's `--ff-only` (`fast_forward_only`): whether only a fast-forward
+/// is done. Read only when the autostash is on.
+fn merge_ff_only(root: &str, options: Option<&str>, fast_forward_only: bool) -> bool {
+    if fast_forward_only {
+        return true;
+    }
+    let mut ff_only = config_text(root, "merge.ff").is_some_and(|value| value == "only");
+    for option in options.unwrap_or_default().split_whitespace() {
+        match option {
+            "--ff-only" => ff_only = true,
+            "--ff" | "--no-ff" => ff_only = false,
+            _ => {}
+        }
+    }
+    ff_only
 }
 
 /// What turns git's autostash on for a merge into `into` (the branch checked out when `None`),

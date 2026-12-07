@@ -496,7 +496,8 @@ test core `a_merge_or_a_rebase_autostashes_as_the_git_configuration_says` e
 `a_merge_autostashes_as_the_branch_options_and_merge_ff_say`. I3: prima del proprio `git apply --3way` (*Apply file
 from stash*, *Apply Patch*), senza un'operazione in corso e senza file in conflitto, CtrlGit azzera i vecchi record
 resolve-undo (`git update-index --clear-resolve-undo`, `ops::conflict::forget_old_resolutions`), come fa già `git
-stash apply`: un processo git in più solo su quel ramo, e git riscrive l'indice solo se c'erano record. *Restart*
+stash apply`: due processi git in più su *Apply file from stash* (`ls-files -u` e `update-index`) e uno su *Apply Patch*, solo su quel ramo, e git riscrive l'indice solo se c'erano record (corretto il 07/12/2026 dalla
+revisione della 0.30.1, minore 7, che era "un processo git in più"). *Restart*
 resta com'era (tutti i record). Test core in `tests/conflict_sides.rs` (tre falliscono senza la correzione), e2e in
 `e2e_tests/conflicts.rs`. Due contro-revisioni: la prima ha confermato otto punti; la regola provata allora per I3
 (lo stage 2 del record uguale a `HEAD`) è caduta alla seconda, che ha mostrato un vecchio merge risolto con *ours* e

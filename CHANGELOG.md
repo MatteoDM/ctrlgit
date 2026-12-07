@@ -33,6 +33,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   records before its own 3-way apply, when no merge, rebase, cherry-pick or revert is in
   progress and no file is in conflict, as `git stash apply` does itself: restarting then
   restarts that apply's conflicts alone.
+- **A pull reads `pull.autoStash`, and a pull that merges the branch's `mergeOptions`.** With
+  *Pull with autostash* off, a pull asks before git's autostash deletes what it does not save
+  also when `pull.autoStash` is on (Git 2.51 and later, where it decides alone, over
+  `merge.autoStash` and `rebase.autoStash`), and, for a pull that merges, when the branch's
+  `mergeOptions` say `--autostash`. It used to pull with no question, and the files were gone;
+  with `pull.autoStash` off over `merge.autoStash` it asked although git did not autostash. No
+  extra git command with the built-in reader (the default): the settings are read in process and
+  the git's version is the one CtrlGit already read.
+- **The message after *Stash Anyway* no longer reads "push.;".** A rebase's message ended with a
+  period before the note on what the bin took (*…may need a force push.; 'x/' is in the
+  Trash*); the note now follows its last word, as after an error.
 
 ## [0.30.0] - 2026-12-07
 

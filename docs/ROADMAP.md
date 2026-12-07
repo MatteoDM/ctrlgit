@@ -161,10 +161,6 @@ Tra parentesi, i client che ce l'hanno.
     diverso da `head`, le cui `mergeOptions` la domanda allora non legge (`merge.autoStash` sì).
     **Fatto quando** un e2e con una CLI finta li copre, o il codice mostra che non passano da
     `merge --ff-only`;
-  - **il pull e le `branch.<b>.mergeOptions`**: `merge_autostashes` le legge (`--autostash`,
-    `--no-autostash`, `--ff-only`), `pull_autostashes` no, mentre il `git merge` lanciato da `git pull`
-    le legge quando il pull non passa `--[no-]autostash`. Da verificare con git e, se serve, da
-    correggere come I1, con un test core;
   - **I3, un `git apply --3way` lanciato fuori da CtrlGit**: CtrlGit azzera i vecchi record
     resolve-undo prima del proprio `git apply --3way` (*Apply file from stash*, *Apply Patch*); dopo
     uno lanciato dal terminale, con un merge committato che ha lasciato i suoi record, *Restart
@@ -172,6 +168,75 @@ Tra parentesi, i client che ce l'hanno.
     quando** *Restart* fuori da un'operazione prende solo i record dei file che CtrlGit o git hanno
     messo in conflitto dopo l'ultimo commit (per esempio ricordandoli in `.git/ctrlgit/`), con un test
     core.
+
+- [ ] **L'autostash della configurazione e I3: ciò che la revisione della 0.30.1 ha lasciato**
+  ([`reviews/REVISIONE_RELEASE_0.30.1.md`](reviews/REVISIONE_RELEASE_0.30.1.md), 07/12/2026; I1 e i
+  minori 1 e 2 corretti prima della release, il pull e le `branch.<b>.mergeOptions` compresi). Ogni
+  punto rimanda al suo minore:
+  - **la configurazione letta in processo resta vecchia** (minore 3): il timbro del pool dei
+    repository (`git/inproc.rs`, `config_files_stamp`) non guarda i file di `include.path` /
+    `includeIf` né `HEAD` (`includeIf "onbranch:"`); *Merge*, i fast-forward e *Rebase onto* non
+    chiedono con `merge.autoStash` messo in un file incluso dopo la prima lettura, o dopo un cambio
+    di ramo. **Fatto quando** le decisioni dell'autostash leggono da un'apertura gix fuori dal pool
+    (0 processi git), e poi il timbro guarda anche i file inclusi e `HEAD`, con i due test core del
+    verificatore (file incluso, `onbranch:`). **S–M**;
+  - **il checkout di un ramo remoto decide dai rami letti dalla finestra** (minore 4,
+    `local_tracking` in `app.rs`): un upstream preso da terminale prima del refresh fa partire il
+    fast-forward senza domanda. **Fatto quando** un ramo remoto passa sempre da
+    `queue_asking_git_autostash` con una funzione del core che usa la logica di `checkout` (0
+    processi senza le impostazioni), con l'e2e dei due clic a 0 ms. **S–M**;
+  - **I3, i record resolve-undo** (minori 5–10): 5, `forget_old_resolutions` gira prima di un `git
+    apply --3way` che poi rifiuta, e il record della risoluzione sparisce (**Fatto quando**
+    l'azzeramento avviene dopo un `--3way` che ha lasciato conflitti, con il test core `c4_…`); 6, un
+    apply riuscito azzera anche il record di una risoluzione non committata, come `git stash apply`
+    (**Fatto quando** la guida lo dice in una riga); 7, due processi in più su *Apply file from
+    stash* e uno su *Apply Patch* (**Fatto quando** senza record, il caso comune, non parte nessun
+    processo: `inproc::has_resolve_undo` e `inproc::unmerged_paths`, con il conto in un test core);
+    8, un errore di lettura dei conflitti azzera in `patch.rs` e non in `stash.rs` (**Fatto quando**
+    `patch.rs` non azzera, come `stash.rs`); 9, con un sequencer fermo dopo un pick committato a mano
+    *Restart* rimette in conflitto la risoluzione già committata (**Fatto quando** *Restart* lascia
+    i file la cui risoluzione è già in `HEAD`, con il test core `c5_…`); 10, l'e2e di I3 chiama
+    `ops::stash_apply_file` invece del clic (**Fatto quando** un e2e clicca *Apply file from stash*
+    e uno *Apply Patch*). **S** ciascuno;
+  - **i processi git con "Git only"** (minore 11): con `inProcessReads` spento, o un'apertura in
+    processo fallita, 1–4 processi in più prima di merge, rebase, fast-forward e checkout di un
+    remoto anche senza le impostazioni (dal 07/12, con la correzione della 0.30.1, `merge.ff` è
+    letto solo con l'autostash acceso: il merge ne lancia 3). Anche il pull, con qualcosa di mezzo:
+    dalla correzione di I1 e del minore 2 legge `pull.autoStash` e, per un pull che fa merge,
+    `branch.<b>.mergeOptions`: pull in merge da 1 a 4 processi, in rebase da 1 a 2, nel modo di git
+    da 4 a 5 (se fa rebase) o 7 (se fa merge; `symbolic-ref` letto due volte), misurato dalla
+    contro-revisione con `CTRLGIT_NO_INPROC=1`. **Fatto quando** un solo `git config -z
+    --get-regexp` legge tutte le chiavi dell'autostash (pull compreso), con un e2e in modalità "Git
+    only" che conta i processi del merge e del pull. **S**;
+  - **le `mergeOptions` lette più semplici di git** (minore 12, `split_whitespace`): `'--autostash'`
+    tra virgolette, un'abbreviazione (`--autos`), `--allow-unrelated-histories --autostash` su
+    storie senza commit comune. **Fatto quando** sono lette come le legge git (`split_cmdline`,
+    abbreviazioni univoche, `--allow-unrelated-histories`), con un test core per ciascuna. **S**;
+  - **falsi positivi rari, solo con l'autostash già acceso** (minore 13): `pull.twohead=resolve`,
+    `includeIf "gitdir:"` del principale in un worktree collegato, `includeIf hasconfig:` con
+    2.35.8, il `pull --rebase` di 2.35.8 che fa solo un fast-forward. **Fatto quando** ognuno è
+    corretto o scritto nei *Limiti noti*. **S**;
+  - **due azioni uguali di fila aprono due domande** (minore 14, `git_autostash.rs`, `id:
+    next_run_id()`). **Fatto quando** merge, fast-forward e rebase usano `same_as_alike()` come pull e
+    stash, con un e2e del doppio clic. **S**;
+  - **un'azione cliccata subito dopo potrebbe passare avanti** (minore 15: senza autostash, con la
+    lista più vecchia di 3 s, merge, rebase e fast-forward passano da un thread prima della coda;
+    sospetto da lettura, non riprodotto). **Fatto quando** un e2e mostra che un *Push* cliccato subito
+    dopo parte dopo, o la coda prenota il posto al clic. **S**;
+  - **i testi della domanda** (minori 16 e 17): `--autostash` sembra un trattino solo nel font
+    dell'app (**Fatto quando** è tra virgolette o in un riquadro, con il test unitario della
+    domanda); "Before the checkout" quando l'autostash parte nel `merge --ff-only` che segue
+    (**Fatto quando** il checkout di un remoto nomina il fast-forward, con il test unitario). **S**;
+  - **la domanda del pull non nomina l'impostazione** che accende l'autostash (`pull.autoStash`,
+    `rebase.autoStash`, `merge.autoStash`, le `mergeOptions`), come fanno merge e rebase: con *Pull
+    with autostash* spento l'utente non sa perché git lo farà (dalla contro-revisione delle
+    correzioni della 0.30.1; era così anche prima). **Fatto quando** `Autostashes::Pull` nomina
+    l'impostazione letta sul thread, con il test unitario della domanda e l'e2e del pull. **S**;
+  - **`idle()` è vero mentre la lettura della domanda è in volo** (minore 18). **Fatto quando** la
+    skill `write-tests` dice di aspettare anche `reads_pending == 0`. **S**;
+  - **un'azione persa senza messaggio se il repository cambia durante la lettura** (minore 19,
+    `apply_read_answers`): lo stesso punto del cambio di scheda nella voce della fase 4 qui sotto.
+    **Fatto quando** la barra di stato lo dice, con un e2e. **S**.
 
 - [ ] **L'autostash che chiede: ciò che la fase 4 ha lasciato** (fase 4 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026,
@@ -222,7 +287,9 @@ Tra parentesi, i client che ce l'hanno.
     stash lancia un `git ls-files` per ogni cosa di mezzo (`working_tree_guard.rs:4083`; **Fatto
     quando** usa `command_line_batches` come i discard, con il conto dei processi in un test);
     minore 13, *Interactive rebase completed.; 'x/' is in the Trash* dopo *Stash Anyway* del
-    rebase dell'editor (**Fatto quando** la punteggiatura è una sola, con un e2e); minore 36, il pull
+    rebase dell'editor: la punteggiatura è corretta il 07/12/2026 con il minore 1 della revisione
+    della 0.30.1 (`with_the_bin_note`, test unitario), resta l'e2e (**Fatto quando** un e2e del
+    rebase dell'editor con *Stash Anyway* controlla il messaggio); minore 36, il pull
     dopo *Stash Anyway* gira come lavoro in coda e salta `lfs_auto_prune()` (`messages.rs:1061`;
     **Fatto quando** lo fa come il pull senza domanda, con un e2e).
 
