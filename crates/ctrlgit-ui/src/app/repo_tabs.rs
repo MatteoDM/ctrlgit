@@ -873,6 +873,10 @@ impl CtrlGitApp {
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
         self.is_refreshing = true;
+        self.refresh_started_at = Instant::now();
+        // The list of changes shown next is the cache's, or none: read again before it is
+        // trusted (`app/git_autostash.rs`).
+        self.working_read_at = None;
         self.refresh_cursor = None;
         self.pending_full_refresh = false;
         self.next_auto_fetch = Instant::now() + FIRST_AUTO_FETCH_DELAY;

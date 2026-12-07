@@ -25,8 +25,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   over (or deleted) the file as it was, a resolution half done by hand included, as git does.
   With *Move discarded files to the bin* on, a file that is not already the version kept now
   goes to the bin first, and the status bar says so (*Used incoming version for 'logo.png';
-  'logo.png' as it was is in the Trash*). The file is compared by its content, as git stores
-  it, never by its conflict markers. A folder where the file goes, which git deletes with all it
+  'logo.png' as it was is in the Trash*), with more room on the bar to say it whole (its tooltip
+  has it all on a narrow window). The file is compared by its content, as git stores it, never by
+  its conflict markers. A folder where the file goes, which git deletes with all it
   holds, goes to the bin too; a Git repository there is refused, and with the bin off so is
   anything else there. With the bin off the side is written over the file as before.
 - ***Restart Conflict Resolution* puts what was written to resolve the conflicts in the bin
@@ -39,22 +40,28 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   window goes on while git compares, bins and writes (2 to 5 processes, each slow under an
   antivirus), the buttons wait meanwhile, and a second click says to wait instead of running
   again. The next conflict opens once it is done, as before, and only in the repository it was
-  clicked in.
+  clicked in; the tab you went to meanwhile stays shown, and a restart of one file leaves another
+  file you opened in the merge tool meanwhile as it is, with the picks not saved yet.
 - **Queued git commands answer as soon as git ends.** Every command that can be cancelled (the
   queued actions such as staging and committing, pull, push, fetch) was checked every 20 ms, so
   each one took at least that long even when git needed 2 ms; it is now checked after 1 ms, then
   less and less often up to every 20 ms. Cancel still stops it within 20 ms.
-- **A pull, rebase or drop with git's autostash asks before it deletes what the autostash does
-  not save.** git's `--autostash` saves only the changes to tracked files, then resets the
-  working tree: a folder made where the last commit has a file, with the ignored or untracked
-  files in it, and an untracked or ignored file where it has a folder, were deleted with no word.
-  A pull with *Pull with autostash* on (or off, with `rebase.autoStash` or `merge.autoStash` in
-  the git configuration), the interactive editor's rebase, a drop that replays commits, a squash
-  and a fixup now name those files first (*Autostash Would Delete Files*): **Stash Anyway** puts
-  them in the bin, then runs, and its message names what the bin took; **Cancel** changes
-  nothing. A folder that holds a Git repository is refused, saying why. What could be in the way
-  is read from the list of changes on screen: nothing deleted, no question and no extra git
-  command.
+- **A pull, the interactive editor's rebase, a drop, a squash or a fixup with git's autostash
+  asks before it deletes what the autostash does not save.** git's `--autostash` saves only the
+  changes to tracked files, then resets the working tree: a folder made where the last commit
+  has a file, with the ignored or untracked files in it, and an untracked or ignored file where
+  it has a folder, were deleted with no word. A pull with *Pull with autostash* on (or off, with
+  `rebase.autoStash` or `merge.autoStash` in the git configuration), the interactive editor's
+  rebase, a drop that replays commits, a squash and a fixup now name those files first
+  (*Autostash Would Delete Files*): **Stash Anyway** puts them in the bin, then runs, and its
+  message names what the bin took; **Cancel** changes nothing. A folder that holds a Git
+  repository is refused, saying why. What could be in the way is read from the list of changes
+  on screen while it is fresh (the window focused, the list read a moment ago): nothing deleted,
+  no question and no extra git command. When the list may be older than the disk (the window
+  without the focus, the click that brings it back from a terminal, a refresh on its way, a list
+  read more than a few seconds ago), one `git diff` reads the working tree first. The merges,
+  rebases and fast-forwards that git's configuration autostashes are not asked about yet (see
+  *Known issues*).
 - **A stash of the whole working tree asks before its reset deletes what it does not save.** The
   toolbar's *Stash*, *Quick stash all changes*, the graph's *Stash Changes* and *Stash Changes…*
   (whole tree) name the ignored files (without *Include untracked*, the untracked ones too) where
@@ -62,7 +69,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   which git's stash threw away, and put them in the bin on **Stash Anyway** (*Stash Would Delete
   Files*); a Git repository the stash would delete is refused. The look takes two git commands on
   a thread, about 15% of the stash's own time on a 5,000-file repository under Windows and 9% on
-  a 50,000-file one.
+  a 50,000-file one. A second click on *Stash* or *Pull* while the first one is read asks once.
 - **A discard's question names an ignored file where git puts back a folder as an ignored
   file.** A committed folder replaced by a file the repository ignores shows in the list only
   as its files deleted; with the bin on, discarding them puts that file in the bin first so the
@@ -74,7 +81,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - ***Restart Conflict Resolution* of a file one side deleted brings the file back.** After a
   modify/delete conflict was resolved by deleting the file, restarting it put the conflict back
   in git but left the file deleted; it is now written as git's merge left it, with the side that
-  has it.
+  has it, and no failed git command shows in the Git Console on the way.
 - **The status bar keeps saying how a conflict was resolved.** *Used incoming version for '…'*,
   *Resolved '…'* and *Restarted conflict resolution…* were replaced by *Repository refreshed*
   a moment later.
@@ -83,9 +90,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   git's error, though the commit was recorded and the conflict resolved; it now says both.
 - **The side that deletes a submodule in conflict no longer deletes the work inside it.** It ran
   `git rm -f`, which took the submodule's folder with its changes, untracked and ignored files
-  for good. Its folder is now read first: the side is refused while the submodule holds changes,
-  untracked or ignored files, or a Git repository of its own, and the status bar says what to do;
-  a clean submodule goes, its history kept.
+  for good. Its folder is now read first: the side is refused while the submodule holds changes
+  (a file marked *Assume Unchanged* or *Skip Worktree* with local changes included), untracked or
+  ignored files, or a Git repository of its own, and the status bar says what to do; a clean
+  submodule goes, its history kept.
 - ***Restart Conflict Resolution* is offered in the command palette only where the banner's
   button is** (something staged or edited), and says *Nothing to restart* instead of restarting
   "1 file" when there was nothing.
@@ -109,7 +117,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   with an embedded repository at another commit, a folder holding only such a file, or a folder
   holding a submodule whose only other change is a file in git's way kept with the bin off, said
   *Discarded the other changes, but …* though nothing had changed; it now says *Nothing was
-  discarded: …*, with the same reasons.
+  discarded: …*, with the same reasons. A staged change that the discard takes back counts as
+  discarded, also when the file on disk holds the committed version again.
 - **A Git repository put where a committed file was is no longer deleted with its history.** A
   committed file (or link) replaced by a repository at its very path (the file deleted, then a
   clone made with its name; git lists it as ` T a`) was deleted, history and all, by *Discard*
@@ -123,7 +132,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The command palette finds the repository's files once its `>` is taken away.** Opened with
   Ctrl+Shift+P, then with the `>` deleted, it searched the file list of the last Ctrl+P, which
   missed the files added since, or none in a repository where Ctrl+P was never used (*No matching
-  results*). It now lists the files then, as Ctrl+P does.
+  results*). It now lists the files then, as Ctrl+P does, also when the list arrives while the
+  `>` is typed back.
+
+### Known issues
+- **A merge, rebase or fast-forward that git's configuration autostashes does not ask first.**
+  With `merge.autoStash` or `rebase.autoStash` set in the git configuration, *Merge*, *Rebase
+  onto*, the fast-forwards (the branch menus, the graph's menu, dragging a branch), the update of
+  a pull request's branch and the checkout of a remote branch followed by its fast-forward run
+  git's autostash without the question a pull asks: what the autostash does not save (an ignored
+  file in a folder made where the last commit has a file, say) is deleted for good, as `git
+  merge` or `git rebase` does on the command line. Until it is fixed, commit or stash such files
+  yourself before these actions, or leave those two settings off.
 
 ## [0.29.1] - 2026-12-06
 

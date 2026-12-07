@@ -10,13 +10,17 @@
 //! When nothing would, nothing more is asked.
 //!
 //! For git's autostash, what may stand in the way comes from the list of changes the window
-//! already read: a file deleted, or of another type. With none listed (nearly always) the action
-//! starts as before, with no read and no git process; with some, a `stat` of each on a thread,
-//! and no git process unless a file of another type is not a submodule (one `git diff`). A stash
-//! reads on a thread first (ignored files and the marks are in no list): two git processes, 150
-//! ms on a repository of 5 000 files on Windows, against a second for the stash itself (the
-//! numbers are in the plan, phase 4). *Stash Anyway* reads again before the first command and
-//! stops when something the question did not name would now go.
+//! already read, while that list is fresh ([`CtrlGitApp::shown_list_may_be_old`]): a file
+//! deleted, or of another type. With none listed (nearly always) the action starts as before,
+//! with no read and no git process; with some, a `stat` of each on a thread, and no git process
+//! unless a file of another type is not a submodule (one `git diff`). A list that may be old (the
+//! window without the focus, a refresh on its way, the focus back since it was read, or read more
+//! than [`FRESH_LIST`] ago) is not trusted: one `git diff` on the thread reads it (the release
+//! review of 2026-12-07, I1: the click that brings the window back from a terminal came before
+//! the list, and git's autostash deleted what the question was for). A stash reads on a thread
+//! first (ignored files and the marks are in no list): two git processes, against the stash's own
+//! (the numbers are in the plan, phase 4, and `bench_stash_read`). *Stash Anyway* reads again
+//! before the first command and stops when something the question did not name would now go.
 
 use super::*;
 use std::sync::Arc;
@@ -51,7 +55,8 @@ pub struct GitAutostashRun {
     /// process on the thread before the question.
     pub pull: Option<(ctrlgit_core::ops::PullMode, ctrlgit_core::ops::PullOptions)>,
     /// This request, told apart from another one alike (two squashes waiting behind a dialog):
-    /// `offer_modal` drops a question the same as one waiting, by its `Debug`.
+    /// `offer_modal` drops a question the same as one waiting, by its `Debug`. 0 for an action
+    /// whose second click is the same request ([`GitAutostashRun::same_as_alike`]).
     pub id: u64,
     pub job: super::hooks::JobAction,
 }
@@ -102,6 +107,13 @@ impl GitAutostashRun {
             pull: Some((mode, options)),
             ..Self::new(label, "pull", "Nothing was pulled", retryable, job)
         }
+    }
+
+    /// This run, the same request as any other alike: the toolbar's *Pull* or *Stash* clicked
+    /// twice asks once (`offer_modal` drops the second question, as for the actions before
+    /// they asked: the release review of 2026-12-07, minor 7).
+    pub(crate) fn same_as_alike(self) -> Self {
+        Self { id: 0, ..self }
     }
 
     /// `job`, a stash of the whole working tree named `label`.
@@ -184,6 +196,11 @@ pub(super) fn the_stash_saves_something(repo: &RepoState, include_untracked: boo
             }
         })
 }
+
+/// How long after its read started the list of changes on screen is trusted to tell what git's
+/// autostash may delete, the window focused all along: the periodic refresh reads it every 5 s
+/// by default, and a change made on disk in that time by another program is seen only by git.
+pub(super) const FRESH_LIST: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What the list of changes says may stand where the autostash's reset writes a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +337,28 @@ pub(super) fn git_autostash_question(
 }
 
 impl CtrlGitApp {
+    /// Whether the list of changes of `root` on screen may miss what was done on disk since it
+    /// was read, so that what an autostash or a stash would delete is read with git instead
+    /// (the release review of 2026-12-07, I1): it is another repository's, or none; the window
+    /// has no focus (a terminal or a build may be at work, and the list is read every 30 s
+    /// then); a refresh is on its way (it was asked because something changed, or because the
+    /// focus came back: the click that brings the window back lands before it); the list was
+    /// read before the focus came back; or its read started more than [`FRESH_LIST`] ago. No
+    /// git process and no file system call.
+    pub(super) fn shown_list_may_be_old(&self, root: &str) -> bool {
+        let shown = self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.root == root && self.repo_root == root);
+        let Some(read_at) = self.working_read_at.filter(|_| shown) else {
+            return true;
+        };
+        !self.window_focused
+            || self.is_refreshing
+            || self.focus_regained_at.is_some_and(|back| read_at < back)
+            || read_at.elapsed() > FRESH_LIST
+    }
+
     /// Runs `run` in the repository at `root` (the one shown), asking first when it would
     /// delete something ([`ctrlgit_core::ops::git_autostash_preview`],
     /// [`ctrlgit_core::ops::stash_preview`]); when nothing would go, `unasked` starts the action
@@ -338,7 +377,13 @@ impl CtrlGitApp {
         let read: Read = match run.resets {
             Resets::GitAutostash => {
                 let shown = self.repo_state.as_ref().filter(|repo| repo.root == root);
-                let written = match in_the_way_read(shown) {
+                // A list that may be old is not trusted: git reads what is on disk now.
+                let read = if self.shown_list_may_be_old(root) {
+                    InTheWayRead::WithGit
+                } else {
+                    in_the_way_read(shown)
+                };
+                let written = match read {
                     InTheWayRead::Nothing => return unasked(self),
                     InTheWayRead::Listed(listed) => Some(listed),
                     InTheWayRead::WithGit => None,
@@ -358,11 +403,21 @@ impl CtrlGitApp {
                 // A stash with nothing to save resets nothing ("No local changes to save"):
                 // asking, and binning a file marked Assume Unchanged on *Stash Anyway*, would
                 // take it from the disk for nothing (counter-review of phase 4).
+                // From the list only while it is fresh; one that may be old is asked of git on
+                // the thread (one `git status`): a change made since (a tracked file and one
+                // marked Assume Unchanged edited in a terminal) is stashed, and the reset writes
+                // over the marked file (the release review of 2026-12-07, minor 9).
                 let shown = self.repo_state.as_ref().filter(|repo| repo.root == root);
-                if shown.is_some_and(|repo| !the_stash_saves_something(repo, include_untracked)) {
+                let old = self.shown_list_may_be_old(root);
+                if !old
+                    && shown.is_some_and(|repo| !the_stash_saves_something(repo, include_untracked))
+                {
                     return unasked(self);
                 }
                 Box::new(move |root| {
+                    if old && !ctrlgit_core::ops::stash_saves_something(root, include_untracked)? {
+                        return Ok(ctrlgit_core::ops::WorkingTreePreview::default());
+                    }
                     ctrlgit_core::ops::stash_preview(root, include_untracked, nothing_done)
                 })
             }
@@ -415,7 +470,8 @@ impl CtrlGitApp {
             ctrlgit_core::ops::stash_push(root, None, false, Some(MESSAGE))
                 .map(|()| "Stash completed".to_string())
                 .map_err(|e| failed("Stash failed", e))
-        });
+        })
+        .same_as_alike();
         let root = self.repo_root.clone();
         self.ask_git_autostash_then(&root, run, |app| {
             app.run_git_action_async("Stash", |root| {

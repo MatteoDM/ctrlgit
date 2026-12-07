@@ -365,11 +365,15 @@ impl WorkingTreePreview {
                     one(&staged, "it is", "they are"),
                 ),
             };
+            // "so no list of changes shows its changes on disk": a staged change of it is in
+            // *Staged* (the release review of 2026-12-07, minor 5: "which no list of changes
+            // shows" was said of a file listed there).
             sentences.push(format!(
-                "{} {} marked Assume Unchanged, which no list of changes shows: {what} \
-                 (Locally Ignored Files lists {}).",
+                "{} {} marked Assume Unchanged, so no list of changes shows {} changes on disk: \
+                 {what} (Locally Ignored Files lists {}).",
                 quoted(&assumed),
                 one(&assumed, "is", "are"),
+                one(&assumed, "its", "their"),
                 one(&assumed, "it", "them"),
             ));
         }
@@ -398,11 +402,12 @@ impl WorkingTreePreview {
         let in_the_way = self.kept_for(KeptWhy::InTheWay);
         if !in_the_way.is_empty() {
             sentences.push(format!(
-                "{} {} where git puts back what it has, and {} with the bin off: no list of \
-                 changes shows what is there.",
+                "{} {} where git puts back what it has, and {} with the bin off: the list \
+                 of changes may not show all {}.",
                 quoted(&in_the_way),
                 one(&in_the_way, "stands", "stand"),
                 one(&in_the_way, "stays", "stay"),
+                one(&in_the_way, "it holds", "they hold"),
             ));
         }
         let conflicts = self.kept_for(KeptWhy::Conflict);

@@ -1,9 +1,10 @@
-//! What the guard's read before a user's stash with the untracked files would cost (the
-//! restructuring's residues, phase 4): the read the checkout's autostash makes before its `git
-//! stash push --include-untracked` ([`WorkingTreeAction::CheckoutWithAutostash`], the whole
-//! working tree, what *Stash* of the toolbar and *Quick stash all changes* stash), against the
-//! stash itself: CtrlGit's `stash_push` (what the user waits for) and `git stash push -u` alone.
-//! A read limited to the paths of *Quick Stash Files* reads no more than this one.
+//! What the read before a user's stash of the whole working tree with the untracked files costs
+//! (the restructuring's residues, phase 4): [`stash_preview`] with `include_untracked`, the read
+//! the window makes before *Stash* of the toolbar, *Quick stash all changes* and the graph's
+//! *Stash Changes* (the release review of 2026-12-07, minor 12: this measured the checkout's
+//! autostash read, which the window does not make there), against the stash itself: CtrlGit's
+//! `stash_push` (what the user waits for) and `git stash push -u` alone. A stash of paths or of
+//! the staged changes reads nothing.
 //!
 //! The repository is made in the temp directory: `CTRLGIT_BENCH_FILES` tracked files (default
 //! 5 000) in folders of 100, of which `CTRLGIT_BENCH_MODIFIED` (default 50) are changed and
@@ -15,7 +16,7 @@
 
 mod common;
 
-use ctrlgit_core::ops::{WorkingTreeAction, stash_push, working_tree_preview};
+use ctrlgit_core::ops::{stash_preview, stash_push};
 use ctrlgit_core::{clear_git_command_log, get_git_command_log};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -118,8 +119,7 @@ fn bench_stash_read() {
         make_changes(&root, modified, untracked, round);
         clear_git_command_log();
         let started = Instant::now();
-        let preview = working_tree_preview(&text, &WorkingTreeAction::CheckoutWithAutostash)
-            .expect("the read");
+        let preview = stash_preview(&text, true, "Nothing was stashed").expect("the read");
         let read = started.elapsed();
         processes = get_git_command_log().len();
         assert!(preview.refusal.is_none(), "nothing in the way: {preview:?}");

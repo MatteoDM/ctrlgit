@@ -347,6 +347,12 @@ fn a_file_become_a_folder_goes_to_the_bin_first_or_stays() {
                     said.contains("'a/'") && said.contains("folder where git has a file"),
                     "{action}: {said}"
                 );
+                // What the list may miss is what the folder holds (the release review of
+                // 2026-12-07, minor 5).
+                assert!(
+                    said.contains("may not show all it holds"),
+                    "{action}: {said}"
+                );
             }
         }
     }
@@ -417,6 +423,11 @@ fn a_folder_become_a_file_goes_to_the_bin_first_or_stays() {
                 };
                 assert!(
                     said.contains("'d'") && said.contains("file where git has a folder"),
+                    "{action}: {said}"
+                );
+                // A file holds nothing: the list may miss the file itself.
+                assert!(
+                    said.contains("may not show it.") && !said.contains("all it holds"),
                     "{action}: {said}"
                 );
             }

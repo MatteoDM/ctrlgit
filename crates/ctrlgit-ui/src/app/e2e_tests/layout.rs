@@ -1233,3 +1233,36 @@ fn e2e_eframe_keeps_only_the_window() {
         assert!(!eframe::App::persist_egui_memory(&d.app));
     });
 }
+
+/// A message that says what the bin took ends with it: on a window 1440 or 1920 points wide the
+/// status bar shows it whole, the bin's part included (the release review of 2026-12-07, minor
+/// 22: *Used incoming version for 'logo.p…*, the rest only in the Git Console).
+#[test]
+fn e2e_the_status_bar_shows_whole_what_the_bin_took() {
+    run_isolated!("e2e_the_status_bar_shows_whole_what_the_bin_took", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository to load", |app| !app.is_refreshing);
+        let bin = ctrlgit_core::trash::bin_name();
+        let said = format!(
+            "Used incoming version for 'assets/logo.png'; 'assets/logo.png' as it was is in the \
+             {bin}"
+        );
+        for width in [1440.0, 1920.0] {
+            d.viewport = vec2(width, 1000.0);
+            d.app.set_status(said.clone());
+            d.settle();
+            let shown = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == said)
+                .unwrap_or_else(|| panic!("[{width}] not on the bar: {:?}", d.visible_labels()));
+            assert_eq!(
+                shown.rows.iter().sum::<usize>(),
+                said.chars().count(),
+                "[{width}] cut short on the bar"
+            );
+        }
+        d.viewport = VIEWPORT;
+    });
+}

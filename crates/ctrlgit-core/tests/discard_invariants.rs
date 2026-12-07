@@ -2389,6 +2389,43 @@ fn a_folder_discard_that_takes_back_only_a_staged_change_says_it_discarded() {
     );
 }
 
+/// The same for *Discard all changes* (the release review of 2026-12-07, minor 1): a file whose
+/// staged version was put back to `HEAD`'s on disk by hand (`MM`, then edited back), beside a
+/// file become a folder of the user's, kept with the bin off. The `reset` throws the staged
+/// version away, which its list of unstaged changes does not name: *Discarded the other
+/// changes*, not *Nothing was discarded*.
+#[test]
+fn a_discard_of_everything_that_takes_back_only_a_staged_change_says_it_discarded() {
+    let _bin = one_at_a_time();
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let area = Area::new("all_only_staged");
+    let parent = area.0.join("parent");
+    init(&parent);
+    commit_file(&parent, "keep.txt", "committed\n");
+    commit_file(&parent, "b", "committed\n");
+    write(&parent, "keep.txt", "staged\n");
+    git(&parent, &["add", "keep.txt"]);
+    write(&parent, "keep.txt", "committed\n");
+    fs::remove_file(parent.join("b")).unwrap();
+    write(&parent, "b/notes.txt", "the user's notes\n");
+    let preview = preview_of(&parent, &WorkingTreeAction::DiscardAll);
+    let root = parent.to_str().unwrap();
+    let message = match ctrlgit_core::ops::discard_all_asked(root, &preview) {
+        Err(AppError::PartlyDone(message)) => message,
+        other => panic!("not done in part: {other:?}"),
+    };
+    assert!(
+        message.starts_with("Discarded the other changes") && message.contains("'b/'"),
+        "{message}"
+    );
+    assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        fs::read_to_string(parent.join("b/notes.txt")).unwrap(),
+        "the user's notes\n",
+        "the folder stays"
+    );
+}
+
 /// Class 8 again (seed `0xf53069fae3594ec6`, found by the long run of phase 5): a folder that
 /// holds a gitlink is read by `git status` to tell whether its discard takes anything back
 /// besides the gitlink, and that read counted what stays too, here a committed folder become a

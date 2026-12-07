@@ -1676,6 +1676,11 @@ impl CommandPaletteModal {
                     if root == self.last_repo_root {
                         self.cached_files = files;
                         self.filter_dirty = true;
+                        // The candidates of the last search are indices into the list before:
+                        // a search of the `>` (commands) takes `filter_dirty` while the list
+                        // arrives, and the next file search would narrow those instead of the
+                        // new list (the release review of 2026-12-07, minor 25).
+                        self.file_candidates = None;
                     }
                     self.files_rx = None;
                 }
@@ -2654,5 +2659,36 @@ mod tests {
         );
         assert!(!modal.is_open);
         assert_eq!(modal.recent, vec![PaletteCommand::ALL[0]]);
+    }
+
+    /// The `>` taken away and a letter typed before the file list arrives (the search narrows
+    /// the empty list), then the `>` typed back while the list arrives, then taken away again:
+    /// the files of the new list are found, not the candidates of the empty one (the release
+    /// review of 2026-12-07, minor 25: *No matching results*).
+    #[test]
+    fn the_file_list_arriving_during_a_command_search_is_searched_whole() {
+        let mut modal = CommandPaletteModal::new();
+        modal.set_context(everything());
+        modal.is_open = true;
+        modal.last_repo_root = "/repo".to_string();
+        let ctx = egui::Context::default();
+        let frame = |modal: &mut CommandPaletteModal| {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let _ = modal.render(ui.ctx());
+            });
+            output.textures_delta.clear();
+        };
+        modal.query = "c".to_string();
+        frame(&mut modal);
+        assert!(modal.matching_files.is_empty());
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(("/repo".to_string(), vec!["dir/c.txt".to_string()]))
+            .unwrap();
+        modal.files_rx = Some(rx);
+        modal.query = ">c".to_string();
+        frame(&mut modal);
+        modal.query = "c".to_string();
+        frame(&mut modal);
+        assert_eq!(modal.matching_files, vec!["dir/c.txt".to_string()]);
     }
 }

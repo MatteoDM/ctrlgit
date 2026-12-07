@@ -594,6 +594,7 @@ impl CtrlGitApp {
         let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
         let follow_up = JobFollowUp::ConflictsRestarted {
             all: paths.is_none(),
+            paths: paths.clone().unwrap_or_default(),
             first,
         };
         let queued = self.queue_local_job_in(root, &label, Some(follow_up), move |root| {
@@ -625,22 +626,40 @@ impl CtrlGitApp {
     }
 
     /// Conflicts were put back in `root`, the repository shown: the merge tool opens `first`,
-    /// the first file in conflict (`None` when the job found nothing restarted).
-    pub(super) fn after_conflicts_restarted(&mut self, all: bool, first: Option<Option<String>>) {
+    /// the first file in conflict (`None` when the job found nothing restarted). A restart of
+    /// some files (`paths`) leaves alone the merge tool opened meanwhile on another file, with
+    /// the picks not saved yet (the release review of 2026-12-07, minor 15), and the tab shown
+    /// stays the one the user went to (minor 16).
+    pub(super) fn after_conflicts_restarted(
+        &mut self,
+        all: bool,
+        paths: &[String],
+        first: Option<Option<String>>,
+    ) {
         let Some(first) = first else {
             return;
         };
         if all {
             self.inspector_state.operation_message_key = None;
         }
+        let another_file = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| !paths.contains(&editor.path));
+        if !all && another_file {
+            return;
+        }
         self.close_conflict_editor();
         self.last_auto_opened_conflict_key = None;
         if let Some(path) = first {
+            let tab = self.active_tab;
             self.open_conflict_file(FileChange {
                 status: "C".to_string(),
                 path,
                 old_path: None,
             });
+            self.active_tab = tab;
         }
     }
 
@@ -728,7 +747,12 @@ impl CtrlGitApp {
             .as_ref()
             .map(|(message, _)| message.clone())
             .unwrap_or_default();
-        match self.open_next_conflict(&[path.to_string()]) {
+        // The tab shown stays the one the user went to while the job ran (the release review
+        // of 2026-12-07, minor 16: the next conflict brought the Graph back).
+        let tab = self.active_tab;
+        let next = self.open_next_conflict(&[path.to_string()]);
+        self.active_tab = tab;
+        match next {
             Err(error) => {
                 self.set_status(format!(
                     "{said}, but could not load the remaining conflicts: {error}"
