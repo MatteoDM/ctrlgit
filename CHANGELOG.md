@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-07
+
 ### Fixed
 - **A merge, rebase or fast-forward that git's configuration autostashes asks first.** With
   `merge.autoStash` or `rebase.autoStash` set in the git configuration (or `--autostash` in a
@@ -4517,7 +4519,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.1...HEAD
+[0.30.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.28.0...v0.29.0
