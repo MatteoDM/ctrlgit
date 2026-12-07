@@ -814,13 +814,14 @@ fn the_question_of_discard_all_says_the_staged_change_of_an_assume_unchanged_fil
 
     assert_eq!(
         note_for("assumed_clean", &["a.cfg"], &[]),
-        "'a.cfg' is marked Assume Unchanged, which no list of changes shows: it stays as it is \
-         (Locally Ignored Files lists it)."
+        "'a.cfg' is marked Assume Unchanged, so no list of changes shows its changes on disk: it \
+         stays as it is (Locally Ignored Files lists it)."
     );
     assert_eq!(
         note_for("assumed_staged", &["a.cfg"], &["a.cfg"]),
-        "'a.cfg' is marked Assume Unchanged, which no list of changes shows: its staged change is \
-         discarded, the file on disk stays as it is (Locally Ignored Files lists it)."
+        "'a.cfg' is marked Assume Unchanged, so no list of changes shows its changes on disk: its \
+         staged change is discarded, the file on disk stays as it is (Locally Ignored Files lists \
+         it)."
     );
     assert_eq!(
         note_for(
@@ -828,8 +829,8 @@ fn the_question_of_discard_all_says_the_staged_change_of_an_assume_unchanged_fil
             &["a.cfg", "b.cfg", "c.cfg"],
             &["b.cfg", "c.cfg"]
         ),
-        "'a.cfg', 'b.cfg', 'c.cfg' are marked Assume Unchanged, which no list of changes \
-         shows: 'a.cfg' stays as it is; the staged changes of 'b.cfg', 'c.cfg' are \
+        "'a.cfg', 'b.cfg', 'c.cfg' are marked Assume Unchanged, so no list of changes shows \
+         their changes on disk: 'a.cfg' stays as it is; the staged changes of 'b.cfg', 'c.cfg' are \
          discarded, the files on disk stay as they are (Locally Ignored Files lists them)."
     );
 }

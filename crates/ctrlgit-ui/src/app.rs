@@ -190,9 +190,11 @@ pub enum JobFollowUp {
     /// *Restart Conflict Resolution* (`CtrlGitApp::restart_conflicts`): the merge tool opens the
     /// first file in conflict, which the job read after it (`first`, unset when nothing was
     /// put back: the editor and the banner stay as they are). `all`: every conflict, whose
-    /// message written in the banner starts over.
+    /// message written in the banner starts over; else `paths`, the files restarted, and an
+    /// editor opened since on another file stays as it is.
     ConflictsRestarted {
         all: bool,
+        paths: Vec<String>,
         first: std::sync::Arc<std::sync::OnceLock<Option<String>>>,
     },
 }
@@ -918,6 +920,16 @@ pub struct CtrlGitApp {
 
     pub is_refreshing: bool,
     pub refresh_epoch: u64,
+    /// When the refresh in flight, or the last one, started.
+    pub(crate) refresh_started_at: Instant,
+    /// When the read of the list of changes on screen started: the list is the disk as it was
+    /// then or later. `None` until a refresh of the repository shown answered. What git's
+    /// autostash may delete is read from that list only while it is fresh
+    /// (`app/git_autostash.rs`, the release review of 2026-12-07, I1).
+    pub(crate) working_read_at: Option<Instant>,
+    /// When the window last got the focus back: a list read before then may miss what was done
+    /// meanwhile in a terminal.
+    pub(crate) focus_regained_at: Option<Instant>,
     pub last_periodic_refresh: Instant,
     pub last_refresh_interval_seconds: u32,
     pub refresh_tx: crossbeam_channel::Sender<RefreshMessage>,
@@ -1627,6 +1639,9 @@ impl CtrlGitApp {
 
             is_refreshing: false,
             refresh_epoch: 0,
+            refresh_started_at: Instant::now(),
+            working_read_at: None,
+            focus_regained_at: None,
             last_periodic_refresh: Instant::now(),
             last_refresh_interval_seconds: initial_refresh_interval,
             refresh_tx,
@@ -4402,8 +4417,8 @@ impl CtrlGitApp {
             JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
             JobFollowUp::TagsPushed { commits } => self.ci_tags_pushed(&commits),
             JobFollowUp::ConflictKept { path } => self.after_conflict_kept(&path),
-            JobFollowUp::ConflictsRestarted { all, first } => {
-                self.after_conflicts_restarted(all, first.get().cloned());
+            JobFollowUp::ConflictsRestarted { all, paths, first } => {
+                self.after_conflicts_restarted(all, &paths, first.get().cloned());
             }
             // Taken with the job's message where its result arrives.
             JobFollowUp::Expect { .. } => {}
@@ -6277,6 +6292,18 @@ pub(crate) fn is_warning_status(message: &str) -> bool {
         // restore said with it stays a failure).
         || (first.contains(ctrlgit_core::ops::SET_ASIDE_KEPT)
             && !first.contains(ctrlgit_core::ops::SET_ASIDE_NOT_ALL_BACK))
+}
+
+/// Whether a status-bar message says what the bin took ("…; 'logo.png' as it was is in the
+/// Trash", "(in the Recycle Bin)"): the status bar gives it the room to be read whole.
+fn says_what_the_bin_took(message: &str) -> bool {
+    // Drawn every frame: no allocation.
+    const IN_THE: &str = " in the ";
+    let first = message.lines().next().unwrap_or_default();
+    let bin = ctrlgit_core::trash::bin_name();
+    first
+        .match_indices(IN_THE)
+        .any(|(at, _)| first[at + IN_THE.len()..].starts_with(bin))
 }
 
 fn is_failure_status(message: &str) -> bool {

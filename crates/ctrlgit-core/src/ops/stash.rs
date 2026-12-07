@@ -90,6 +90,32 @@ pub fn stash_preview(
         .map(|preview| super::working_tree_preview::refused_by_the_bin(root, preview))
 }
 
+/// Whether `git stash push` of the whole working tree of `root` (with `include_untracked`,
+/// `--include-untracked`) would save something, read now: a change of a tracked file, staged or
+/// not, or with `include_untracked` an untracked file. Changes of submodules don't count, as git's
+/// stash ignores them, nor does a file marked *Assume Unchanged*. Without any, git says "No local
+/// changes to save" and resets nothing, so its reset deletes nothing either. For a list of
+/// changes that may be older than the disk (the release review of 2026-12-07, minor 9): one
+/// `git status`.
+pub fn stash_saves_something(root: &str, include_untracked: bool) -> AppResult<bool> {
+    let untracked = if include_untracked {
+        "--untracked-files=normal"
+    } else {
+        "--untracked-files=no"
+    };
+    let listed = git_exec(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--ignore-submodules=all",
+            untracked,
+        ],
+    )?;
+    Ok(!listed.is_empty())
+}
+
 /// *Stash Anyway* of the question that showed `shown` ([`stash_preview`]), before the stash:
 /// reads again and refuses, starting with `nothing_done`, when something the question did not
 /// name would now go; then the bin takes what goes, with the bin as the question said. Returns

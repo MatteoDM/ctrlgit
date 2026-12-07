@@ -16,6 +16,12 @@ Revisione della release del 06/12/2026: [`reviews/REVISIONE_RELEASE_2026-12-06.m
 I2 e il minore 10 corretti il 06/12/2026 dopo la v0.29.1; 14 dei 27 minori (1–5, 7, 8, 12–15, 22, 24, 25, uniti per tema; il 7 con ciò che resta del 6) sono nelle voci qui sotto che la citano; gli altri
 minori (11, 16–21, 26, 27) restano solo nel documento.
 
+Revisione della release del 07/12/2026: [`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md)
+(diff `v0.29.1..main`). I1, il testo di I2 (il titolo della voce del CHANGELOG e i *Known issues*) e i minori
+1, 2, 5, 7, 9, 12, 15, 16, 18, 22 e 25 corretti prima della release (*Correzioni del 07/12/2026* in fondo al
+documento); il codice di I2, I3 e tutti gli altri minori (3, 4, 6, 8, 10, 11, 13, 14, 17, 19–21, 23, 24, 26–36)
+sono nelle voci qui sotto che la citano.
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -103,35 +109,84 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Media priorità
 
+- [ ] **Merge, *Rebase onto* e fast-forward con l'autostash della configurazione cancellano senza
+  domanda** ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I2; prima nella voce dell'autostash qui sotto, dalla
+  contro-revisione della fase 4; nei *Known issues* del CHANGELOG della 0.30.0; non è una regressione).
+  Con `merge.autoStash=true` o `rebase.autoStash=true` e lo stato "di mezzo" (una cartella non
+  tracciata dove `HEAD` ha un file), *Merge 'feature' into 'main'* dal menu del ramo, *Rebase current
+  branch onto…*, i trascinamenti (*Merge*, *Rebase*, *Fast-forward*), il menu del grafo,
+  l'aggiornamento del ramo di una PR (`forge.rs:2511`, `merge --ff-only FETCH_HEAD`) e il checkout di
+  un remoto seguito dal fast-forward (`ops/branch.rs:197`) lanciano git senza la domanda: il reset
+  dell'autostash cancella ciò che lo stash non salva (provato con `x/build.log`, non nel Cestino), anche
+  quando il rebase poi fallisce. Dove: `app/actions.rs:318`, `:323`, `:338`, `:567`, `:712`, `:724`,
+  `:2073`, `:2087`; `app/graph_tab.rs:1424`, `:1587`, `:1596`; `forge.rs:2511`; `ops/branch.rs:197`.
+  **Fatto quando** queste azioni passano da `ask_git_autostash_then`, guardando prima la configurazione
+  in processo come `pull_autostashes`, con un e2e per ciascuna, e la riga dei *Known issues* è tolta.
+  **M.**
+
+- [ ] ***Restart Conflict Resolution* riporta in conflitto un file di un merge già committato**
+  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I3; non è una regressione, in v0.29.1 senza Cestino). I record
+  resolve-undo (REUC) di git sopravvivono al commit del merge e a `git apply --3way`, e li azzerano solo
+  checkout, merge, reset, stash e cherry-pick: dopo un *Apply file from stash* in conflitto, *Restart
+  Conflicts* prende `REUC ∪ unmerged` e rimette in conflitto, con le versioni del vecchio merge, anche il
+  file risolto e committato (che va nel Cestino); scegliere poi un lato annulla in silenzio la
+  risoluzione committata. `ops/conflict.rs:113-133`. **Fatto quando** un percorso del resolve-undo è
+  preso solo se la sua voce di stage 0 differisce da `HEAD` (una risoluzione non ancora committata, per
+  esempio con un `git diff --cached --name-only` sui candidati), con un test core sui passi della
+  revisione. **S–M.**
+
 - [ ] **L'autostash che chiede: ciò che la fase 4 ha lasciato** (fase 4 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026,
   *Decisioni prese per la fase 4*, da rivedere con Matteo):
-  - **la lettura del pull viene dalla lista a schermo**: un file cancellato dopo l'ultima lettura
-    della lista (fino a 5 s con l'intervallo di default) non è visto e il pull con autostash parte
-    senza domanda, come prima della fase. **Fatto quando** un file cancellato un attimo prima del
-    pull è nominato lo stesso (per esempio un `lstat` dei soli percorsi che il watcher ha visto
-    cambiare dall'ultima lettura), sempre senza processi git in più nel caso senza file cancellati,
-    con un test e2e che cancella e tira subito;
   - **il checkout con autostash rifiuta invece di chiedere** (`autostash_refusal`): **Fatto quando**
     nomina ciò che andrebbe perso con *Stash Anyway* e *Cancel* come il pull, e *Stash Anyway* lo
     mette nel Cestino; test core ed e2e;
   - **il rebase dell'editor interattivo**: l'editor si chiude prima della domanda, e *Cancel* perde
-    il piano modificato. **Fatto quando** *Cancel* lascia l'editor aperto con il piano com'era, con
+    il piano modificato (anche nella revisione del 07/12, minore 35). **Fatto quando** *Cancel* lascia l'editor aperto con il piano com'era, con
     un test e2e;
-  - **dalla contro-revisione**: *Rebase onto*, il merge e i fast-forward (`ops/replay.rs`,
-    `branch.rs`) seguono `rebase.autoStash` / `merge.autoStash` di git senza domanda (**Fatto
-    quando** passano da `GitAutostashRun` come il pull, con un e2e per ciascuno); un pull già
-    aggiornato chiede e mette nel Cestino anche se git non farà l'autostash, e i controlli del
+  - **dalla contro-revisione** (*Rebase onto*, il merge e i fast-forward hanno ora la loro voce,
+    qui sopra): un pull già aggiornato chiede e mette nel Cestino anche se git non farà
+    l'autostash (revisione del 07/12, minore 6: poi git dice *Already up to date.* e l'app *Pull
+    completed; 'x/' is in the Trash*; non corretto prima della release perché chiedere solo dopo
+    il fetch divide il pull in due, più di una S), e i controlli del
     lavoro (ramo non più attivo, operazione in corso, conflitti) arrivano dopo il Cestino (**Fatto
     quando** quei controlli girano prima del Cestino, e il pull chiede solo dopo il fetch se c'è
     qualcosa da tirare); un cambio di scheda mentre la lettura gira lascia cadere l'azione senza
-    dirlo (**Fatto quando** la barra di stato lo dice); falsi positivi bassi: una cancellazione in
+    dirlo (dalla correzione di I1 del 07/12 succede più spesso: ogni pull sulla lista che può essere
+    vecchia passa dalla lettura sul thread, anche con *Pull with autostash* spento; **Fatto quando**
+    la barra di stato lo dice); falsi positivi bassi: una cancellazione in
     stage con non tracciati al suo posto (git rifiuta da sé), file in stage nella cartella di
     mezzo (l'indice dello stash li salva), con `-u` i non tracciati della cartella di mezzo
     (**Fatto quando** non sono nominati come persi e la cartella va nel Cestino solo per ciò che
     andrebbe perso); un file *Assume Unchanged* diventato cartella nominato come `a` invece dei
     suoi file (**Fatto quando** la domanda nomina i file e la rilettura vede quelli nuovi). **S**
-    ciascuna, la cartella con `-u` **M**.
+    ciascuna, la cartella con `-u` **M**;
+  - **ciò che resta di I1** (correzione del 07/12/2026, contro-revisione): la lista a schermo
+    conta come fresca se la finestra ha il fuoco, nessuna rilettura è in volo e l'ultima è di meno
+    di 3 s (`FRESH_LIST`, `shown_list_may_be_old`). In quei 3 s un processo in background (la build
+    di un IDE, un comando lanciato prima in un terminale) che mette una cartella con un ignorato
+    dove `HEAD` ha un file non è visto, e il pull parte senza domanda come prima; così anche dopo un
+    lavoro in coda nello stesso repository (un'applicazione di stash, un checkout) finito da poco.
+    Il costo del `git diff` sulla lista vecchia è misurato solo per eccesso: con l'`ls-files` dello
+    stash, che il pull non lancia, 146 ms su 5 000 file e 233 ms su 50 000 sotto Windows
+    (`bench_stash_read`, 07/12/2026). **Fatto quando** anche un cambiamento di quei 3 s è nominato (per
+    esempio un lavoro in coda o appena finito nel repository rende la lista vecchia, e il watcher
+    dell'albero di lavoro, se arriva, la segna), con un e2e che cambia il disco e tira subito, e il
+    costo del `git diff` è misurato su 100 000 file sotto Windows. **S–M**;
+  - **dalla revisione del 07/12** ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md)), tutti **S**:
+    minore 4, lo stash di un percorso dove sta un repository (`git stash push -- c/a`) dice *…could
+    not clean ''c/a' mode 100644' (in use by another program)…*, nome quotato due volte e causa falsa
+    (`ops/stash.rs:51`; **Fatto quando** nomina il repository di mezzo, con un test core); minore 8,
+    la domanda *Stash Would Delete Files* nomina sempre *Assume Unchanged* anche senza file marcati
+    (**Fatto quando** la frase c'è solo con un file marcato, con un test); minore 10, su Windows il
+    nome nella domanda ha le maiuscole di git e non del disco (`Notes/` contro `notes`; **Fatto
+    quando** nomina il percorso com'è sul disco, con un test Windows); minore 11, la domanda dello
+    stash lancia un `git ls-files` per ogni cosa di mezzo (`working_tree_guard.rs:4083`; **Fatto
+    quando** usa `command_line_batches` come i discard, con il conto dei processi in un test);
+    minore 13, *Interactive rebase completed.; 'x/' is in the Trash* dopo *Stash Anyway* del
+    rebase dell'editor (**Fatto quando** la punteggiatura è una sola, con un e2e); minore 36, il pull
+    dopo *Stash Anyway* gira come lavoro in coda e salta `lfs_auto_prune()` (`messages.rs:1061`;
+    **Fatto quando** lo fa come il pull senza domanda, con un e2e).
 
 - [ ] **Hard Reset: ciò che resta del costo del guard** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
   minore 7 e il resto del 6). Il minore 6 è corretto prima della release: `HEAD` e il commit letti in-process,
@@ -161,14 +216,15 @@ Tra parentesi, i client che ce l'hanno.
   `deinit_needs_force` prende ogni errore di `git rm -n`). **Fatto quando** il dialogo dice la ragione vera
   (`.gitmodules`) e offre *Stage .gitmodules* come *Delete This Submodule…*. **S.**
 
-- [ ] **Con `commit.cleanup=verbatim` o `whitespace` nella configurazione, lo squash del rebase
-  interattivo tiene i commenti di git** (contro-revisione della correzione di I2, 06/12/2026; c'era
-  già): anche senza conflitti, *Start* del rebase interattivo con un commit in *Squash* dà il
+- [ ] **Con `commit.cleanup=verbatim`, `whitespace` o `scissors` nella configurazione, lo squash del
+  rebase interattivo tiene i commenti di git** (contro-revisione della correzione di I2, 06/12/2026; c'era
+  già; [`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 27: con `scissors` CtrlGit dà byte per byte il messaggio
+  di `GIT_EDITOR=true git rebase --continue`, con *# This is a combination of 2 commits.* come soggetto): anche senza conflitti, *Start* del rebase interattivo con un commit in *Squash* dà il
   messaggio `# This is a combination of 2 commits.`, perché git compone il messaggio con i commenti
   e quella configurazione non li toglie (`GIT_EDITOR=true git rebase -i` a mano fa lo stesso). Uno
   squash fermo su un conflitto, continuato, tiene anche il template dell'editor. Un `-c
   commit.cleanup=strip` sul rebase non va: toglie le righe `#` dei messaggi dei pick (`#123`).
-  **Fatto quando** con quelle due configurazioni lo squash dà lo stesso messaggio che con quella di
+  **Fatto quando** con quelle tre configurazioni lo squash dà lo stesso messaggio che con quella di
   default (per esempio CtrlGit compone lui il messaggio dello squash, come fa per il reword con la
   riga `exec`), con un test core per ognuna. **S–M.**
 
@@ -385,7 +441,9 @@ Pull request e CI (dallo stesso piano):
   conflitto successivo si apre dopo, e gli e2e aspettano il lavoro.
 
 - [ ] ***Restart* offerto prima di aver risolto qualcosa** (06/12/2026, seconda contro-revisione
-  della fase 3 del piano dei residui). Il pulsante *Restart Conflicts* e il comando della palette si
+  della fase 3 del piano dei residui; [`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 17: in un modify/delete
+  basta spuntare un lato senza salvare, e la barra dice *Restarted conflict resolution for 1 file(s)*
+  senza che niente cambi; N file nel Cestino di Windows sono secondi). Il pulsante *Restart Conflicts* e il comando della palette si
   accendono quando c'è qualcosa in stage o di modificato nell'editor; durante un merge i file uniti
   senza conflitto sono già in stage, quindi si accendono subito, e *Put markers back* manda nel
   Cestino anche i file mai toccati, perché `checkout --conflict=merge` scrive le etichette
@@ -393,6 +451,59 @@ Pull request e CI (dallo stesso piano):
   **Fatto quando** la regola guarda ciò che *Restart* rimette davvero (un file in resolve-undo, un
   file in conflitto cambiato dopo il merge, il lavoro nell'editor) e un file in conflitto mai
   toccato non va nel Cestino, con un e2e che lo vede.
+
+- [ ] **Conflitti in coda, Cestino e commenti: i minori della revisione del 07/12/2026**
+  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md)), tutti **S**:
+  - minore 14, *Cancel* non ferma un lato o un *Restart* in coda: i due job chiamano
+    `past_cancelling()` per prima cosa, quindi partono lo stesso (file riscritto e nel Cestino) mentre
+    la barra dice *Cancelled* (`app/conflicts.rs:601` e `:672` alla
+    revisione). **Fatto quando** il job fallisce con `GIT_CANCELLED` se il flag è già alzato,
+    poi `past_cancelling()`, con un e2e che annulla mentre un lato aspetta;
+  - minore 19, il piè della palette tiene *A conflict is being resolved or restarted: wait until it is
+    written* dopo la fine del lavoro, a palette aperta. **Fatto quando** si ricalcola alla fine del
+    lavoro, con un e2e;
+  - minore 20, il lato che cancella un sottomodulo non dice che lo cancella (*Use incoming version
+    (Commit 0f78439 on feature)*). **Fatto quando** il pulsante dice la cancellazione, con un e2e;
+  - minore 21, `merge_save_queued` non porta la radice: un *Save* confermato mentre un lato gira può
+    scattare, dopo un cambio di repository, su un file con lo stesso percorso nell'altro
+    (`app/graph_tab.rs:471-475`, `app/dialog_runs.rs:173`). **Fatto quando** porta la radice e scatta
+    solo nel suo repository, con un e2e;
+  - minore 23, il testo quando il Cestino di Windows rifiuta è grezzo (*Error:*, "the Recycle Bin refused
+    the files (the Recycle Bin refused them (…))" e il Debug di Rust `Os { code: … }`). **Fatto
+    quando** `trash.rs` (`describe`) dà una frase sola senza il Debug, con un test Windows;
+  - ciò che resta dei minori 22 e 18 (contro-revisione della correzione, 07/12/2026): sulla barra
+    di stato il messaggio che nomina il Cestino ha fino a 720 px, quindi con nomi lunghi (il nome
+    c'è due volte) o una finestra stretta durante un merge (1280 px) la parte sul Cestino si legge
+    solo nel tooltip (**Fatto quando** la parte sul Cestino viene prima, o il messaggio va a capo, con
+    un e2e a 1280 px); il restart di un sottomodulo in conflitto con i due lati tenta ancora
+    `checkout --conflict=merge`, che fallisce in rosso nella Git Console prima del ripiego
+    (**Fatto quando** il sottomodulo va diritto al ripiego, con un test core che non vede comandi
+    falliti);
+  - minore 24, il commento di `PollPause` (`exec.rs:1295-1300`) cita i lati di un conflitto, che non
+    passano più di lì; minore 33, il commento di `app/prompt_modal.rs:1573-1576` dice che il restart
+    gira al clic sul thread della finestra, ora gira in coda. **Fatto quando** i due commenti dicono
+    ciò che il codice fa;
+  - minore 26, il prefisso della palette è `> ` con lo spazio: un Backspace lascia `>` e la ricerca
+    resta sui comandi. **Fatto quando** un Backspace che lascia solo `>` torna ai file (o il prefisso è
+    `>`), con un e2e; minore 34, un clic su una scheda con la palette aperta agisce solo alla chiusura
+    della palette con Esc. **Fatto quando** il clic chiude la palette e cambia scheda subito (o non fa
+    niente), con un e2e.
+
+- [ ] **Documenti e messaggi del rebase: i minori della revisione del 07/12/2026**
+  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md)), tutti **S**:
+  - minore 28, un `#123` scritto nel pannello resta nel commit fermo ma sparisce dallo squash che lo
+    combina (lo `strip` di git, come con l'editor). **Fatto quando** il CHANGELOG e la guida lo dicono;
+  - minore 29, un hook `prepare-commit-msg` che aggiunge righe `#` le lascia nel passo fermo che CtrlGit
+    committa (`--cleanup=whitespace`, senza `-e`), git le toglie; solo con righe `#` nel messaggio.
+    **Fatto quando** il passo fermo le toglie come git, o la voce va nei *Limiti noti* come scelta
+    coerente con l'audit 16, con un test core;
+  - minore 30, la skill `git-semantics` (`SKILL.md:384`) e `GIT_SEMANTICS_AUDIT.md:57` descrivono il
+    continue vecchio (`-c commit.cleanup=scissors`), l'audit non ha una voce per I2 del 06/12, e il
+    commento di `without_conflicts_comment` (`ops/operation.rs:89-90`) dice "before 0.29.2". **Fatto
+    quando** dicono il continue di oggi e la release 0.30.0;
+  - minore 31, il CHANGELOG del minore 10 del 06/12 promette che il discard della cartella non finisce
+    più con *Unable to mark file*, ma la correzione è in `ops::discard_files`, che l'interfaccia non
+    chiama. **Fatto quando** la frase è tolta o scritta come cambio interno.
 
 - [ ] **Il divieto vede solo gli array letterali, e due `apply` scrivono fuori dal guard**
   (06/12/2026, contro-revisione della fase 3 del piano dei residui). `tests/working_tree_rewrites.rs`
@@ -568,6 +679,12 @@ Pull request e CI (dallo stesso piano):
     chiede con *Force*, e il dialogo lo dice. **Fatto quando** Matteo decide se il dialogo debba
     nominare i repository annidati dentro (lettura del guard) o se resta così, e la voce va nei
     *Limiti noti*.
+- [ ] **Il checkout verso un ramo dove un gitlink di `HEAD` è un file cancella il repository**
+  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 3; non è una regressione, ed è ciò che fa `git checkout` a
+  mano). `ops::checkout` dice *Checked out 'old'* e la cartella `a/` sparisce con `.git` e il lavoro
+  dentro (un sottomodulo vero tiene `.git/modules/a`, ma perde il lavoro non committato): il checkout
+  non passa dal guard (`ops/branch.rs:76`). **Fatto quando** il checkout rifiuta come l'*Hard Reset*,
+  nominando il repository, con un test core. **M.**
 - [ ] **La lista dell'app mostra un repository al percorso di un file come cancellato e non
   tracciato** (trovato il 07/12/2026 dalla fase 6 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), insegnando al
@@ -580,7 +697,10 @@ Pull request e CI (dallo stesso piano):
   di `KNOWN` lo tiene fuori dalla corsa (452 e 303 violazioni nelle due corse da 12 000 casi della
   fase 6, tutte di questa forma; la forma in stage, `T  f`, git e l'app la danno uguale).
   **Fatto quando** la lettura in processo dà ` T f` come git (o ripiega su git per quel percorso),
-  il filtro è tolto e un seme è un test fisso.
+  il filtro è tolto e un seme è un test fisso. Anche il CHANGELOG scrive ` T a` per questa forma, ma
+  con git 2.56 e un clone nella radice due agenti hanno visto ` M a`
+  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 32): **Fatto quando** anche la sua frase dice ciò che git
+  dà nei due casi.
 - [ ] **Un repository al percorso di un file: ciò che resta** (contro-revisione della fase 6 del
   piano [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md),
   07/12/2026; niente si perde):

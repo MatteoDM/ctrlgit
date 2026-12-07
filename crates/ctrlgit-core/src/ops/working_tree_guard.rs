@@ -1979,13 +1979,15 @@ pub(crate) fn in_the_way_sentence(blocked: &[Blocked], prefix: &str) -> Option<S
     let folders =
         named(&|blocked| !blocked.repository && matches!(blocked.way, InTheWay::Folder { .. }));
     let files = named(&|blocked| matches!(blocked.way, InTheWay::File { .. }));
-    for (paths, is) in [
+    // What the list may miss: the files in a folder, or an ignored file itself.
+    for (paths, is, shows) in [
         (
             folders,
             (
                 "a folder where git has a file",
                 "folders where git has files",
             ),
+            ("all it holds", "all they hold"),
         ),
         (
             files,
@@ -1993,21 +1995,22 @@ pub(crate) fn in_the_way_sentence(blocked: &[Blocked], prefix: &str) -> Option<S
                 "a file where git has a folder",
                 "files where git has folders",
             ),
+            ("it", "them"),
         ),
     ] {
         if paths.is_empty() {
             continue;
         }
         let list: Vec<&String> = paths.iter().collect();
-        let (is, it) = if list.len() == 1 {
-            (format!("it is {}", is.0), "it")
+        let (is, it, shows) = if list.len() == 1 {
+            (format!("it is {}", is.0), "it", shows.0)
         } else {
-            (format!("they are {}", is.1), "them")
+            (format!("they are {}", is.1), "them", shows.1)
         };
         sentences.push(format!(
-            "{} stayed: {is}, which putting back what git has would delete, and no list of \
-             changes shows what is there. Move {it} out of the way, or turn on Move discarded \
-             files to the {bin} in Settings, then discard again.",
+            "{} stayed: {is}, which putting back what git has would delete, and the list of \
+             changes may not show {shows}. Move {it} out of the way, or turn on Move \
+             discarded files to the {bin} in Settings, then discard again.",
             quoted_names(&list)
         ));
     }
@@ -3570,6 +3573,10 @@ pub(crate) struct ChangesPlan<'r> {
     has_head: bool,
     /// The files the index adds, which `HEAD` lacks (before the first commit, every file of it).
     added_files: Vec<String>,
+    /// The other files whose staged version is not `HEAD`'s: the `reset` throws that version
+    /// away even when the disk holds `HEAD`'s, and its list (unstaged changes after it) does not
+    /// name them (the release review of 2026-12-07, minor 1).
+    staged_files: Vec<String>,
     /// The gitlinks of the index before the reset ([`staged_gitlinks`]).
     gitlinks: Option<StagedGitlinks>,
 }
@@ -3583,19 +3590,19 @@ pub(crate) fn plan_changes_in<'r>(
     let mut guard = Guard::new(root);
     // The files the index adds, which `HEAD` lacks: their committed version is none, so they go
     // as a discard of files deletes them (`reset` alone would leave them untracked, and a clean
-    // keeps an ignored one, B4). The same command tells whether there is a `HEAD`: it fails
-    // without one (then `rev-parse` says so).
+    // keeps an ignored one, B4). The same command lists the other staged files, whose staged
+    // version the `reset` throws away, and tells whether there is a `HEAD`: it fails without one
+    // (then `rev-parse` says so).
     let added_to_head = || {
         git_exec(
             root,
             &[
                 "diff",
                 "--cached",
-                "--name-only",
+                "--name-status",
                 "-z",
                 "--no-renames",
                 "--ignore-submodules=all",
-                "--diff-filter=A",
                 "--ita-visible-in-index",
                 "HEAD",
             ],
@@ -3615,11 +3622,22 @@ pub(crate) fn plan_changes_in<'r>(
             Err(_) => (false, None),
         }
     };
-    let added_files: Vec<String> = match &added_in_head {
-        Some(added) => nul_separated(added),
-        None if restore_tracked => index_files(root, &[".".to_string()])?,
-        None => Vec::new(),
-    };
+    // `<status>\0<path>\0`, one pair a file.
+    let (mut added_files, mut staged_files) = (Vec::new(), Vec::new());
+    if let Some(listed) = &added_in_head {
+        let fields = nul_separated(listed);
+        for pair in fields.chunks(2) {
+            if let [status, path] = pair {
+                if status == "A" {
+                    added_files.push(path.clone());
+                } else {
+                    staged_files.push(path.clone());
+                }
+            }
+        }
+    } else if restore_tracked {
+        added_files = index_files(root, &[".".to_string()])?;
+    }
     guard.keep_repositories_holding(&added_files)?;
     // A file of a bare or broken repository given itself (the list shows the files of an
     // untracked folder one by one with `status.showUntrackedFiles=all`).
@@ -3698,6 +3716,7 @@ pub(crate) fn plan_changes_in<'r>(
         untracked: untracked.to_vec(),
         has_head,
         added_files,
+        staged_files,
         gitlinks,
     })
 }
@@ -3756,6 +3775,9 @@ impl ChangesPlan<'_> {
                     }
                     None => listed.next().is_some(),
                 };
+                // A staged version thrown away though the disk holds `HEAD`'s (a file `MM` put
+                // back by hand): the `reset` discarded it, and its list does not say so.
+                anything_else |= self.staged_files.iter().any(|path| !guard.leaves(path));
                 guard.mark_assumed_again()?;
                 if let Err(error) = guard.restore(Restore::CheckoutIndex, &everything) {
                     // Nothing in the index for `checkout -- .` to take: `HEAD` with no file (a
@@ -5386,11 +5408,13 @@ pub(crate) fn remove_submodule_entry(root: &str, path: &str) -> AppResult<()> {
 /// deletes the folder with all it holds. So the folder is read first: a Git repository in it (a
 /// `.git` folder, not absorbed) refuses the side, bin or not (CtrlGit never deletes one); files
 /// there without a checkout of the submodule refuse it; a checkout with changes, untracked or
-/// ignored files (`git status --porcelain --untracked-files=all --ignored`, in the submodule)
-/// refuses it. Then `git rm`, which takes the folder out with nothing of the user's in it (the
+/// ignored files (`git status --porcelain --untracked-files=all --ignored`, in the submodule),
+/// or a file marked *Assume Unchanged* or *Skip Worktree* with local changes, which no status
+/// lists ([`marked_with_changes_on_disk`]), refuses it. Then `git rm`, which takes the folder out with nothing of the user's in it (the
 /// submodule's history stays in `.git/modules`); a refusal of git's of its own ("has local
 /// modifications") is said the same way. Nothing goes to the bin. Reads: a `stat` of `.git`, a
-/// walk of the folder; one `git status` when it holds a checkout; then one `git rm`.
+/// walk of the folder; one `git status` when it holds a checkout, and when that is clean the
+/// marks (`git ls-files -v`, and `hash-object` of the files marked); then one `git rm`.
 pub(crate) fn remove_a_conflict_submodule(root: &str, path: &str) -> AppResult<()> {
     let folder = Path::new(root).join(path);
     let dot_git = std::fs::symlink_metadata(folder.join(".git")).ok();
@@ -5424,6 +5448,10 @@ pub(crate) fn remove_a_conflict_submodule(root: &str, path: &str) -> AppResult<(
             ],
         )
         .map_or(true, |listed| !listed.trim().is_empty())
+            // A file marked Assume Unchanged or Skip Worktree with local changes, which no
+            // status lists and `git rm` deletes with the folder, as *Delete Submodule* reads it
+            // (the release review of 2026-12-07, minor 2): only when the status is clean.
+            || marked_with_changes_on_disk(inside).map_or(true, |marked| !marked.is_empty())
     };
     let refused = || {
         AppError::Refused(format!(
@@ -5584,17 +5612,26 @@ fn put_conflicts_back(
         has(2) && has(3) && !stages_of(path).any(|(mode, _, _)| mode == "160000")
     });
     let mut back: Vec<&String> = Vec::new();
-    let mut one_by_one: Vec<&String> = alone.iter().collect();
+    // A file without both sides goes straight to its own way: `checkout --conflict=merge` only
+    // fails on it ("does not have all necessary versions"), an error in the Git Console at each
+    // restart of a modify/delete (the release review of 2026-12-07, minor 18).
+    // A submodule with both sides is tried as before.
+    let both_sides = |path: &String| {
+        let has = |wanted: u8| stages_of(path).any(|(_, _, stage)| *stage == wanted);
+        has(2) && has(3)
+    };
+    let mut one_by_one: Vec<(&String, bool)> =
+        alone.iter().map(|path| (path, both_sides(path))).collect();
     for batch in command_line_batches(&merged) {
         let batch_paths: Vec<String> = batch.iter().map(|p| format!(":(literal){p}")).collect();
         if git_exec_paths(root, &["checkout", "--conflict=merge"], &batch_paths).is_ok() {
             back.extend(batch);
         } else {
-            one_by_one.extend(batch);
+            one_by_one.extend(batch.iter().map(|path| (path, true)));
         }
     }
-    for path in one_by_one {
-        put_one_conflict_back(root, path, unmerged, resolve_undo).map_err(|error| {
+    for (path, merges) in one_by_one {
+        put_one_conflict_back(root, path, merges, unmerged, resolve_undo).map_err(|error| {
             if back.is_empty() {
                 return error;
             }
@@ -5609,22 +5646,25 @@ fn put_conflicts_back(
     Ok(())
 }
 
-/// One file of [`put_conflicts_back`]: `git checkout --conflict=merge`, or, for a file a side
-/// deleted (or a submodule), its versions put back in the index from `resolve_undo` and the side
-/// that has it written, as git's merge leaves it.
+/// One file of [`put_conflicts_back`]: with `merges` (both sides there), `git checkout
+/// --conflict=merge`; when that fails, or for a file a side deleted (or a submodule), its
+/// versions put back in the index from `resolve_undo` and the side that has it written, as git's
+/// merge leaves it.
 fn put_one_conflict_back(
     root: &str,
     path: &String,
+    merges: bool,
     unmerged: &std::collections::BTreeMap<String, StageRecords>,
     resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
 ) -> AppResult<()> {
     let literal_path = format!(":(literal){path}");
-    if git_exec_paths(
-        root,
-        &["checkout", "--conflict=merge"],
-        std::slice::from_ref(&literal_path),
-    )
-    .is_ok()
+    if merges
+        && git_exec_paths(
+            root,
+            &["checkout", "--conflict=merge"],
+            std::slice::from_ref(&literal_path),
+        )
+        .is_ok()
     {
         return Ok(());
     }

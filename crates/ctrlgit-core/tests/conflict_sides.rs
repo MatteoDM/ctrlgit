@@ -591,11 +591,23 @@ fn restarting_a_deletion_puts_the_side_with_the_file_back() {
     repo.conflict("f.txt", b"base\n", None, Some(b"incoming\n"));
     resolve_conflict_with_side(repo.root(), "f.txt", true).expect("deleted");
     let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+    let before = ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id);
     let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
     assert_eq!(restarted.files, 1);
     assert!(restarted.binned.is_empty());
     assert_eq!(repo.read("f.txt").as_deref(), Some(&b"incoming\n"[..]));
     assert_eq!(repo.status_of("f.txt"), "DU");
+    // No git command failed on the way, which the Git Console would show in red: `checkout
+    // --conflict=merge` is not tried on a file without both sides (the release review of
+    // 2026-12-07, minor 18).
+    let failed: Vec<String> = ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > before && entry.repo_path == repo.root() && !entry.success)
+        .map(|entry| format!("{}: {}", entry.command, entry.stderr))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// *Restart* with a repository where a file in conflict goes: refused before anything, its
@@ -787,6 +799,25 @@ fn the_side_that_deletes_a_submodule_keeps_its_work() {
         .unwrap();
     assert!(!merged.status.success(), "a modify/delete of a gitlink");
     let root = parent.to_str().unwrap();
+
+    // A change of a file marked Assume Unchanged, which no status lists: refused all the same
+    // (the release review of 2026-12-07, minor 2: `git rm` took it with the folder).
+    git(&lib, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(lib.join("file.txt"), "my unseen work\n").unwrap();
+    let why = refusal(resolve_conflict_with_side(root, "lib", false));
+    assert!(
+        why.starts_with(
+            "Nothing was changed: the submodule 'lib' holds changes, untracked or ignored files"
+        ),
+        "{why}"
+    );
+    assert_eq!(
+        fs::read_to_string(lib.join("file.txt")).unwrap(),
+        "my unseen work\n"
+    );
+    assert!(bin().is_empty(), "{:?}", bin());
+    git(&lib, &["update-index", "--no-assume-unchanged", "file.txt"]);
+    git(&lib, &["checkout", "-q", "--", "file.txt"]);
 
     fs::write(lib.join("notes.txt"), "my work in the submodule\n").unwrap();
     let why = refusal(resolve_conflict_with_side(root, "lib", false));

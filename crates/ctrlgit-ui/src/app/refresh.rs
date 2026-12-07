@@ -220,6 +220,7 @@ impl CtrlGitApp {
             self.pending_full_refresh = false;
         }
         self.is_refreshing = true;
+        self.refresh_started_at = Instant::now();
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
         let root = self.repo_root.clone();

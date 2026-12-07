@@ -419,3 +419,68 @@ core ed e2e) e git a mano (`play/scripts/a*.sh`), le otto affermazioni proposte 
   Repository…* durante un lato in coda (usate le schede).
 - *Discard Submodule Changes*, *Undo Stash Apply* e *Put Back* con un repository al percorso di un file.
 - Due squash davvero in coda dietro un dialogo (letto: l'`id` li distingue).
+
+## Correzioni del 07/12/2026
+
+Un commit sul ramo `worktree-agent-ae2faf9c411566e77` (base `2b88ed77`). Ogni correzione ha un test che fallisce senza
+di lei (provato togliendo la correzione: i test di I1 e del minore 9 vanno in timeout senza domanda, quelli dei
+minori 1, 2, 7, 15, 16, 18, 22 e 25 falliscono) e passa con lei.
+
+**Corretti.**
+
+- **I1 e minore 9.** Il pull con autostash e la scorciatoia di *Stash Changes…* leggono con git sul thread quando la
+  lista a schermo può essere vecchia: finestra senza fuoco, rilettura in volo, fuoco tornato dopo l'ultima lettura,
+  lista più vecchia di 3 s (`shown_list_may_be_old`, `FRESH_LIST` in `app/git_autostash.rs`; l'ora della lettura
+  accettata è `working_read_at`). A fuoco con la lista fresca resta senza processi. Per lo stash sulla lista vecchia
+  un `git status` dice prima se lo stash salverebbe qualcosa (`ops::stash_saves_something`). Processi git prima del
+  `git pull` (e2e `e2e_a_pull_reads_with_git_only_when_the_list_may_be_old`): lista fresca **0**, lista vecchia **1**
+  (`git diff --raw … --diff-filter=DTU HEAD -- .`); lo stash sulla lista vecchia ne aggiunge uno (`git status`). e2e
+  con il clic nel frame del fuoco ritrovato (`e2e_a_pull_clicked_as_the_window_comes_back_…`) e a finestra senza
+  fuoco (`…_in_a_window_without_the_focus_…`). Il costo del `git diff` è misurato solo per eccesso (con l'`ls-files`
+  dello stash: 146 ms su 5 000 file, 233 ms su 50 000 sotto Windows). Finestra vera Linux (Xvfb, B-gui2-4): senza
+  fuoco, clic 3 s dopo lo stato di mezzo → domanda, 1 `git diff`; clic che ridà il fuoco → domanda (la lista
+  riletta in processo nel frattempo, 0 processi); a fuoco con la lista di 2–7 s → domanda, 1 `git diff`; *Stash
+  Anyway* → *Pull completed; 'x/' is in the Trash*, `x/build.log` nel Cestino, `f.txt` riapplicato. Windows (`win.sh
+  shot`): lo stato di mezzo fatto dal terminale dell'app, *Pull* 3,5 s dopo → domanda; Notepad in primo piano, lo
+  stato di mezzo, poi il clic su *Pull* che riporta la finestra → domanda (*It goes to the Recycle Bin first…*).
+  Resta il caso a fuoco con la lista di meno di 3 s cambiata da un processo in background: in roadmap.
+- **I2 (testo).** Titolo della voce del CHANGELOG ("A pull, the interactive editor's rebase, a drop, a squash or a
+  fixup with git's autostash asks…") e una sezione `### Known issues` sotto `## [Unreleased]`; il codice in roadmap.
+- **Minore 1.** `plan_changes_in` legge `diff --cached --name-status HEAD` (non più solo gli aggiunti): una versione
+  in stage buttata dal reset conta come scartata (`a_discard_of_everything_that_takes_back_only_a_staged_change_…`).
+- **Minore 2.** Il lato che cancella un sottomodulo conta anche `marked_with_changes_on_disk` dentro, come *Delete
+  Submodule* (passo *Assume Unchanged* in `the_side_that_deletes_a_submodule_keeps_its_work`).
+- **Minore 5.** Le frasi dicono "the list of changes may not show all it holds" (una cartella) o "may not show it"
+  (un file), e per *Assume Unchanged* "no list of changes shows its changes on disk".
+- **Minore 7.** Lo stash rapido e il pull della barra hanno un `id` uguale per richieste uguali (`same_as_alike`):
+  due clic, una domanda (`e2e_a_stash_clicked_twice_asks_once`).
+- **Minore 12.** `bench_stash_read` misura `stash_preview`. Le cifre del CHANGELOG reggono: Windows 5 001 file
+  lettura 145,7 ms, +14% su `stash_push` e +15% su `git stash push -u`; 50 001 file 233,4 ms, +9% e +9%. Linux: 10,7 ms
+  (+17% / +18%) e 49,5 ms (+17% / +17%).
+- **Minore 15.** *Restart* di alcuni file lascia stare l'editor aperto su un altro file
+  (`e2e_a_restart_of_one_file_keeps_the_picks_of_another_file_opened_meanwhile`).
+- **Minore 16.** Il lato che arriva e il conflitto successivo non cambiano la scheda mostrata
+  (`e2e_a_side_that_lands_keeps_the_tab_the_user_went_to`); finestra vera: scheda *Reflog* tenuta.
+- **Minore 18.** Il restart non tenta `checkout --conflict=merge` sui file senza i due lati: nessun comando fallito
+  (`restarting_a_deletion_puts_the_side_with_the_file_back`).
+- **Minore 22.** Un messaggio che nomina il Cestino ha fino al 60% della barra (720 px): intero a 1440 e 1920 px
+  (`e2e_the_status_bar_shows_whole_what_the_bin_took`) e nella finestra vera a 1600 px; a 1280 px durante un merge
+  resta tagliato (il tooltip lo ha intero): in roadmap.
+- **Minore 25.** All'arrivo della lista dei file la palette butta i candidati vecchi
+  (`the_file_list_arriving_during_a_command_search_is_searched_whole`).
+
+**Non corretti.** Il minore 6 è più di una S (chiedere solo dopo il fetch divide il pull in due): resta nella voce di
+roadmap dell'autostash. Il codice di I2, I3 e i minori 3, 4, 8, 10, 11, 13, 14, 17, 19–21, 23, 24, 26–36 sono in
+`docs/ROADMAP.md`, ciascuno con il suo "Fatto quando" e il rimando a questo documento; con loro ciò che la
+contro-revisione della correzione ha lasciato (il caso dei 3 s di I1, il cambio di scheda che lascia cadere più pull,
+i resti dei minori 22 e 18).
+
+**Verifica.** Linux: `cargo fmt --all --check` pulito, `cargo clippy --workspace --all-targets --locked -- -D
+warnings` pulito, `cargo test --workspace --locked --no-fail-fast` **2974 passati, 0 falliti, 37 ignorati** (120
+binari). Windows (`win.sh`): suite **2865 passati, 0 falliti, 38 ignorati** (121 binari, 41 min), clippy pulito.
+Clippy incrociato macOS (`aarch64-apple-darwin`) e Windows (`x86_64-pc-windows-msvc`) pulito. Contro-revisione
+indipendente: nessun bloccante; i punti confermati (la sezione qui citata dalla roadmap, ciò che resta di I1 e il
+cambio di scheda in roadmap, la frase del minore 5 per un file) sono corretti o in roadmap.
+Dopo la contro-revisione (la frase del minore 5 per un file, con il suo test in `discard_in_the_way`):
+`discard_in_the_way` e `discard_invariants` rilanciati su Linux (10 e 29 passati) e su Windows (35 passati), fmt e
+clippy di nuovo puliti.

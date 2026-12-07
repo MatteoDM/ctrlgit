@@ -104,6 +104,9 @@ impl CtrlGitApp {
         let focused = ctx.input(|i| i.focused);
         let regained_focus = focused && !self.window_focused;
         self.window_focused = focused;
+        if regained_focus {
+            self.focus_regained_at = Some(now);
+        }
         let mut refresh_interval = Duration::from_secs(u64::from(refresh_interval_seconds));
         if !focused {
             refresh_interval = refresh_interval.max(UNFOCUSED_REFRESH_INTERVAL);
@@ -303,9 +306,9 @@ impl CtrlGitApp {
                     }
                     // Every conflict restarted there: the message kept for its banner was the
                     // resolution's, which the restart drops as it does in the repository shown.
-                    Some(JobFollowUp::ConflictsRestarted { all: true, first })
-                        if first.get().is_some() =>
-                    {
+                    Some(JobFollowUp::ConflictsRestarted {
+                        all: true, first, ..
+                    }) if first.get().is_some() => {
                         self.operation_messages.remove(&root);
                     }
                     _ => {}
@@ -802,6 +805,8 @@ impl CtrlGitApp {
                 }
                 Some((RefreshOutcome::Full(state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    // The list of changes shown is the disk as this read found it.
+                    self.working_read_at = Some(self.refresh_started_at);
                     // New rows can match the old ones in count, first commit and HEAD while
                     // holding other commits, which the graph's own cache keys would miss.
                     self.graph_state.invalidate_cache();
@@ -834,6 +839,7 @@ impl CtrlGitApp {
                         self.settle_hook_notes(&repo);
                         self.forget_resolved_stash_apply(&repo);
                         self.refresh_cursor = Some(cursor);
+                        self.working_read_at = Some(self.refresh_started_at);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         // The file the editor could not open may be there now.
                         self.editor_open_error = None;
@@ -855,6 +861,8 @@ impl CtrlGitApp {
                 }
                 Some((RefreshOutcome::Unchanged, cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    // Nothing changed since the list shown was read: it is the disk as found now.
+                    self.working_read_at = Some(self.refresh_started_at);
                     // The state shown is this read's: what hooks left is settled against it
                     // (a return to a repository shown from the cache).
                     if let Some(repo) = self.repo_state.take() {

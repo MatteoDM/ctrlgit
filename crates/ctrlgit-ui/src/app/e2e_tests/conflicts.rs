@@ -3130,3 +3130,114 @@ fn e2e_a_side_git_refuses_is_said_and_restart_runs_once() {
         },
     );
 }
+
+/// A side kept while the user went to another tab (*Compare*): when it lands and the next
+/// conflict opens, the tab shown stays (the release review of 2026-12-07, minor 16: the window
+/// went back to the Graph).
+#[test]
+fn e2e_a_side_that_lands_keeps_the_tab_the_user_went_to() {
+    run_isolated!(
+        "e2e_a_side_that_lands_keeps_the_tab_the_user_went_to",
+        |area| {
+            let repo = binary_conflicts_repo(area, &["a.bin", "b.bin"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            open_binary_conflict(&mut d, "a.bin");
+            let root = d.app.repo_root.clone();
+            let lock = d.app.repo_work.locks.of(&root);
+            let writing = lock.lock().expect("the write lock");
+            d.app
+                .keep_conflict_version("a.bin".into(), KeptVersion::Incoming);
+            d.settle();
+            d.app.active_tab = AppTab::Compare;
+            d.settle();
+            drop(writing);
+            d.run_until("the side and the next conflict", |app| {
+                app.conflict_job_running().is_none()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .inspector_state
+                        .conflict_editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.path == "b.bin")
+            });
+            assert_eq!(d.app.active_tab, AppTab::Compare, "{}", status_text(&d.app));
+        },
+    );
+}
+
+/// *Restart* of one file queued, and meanwhile another file opened in the merge tool with a
+/// pick not saved: when the restart lands, the other file stays open with its pick (the release
+/// review of 2026-12-07, minor 15: the merge tool was closed and the pick lost).
+#[test]
+fn e2e_a_restart_of_one_file_keeps_the_picks_of_another_file_opened_meanwhile() {
+    run_isolated!(
+        "e2e_a_restart_of_one_file_keeps_the_picks_of_another_file_opened_meanwhile",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some() && !app.is_refreshing
+            });
+            d.settle();
+            // `a.txt` resolved with the incoming side, by hand.
+            git(&repo, &["checkout", "--theirs", "--", "a.txt"]);
+            git(&repo, &["add", "a.txt"]);
+            d.app.refresh_state();
+            d.run_until("a.txt resolved", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.len() == 1)
+            });
+            d.settle();
+            let root = d.app.repo_root.clone();
+            let lock = d.app.repo_work.locks.of(&root);
+            let writing = lock.lock().expect("the write lock");
+            d.app
+                .restart_conflicts(&root, Some(vec!["a.txt".to_string()]));
+            d.settle();
+            let shows_b = |app: &CtrlGitApp| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.path == "b.txt")
+            };
+            if !shows_b(&d.app) {
+                d.click_label("C b.txt");
+                d.settle();
+            }
+            d.click_label("Take all of A");
+            d.settle();
+            let unsaved = |app: &CtrlGitApp| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.path == "b.txt" && editor.has_unsaved_work())
+            };
+            assert!(unsaved(&d.app), "{:?}", d.visible_labels());
+            drop(writing);
+            d.run_until("the restart", |app| {
+                app.conflict_job_running().is_none()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.len() == 2)
+            });
+            d.settle();
+            assert!(
+                unsaved(&d.app),
+                "the picks of b.txt went: {:?} ({})",
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|editor| editor.path.clone()),
+                status_text(&d.app)
+            );
+        },
+    );
+}

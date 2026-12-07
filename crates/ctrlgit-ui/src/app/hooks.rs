@@ -570,7 +570,8 @@ impl CtrlGitApp {
                 pull(root, mode, options)
                     .map(|()| format!("{label} completed"))
                     .map_err(|e| failed(&format!("{label} failed"), e))
-            });
+            })
+            .same_as_alike();
         let root = self.repo_root.clone();
         self.ask_git_autostash_then(&root, run, start);
     }
