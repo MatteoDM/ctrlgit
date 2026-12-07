@@ -1,7 +1,9 @@
 //! What the panels' actions do: the sidebar's (`SidebarAction`), the branch menus' and drags'
 //! (`BranchAction`, `DropAction`), and the command palette's (`PaletteCommand`).
 
+use super::git_autostash::{Autostashes, GitAutostashRun};
 use super::*;
+use ctrlgit_core::ops::AutostashSetting;
 
 impl CtrlGitApp {
     /// Runs a sidebar action as a click in the sidebar would: from the inspector's and the
@@ -314,32 +316,56 @@ impl CtrlGitApp {
                 }
             }
             SidebarAction::MergeBranch(branch) => {
-                self.run_git_action_async("Merge branch", move |root| {
-                    merge(&root, &branch).map_err(|e| e.to_string())
+                // Asked about first when `merge.autoStash` would delete something (the release
+                // review of 2026-12-07, I2); else as it always ran.
+                let root = self.repo_root.clone();
+                let asked = branch.clone();
+                let run = GitAutostashRun::when(
+                    Autostashes::Merge {
+                        target: branch.clone(),
+                        into: None,
+                        fast_forward_only: false,
+                    },
+                    "Merge branch",
+                    "merge",
+                    "Nothing was merged",
+                    false,
+                    move |root| {
+                        merge(root, &asked)
+                            .map(|()| "Merge branch completed".to_string())
+                            .map_err(|e| failed("Merge branch failed", e))
+                    },
+                );
+                self.ask_git_autostash_then(&root, run, move |app| {
+                    app.run_git_action_async("Merge branch", move |root| {
+                        merge(&root, &branch).map_err(|e| e.to_string())
+                    });
                 });
             }
             SidebarAction::RebaseOnto(branch) => {
-                self.queue_retryable_job(&format!("Rebasing onto '{branch}'"), move |root| {
-                    rebase(root, &branch, None)
-                        .map(|moved| {
-                            format!(
-                                "Rebased onto '{branch}'.{} Remote branch may require force-push.",
-                                super::branch_tools::stacked_note(&moved)
-                            )
-                        })
-                        .map_err(super::branch_tools::rebase_failed)
-                });
-            }
-            SidebarAction::FastForward(target) => {
-                self.queue_local_job(
-                    &format!("Fast-forwarding to '{target}'"),
-                    None,
+                let root = self.repo_root.clone();
+                let run = GitAutostashRun::when(
+                    Autostashes::Setting(AutostashSetting::Rebase),
+                    format!("Rebasing onto '{branch}'"),
+                    "rebase",
+                    "Nothing was rebased",
+                    true,
                     move |root| {
-                        fast_forward(root, &target)
-                            .map(|_| format!("Fast-forwarded to '{target}'"))
-                            .map_err(|e| format!("Fast-forward failed: {e}"))
+                        rebase(root, &branch, None)
+                            .map(|moved| {
+                                format!(
+                                    "Rebased onto '{branch}'.{} Remote branch may require force-push.",
+                                    super::branch_tools::stacked_note(&moved)
+                                )
+                            })
+                            .map_err(super::branch_tools::rebase_failed)
                     },
                 );
+                self.queue_asking_git_autostash(&root, run);
+            }
+            SidebarAction::FastForward(target) => {
+                let root = self.repo_root.clone();
+                self.queue_asking_git_autostash(&root, fast_forward_run(target));
             }
             SidebarAction::CopyBranchName(name) => {
                 ctx.copy_text(name.clone());
@@ -490,17 +516,10 @@ impl CtrlGitApp {
                 } else {
                     format!("PR #{number}")
                 };
-                self.queue_local_job(&format!("Checking out {request}"), None, move |root| {
-                    ctrlgit_core::checkout_pull_request(
-                        root,
-                        provider,
-                        number,
-                        Some(&head),
-                        Some(&head_repo),
-                    )
-                    .map(|msg| format!("Checked out {request}: {msg}"))
-                    .map_err(|e| failed(&format!("Failed to checkout {request}"), e))
-                });
+                let root = self.repo_root.clone();
+                let run =
+                    pull_request_checkout_run(provider, number, head, head_repo, request.clone());
+                self.queue_asking_git_autostash(&root, run);
             }
             SidebarAction::RefreshPullRequests => {
                 self.load_pull_requests_async();
@@ -563,11 +582,8 @@ impl CtrlGitApp {
                 self.merge_into_current(&root, name);
             }
             BranchAction::FastForwardCurrent(name) => {
-                self.queue_local_job(&format!("Fast-forwarding to '{name}'"), None, move |root| {
-                    fast_forward(root, &name)
-                        .map(|_| format!("Fast-forwarded to '{name}'"))
-                        .map_err(|e| format!("Fast-forward failed: {e}"))
-                });
+                let root = self.repo_root.clone();
+                self.queue_asking_git_autostash(&root, fast_forward_run(name));
             }
             BranchAction::RebaseCurrentOnto(name) => {
                 let root = self.repo_root.clone();
@@ -697,39 +713,87 @@ impl CtrlGitApp {
             .and_then(|repo| repo.branch.clone());
         let label = action.label();
         match action {
+            // The branch checked out moves with `git merge --ff-only`, which `merge.autoStash`
+            // makes stash and reset first: asked about then (the release review of 2026-12-07,
+            // I2). Another branch moves with a fetch, which touches no file.
             DropAction::FastForward { branch, to } => {
-                self.queue_local_job(&label, None, move |root| {
-                    fast_forward_branch(root, &branch, &to)
-                        .map(|_| format!("Fast-forwarded '{branch}' to '{to}'"))
-                        .map_err(|e| format!("Fast-forward failed: {e}"))
-                });
+                let autostashes =
+                    (current.as_deref() == Some(branch.as_str())).then(|| Autostashes::Merge {
+                        target: to.clone(),
+                        into: None,
+                        fast_forward_only: true,
+                    });
+                let run = GitAutostashRun::when(
+                    Autostashes::Always,
+                    label,
+                    "fast-forward",
+                    "Nothing was fast-forwarded",
+                    false,
+                    move |root| {
+                        fast_forward_branch(root, &branch, &to)
+                            .map(|_| format!("Fast-forwarded '{branch}' to '{to}'"))
+                            .map_err(|e| format!("Fast-forward failed: {e}"))
+                    },
+                );
+                let root = self.repo_root.clone();
+                match autostashes {
+                    Some(autostashes) => self
+                        .queue_asking_git_autostash(&root, GitAutostashRun { autostashes, ..run }),
+                    None => self.queue_git_autostash_run(&root, run),
+                }
             }
+            // After the checkout of `into` when it is not the branch checked out: the question
+            // reads the working tree as it is, which the checkout carries over (git refuses one
+            // that would change a file the working tree changed).
             DropAction::Merge { source, into } => {
-                self.queue_local_job(&label, None, move |root| {
-                    if current.as_deref() != Some(into.as_str()) {
-                        check_out_first(root, &into, "merge")?;
-                    }
-                    merge(root, &source)
-                        .map(|_| format!("Merged '{source}' into '{into}'"))
-                        .map_err(|e| format!("Merge into '{into}' failed: {e}"))
-                });
+                let autostashes = Autostashes::Merge {
+                    target: source.clone(),
+                    into: (current.as_deref() != Some(into.as_str())).then(|| into.clone()),
+                    fast_forward_only: false,
+                };
+                let run = GitAutostashRun::when(
+                    autostashes,
+                    label,
+                    "merge",
+                    "Nothing was merged",
+                    false,
+                    move |root| {
+                        if current.as_deref() != Some(into.as_str()) {
+                            check_out_first(root, &into, "merge")?;
+                        }
+                        merge(root, &source)
+                            .map(|_| format!("Merged '{source}' into '{into}'"))
+                            .map_err(|e| format!("Merge into '{into}' failed: {e}"))
+                    },
+                );
+                let root = self.repo_root.clone();
+                self.queue_asking_git_autostash(&root, run);
             }
             DropAction::Rebase { branch, onto } => {
-                self.queue_retryable_job(&label, move |root| {
-                    if current.as_deref() != Some(branch.as_str()) {
-                        check_out_first(root, &branch, "rebase")?;
-                        // The rebase acts on the branch just checked out.
-                        super::hooks::acts_on_what_is_checked_out_now(root);
-                    }
-                    rebase(root, &onto, None)
-                        .map(|moved| {
-                            format!(
-                                "Rebased '{branch}' onto '{onto}'.{}",
-                                super::branch_tools::stacked_note(&moved)
-                            )
-                        })
-                        .map_err(super::branch_tools::rebase_failed)
-                });
+                let run = GitAutostashRun::when(
+                    Autostashes::Setting(AutostashSetting::Rebase),
+                    label,
+                    "rebase",
+                    "Nothing was rebased",
+                    true,
+                    move |root| {
+                        if current.as_deref() != Some(branch.as_str()) {
+                            check_out_first(root, &branch, "rebase")?;
+                            // The rebase acts on the branch just checked out.
+                            super::hooks::acts_on_what_is_checked_out_now(root);
+                        }
+                        rebase(root, &onto, None)
+                            .map(|moved| {
+                                format!(
+                                    "Rebased '{branch}' onto '{onto}'.{}",
+                                    super::branch_tools::stacked_note(&moved)
+                                )
+                            })
+                            .map_err(super::branch_tools::rebase_failed)
+                    },
+                );
+                let root = self.repo_root.clone();
+                self.queue_asking_git_autostash(&root, run);
             }
             DropAction::InteractiveRebase { branch, onto } => {
                 self.open_onto_rebase_editor(branch, onto);
@@ -1981,6 +2045,62 @@ impl CtrlGitApp {
     }
 }
 
+/// *Fast-forward* of the branch checked out to `target` (`git merge --ff-only`), from a branch's
+/// menu, the sidebar or the graph: asked about first when `merge.autoStash` would delete
+/// something (the release review of 2026-12-07, I2).
+pub(super) fn fast_forward_run(target: String) -> GitAutostashRun {
+    GitAutostashRun::when(
+        Autostashes::Merge {
+            target: target.clone(),
+            into: None,
+            fast_forward_only: true,
+        },
+        format!("Fast-forwarding to '{target}'"),
+        "fast-forward",
+        "Nothing was fast-forwarded",
+        false,
+        move |root| {
+            fast_forward(root, &target)
+                .map(|_| format!("Fast-forwarded to '{target}'"))
+                .map_err(|e| format!("Fast-forward failed: {e}"))
+        },
+    )
+}
+
+/// The checkout of pull request `number` (`request` names it: "PR #12", "MR !3"), from the
+/// sidebar or the pull requests' dialog. When its branch is the one checked out, it is brought
+/// up to date with `git merge --ff-only` (by the provider's CLI too), and an existing branch
+/// tracking the remote one is fast-forwarded after its checkout: with `merge.autoStash` on,
+/// asked about first when git's autostash would delete something (the release review of
+/// 2026-12-07, I2). Which of those happens is known only after the fetch: the question comes
+/// when either branch's merge would autostash (`merge.autoStash`, or its `mergeOptions`).
+pub(super) fn pull_request_checkout_run(
+    provider: ctrlgit_core::ForgeProvider,
+    number: u64,
+    head: String,
+    head_repo: String,
+    request: String,
+) -> GitAutostashRun {
+    GitAutostashRun::when(
+        Autostashes::PullRequest { head: head.clone() },
+        format!("Checking out {request}"),
+        "checkout",
+        "Nothing was checked out",
+        false,
+        move |root| {
+            ctrlgit_core::checkout_pull_request(
+                root,
+                provider,
+                number,
+                Some(&head),
+                Some(&head_repo),
+            )
+            .map(|msg| format!("Checked out {request}: {msg}"))
+            .map_err(|e| failed(&format!("Failed to checkout {request}"), e))
+        },
+    )
+}
+
 /// Checks out `name` before `what` ("merge", "rebase") there. A checkout whose `post-checkout`
 /// hook alone failed is done (git switched first): what follows it still runs. One done in part
 /// otherwise (files left behind) stops there, said as it is with `what` not started: it would
@@ -2067,22 +2187,40 @@ fn files_in_folder(folder: &std::path::Path) -> Option<String> {
 /// What a branch's menu, a sidebar entry or a dialog's answer runs in the repository at `root`
 /// (the dialog's, `app/dialog_runs.rs`; the one shown for a menu).
 impl CtrlGitApp {
-    /// *Merge into Current*: `git merge` of `name` into the branch checked out.
+    /// *Merge into Current*: `git merge` of `name` into the branch checked out, asked about
+    /// first when `merge.autoStash` would delete something (the release review of 2026-12-07,
+    /// I2).
     pub(super) fn merge_into_current(&mut self, root: &str, name: String) {
-        self.queue_local_job_in(root, &format!("Merging '{name}'"), None, move |root| {
-            merge(root, &name)
-                .map(|_| format!("Merged '{name}'"))
-                .map_err(|e| format!("Merge failed: {e}"))
-        });
+        let run = GitAutostashRun::when(
+            Autostashes::Merge {
+                target: name.clone(),
+                into: None,
+                fast_forward_only: false,
+            },
+            format!("Merging '{name}'"),
+            "merge",
+            "Nothing was merged",
+            false,
+            move |root| {
+                merge(root, &name)
+                    .map(|_| format!("Merged '{name}'"))
+                    .map_err(|e| format!("Merge failed: {e}"))
+            },
+        );
+        self.queue_asking_git_autostash(root, run);
     }
 
     /// *Rebase Current onto*: `git rebase` of the branch checked out onto `name`, again without
     /// hooks when `pre-rebase` refuses it.
     pub(super) fn rebase_current_onto(&mut self, root: &str, name: String) {
-        self.queue_retryable_job_in(
-            root,
-            &format!("Rebasing onto '{name}'"),
-            None,
+        // Asked about first when `rebase.autoStash` would delete something (the release review
+        // of 2026-12-07, I2).
+        let run = GitAutostashRun::when(
+            Autostashes::Setting(AutostashSetting::Rebase),
+            format!("Rebasing onto '{name}'"),
+            "rebase",
+            "Nothing was rebased",
+            true,
             move |root| {
                 rebase(root, &name, None)
                     .map(|moved| {
@@ -2094,6 +2232,7 @@ impl CtrlGitApp {
                     .map_err(super::branch_tools::rebase_failed)
             },
         );
+        self.queue_asking_git_autostash(root, run);
     }
 
     /// `git submodule update` of the submodule at `path`, `--recursive` with `recursive`.

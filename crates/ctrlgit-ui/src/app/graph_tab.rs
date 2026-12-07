@@ -1420,11 +1420,8 @@ impl CtrlGitApp {
                             self.checkout_branch(&tag_name);
                         }
                         GraphAction::FastForward(target) => {
-                            self.queue_local_job(&format!("Fast-forwarding to '{target}'"), None, move |root| {
-                                fast_forward(root, &target)
-                                    .map(|_| format!("Fast-forwarded to '{target}'"))
-                                    .map_err(|e| format!("Fast-forward failed: {e}"))
-                            });
+                            let root = self.repo_root.clone();
+                            self.queue_asking_git_autostash(&root, super::actions::fast_forward_run(target));
                         }
                         GraphAction::CreateBranchPrompt(hash) => {
                             self.open_dialog(self.repo_root.clone(), PromptModal::CreateBranch { at: hash, name: String::new() });
@@ -1582,27 +1579,54 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::Revert(hashes) => self.replay_commits(true, hashes),
+                        // Asked about first when `merge.autoStash` or `rebase.autoStash` would delete
+                        // something (the release review of 2026-12-07, I2).
                         GraphAction::Merge(hash) => {
-                            self.queue_local_job("Merging", None, move |root| {
-                                merge(root, &hash)
-                                    .map(|_| format!("Merged commit {}", &hash[..7.min(hash.len())]))
-                                    .map_err(|e| format!("Merge failed: {e}"))
-                            });
+                            let root = self.repo_root.clone();
+                            let autostashes = super::git_autostash::Autostashes::Merge {
+                                target: hash.clone(),
+                                into: None,
+                                fast_forward_only: false,
+                            };
+                            let run = super::git_autostash::GitAutostashRun::when(
+                                autostashes,
+                                "Merging",
+                                "merge",
+                                "Nothing was merged",
+                                false,
+                                move |root| {
+                                    merge(root, &hash)
+                                        .map(|_| format!("Merged commit {}", &hash[..7.min(hash.len())]))
+                                        .map_err(|e| format!("Merge failed: {e}"))
+                                },
+                            );
+                            self.queue_asking_git_autostash(&root, run);
                         }
                         GraphAction::Rebase(hash) => {
                             // Its own label: the kept job to retry is found by it.
                             let label = format!("Rebasing onto {}", &hash[..7.min(hash.len())]);
-                            self.queue_retryable_job(&label, move |root| {
-                                rebase(root, &hash, None)
-                                    .map(|moved| {
-                                        format!(
-                                            "Rebased onto {}.{}",
-                                            &hash[..7.min(hash.len())],
-                                            super::branch_tools::stacked_note(&moved)
-                                        )
-                                    })
-                                    .map_err(super::branch_tools::rebase_failed)
-                            });
+                            let root = self.repo_root.clone();
+                            let run = super::git_autostash::GitAutostashRun::when(
+                                super::git_autostash::Autostashes::Setting(
+                                    ctrlgit_core::ops::AutostashSetting::Rebase,
+                                ),
+                                label,
+                                "rebase",
+                                "Nothing was rebased",
+                                true,
+                                move |root| {
+                                    rebase(root, &hash, None)
+                                        .map(|moved| {
+                                            format!(
+                                                "Rebased onto {}.{}",
+                                                &hash[..7.min(hash.len())],
+                                                super::branch_tools::stacked_note(&moved)
+                                            )
+                                        })
+                                        .map_err(super::branch_tools::rebase_failed)
+                                },
+                            );
+                            self.queue_asking_git_autostash(&root, run);
                         }
                         GraphAction::Reset { hash, mode } if mode == "hard" => {
                             self.request_destructive(DestructiveAction::HardReset { hash });

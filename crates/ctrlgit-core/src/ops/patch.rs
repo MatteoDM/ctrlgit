@@ -1108,6 +1108,7 @@ pub fn apply_patch(
     // The files in conflict before: a conflict git reports is one of this patch only when it is
     // new (git refuses a patch on a path already in conflict, "does not exist in index").
     let unmerged_before = unmerged_paths(root).unwrap_or_default();
+    super::conflict::forget_old_resolutions(root, unmerged_before.is_empty());
     match crate::git::exec::git_exec_with_stderr(root, &["apply", "--3way", &patch_str]) {
         Ok((stdout, stderr)) => Ok(format!("{}{staged}", patch_outcome(&stdout, &stderr, done))),
         Err(error)
@@ -1128,7 +1129,7 @@ pub fn apply_patch(
 }
 
 /// The paths with unmerged entries in the index (`git ls-files -u`), as git writes them.
-fn unmerged_paths(root: &str) -> AppResult<std::collections::HashSet<Vec<u8>>> {
+pub(super) fn unmerged_paths(root: &str) -> AppResult<std::collections::HashSet<Vec<u8>>> {
     let unmerged = git_exec_bytes(root, &["ls-files", "-u", "-z"])?;
     // `<mode> <object> <stage>\t<path>\0`
     Ok(unmerged

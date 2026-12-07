@@ -504,30 +504,10 @@ impl CtrlGitApp {
         });
     }
 
-    /// [`CtrlGitApp::queue_local_job`] for a job a hook may refuse before anything is in
-    /// progress: kept, to run it again without hooks.
-    pub(crate) fn queue_retryable_job(
-        &mut self,
-        label: &str,
-        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
-    ) -> bool {
-        self.queue_retryable_job_showing(label, None, job)
-    }
-
-    /// [`CtrlGitApp::queue_retryable_job`], the note showing `detail` of it (the message a
-    /// reword runs again with).
-    pub(crate) fn queue_retryable_job_showing(
-        &mut self,
-        label: &str,
-        detail: Option<String>,
-        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
-    ) -> bool {
-        let root = self.repo_root.clone();
-        self.queue_retryable_job_in(&root, label, detail, job)
-    }
-
-    /// [`CtrlGitApp::queue_retryable_job_showing`] in the repository at `root`: the one a
-    /// dialog is about (`app/dialog_runs.rs`), which is shown.
+    /// [`CtrlGitApp::queue_local_job_in`] for a job a hook may refuse before anything is in
+    /// progress: kept, to run it again without hooks, the note showing `detail` of it (the
+    /// message a reword runs again with). `root` is the repository shown, or the one a dialog is
+    /// about (`app/dialog_runs.rs`).
     pub(crate) fn queue_retryable_job_in(
         &mut self,
         root: &str,

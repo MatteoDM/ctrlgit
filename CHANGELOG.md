@@ -12,6 +12,28 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **A merge, rebase or fast-forward that git's configuration autostashes asks first.** With
+  `merge.autoStash` or `rebase.autoStash` set in the git configuration (or `--autostash` in a
+  branch's `mergeOptions`, as git reads them), *Merge* (*Merge into
+  Current*, the sidebar's, the graph's menu, dragging a branch), *Rebase onto* (the same ways
+  in), the fast-forwards (the branch menus, the graph's menu, dragging), the checkout of a
+  remote branch whose local branch is behind it (which CtrlGit fast-forwards) and the checkout
+  of a pull request now ask before git's autostash deletes what it does not save, as a pull
+  does: *Autostash Would Delete Files* names the files and the setting, and *Stash Anyway* puts
+  them in the bin first. Without those settings nothing changes: no question and no extra git
+  command (the settings are read in process). A merge with nothing to merge asks nothing, as git
+  then stashes nothing; a rebase asks even when the branch is up to date, as git stashes then
+  too. A pull request is asked about before its fetch, so it may ask when no fast-forward
+  follows. This was a known issue of 0.30.0.
+- ***Restart Conflict Resolution* leaves a merge already committed alone.** After *Apply file
+  from stash* or *Apply Patch* left a conflict, restarting also put back in conflict, and in the
+  bin, a file of an earlier merge whose resolution was committed: git keeps the record of a
+  resolution after the commit, and `git apply --3way` keeps it too. CtrlGit now clears those old
+  records before its own 3-way apply, when no merge, rebase, cherry-pick or revert is in
+  progress and no file is in conflict, as `git stash apply` does itself: restarting then
+  restarts that apply's conflicts alone.
+
 ## [0.30.0] - 2026-12-07
 
 ### Added

@@ -1089,6 +1089,12 @@ pub fn stash_apply_file(
     if added || untracked {
         return Err(error);
     }
+    // git keeps the resolve-undo records of resolutions already committed: cleared first, so
+    // *Restart Conflict Resolution* restarts this apply's conflict alone (I3 of 2026-12-07).
+    super::conflict::forget_old_resolutions(
+        root,
+        super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
+    );
     match git_exec_stdin_raw(root, &["apply", "--3way", "-"], &patch) {
         Ok(_) => Ok(false),
         Err(merge_error) => {

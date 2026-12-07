@@ -19,8 +19,9 @@ minori (11, 16–21, 26, 27) restano solo nel documento.
 Revisione della release del 07/12/2026: [`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md)
 (diff `v0.29.1..main`). I1, il testo di I2 (il titolo della voce del CHANGELOG e i *Known issues*) e i minori
 1, 2, 5, 7, 9, 12, 15, 16, 18, 22 e 25 corretti prima della release (*Correzioni del 07/12/2026* in fondo al
-documento); il codice di I2, I3 e tutti gli altri minori (3, 4, 6, 8, 10, 11, 13, 14, 17, 19–21, 23, 24, 26–36)
-sono nelle voci qui sotto che la citano.
+documento); il codice di I2 e I3 corretto il 07/12/2026 dopo la v0.30.0 (ciò che resta di I2 ha una voce qui
+sotto); tutti gli altri minori (3, 4, 6, 8, 10, 11, 13, 14, 17, 19–21, 23, 24, 26–36) sono nelle voci qui sotto
+che la citano.
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -134,31 +135,43 @@ Tra parentesi, i client che ce l'hanno.
   ristrutturazione, e `docs/reviews/` è pubblico. **Fatto quando** è vero il "Fatto quando" del
   criterio 10. Si fa durante il periodo d'uso senza funzionalità nuove (criterio 7).
 
-- [ ] **Merge, *Rebase onto* e fast-forward con l'autostash della configurazione cancellano senza
-  domanda** ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I2; prima nella voce dell'autostash qui sotto, dalla
-  contro-revisione della fase 4; nei *Known issues* del CHANGELOG della 0.30.0; non è una regressione).
-  Con `merge.autoStash=true` o `rebase.autoStash=true` e lo stato "di mezzo" (una cartella non
-  tracciata dove `HEAD` ha un file), *Merge 'feature' into 'main'* dal menu del ramo, *Rebase current
-  branch onto…*, i trascinamenti (*Merge*, *Rebase*, *Fast-forward*), il menu del grafo,
-  l'aggiornamento del ramo di una PR (`forge.rs:2511`, `merge --ff-only FETCH_HEAD`) e il checkout di
-  un remoto seguito dal fast-forward (`ops/branch.rs:197`) lanciano git senza la domanda: il reset
-  dell'autostash cancella ciò che lo stash non salva (provato con `x/build.log`, non nel Cestino), anche
-  quando il rebase poi fallisce. Dove: `app/actions.rs:318`, `:323`, `:338`, `:567`, `:712`, `:724`,
-  `:2073`, `:2087`; `app/graph_tab.rs:1424`, `:1587`, `:1596`; `forge.rs:2511`; `ops/branch.rs:197`.
-  **Fatto quando** queste azioni passano da `ask_git_autostash_then`, guardando prima la configurazione
-  in processo come `pull_autostashes`, con un e2e per ciascuna, e la riga dei *Known issues* è tolta.
-  **M.**
-
-- [ ] ***Restart Conflict Resolution* riporta in conflitto un file di un merge già committato**
-  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I3; non è una regressione, in v0.29.1 senza Cestino). I record
-  resolve-undo (REUC) di git sopravvivono al commit del merge e a `git apply --3way`, e li azzerano solo
-  checkout, merge, reset, stash e cherry-pick: dopo un *Apply file from stash* in conflitto, *Restart
-  Conflicts* prende `REUC ∪ unmerged` e rimette in conflitto, con le versioni del vecchio merge, anche il
-  file risolto e committato (che va nel Cestino); scegliere poi un lato annulla in silenzio la
-  risoluzione committata. `ops/conflict.rs:113-133`. **Fatto quando** un percorso del resolve-undo è
-  preso solo se la sua voce di stage 0 differisce da `HEAD` (una risoluzione non ancora committata, per
-  esempio con un `git diff --cached --name-only` sui candidati), con un test core sui passi della
-  revisione. **S–M.**
+- [ ] **L'autostash della configurazione che chiede: ciò che la correzione di I2 ha lasciato**
+  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I2, corretto il 07/12/2026
+  dopo la v0.30.0):
+  - **il checkout di una PR chiede prima del fetch**: con `merge.autoStash` acceso e qualcosa di mezzo
+    chiede sempre, anche quando poi nessun fast-forward segue (una PR su un ramo nuovo, o già
+    aggiornata), e *Stash Anyway* mette nel Cestino ciò che git non avrebbe toccato (`app/actions.rs`,
+    `pull_request_checkout_run`). **Fatto quando** chiede solo quando il ramo locale della PR esiste
+    ed è dietro, letto dopo il fetch (il job diviso in due come per il minore 6 del pull), con un e2e;
+  - **merge e rebase trascinati su un ramo non attivo**: la domanda legge ciò che è di mezzo rispetto a
+    `HEAD`, non al ramo che il job attiva prima (`check_out_first`), come già il rebase dell'editor
+    interattivo con un ramo da attivare; se quel ramo non ha il file, chiede e mette nel Cestino ciò
+    che non si sarebbe perso. **Fatto quando** l'anteprima legge rispetto all'albero del ramo di
+    destinazione, con un test core;
+  - **il checkout ripreso dopo uno interrotto** (`app/half_done.rs`, `finish_job`) rifà `checkout` di un
+    ramo remoto, che può fare il fast-forward, senza la domanda. **Fatto quando** passa da
+    `ask_git_autostash_then` come `checkout_branch_in`, con un e2e;
+  - **il checkout di un remoto il cui ramo locale non è attivo**: il fast-forward avviene dopo il
+    checkout del ramo locale, ma la domanda legge ciò che è di mezzo rispetto a `HEAD` (come i
+    trascinamenti qui sopra; dalla contro-revisione di I2). **Fatto quando** l'anteprima legge rispetto
+    all'albero del ramo locale, con un test core;
+  - **il checkout di una PR con `glab` o `az`**: l'e2e copre il fetch di git (Bitbucket Data Center); i
+    rami dove la CLI del servizio fa il checkout non sono provati con l'autostash (dalla
+    contro-revisione di I2); e la CLI (`gh`, `glab`) può dare al ramo locale della PR di un fork un nome
+    diverso da `head`, le cui `mergeOptions` la domanda allora non legge (`merge.autoStash` sì).
+    **Fatto quando** un e2e con una CLI finta li copre, o il codice mostra che non passano da
+    `merge --ff-only`;
+  - **il pull e le `branch.<b>.mergeOptions`**: `merge_autostashes` le legge (`--autostash`,
+    `--no-autostash`, `--ff-only`), `pull_autostashes` no, mentre il `git merge` lanciato da `git pull`
+    le legge quando il pull non passa `--[no-]autostash`. Da verificare con git e, se serve, da
+    correggere come I1, con un test core;
+  - **I3, un `git apply --3way` lanciato fuori da CtrlGit**: CtrlGit azzera i vecchi record
+    resolve-undo prima del proprio `git apply --3way` (*Apply file from stash*, *Apply Patch*); dopo
+    uno lanciato dal terminale, con un merge committato che ha lasciato i suoi record, *Restart
+    Conflict Resolution* rimette ancora in conflitto anche quel file (nel Cestino prima). **Fatto
+    quando** *Restart* fuori da un'operazione prende solo i record dei file che CtrlGit o git hanno
+    messo in conflitto dopo l'ultimo commit (per esempio ricordandoli in `.git/ctrlgit/`), con un test
+    core.
 
 - [ ] **L'autostash che chiede: ciò che la fase 4 ha lasciato** (fase 4 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026,
@@ -169,8 +182,8 @@ Tra parentesi, i client che ce l'hanno.
   - **il rebase dell'editor interattivo**: l'editor si chiude prima della domanda, e *Cancel* perde
     il piano modificato (anche nella revisione del 07/12, minore 35). **Fatto quando** *Cancel* lascia l'editor aperto con il piano com'era, con
     un test e2e;
-  - **dalla contro-revisione** (*Rebase onto*, il merge e i fast-forward hanno ora la loro voce,
-    qui sopra): un pull già aggiornato chiede e mette nel Cestino anche se git non farà
+  - **dalla contro-revisione** (*Rebase onto*, il merge e i fast-forward chiedono dal 07/12/2026, I2;
+    ciò che resta ha la sua voce qui sopra): un pull già aggiornato chiede e mette nel Cestino anche se git non farà
     l'autostash (revisione del 07/12, minore 6: poi git dice *Already up to date.* e l'app *Pull
     completed; 'x/' is in the Trash*; non corretto prima della release perché chiedere solo dopo
     il fetch divide il pull in due, più di una S), e i controlli del

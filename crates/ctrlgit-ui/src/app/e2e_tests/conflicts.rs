@@ -3241,3 +3241,99 @@ fn e2e_a_restart_of_one_file_keeps_the_picks_of_another_file_opened_meanwhile() 
         },
     );
 }
+
+/// The release review of 2026-12-07, I3: a merge resolved and committed leaves git's record of
+/// its resolution behind, and *Apply file from stash* (`git apply --3way`) does not clear it.
+/// After that apply's conflict, *Restart Conflict Resolution* from the palette restarts the
+/// apply's file alone: the merge's file keeps its committed resolution and stays out of the bin.
+#[test]
+fn e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alone() {
+    run_isolated!(
+        "e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alone",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["reset", "-q", "--hard"]);
+            fs::write(repo.join("f.txt"), "base\n").expect("write f.txt");
+            fs::write(repo.join("g.txt"), "g base\n").expect("write g.txt");
+            git(&repo, &["add", "f.txt", "g.txt"]);
+            git(&repo, &["commit", "-qm", "f and g"]);
+            // The stash first: a stash clears git's records of resolutions.
+            fs::write(repo.join("g.txt"), "g stashed\n").expect("stash g.txt");
+            git(&repo, &["stash", "push", "-q"]);
+            let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_string();
+            fs::write(repo.join("g.txt"), "g head\n").expect("write g.txt");
+            git(&repo, &["commit", "-qam", "g on main"]);
+            git(&repo, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+            fs::write(repo.join("f.txt"), "theirs\n").expect("write theirs");
+            git(&repo, &["commit", "-qam", "theirs"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f.txt"), "ours\n").expect("write ours");
+            git(&repo, &["commit", "-qam", "ours"]);
+            let merged = std::process::Command::new("git")
+                .args(["merge", "-q", "other"])
+                .current_dir(&repo)
+                .output()
+                .expect("run git merge");
+            assert!(!merged.status.success(), "the merge stops at a conflict");
+            fs::write(repo.join("f.txt"), "merged\n").expect("resolve f.txt");
+            git(&repo, &["add", "f.txt"]);
+            git(&repo, &["commit", "-qm", "merge"]);
+            let change = ctrlgit_core::types::FileChange {
+                status: "M".to_string(),
+                path: "g.txt".to_string(),
+                old_path: None,
+            };
+            let conflicted = ctrlgit_core::ops::stash_apply_file(
+                repo.to_str().expect("UTF-8"),
+                &stash,
+                &change,
+                false,
+            )
+            .expect("applied with a conflict");
+            assert!(conflicted);
+            fs::write(repo.join("h.txt"), "new\n").expect("write h.txt");
+            git(&repo, &["add", "h.txt"]);
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the conflict", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::RestartConflicts,
+            );
+            d.settle();
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::RestartConflictsConfirm { paths: None })
+            ));
+            d.click_label("Put markers back");
+            d.run_until("the restart and its refresh", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).starts_with("Restarted")
+            });
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Restarted conflict resolution for 1 file(s)")
+                    && !status.contains("f.txt"),
+                "{status}"
+            );
+            let unmerged = git_stdout(&repo, &["diff", "--name-only", "--diff-filter=U"]);
+            assert_eq!(unmerged.trim(), "g.txt");
+            assert_eq!(
+                fs::read_to_string(repo.join("f.txt")).ok().as_deref(),
+                Some("merged\n")
+            );
+            assert!(
+                !binned_bytes().contains(&b"merged\n".to_vec()),
+                "the merge's file is not in the bin"
+            );
+        },
+    );
+}

@@ -1131,3 +1131,278 @@ fn a_link_written_as_a_file_that_is_the_side_bins_nothing() {
     assert!(binned.is_empty(), "{binned:?}");
     assert!(bin().is_empty(), "{:?}", bin());
 }
+
+/// The unmerged paths of the index, sorted.
+fn unmerged(repo: &Repo) -> Vec<String> {
+    let mut paths: Vec<String> = repo
+        .git(&["diff", "--name-only", "--diff-filter=U"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// The release review of 2026-12-07, I3: git's resolve-undo record of a merge resolved and
+/// committed outlives the commit, and `git apply --3way` (*Apply file from stash*) does not
+/// clear it; CtrlGit clears it before its apply. *Restart* after that apply's conflict restarts
+/// the apply's file alone: the merge's file keeps its committed resolution, out of the bin.
+/// Each step checked with Git 2.56 by hand.
+#[test]
+fn restarting_after_an_apply_from_a_stash_leaves_a_merge_already_committed() {
+    let repo = Repo::new(true);
+    repo.write("g.txt", b"g base\n");
+    // The stash is made before the merge: a stash clears the resolve-undo records.
+    repo.write("f.txt", b"base\n");
+    repo.commit("base");
+    repo.write("g.txt", b"g stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+    repo.write("g.txt", b"g head\n");
+    repo.commit("g on main");
+    repo.git(&["checkout", "-q", "-b", "other", "HEAD~1"]);
+    repo.write("f.txt", b"theirs\n");
+    repo.commit("theirs");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("f.txt", b"ours\n");
+    repo.commit("ours");
+    let merged = common::git()
+        .args(["merge", "-q", "other"])
+        .current_dir(repo.path())
+        .output()
+        .expect("run git merge");
+    assert!(!merged.status.success(), "the merge stops at a conflict");
+    repo.write("f.txt", b"merged\n");
+    repo.commit("merge");
+    assert!(
+        repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"),
+        "git keeps the record after the commit"
+    );
+
+    let change = ctrlgit_core::types::FileChange {
+        status: "M".to_string(),
+        path: "g.txt".to_string(),
+        old_path: None,
+    };
+    let conflicted = ctrlgit_core::ops::stash_apply_file(repo.root(), &stash, &change, false)
+        .expect("applied with a conflict");
+    assert!(conflicted, "the stash's change conflicts with HEAD");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    // Something staged meanwhile, as the review did.
+    repo.write("h.txt", b"new\n");
+    repo.git(&["add", "h.txt"]);
+
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert!(
+        !restarted.binned.iter().any(|path| path == "f.txt"),
+        "{:?}",
+        restarted.binned
+    );
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    assert_eq!(repo.read("f.txt").as_deref(), Some(&b"merged\n"[..]));
+    assert!(!bin().contains_key("f.txt"), "{:?}", bin());
+    assert_eq!(repo.status_of("f.txt"), "");
+
+    // The apply's file resolved (staged as neither side): *Restart* puts it back in conflict,
+    // still without the merge's file.
+    repo.write("g.txt", b"g mine\n");
+    repo.git(&["add", "g.txt"]);
+    assert!(unmerged(&repo).is_empty());
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    assert_eq!(repo.read("f.txt").as_deref(), Some(&b"merged\n"[..]));
+    assert_eq!(restarted.binned, vec!["g.txt".to_string()]);
+}
+
+/// I3, from the counter-reviews of its fix: a merge resolved with the current side and
+/// committed, its file edited again and staged, still has git's old record, whose current side
+/// is what `HEAD` has. *Restart* after an apply's conflict leaves it alone all the same, the
+/// staged edit kept. A conflict of `git stash apply` (which clears the old records itself),
+/// resolved and staged, is restarted.
+#[test]
+fn restarting_leaves_a_merged_file_staged_again_and_restarts_a_stash_apply() {
+    let repo = Repo::new(true);
+    repo.write("g.txt", b"g base\n");
+    repo.write("f.txt", b"base\n");
+    repo.commit("base");
+    repo.write("g.txt", b"g stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    repo.write("g.txt", b"g head\n");
+    repo.commit("g on main");
+    repo.git(&["checkout", "-q", "-b", "other", "HEAD~1"]);
+    repo.write("f.txt", b"theirs\n");
+    repo.commit("theirs");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("f.txt", b"ours\n");
+    repo.commit("ours");
+    let merged = common::git()
+        .args(["merge", "-q", "other"])
+        .current_dir(repo.path())
+        .output()
+        .expect("run git merge");
+    assert!(!merged.status.success(), "the merge stops at a conflict");
+    resolve_conflict_with_side(repo.root(), "f.txt", true).expect("ours");
+    repo.commit("merge");
+    // The merge's file edited and staged again.
+    repo.write("f.txt", b"merged, then edited\n");
+    repo.git(&["add", "f.txt"]);
+    assert!(repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"));
+    // The stash's change applied by *Apply file from stash* (`git apply --3way`, the old
+    // records cleared first), which leaves g.txt in conflict.
+    let stash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+    let change = ctrlgit_core::types::FileChange {
+        status: "M".to_string(),
+        path: "g.txt".to_string(),
+        old_path: None,
+    };
+    assert!(
+        ctrlgit_core::ops::stash_apply_file(repo.root(), &stash, &change, false)
+            .expect("applied with a conflict")
+    );
+    assert!(!repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"));
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    assert_eq!(
+        repo.read("f.txt").as_deref(),
+        Some(&b"merged, then edited\n"[..])
+    );
+    assert_eq!(repo.status_of("f.txt"), "M ");
+    drop(repo);
+
+    // `git stash apply`, its conflict resolved by hand and staged: restarted.
+    let repo = Repo::new(true);
+    repo.write("g.txt", b"g base\n");
+    repo.commit("base");
+    repo.write("g.txt", b"g stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    repo.write("g.txt", b"g head\n");
+    repo.commit("g on main");
+    let applied = common::git()
+        .args(["stash", "apply", "-q"])
+        .current_dir(repo.path())
+        .output()
+        .expect("run git stash apply");
+    assert!(!applied.status.success(), "the apply stops at a conflict");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    repo.write("g.txt", b"g mine\n");
+    repo.git(&["add", "g.txt"]);
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+}
+
+/// The rule of I3 keeps every record while an operation is in progress: in a merge, a side
+/// taken stages what `HEAD` has, and *Restart* still puts that file back in conflict.
+#[test]
+fn restarting_a_side_taken_in_a_merge_in_progress_still_works() {
+    let repo = Repo::new(true);
+    repo.conflict(
+        "f.txt",
+        b"a\nb\nc\n",
+        Some(b"a\nOURS\nc\n"),
+        Some(b"a\nTHEIRS\nc\n"),
+    );
+    resolve_conflict_with_side(repo.root(), "f.txt", true).expect("ours");
+    assert!(
+        repo.git(&["diff-index", "--cached", "--name-only", "HEAD"])
+            .trim()
+            .is_empty(),
+        "the side taken is HEAD's"
+    );
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(repo.status_of("f.txt"), "UU");
+}
+
+/// An apply's conflict on a file with staged changes (its current side is the index's, not
+/// `HEAD`'s), and one resolved with the current side (what `HEAD` has): *Restart* puts both
+/// back in conflict.
+#[test]
+fn restarting_an_apply_over_a_staged_file_or_a_side_taken_restarts_it() {
+    let repo = Repo::new(true);
+    repo.write("f.txt", b"1\n2\n3\n");
+    repo.write("g.txt", b"g base\n");
+    repo.commit("base");
+    repo.write("f.txt", b"1\nS\n3\n");
+    repo.write("g.txt", b"g stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+    repo.write("g.txt", b"g head\n");
+    repo.commit("g on main");
+    repo.write("f.txt", b"1\nI\n3\n");
+    repo.git(&["add", "f.txt"]);
+    let change = |path: &str| ctrlgit_core::types::FileChange {
+        status: "M".to_string(),
+        path: path.to_string(),
+        old_path: None,
+    };
+    for path in ["f.txt", "g.txt"] {
+        assert!(
+            ctrlgit_core::ops::stash_apply_file(repo.root(), &stash, &change(path), false)
+                .expect("applied with a conflict"),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        unmerged(&repo),
+        vec!["f.txt".to_string(), "g.txt".to_string()]
+    );
+    repo.write("f.txt", b"1\nmine\n3\n");
+    repo.git(&["add", "f.txt"]);
+    resolve_conflict_with_side(repo.root(), "g.txt", true).expect("ours");
+    assert!(unmerged(&repo).is_empty());
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 2, "{restarted:?}");
+    assert_eq!(
+        unmerged(&repo),
+        vec!["f.txt".to_string(), "g.txt".to_string()]
+    );
+}
+
+/// *Apply Patch* with a 3-way merge clears the old records as *Apply file from stash* does:
+/// after its conflict, *Restart* leaves a merge already committed alone.
+#[test]
+fn restarting_after_a_patch_applied_with_a_conflict_leaves_a_merge_already_committed() {
+    let repo = Repo::new(true);
+    repo.write("f.txt", b"base\n");
+    repo.write("g.txt", b"g base\n");
+    repo.commit("base");
+    repo.write("g.txt", b"g patched\n");
+    let patch = repo.git(&["diff", "--full-index", "--binary"]);
+    repo.git(&["checkout", "-q", "--", "g.txt"]);
+    let patch_path = std::env::temp_dir().join(format!(
+        "ctrlgit_conflict_sides_{}_{}.patch",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&patch_path, patch).expect("write the patch");
+    repo.write("g.txt", b"g head\n");
+    repo.commit("g on main");
+    repo.git(&["checkout", "-q", "-b", "other", "HEAD~1"]);
+    repo.write("f.txt", b"theirs\n");
+    repo.commit("theirs");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("f.txt", b"ours\n");
+    repo.commit("ours");
+    let merged = common::git()
+        .args(["merge", "-q", "other"])
+        .current_dir(repo.path())
+        .output()
+        .expect("run git merge");
+    assert!(!merged.status.success(), "the merge stops at a conflict");
+    repo.write("f.txt", b"merged\n");
+    repo.commit("merge");
+    assert!(repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"));
+    let applied = ctrlgit_core::ops::apply_patch(repo.root(), &patch_path, true, false);
+    let _ = fs::remove_file(&patch_path);
+    applied.expect("applied with a conflict");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
+    assert_eq!(repo.read("f.txt").as_deref(), Some(&b"merged\n"[..]));
+    assert_eq!(repo.status_of("f.txt"), "");
+}

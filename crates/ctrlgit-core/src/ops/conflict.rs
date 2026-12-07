@@ -144,6 +144,24 @@ pub fn restart_conflict_resolution(
     })
 }
 
+/// Clears the index's resolve-undo records before a `git apply --3way` of CtrlGit's (*Apply
+/// file from stash*, *Apply Patch*), when no operation is in progress and no file is in
+/// conflict (`nothing_unmerged`), as `git stash apply` does itself: a record outlives the commit
+/// of its resolution, and `git apply` keeps it, so *Restart Conflict Resolution* after the
+/// apply's conflict would put back in conflict a file of a merge long committed (the release
+/// review of 2026-12-07, I3). The records left outside an operation are then the apply's own.
+/// One git process; git writes the index only when it held records.
+pub(crate) fn forget_old_resolutions(root: &str, nothing_unmerged: bool) {
+    if !nothing_unmerged
+        || crate::git::gitdir::detect_operation(std::path::Path::new(root)).is_some()
+    {
+        return;
+    }
+    if let Err(e) = git_exec(root, &["update-index", "--clear-resolve-undo"]) {
+        log::warn!("could not clear the resolve-undo records before the 3-way apply: {e}");
+    }
+}
+
 /// What the status bar adds after a conflict's side, base or restart when the bin took
 /// something first (`binned`, as named): `; 'f' as it was is in the Trash`; nothing otherwise.
 pub fn conflict_bin_note(binned: &[String]) -> String {

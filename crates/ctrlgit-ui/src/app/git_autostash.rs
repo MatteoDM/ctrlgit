@@ -1,7 +1,10 @@
 //! The question before an action that resets the working tree after saving the changes (the
 //! restructuring's residues, phase 4): git's own autostash (a pull with *Pull with autostash*
 //! on, the interactive rebase and cherry-pick, a drop that replays commits, *Squash* and
-//! *Fixup*) and a stash of the whole working tree (*Stash* of the toolbar and of the graph,
+//! *Fixup*; and with `merge.autoStash` or `rebase.autoStash` in the git configuration, a pull
+//! without it, a merge, a fast-forward, *Rebase onto*, the checkout of a remote branch that
+//! fast-forwards its local branch and of a pull request: the release review of 2026-12-07, I2,
+//! [`Autostashes`]) and a stash of the whole working tree (*Stash* of the toolbar and of the graph,
 //! *Quick stash all changes*, *Stash Changes…* of everything). The reset deletes, unsaved, what
 //! stands where the last commit has a file, and a stash writes over the changes of a file marked
 //! *Assume Unchanged* ([`ctrlgit_core::ops::git_autostash_preview`],
@@ -12,7 +15,8 @@
 //! For git's autostash, what may stand in the way comes from the list of changes the window
 //! already read, while that list is fresh ([`CtrlGitApp::shown_list_may_be_old`]): a file
 //! deleted, or of another type. With none listed (nearly always) the action starts as before,
-//! with no read and no git process; with some, a `stat` of each on a thread, and no git process
+//! with no read and no git process; an action git autostashes only by its configuration reads
+//! it on the thread first, in process, and asks nothing when it is off; with some, a `stat` of each on a thread, and no git process
 //! unless a file of another type is not a submodule (one `git diff`). A list that may be old (the
 //! window without the focus, a refresh on its way, the focus back since it was read, or read more
 //! than [`FRESH_LIST`] ago) is not trusted: one `git diff` on the thread reads it (the release
@@ -35,6 +39,93 @@ pub enum Resets {
     Stash { include_untracked: bool },
 }
 
+/// When an action runs git's autostash.
+#[derive(Debug, Clone)]
+pub enum Autostashes {
+    /// It asks for it (`--autostash`): always.
+    Always,
+    /// A pull: as [`ctrlgit_core::ops::pull_autostashes`] says (with *Pull with autostash* off,
+    /// still when `rebase.autoStash` or `merge.autoStash` says so: the counter-review of phase
+    /// 4).
+    Pull(ctrlgit_core::ops::PullMode, ctrlgit_core::ops::PullOptions),
+    /// `git merge` of `target` into `into` (the branch checked out when `None`), `--ff-only`
+    /// with `fast_forward_only`: as [`ctrlgit_core::ops::merge_autostashes`] says
+    /// (`merge.autoStash`; the release review of 2026-12-07, I2).
+    Merge {
+        target: String,
+        into: Option<String>,
+        fast_forward_only: bool,
+    },
+    /// When the git configuration turns `setting` on ([`ctrlgit_core::ops::setting_autostashes`]):
+    /// `git rebase` (`rebase.autoStash`, which stashes even when the branch is up to date).
+    Setting(ctrlgit_core::ops::AutostashSetting),
+    /// The `git merge --ff-only` of a pull request's checkout, whose target is known only after
+    /// its fetch: when `git merge` into the branch checked out, or into the local branch of the
+    /// pull request's source branch `head`, would autostash
+    /// ([`ctrlgit_core::ops::merge_autostash_on`]; I2).
+    PullRequest { head: String },
+}
+
+impl Autostashes {
+    /// Whether git's autostash runs for the action in the repository at `root`. No git process
+    /// but for a merge with `merge.autoStash` on (its history).
+    fn in_repository(&self, root: &str) -> bool {
+        match self {
+            Autostashes::Always => true,
+            Autostashes::Pull(mode, options) => {
+                ctrlgit_core::ops::pull_autostashes(root, *mode, *options)
+            }
+            Autostashes::Merge {
+                target,
+                into,
+                fast_forward_only,
+            } => ctrlgit_core::ops::merge_autostashes(
+                root,
+                target,
+                into.as_deref(),
+                *fast_forward_only,
+            ),
+            Autostashes::Setting(setting) => ctrlgit_core::ops::setting_autostashes(root, *setting),
+            Autostashes::PullRequest { head } => {
+                ctrlgit_core::ops::merge_autostash_on(root, None)
+                    || (!head.is_empty() && ctrlgit_core::ops::merge_autostash_on(root, Some(head)))
+            }
+        }
+    }
+
+    /// The setting that turns git's autostash on, which the question names: the action does
+    /// not ask for it. Without reading the repository's configuration.
+    fn setting(&self) -> Option<String> {
+        match self {
+            Autostashes::Always | Autostashes::Pull(..) => None,
+            Autostashes::Merge { .. } | Autostashes::PullRequest { .. } => {
+                Some(ctrlgit_core::ops::AutostashSetting::Merge.key().to_string())
+            }
+            Autostashes::Setting(setting) => Some(setting.key().to_string()),
+        }
+    }
+
+    /// [`Autostashes::setting`] as the repository at `root` says it: a merge's may be its
+    /// branch's `mergeOptions`. On the read's thread, in process, when the question will show.
+    fn said_in(&self, root: &str) -> Option<String> {
+        let merge = ctrlgit_core::ops::AutostashSetting::Merge.key();
+        match self {
+            Autostashes::Merge { into, .. } => Some(ctrlgit_core::ops::merge_autostash_said(
+                root,
+                into.as_deref(),
+            )),
+            Autostashes::PullRequest { head } => {
+                let said = ctrlgit_core::ops::merge_autostash_said(root, None);
+                if said != merge || head.is_empty() {
+                    return Some(said);
+                }
+                Some(ctrlgit_core::ops::merge_autostash_said(root, Some(head)))
+            }
+            _ => self.setting(),
+        }
+    }
+}
+
 /// An action that runs git's autostash or a stash, asked about before it starts.
 #[derive(Clone)]
 pub struct GitAutostashRun {
@@ -49,11 +140,13 @@ pub struct GitAutostashRun {
     /// Kept to run it again without hooks when one refuses it
     /// ([`CtrlGitApp::queue_retryable_job_in`]).
     pub retryable: bool,
-    /// `None`: the action asks for git's autostash (`--autostash`). A pull: git autostashes as
-    /// [`ctrlgit_core::ops::pull_autostashes`] says (with *Pull with autostash* off, still when
-    /// `rebase.autoStash` or `merge.autoStash` says so: the counter-review of phase 4), read in
-    /// process on the thread before the question.
-    pub pull: Option<(ctrlgit_core::ops::PullMode, ctrlgit_core::ops::PullOptions)>,
+    /// When git's autostash runs, read on the thread before the question.
+    pub autostashes: Autostashes,
+    /// A checkout's target: after *Stash Anyway* the job is followed up as a checkout is
+    /// (`JobFollowUp::Checkout`, the submodules updated).
+    pub checkout: Option<String>,
+    /// The setting the question names, read when it is asked ([`Autostashes::said_in`]).
+    pub said: Option<String>,
     /// This request, told apart from another one alike (two squashes waiting behind a dialog):
     /// `offer_modal` drops a question the same as one waiting, by its `Debug`. 0 for an action
     /// whose second click is the same request ([`GitAutostashRun::same_as_alike`]).
@@ -87,7 +180,9 @@ impl GitAutostashRun {
             what,
             nothing_done,
             retryable,
-            pull: None,
+            autostashes: Autostashes::Always,
+            checkout: None,
+            said: None,
             id: next_run_id(),
             job: Arc::new(job),
         }
@@ -104,8 +199,25 @@ impl GitAutostashRun {
         job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            pull: Some((mode, options)),
+            autostashes: Autostashes::Pull(mode, options),
             ..Self::new(label, "pull", "Nothing was pulled", retryable, job)
+        }
+    }
+
+    /// `job`, named `label`, for the action `what` ("merge", "rebase", "fast-forward",
+    /// "checkout"), which runs git without `--autostash`: git's autostash runs when
+    /// `autostashes` says so (the git configuration: the release review of 2026-12-07, I2).
+    pub(crate) fn when(
+        autostashes: Autostashes,
+        label: impl Into<String>,
+        what: &'static str,
+        nothing_done: &'static str,
+        retryable: bool,
+        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            autostashes,
+            ..Self::new(label, what, nothing_done, retryable, job)
         }
     }
 
@@ -295,9 +407,18 @@ pub(super) fn git_autostash_question(
     };
     let how = match run.resets {
         Resets::GitAutostash => format!(
-            "Before the {what}, git's autostash saves your changes and resets the working tree. \
+            "Before the {what}, git's autostash{} saves your changes and resets the working tree. \
              It saves no untracked or ignored file and no repository, and the reset deletes what \
-             stands where the last commit has a file"
+             stands where the last commit has a file",
+            run.said
+                .clone()
+                .or_else(|| run.autostashes.setting())
+                .map(|setting| if setting.ends_with(".mergeOptions") {
+                    format!(" (--autostash is in {setting} of the git configuration)")
+                } else {
+                    format!(" ({setting} is on in the git configuration)")
+                })
+                .unwrap_or_default()
         ),
         Resets::Stash { include_untracked } => format!(
             "The stash saves your changes, then resets the working tree, which deletes what it \
@@ -327,9 +448,15 @@ pub(super) fn git_autostash_question(
         Resets::GitAutostash => "",
         Resets::Stash { .. } => " (or turn Assume Unchanged off)",
     };
+    // The action named as a verb: "check out again", not "checkout again".
+    let again = if what == "checkout" {
+        "check out"
+    } else {
+        what
+    };
     format!(
         "{how} ({} file{}):\n{}\n{fate} To keep {them}, cancel, move {them} out of the \
-         way{assumed}, and {what} again.",
+         way{assumed}, and {again} again.",
         preview.lost.len(),
         if one { "" } else { "s" },
         names.join("\n"),
@@ -370,6 +497,9 @@ impl CtrlGitApp {
         unasked: impl FnOnce(&mut CtrlGitApp) + Send + 'static,
     ) {
         let nothing_done = run.nothing_done;
+        // The setting the question names, read on the thread with the rest.
+        let said: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+        let said_on_the_thread = Arc::clone(&said);
         type Read = Box<
             dyn FnOnce(&str) -> ctrlgit_core::AppResult<ctrlgit_core::ops::WorkingTreePreview>
                 + Send,
@@ -388,15 +518,23 @@ impl CtrlGitApp {
                     InTheWayRead::Listed(listed) => Some(listed),
                     InTheWayRead::WithGit => None,
                 };
-                let pull = run.pull;
+                let autostashes = run.autostashes.clone();
                 Box::new(move |root| {
-                    let autostashes = pull.is_none_or(|(mode, options)| {
-                        ctrlgit_core::ops::pull_autostashes(root, mode, options)
-                    });
-                    if !autostashes {
+                    if !autostashes.in_repository(root) {
                         return Ok(ctrlgit_core::ops::WorkingTreePreview::default());
                     }
-                    ctrlgit_core::ops::git_autostash_preview(root, written.as_deref(), nothing_done)
+                    let preview = ctrlgit_core::ops::git_autostash_preview(
+                        root,
+                        written.as_deref(),
+                        nothing_done,
+                    )?;
+                    if !preview.lost.is_empty() || preview.refusal.is_some() {
+                        *said_on_the_thread
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                            autostashes.said_in(root);
+                    }
+                    Ok(preview)
                 })
             }
             Resets::Stash { include_untracked } => {
@@ -426,13 +564,19 @@ impl CtrlGitApp {
         self.read_then_in(root, "working tree", read, move |app, read| match read {
             Ok(preview) if preview.refusal.is_none() && preview.lost.is_empty() => unasked(app),
             // Never in place of a dialog opened while the read ran: after it.
-            Ok(preview) => app.offer_modal(
-                asked_in,
-                PromptModal::GitAutostashConfirm {
-                    run,
-                    preview: Box::new(preview),
-                },
-            ),
+            Ok(preview) => {
+                let said = said
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                app.offer_modal(
+                    asked_in,
+                    PromptModal::GitAutostashConfirm {
+                        run: GitAutostashRun { said, ..run },
+                        preview: Box::new(preview),
+                    },
+                )
+            }
             Err(error) => app.set_status(failed(
                 &format!(
                     "{}: could not read what the {} would delete",
@@ -450,7 +594,8 @@ impl CtrlGitApp {
         if run.retryable {
             self.queue_retryable_job_in(root, &run.label, None, move |root| job(root));
         } else {
-            self.queue_local_job_in(root, &run.label, None, move |root| job(root));
+            let follow_up = run.checkout.map(|target| JobFollowUp::Checkout { target });
+            self.queue_local_job_in(root, &run.label, follow_up, move |root| job(root));
         }
     }
 
@@ -521,6 +666,63 @@ mod tests {
         assert!(text.contains("(10 files)"), "{text}");
         assert!(text.contains("  and 2 more\n"), "{text}");
         assert!(text.contains("They would be lost for good"), "{text}");
+
+        // An action git autostashes by its configuration names the setting (I2 of the release
+        // review of 2026-12-07); a checkout is said as a verb at the end.
+        let one = WorkingTreePreview {
+            lost: vec!["x/keep.log".into()],
+            ..WorkingTreePreview::default()
+        };
+        let merge = GitAutostashRun::when(
+            Autostashes::Merge {
+                target: "feature".into(),
+                into: None,
+                fast_forward_only: false,
+            },
+            "Merging 'feature'",
+            "merge",
+            "Nothing was merged",
+            false,
+            |_| Ok(String::new()),
+        );
+        let text = git_autostash_question(&merge, &one);
+        assert!(
+            text.starts_with(
+                "Before the merge, git's autostash (merge.autoStash is on in the git \
+                 configuration) saves your changes"
+            ) && text.ends_with("and merge again."),
+            "{text}"
+        );
+        let checkout = GitAutostashRun::when(
+            Autostashes::Setting(ctrlgit_core::ops::AutostashSetting::Rebase),
+            "Checking out",
+            "checkout",
+            "Nothing was checked out",
+            false,
+            |_| Ok(String::new()),
+        );
+        let text = git_autostash_question(&checkout, &one);
+        assert!(
+            text.starts_with("Before the checkout, git's autostash (rebase.autoStash is on")
+                && text.ends_with("and check out again."),
+            "{text}"
+        );
+        let by_the_branch = GitAutostashRun {
+            said: Some("branch.main.mergeOptions".into()),
+            ..merge.clone()
+        };
+        let text = git_autostash_question(&by_the_branch, &one);
+        assert!(
+            text.starts_with(
+                "Before the merge, git's autostash (--autostash is in branch.main.mergeOptions \
+                 of the git configuration) saves your changes"
+            ),
+            "{text}"
+        );
+        assert!(
+            !git_autostash_question(&pull, &one).contains("is on in the git configuration"),
+            "a pull asked with --autostash names no setting"
+        );
 
         let refused =
             WorkingTreePreview::refused("Nothing was pulled: 'x/' holds a Git repository");
