@@ -1,0 +1,553 @@
+//! The question before an action that resets the working tree after saving the changes (the
+//! restructuring's residues, phase 4): git's own autostash (a pull with *Pull with autostash*
+//! on, the interactive rebase and cherry-pick, a drop that replays commits, *Squash* and
+//! *Fixup*) and a stash of the whole working tree (*Stash* of the toolbar and of the graph,
+//! *Quick stash all changes*, *Stash Changes…* of everything). The reset deletes, unsaved, what
+//! stands where the last commit has a file, and a stash writes over the changes of a file marked
+//! *Assume Unchanged* ([`ctrlgit_core::ops::git_autostash_preview`],
+//! [`ctrlgit_core::ops::stash_preview`]). When something would go, a question names it, with
+//! *Stash Anyway* (it goes to the Trash first) and *Cancel*; a repository in the way is refused.
+//! When nothing would, nothing more is asked.
+//!
+//! For git's autostash, what may stand in the way comes from the list of changes the window
+//! already read: a file deleted, or of another type. With none listed (nearly always) the action
+//! starts as before, with no read and no git process; with some, a `stat` of each on a thread,
+//! and no git process unless a file of another type is not a submodule (one `git diff`). A stash
+//! reads on a thread first (ignored files and the marks are in no list): two git processes, 150
+//! ms on a repository of 5 000 files on Windows, against a second for the stash itself (the
+//! numbers are in the plan, phase 4). *Stash Anyway* reads again before the first command and
+//! stops when something the question did not name would now go.
+
+use super::*;
+use std::sync::Arc;
+
+/// What resets the working tree after saving the changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resets {
+    /// git's own autostash (`--autostash`).
+    GitAutostash,
+    /// `git stash push` of the whole working tree, `--include-untracked` with
+    /// `include_untracked`.
+    Stash { include_untracked: bool },
+}
+
+/// An action that runs git's autostash or a stash, asked about before it starts.
+#[derive(Clone)]
+pub struct GitAutostashRun {
+    pub resets: Resets,
+    /// The job's label ("Pull", "Interactive rebase", "Dropping 2 commit(s)").
+    pub label: String,
+    /// The action, as the question names it: "pull", "rebase", "drop", "squash", "fixup",
+    /// "cherry-pick", "stash".
+    pub what: &'static str,
+    /// What a refusal starts with: "Nothing was pulled".
+    pub nothing_done: &'static str,
+    /// Kept to run it again without hooks when one refuses it
+    /// ([`CtrlGitApp::queue_retryable_job_in`]).
+    pub retryable: bool,
+    /// `None`: the action asks for git's autostash (`--autostash`). A pull: git autostashes as
+    /// [`ctrlgit_core::ops::pull_autostashes`] says (with *Pull with autostash* off, still when
+    /// `rebase.autoStash` or `merge.autoStash` says so: the counter-review of phase 4), read in
+    /// process on the thread before the question.
+    pub pull: Option<(ctrlgit_core::ops::PullMode, ctrlgit_core::ops::PullOptions)>,
+    /// This request, told apart from another one alike (two squashes waiting behind a dialog):
+    /// `offer_modal` drops a question the same as one waiting, by its `Debug`.
+    pub id: u64,
+    pub job: super::hooks::JobAction,
+}
+
+impl std::fmt::Debug for GitAutostashRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitAutostashRun")
+            .field("resets", &self.resets)
+            .field("label", &self.label)
+            .field("what", &self.what)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitAutostashRun {
+    /// `job`, named `label`, for the action `what`, which runs git's autostash.
+    pub(crate) fn new(
+        label: impl Into<String>,
+        what: &'static str,
+        nothing_done: &'static str,
+        retryable: bool,
+        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resets: Resets::GitAutostash,
+            label: label.into(),
+            what,
+            nothing_done,
+            retryable,
+            pull: None,
+            id: next_run_id(),
+            job: Arc::new(job),
+        }
+    }
+
+    /// A pull in `mode` named `label`: with `options.autostash` (`--autostash`) git's autostash
+    /// runs; without, only when the git configuration turns it on for that kind of pull
+    /// ([`ctrlgit_core::ops::pull_autostashes`]).
+    pub(crate) fn pull(
+        label: impl Into<String>,
+        mode: ctrlgit_core::ops::PullMode,
+        options: ctrlgit_core::ops::PullOptions,
+        retryable: bool,
+        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            pull: Some((mode, options)),
+            ..Self::new(label, "pull", "Nothing was pulled", retryable, job)
+        }
+    }
+
+    /// `job`, a stash of the whole working tree named `label`.
+    pub(crate) fn stash(
+        label: impl Into<String>,
+        include_untracked: bool,
+        job: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resets: Resets::Stash { include_untracked },
+            ..Self::new(label, "stash", "Nothing was stashed", false, job)
+        }
+    }
+
+    /// The job *Stash Anyway* runs: what the question named read again and put in the Trash
+    /// ([`ctrlgit_core::ops::git_autostash_asked`], [`ctrlgit_core::ops::stash_asked`]), then
+    /// the action; its message says what the Trash took, also when the action fails after it.
+    pub(crate) fn asked(&self, shown: ctrlgit_core::ops::WorkingTreePreview) -> Self {
+        let (job, label, nothing_done) = (self.job.clone(), self.label.clone(), self.nothing_done);
+        let resets = self.resets;
+        Self {
+            job: Arc::new(move |root: &str| {
+                let binned = match resets {
+                    Resets::GitAutostash => {
+                        ctrlgit_core::ops::git_autostash_asked(root, &shown, nothing_done)
+                    }
+                    Resets::Stash { include_untracked } => ctrlgit_core::ops::stash_asked(
+                        root,
+                        include_untracked,
+                        &shown,
+                        nothing_done,
+                    ),
+                }
+                .map_err(|error| failed(&format!("{label} failed"), error))?;
+                let note = in_the_bin_note(&binned);
+                match job(root) {
+                    Ok(message) => Ok(format!("{message}{note}")),
+                    Err(error) if note.is_empty() => Err(error),
+                    Err(error) => Err(format!("{}{note}", error.trim_end_matches('.'))),
+                }
+            }),
+            ..self.clone()
+        }
+    }
+}
+
+/// A new [`GitAutostashRun::id`].
+fn next_run_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// "; 'x/' is in the Trash", what *Stash Anyway* put there; nothing when it took nothing.
+pub(super) fn in_the_bin_note(binned: &[String]) -> String {
+    if binned.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = binned.iter().map(|path| format!("'{path}'")).collect();
+    let is = if binned.len() == 1 { "is" } else { "are" };
+    format!(
+        "; {} {is} in the {}",
+        names.join(", "),
+        ctrlgit_core::trash::bin_name()
+    )
+}
+
+/// Whether a stash of the whole working tree saves something, from the list as the window read
+/// it: a staged change, a change of a tracked file (not only work inside a submodule, which the
+/// stash leaves), or, with `include_untracked`, an untracked file. Without any, `git stash push`
+/// says "No local changes to save" and resets nothing.
+pub(super) fn the_stash_saves_something(repo: &RepoState, include_untracked: bool) -> bool {
+    let working = &repo.working;
+    !working.staged.is_empty()
+        || !working.conflicts.is_empty()
+        || working.unstaged.iter().any(|file| {
+            if file.status == "?" {
+                include_untracked
+            } else {
+                !working.is_work_inside_submodule(&file.path)
+            }
+        })
+}
+
+/// What the list of changes says may stand where the autostash's reset writes a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InTheWayRead {
+    /// No file deleted nor of another type: nothing can be in the way, nothing to read.
+    Nothing,
+    /// These paths (`true` for a submodule), read with a `stat` each.
+    Listed(Vec<(String, bool)>),
+    /// A file of another type that is not a submodule (a gitlink of no `.gitmodules`, or a file
+    /// become a link): read with git, which knows.
+    WithGit,
+}
+
+/// [`InTheWayRead`] from the working tree as the window read it.
+pub(super) fn in_the_way_read(repo: Option<&RepoState>) -> InTheWayRead {
+    let Some(repo) = repo else {
+        return InTheWayRead::WithGit;
+    };
+    let working = &repo.working;
+    // A submodule whose `ignore` is `all` is not listed when its folder became a file: git's
+    // reset would still write it back. A `stat` of each (rare), at the click.
+    if working.hidden_submodules.iter().any(|path| {
+        std::fs::symlink_metadata(std::path::Path::new(&repo.root).join(path))
+            .is_ok_and(|meta| !meta.is_dir())
+    }) {
+        return InTheWayRead::WithGit;
+    }
+    // A deletion of a submodule's entry (`git rm --cached sub`): its folder, a repository, stays
+    // through git's reset, which a `stat` can't tell; `git diff` knows it was a gitlink.
+    let a_submodule = |path: &str| {
+        repo.submodules.iter().any(|sub| sub.path == path)
+            || working.is_nested_repository(&format!("{path}/"))
+    };
+    let mut listed: Vec<(String, bool)> = Vec::new();
+    for file in working.staged.iter().chain(&working.unstaged) {
+        match file.status.as_str() {
+            "D" if a_submodule(&file.path) => return InTheWayRead::WithGit,
+            "D" => listed.push((file.path.clone(), false)),
+            "T" => {
+                if repo.submodules.iter().any(|sub| sub.path == file.path) {
+                    listed.push((file.path.clone(), true));
+                } else {
+                    return InTheWayRead::WithGit;
+                }
+            }
+            // A rename's old path is a deletion: the reset writes it back.
+            "R" => {
+                if let Some(old) = &file.old_path {
+                    if a_submodule(old) {
+                        return InTheWayRead::WithGit;
+                    }
+                    listed.push((old.clone(), false));
+                }
+            }
+            _ => {}
+        }
+    }
+    listed.sort();
+    listed.dedup();
+    if listed.is_empty() {
+        InTheWayRead::Nothing
+    } else {
+        InTheWayRead::Listed(listed)
+    }
+}
+
+/// The question's text: what the action would delete and where it goes, or why it can't run.
+pub(super) fn git_autostash_question(
+    run: &GitAutostashRun,
+    preview: &ctrlgit_core::ops::WorkingTreePreview,
+) -> String {
+    if let Some(refusal) = &preview.refusal {
+        return refusal.clone();
+    }
+    let what = run.what;
+    const SHOWN: usize = 8;
+    let mut names: Vec<String> = preview
+        .lost
+        .iter()
+        .take(SHOWN)
+        .map(|path| format!("  {path}"))
+        .collect();
+    if preview.lost.len() > SHOWN {
+        names.push(format!("  and {} more", preview.lost.len() - SHOWN));
+    }
+    let bin = ctrlgit_core::trash::bin_name();
+    let one = preview.lost.len() == 1;
+    let (they, go, them) = if one {
+        ("It", "goes", "it")
+    } else {
+        ("They", "go", "them")
+    };
+    let how = match run.resets {
+        Resets::GitAutostash => format!(
+            "Before the {what}, git's autostash saves your changes and resets the working tree. \
+             It saves no untracked or ignored file and no repository, and the reset deletes what \
+             stands where the last commit has a file"
+        ),
+        Resets::Stash { include_untracked } => format!(
+            "The stash saves your changes, then resets the working tree, which deletes what it \
+             does not save: {} where the last commit has a file or a folder, and the changes of \
+             a file marked Assume Unchanged",
+            if include_untracked {
+                "ignored files"
+            } else {
+                "untracked and ignored files"
+            }
+        ),
+    };
+    let then = match run.resets {
+        Resets::GitAutostash => format!("then the {what} runs and puts your changes back"),
+        Resets::Stash { .. } => "then the stash runs".to_string(),
+    };
+    let fate = if preview.said_the_bin() {
+        format!("{they} {go} to the {bin} first; {then}.")
+    } else {
+        format!(
+            "{they} would be lost for good: Move discarded files to the {bin} is off \
+             (Settings → Confirmations)."
+        )
+    };
+    // Only a stash takes a file marked Assume Unchanged for unchanged: git's autostash keeps it.
+    let assumed = match run.resets {
+        Resets::GitAutostash => "",
+        Resets::Stash { .. } => " (or turn Assume Unchanged off)",
+    };
+    format!(
+        "{how} ({} file{}):\n{}\n{fate} To keep {them}, cancel, move {them} out of the \
+         way{assumed}, and {what} again.",
+        preview.lost.len(),
+        if one { "" } else { "s" },
+        names.join("\n"),
+    )
+}
+
+impl CtrlGitApp {
+    /// Runs `run` in the repository at `root` (the one shown), asking first when it would
+    /// delete something ([`ctrlgit_core::ops::git_autostash_preview`],
+    /// [`ctrlgit_core::ops::stash_preview`]); when nothing would go, `unasked` starts the action
+    /// as it always did.
+    pub(crate) fn ask_git_autostash_then(
+        &mut self,
+        root: &str,
+        run: GitAutostashRun,
+        unasked: impl FnOnce(&mut CtrlGitApp) + Send + 'static,
+    ) {
+        let nothing_done = run.nothing_done;
+        type Read = Box<
+            dyn FnOnce(&str) -> ctrlgit_core::AppResult<ctrlgit_core::ops::WorkingTreePreview>
+                + Send,
+        >;
+        let read: Read = match run.resets {
+            Resets::GitAutostash => {
+                let shown = self.repo_state.as_ref().filter(|repo| repo.root == root);
+                let written = match in_the_way_read(shown) {
+                    InTheWayRead::Nothing => return unasked(self),
+                    InTheWayRead::Listed(listed) => Some(listed),
+                    InTheWayRead::WithGit => None,
+                };
+                let pull = run.pull;
+                Box::new(move |root| {
+                    let autostashes = pull.is_none_or(|(mode, options)| {
+                        ctrlgit_core::ops::pull_autostashes(root, mode, options)
+                    });
+                    if !autostashes {
+                        return Ok(ctrlgit_core::ops::WorkingTreePreview::default());
+                    }
+                    ctrlgit_core::ops::git_autostash_preview(root, written.as_deref(), nothing_done)
+                })
+            }
+            Resets::Stash { include_untracked } => {
+                // A stash with nothing to save resets nothing ("No local changes to save"):
+                // asking, and binning a file marked Assume Unchanged on *Stash Anyway*, would
+                // take it from the disk for nothing (counter-review of phase 4).
+                let shown = self.repo_state.as_ref().filter(|repo| repo.root == root);
+                if shown.is_some_and(|repo| !the_stash_saves_something(repo, include_untracked)) {
+                    return unasked(self);
+                }
+                Box::new(move |root| {
+                    ctrlgit_core::ops::stash_preview(root, include_untracked, nothing_done)
+                })
+            }
+        };
+        let asked_in = root.to_string();
+        self.read_then_in(root, "working tree", read, move |app, read| match read {
+            Ok(preview) if preview.refusal.is_none() && preview.lost.is_empty() => unasked(app),
+            // Never in place of a dialog opened while the read ran: after it.
+            Ok(preview) => app.offer_modal(
+                asked_in,
+                PromptModal::GitAutostashConfirm {
+                    run,
+                    preview: Box::new(preview),
+                },
+            ),
+            Err(error) => app.set_status(failed(
+                &format!(
+                    "{}: could not read what the {} would delete",
+                    run.nothing_done, run.what
+                ),
+                error,
+            )),
+        });
+    }
+
+    /// Queues `run` in the repository at `root`, asking nothing: what the action did before the
+    /// question existed.
+    pub(crate) fn queue_git_autostash_run(&mut self, root: &str, run: GitAutostashRun) {
+        let job = run.job;
+        if run.retryable {
+            self.queue_retryable_job_in(root, &run.label, None, move |root| job(root));
+        } else {
+            self.queue_local_job_in(root, &run.label, None, move |root| job(root));
+        }
+    }
+
+    /// [`Self::ask_git_autostash_then`] for an action that runs as a queued job either way.
+    pub(crate) fn queue_asking_git_autostash(&mut self, root: &str, run: GitAutostashRun) {
+        let (queued, at) = (run.clone(), root.to_string());
+        self.ask_git_autostash_then(root, run, move |app| {
+            app.queue_git_autostash_run(&at, queued)
+        });
+    }
+
+    /// *Stash* of the toolbar and of the graph, *Quick stash all changes*: `git stash push
+    /// --include-untracked` of everything, asked about first when it would delete something.
+    pub(crate) fn quick_stash(&mut self) {
+        const MESSAGE: &str = "CtrlGit quick stash";
+        let run = GitAutostashRun::stash("Stash", true, |root| {
+            ctrlgit_core::ops::stash_push(root, None, false, Some(MESSAGE))
+                .map(|()| "Stash completed".to_string())
+                .map_err(|e| failed("Stash failed", e))
+        });
+        let root = self.repo_root.clone();
+        self.ask_git_autostash_then(&root, run, |app| {
+            app.run_git_action_async("Stash", |root| {
+                ctrlgit_core::ops::stash_push(&root, None, false, Some(MESSAGE))
+                    .map_err(|error| error.to_string())
+            })
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ctrlgit_core::ops::WorkingTreePreview;
+
+    #[test]
+    fn the_question_names_what_goes_and_where() {
+        let preview = WorkingTreePreview {
+            lost: vec!["x/keep.log".into()],
+            to_trash: vec!["x".into()],
+            aside: vec!["x/".into()],
+            ..WorkingTreePreview::default()
+        };
+        let pull = GitAutostashRun::new("Pull", "pull", "Nothing was pulled", true, |_| {
+            Ok(String::new())
+        });
+        let text = git_autostash_question(&pull, &preview);
+        assert!(
+            text.starts_with("Before the pull, git's autostash saves your changes"),
+            "{text}"
+        );
+        assert!(text.contains("(1 file):\n  x/keep.log\n"), "{text}");
+        assert!(text.contains("It goes to the "), "{text}");
+        assert!(text.contains("puts your changes back."), "{text}");
+        assert!(text.ends_with("and pull again."), "{text}");
+
+        let preview = WorkingTreePreview {
+            lost: (0..10).map(|i| format!("x/f{i}")).collect(),
+            ..WorkingTreePreview::default()
+        };
+        let rebase = GitAutostashRun {
+            what: "rebase",
+            ..pull.clone()
+        };
+        let text = git_autostash_question(&rebase, &preview);
+        assert!(text.starts_with("Before the rebase,"), "{text}");
+        assert!(text.contains("(10 files)"), "{text}");
+        assert!(text.contains("  and 2 more\n"), "{text}");
+        assert!(text.contains("They would be lost for good"), "{text}");
+
+        let refused =
+            WorkingTreePreview::refused("Nothing was pulled: 'x/' holds a Git repository");
+        assert_eq!(
+            git_autostash_question(&pull, &refused),
+            "Nothing was pulled: 'x/' holds a Git repository"
+        );
+
+        let stash = GitAutostashRun::stash("Stash", true, |_| Ok(String::new()));
+        assert_eq!(stash.nothing_done, "Nothing was stashed");
+        let preview = WorkingTreePreview {
+            lost: vec!["a.txt".into()],
+            to_trash: vec!["a.txt".into()],
+            ..WorkingTreePreview::default()
+        };
+        let text = git_autostash_question(&stash, &preview);
+        assert!(
+            text.starts_with("The stash saves your changes, then resets"),
+            "{text}"
+        );
+        assert!(text.contains(": ignored files where"), "{text}");
+        assert!(text.contains("first; then the stash runs."), "{text}");
+        assert!(text.ends_with("and stash again."), "{text}");
+    }
+
+    #[test]
+    fn the_list_of_changes_says_what_to_read() {
+        let file = |status: &str, path: &str, old: Option<&str>| FileChange {
+            status: status.into(),
+            path: path.into(),
+            old_path: old.map(str::to_string),
+        };
+        let mut repo = RepoState::default();
+        repo.working.unstaged = vec![file("M", "a", None), file("?", "b", None)];
+        assert_eq!(in_the_way_read(Some(&repo)), InTheWayRead::Nothing);
+        repo.working.unstaged.push(file("D", "x", None));
+        repo.working.staged = vec![file("R", "new", Some("old"))];
+        assert_eq!(
+            in_the_way_read(Some(&repo)),
+            InTheWayRead::Listed(vec![("old".into(), false), ("x".into(), false)])
+        );
+        repo.working.unstaged.push(file("T", "link", None));
+        assert_eq!(in_the_way_read(Some(&repo)), InTheWayRead::WithGit);
+        assert_eq!(in_the_way_read(None), InTheWayRead::WithGit);
+
+        // `git rm --cached sub`: a staged deletion and the repository as an untracked folder,
+        // which git's reset keeps: read with git, which knows it was a gitlink.
+        let mut repo = RepoState::default();
+        repo.working.staged = vec![file("D", "sub", None)];
+        repo.working.unstaged = vec![file("?", "sub/", None)];
+        repo.working.nested_repositories = vec!["sub/".into()];
+        assert_eq!(in_the_way_read(Some(&repo)), InTheWayRead::WithGit);
+    }
+
+    #[test]
+    fn a_stash_with_nothing_to_save_is_known_from_the_list() {
+        let file = |status: &str, path: &str| FileChange {
+            status: status.into(),
+            path: path.into(),
+            old_path: None,
+        };
+        let mut repo = RepoState::default();
+        assert!(!the_stash_saves_something(&repo, true));
+        repo.working.unstaged = vec![file("?", "new.txt")];
+        assert!(the_stash_saves_something(&repo, true));
+        assert!(!the_stash_saves_something(&repo, false));
+        repo.working.unstaged.push(file("M", "sub"));
+        repo.working.work_inside_submodules = vec!["sub".into()];
+        assert!(!the_stash_saves_something(&repo, false));
+        repo.working.unstaged.push(file("D", "a.txt"));
+        assert!(the_stash_saves_something(&repo, false));
+        let mut repo = RepoState::default();
+        repo.working.staged = vec![file("A", "b.txt")];
+        assert!(the_stash_saves_something(&repo, false));
+    }
+
+    #[test]
+    fn the_bin_note_names_what_the_bin_took() {
+        assert_eq!(in_the_bin_note(&[]), "");
+        let bin = ctrlgit_core::trash::bin_name();
+        assert_eq!(
+            in_the_bin_note(&["x/".into(), "d".into()]),
+            format!("; 'x/', 'd' are in the {bin}")
+        );
+    }
+}

@@ -153,6 +153,86 @@ pub fn pull_args(root: &str, mode: PullMode, options: PullOptions) -> Vec<String
     args
 }
 
+/// Whether a pull in `mode` with `options` runs git's autostash: `--autostash` (the setting),
+/// or, without it, the git configuration (the counter-review of phase 4 of the restructuring's
+/// residues, each case proved with Git 2.56 in a configuration of its own): a pull that rebases
+/// follows `rebase.autoStash`, one that merges `merge.autoStash`. A fast-forward only pull, and
+/// one in git's own mode, rebase when the rebase setting that applies says so
+/// (`branch.<name>.rebase`, else `pull.rebase`, as [`pull_args`] reads it), and merge otherwise,
+/// `pull.ff = only` included. Read in process when possible: no git process.
+pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> bool {
+    if options.autostash {
+        return true;
+    }
+    let text = |key: &str| -> Option<String> {
+        if crate::git::inproc::enabled() {
+            match crate::git::inproc::config_string(root, key) {
+                Ok(value) => return value,
+                Err(e) => log::debug!("in-process config {key} fell back to git: {e}"),
+            }
+        }
+        git_exec(root, &["config", "--get", key])
+            .ok()
+            .map(|value| value.trim().to_string())
+    };
+    let rebases = match mode {
+        PullMode::Rebase => true,
+        PullMode::Merge => false,
+        PullMode::FastForwardOnly | PullMode::GitConfig => {
+            let branch_rebase = super::current_branch_name(root)
+                .and_then(|branch| text(&format!("branch.{branch}.rebase")));
+            branch_rebase
+                .or_else(|| text("pull.rebase"))
+                .is_some_and(|value| {
+                    !matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "false" | "no" | "off" | "0" | ""
+                    )
+                })
+        }
+    };
+    let key = if rebases {
+        "rebase.autoStash"
+    } else {
+        "merge.autoStash"
+    };
+    super::config_bool(root, key) == Some(true)
+}
+
+/// What git's own autostash (`git pull --autostash`, and `git rebase --autostash` of the
+/// interactive rebase, the drop and the squash) would delete without saving it in the repository
+/// at `root`, read now without changing anything (the restructuring's residues, phase 4): what
+/// stands where the last commit has a file, which its `git reset --hard` deletes (a folder with
+/// what it holds; a file where a folder or a submodule goes). Empty `lost`: nothing to ask. A
+/// repository in the way is the preview's refusal, starting with `nothing_done` ("Nothing was
+/// pulled"). With the bin on, [`WorkingTreePreview::to_trash`] is what *Stash Anyway* puts
+/// there first, and a bin that would not keep it is the refusal.
+///
+/// `written`: the paths the list of changes shows deleted, or of another type (`true` for a
+/// submodule), from what the window already read: no git process, a `stat` per path and per
+/// folder above it, and a walk of a folder in the way. `None` reads them with one `git diff`.
+pub fn git_autostash_preview(
+    root: &str,
+    written: Option<&[(String, bool)]>,
+    nothing_done: &str,
+) -> AppResult<WorkingTreePreview> {
+    super::working_tree_guard::git_autostash_preview(root, written, nothing_done)
+        .map(|preview| super::working_tree_preview::refused_by_the_bin(root, preview))
+}
+
+/// *Stash Anyway* of the question that showed `shown` ([`git_autostash_preview`]), before the
+/// action that runs git's autostash: reads again (one `git diff`) and refuses, starting with
+/// `nothing_done`, when something the question did not name would now go; then the bin takes
+/// what goes, with the bin as the question said. Returns what the bin took (a folder ends in
+/// `/`), empty with the bin off: what goes is then lost, as the question said.
+pub fn git_autostash_asked(
+    root: &str,
+    shown: &WorkingTreePreview,
+    nothing_done: &str,
+) -> AppResult<Vec<String>> {
+    super::working_tree_guard::git_autostash_asked(root, shown, nothing_done)
+}
+
 pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
     let args = pull_args(root, mode, options);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();

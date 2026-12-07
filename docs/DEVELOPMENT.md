@@ -164,6 +164,14 @@ CTRLGIT_BENCH_REPO=/tmp/big-compare cargo test --release -p ctrlgit-ui --feature
 CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_ -- --ignored --nocapture
 ```
 
+The look before a stash of the whole working tree is measured against the stash itself on a
+repository the benchmark builds (5 000 files by default, `CTRLGIT_BENCH_FILES` for more; the
+numbers of phase 4 are in `docs/reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`):
+
+```bash
+cargo test --release -p ctrlgit-core --test bench_stash_read -- --ignored --nocapture
+```
+
 They print frame times and heap use (the heap only with `--features heap-count`, which the
 normal test run leaves off); the [`performance`](../.claude/skills/performance/SKILL.md)
 skill explains the budgets, the rules that keep large repositories fast, and reference numbers.

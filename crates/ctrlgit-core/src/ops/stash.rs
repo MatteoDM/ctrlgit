@@ -71,6 +71,38 @@ pub fn stash_push_with_options(
     Ok(())
 }
 
+/// What a stash of the whole working tree (`git stash push`, with `include_untracked`
+/// `--include-untracked`) would delete without saving it in the repository at `root`, read now
+/// without changing anything (the restructuring's residues, phase 4): what stands where the last
+/// commit has a file (with the untracked files: a folder there holding an ignored file, an
+/// ignored file where a folder goes; without them: anything there, untracked files too), a file
+/// where a submodule goes, the changes of a file marked *Assume Unchanged*. Empty `lost`: nothing
+/// to ask. A repository the stash would delete (there, or broken or bare in an untracked folder
+/// the stash cleans) is the preview's refusal, starting with `nothing_done`. With the bin on,
+/// [`WorkingTreePreview::to_trash`] is what *Stash Anyway* puts there first. A stash of paths or
+/// of the staged changes loses none of this: no read for them.
+pub fn stash_preview(
+    root: &str,
+    include_untracked: bool,
+    nothing_done: &str,
+) -> AppResult<WorkingTreePreview> {
+    super::working_tree_guard::stash_preview(root, include_untracked, nothing_done)
+        .map(|preview| super::working_tree_preview::refused_by_the_bin(root, preview))
+}
+
+/// *Stash Anyway* of the question that showed `shown` ([`stash_preview`]), before the stash:
+/// reads again and refuses, starting with `nothing_done`, when something the question did not
+/// name would now go; then the bin takes what goes, with the bin as the question said. Returns
+/// what the bin took (a folder ends in `/`), empty with the bin off.
+pub fn stash_asked(
+    root: &str,
+    include_untracked: bool,
+    shown: &WorkingTreePreview,
+    nothing_done: &str,
+) -> AppResult<Vec<String>> {
+    super::working_tree_guard::stash_asked(root, include_untracked, shown, nothing_done)
+}
+
 pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(ref_name, "stash")?;
     applying_stash(root, ref_name, || {

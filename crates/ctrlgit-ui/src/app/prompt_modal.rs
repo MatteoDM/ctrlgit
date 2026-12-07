@@ -660,6 +660,13 @@ pub enum PromptModal {
         /// What the format of the file says against it.
         doubt: Option<String>,
     },
+    /// git's own autostash (a pull, a rebase, a drop, a squash) would delete what stands where
+    /// the last commit has a file, unsaved: *Stash Anyway* (to the Trash first) or *Cancel*;
+    /// with a repository in the way, why it can't run (`app/git_autostash.rs`).
+    GitAutostashConfirm {
+        run: super::git_autostash::GitAutostashRun,
+        preview: Box<ctrlgit_core::ops::WorkingTreePreview>,
+    },
     /// Put the conflict markers back (`None`: every conflict of the commit), dropping what was
     /// written to resolve them?
     RestartConflictsConfirm {
@@ -783,6 +790,11 @@ pub(super) enum DialogRun {
     OpenSettings(crate::settings::SettingsCategory),
     /// Put the conflict markers back in these files (`None`: all of the commit's).
     RestartConflicts(Option<Vec<String>>),
+    /// An action that runs git's autostash: asked about first when it would delete something
+    /// (`app/git_autostash.rs`).
+    GitAutostash(super::git_autostash::GitAutostashRun),
+    /// The same, answered *Stash Anyway*: queued as it is.
+    GitAutostashAsked(super::git_autostash::GitAutostashRun),
     /// Send what the user saw to the AI, about the file still open.
     ResolveWithAi(Box<ctrlgit_core::ai::AiConflictSend>),
     /// Send what the user saw to the AI for a commit message of the dialog's repository.
@@ -940,6 +952,22 @@ impl DialogRun {
     pub(super) fn job(job: Option<QueuedJob>) -> Option<Self> {
         job.map(Self::Job)
     }
+}
+
+/// The *Pull* of *Push Rejected* and *Replace the Remote Branch*, into `branch`
+/// ([`super::push_refusal::pull_into`]): with autostash, asked about first when git's autostash
+/// would delete something (`app/git_autostash.rs`).
+fn pulling_into(
+    branch: String,
+    mode: ctrlgit_core::ops::PullMode,
+    options: ctrlgit_core::ops::PullOptions,
+) -> DialogRun {
+    let job = move |root: &str| super::push_refusal::pull_into(root, &branch, mode, options);
+    // Asked about when git's autostash would delete something, the setting's or the git
+    // configuration's (`GitAutostashRun::pull`).
+    DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::pull(
+        "Pulling", mode, options, false, job,
+    ))
 }
 
 /// What a discard of files does beyond the files, said before it runs, from the list and the
@@ -2301,6 +2329,16 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             _ => "Abort Merge",
         },
         PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
+        // The user's own stash is named as one (counter-review of phase 4).
+        PromptModal::GitAutostashConfirm { run, preview } => {
+            let stash = matches!(run.resets, super::git_autostash::Resets::Stash { .. });
+            match (stash, preview.refusal.is_some()) {
+                (false, true) => "Autostash Can't Run",
+                (false, false) => "Autostash Would Delete Files",
+                (true, true) => "Stash Can't Run",
+                (true, false) => "Stash Would Delete Files",
+            }
+        }
         PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
         PromptModal::UndoStashApplyConfirm(_) => "Undo Stash Apply",
         PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
@@ -2856,10 +2894,10 @@ pub(super) fn render_prompt_modal(
                                     let branch = branch.clone();
                                     // Run again as asked when a hook refused it: the plan
                                     // is checked against the branch each time.
-                                    *run = Some(DialogRun::RetryableJob {
-                                        label: format!("Dropping {count} commit(s)"),
-                                        detail: None,
-                                        job: std::sync::Arc::new(move |root: &str| {
+                                    // Commits replayed: a rebase with git's autostash,
+                                    // asked about first when it would delete something.
+                                    let replays = !plan.resets();
+                                    let job: super::hooks::JobAction = std::sync::Arc::new(move |root: &str| {
                                             ctrlgit_core::interactive_rebase::drop_planned(root, &plan)
                                                 .map(|outcome| {
                                                     let moved = match outcome {
@@ -2877,7 +2915,18 @@ pub(super) fn render_prompt_modal(
                                                     )
                                                 })
                                                 .map_err(|error| super::failed("Drop failed", error))
-                                        }),
+                                    });
+                                    let label = format!("Dropping {count} commit(s)");
+                                    *run = Some(if replays {
+                                        DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::new(
+                                            label,
+                                            "drop",
+                                            "Nothing was dropped",
+                                            true,
+                                            move |root: &str| job(root),
+                                        ))
+                                    } else {
+                                        DialogRun::RetryableJob { label, detail: None, job }
                                     });
                                     close = true;
                                 }
@@ -3206,6 +3255,34 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Save anyway", Tone::Warning)).clicked() {
                                     *run = Some(DialogRun::SaveLowConfidence(path.clone()));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::GitAutostashConfirm { run: autostash, preview } => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(super::git_autostash::git_autostash_question(autostash, preview))
+                                    .color(text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let tone = if preview.said_the_bin() { Tone::Warning } else { Tone::Danger };
+                                let button = ui.add_enabled(preview.refusal.is_none(), solid_button("Stash Anyway", tone));
+                                let button = if preview.refusal.is_some() {
+                                    button.on_disabled_hover_text("It can't run: the dialog says why")
+                                } else {
+                                    button
+                                };
+                                if button.clicked() {
+                                    *run = Some(DialogRun::GitAutostashAsked(autostash.asked((**preview).clone())));
                                     close = true;
                                 }
                             });
@@ -3984,9 +4061,7 @@ Commits on your local branches will not be affected."
                                 .clicked();
                                 if pull_clicked {
                                     let (pull_mode, options, branch) = (*pull_mode, *options, branch.clone());
-                                    *run = DialogRun::job(queue("Pulling", None, move |root| {
-                                        super::push_refusal::pull_into(root, &branch, pull_mode, options)
-                                    }));
+                                    *run = Some(pulling_into(branch, pull_mode, options));
                                     close = true;
                                 }
                                 ui.add_space(4.0);
@@ -4139,9 +4214,7 @@ Commits on your local branches will not be affected."
                                 };
                                 if pull_clicked {
                                     let (pull_mode, options, branch) = (*pull_mode, *options, branch.clone());
-                                    *run = DialogRun::job(queue("Pulling", None, move |root| {
-                                        super::push_refusal::pull_into(root, &branch, pull_mode, options)
-                                    }));
+                                    *run = Some(pulling_into(branch, pull_mode, options));
                                     close = true;
                                 }
                             });
@@ -4326,11 +4399,14 @@ Commits on your local branches will not be affected."
                                 let button = if shown == pull_label { button } else { button.on_hover_text(&pull_label) };
                                 if button.clicked() || enter {
                                     let (remote, branch, mode, options) = (remote.clone(), branch.trim().to_string(), *pull_mode, *options);
-                                    *run = DialogRun::job(queue(pull_label, None, move |root| {
+                                    let job = move |root: &str| {
                                         pull_from(root, mode, options, &remote, &branch)
                                             .map(|()| format!("Pulled {remote}/{branch}"))
                                             .map_err(|e| format!("Pull from {remote}/{branch} failed: {e}"))
-                                    }));
+                                    };
+                                    *run = Some(DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::pull(
+                                        pull_label, mode, options, false, job,
+                                    )));
                                     close = true;
                                 }
                             });
@@ -4453,7 +4529,7 @@ Commits on your local branches will not be affected."
                             ui.add(crate::toggles::CheckBox::new(include_untracked, "Include untracked files (--include-untracked)"));
                         }
                         if enter_submits(ui) {
-                            *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked, paths.clone()));
+                            *run = stash_save_run(message, *staged_only, *include_untracked, paths.clone());
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -4463,7 +4539,7 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Save Stash").clicked() {
-                                    *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked, paths.clone()));
+                                    *run = stash_save_run(message, *staged_only, *include_untracked, paths.clone());
                                     close = true;
                                 }
                             });
@@ -4925,22 +5001,34 @@ Commits on your local branches will not be affected."
                             if ui.button("\u{E466} Squash (Combine Messages)").on_hover_text("Combines both commits and keeps their messages").clicked() {
                                 let s_cl = s.clone();
                                 let t_cl = t.clone();
-                                *run = DialogRun::job(queue("Squashing commit", None, move |root| {
-                                    ctrlgit_core::interactive_rebase::instant_squash_or_fixup(root, &s_cl, &t_cl, false)
-                                        .map(|_| format!("Squashed commit {} into {}", &s_cl[..7.min(s_cl.len())], &t_cl[..7.min(t_cl.len())]))
-                                        .map_err(|e| format!("Squash failed: {e}"))
-                                }));
+                                *run = Some(DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::new(
+                                    "Squashing commit",
+                                    "squash",
+                                    "Nothing was squashed",
+                                    false,
+                                    move |root| {
+                                        ctrlgit_core::interactive_rebase::instant_squash_or_fixup(root, &s_cl, &t_cl, false)
+                                            .map(|_| format!("Squashed commit {} into {}", &s_cl[..7.min(s_cl.len())], &t_cl[..7.min(t_cl.len())]))
+                                            .map_err(|e| format!("Squash failed: {e}"))
+                                    },
+                                )));
                                 close = true;
                             }
 
                             if ui.button("\u{E2DE} Fixup (Keep Target Message)").on_hover_text("Melds source into target and discards source message").clicked() {
                                 let s_cl = s.clone();
                                 let t_cl = t.clone();
-                                *run = DialogRun::job(queue("Fixing up commit", None, move |root| {
-                                    ctrlgit_core::interactive_rebase::instant_squash_or_fixup(root, &s_cl, &t_cl, true)
-                                        .map(|_| format!("Fixed up commit {} into {}", &s_cl[..7.min(s_cl.len())], &t_cl[..7.min(t_cl.len())]))
-                                        .map_err(|e| format!("Fixup failed: {e}"))
-                                }));
+                                *run = Some(DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::new(
+                                    "Fixing up commit",
+                                    "fixup",
+                                    "Nothing was fixed up",
+                                    false,
+                                    move |root| {
+                                        ctrlgit_core::interactive_rebase::instant_squash_or_fixup(root, &s_cl, &t_cl, true)
+                                            .map(|_| format!("Fixed up commit {} into {}", &s_cl[..7.min(s_cl.len())], &t_cl[..7.min(t_cl.len())]))
+                                            .map_err(|e| format!("Fixup failed: {e}"))
+                                    },
+                                )));
                                 close = true;
                             }
 

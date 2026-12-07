@@ -549,15 +549,30 @@ impl CtrlGitApp {
         })
     }
 
-    /// A pull in `mode`, which `pre-rebase` (a pull that rebases) may refuse.
+    /// A pull in `mode`, which `pre-rebase` (a pull that rebases) may refuse. With autostash,
+    /// asked about first when git's autostash would delete something (`app/git_autostash.rs`):
+    /// after *Stash Anyway* it runs as a queued job, whose message says what the Trash took.
     pub(crate) fn start_pull(
         &mut self,
         mode: ctrlgit_core::ops::PullMode,
         options: ctrlgit_core::ops::PullOptions,
     ) {
-        self.run_git_action_retryable(mode.label(), move |root| {
-            pull(&root, mode, options).map_err(|e| e.to_string())
-        });
+        let start = move |app: &mut CtrlGitApp| {
+            app.run_git_action_retryable(mode.label(), move |root| {
+                pull(&root, mode, options).map_err(|e| e.to_string())
+            })
+        };
+        // Also without *Pull with autostash*: `rebase.autoStash` or `merge.autoStash` may turn
+        // git's autostash on (`GitAutostashRun::pull`).
+        let label = mode.label();
+        let run =
+            super::git_autostash::GitAutostashRun::pull(label, mode, options, true, move |root| {
+                pull(root, mode, options)
+                    .map(|()| format!("{label} completed"))
+                    .map_err(|e| failed(&format!("{label} failed"), e))
+            });
+        let root = self.repo_root.clone();
+        self.ask_git_autostash_then(&root, run, start);
     }
 
     /// The hook that most likely stopped the action `label` of this repository, which failed

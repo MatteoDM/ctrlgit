@@ -44,6 +44,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   queued actions such as staging and committing, pull, push, fetch) was checked every 20 ms, so
   each one took at least that long even when git needed 2 ms; it is now checked after 1 ms, then
   less and less often up to every 20 ms. Cancel still stops it within 20 ms.
+- **A pull, rebase or drop with git's autostash asks before it deletes what the autostash does
+  not save.** git's `--autostash` saves only the changes to tracked files, then resets the
+  working tree: a folder made where the last commit has a file, with the ignored or untracked
+  files in it, and an untracked or ignored file where it has a folder, were deleted with no word.
+  A pull with *Pull with autostash* on (or off, with `rebase.autoStash` or `merge.autoStash` in
+  the git configuration), the interactive editor's rebase, a drop that replays commits, a squash
+  and a fixup now name those files first (*Autostash Would Delete Files*): **Stash Anyway** puts
+  them in the bin, then runs, and its message names what the bin took; **Cancel** changes
+  nothing. A folder that holds a Git repository is refused, saying why. What could be in the way
+  is read from the list of changes on screen: nothing deleted, no question and no extra git
+  command.
+- **A stash of the whole working tree asks before its reset deletes what it does not save.** The
+  toolbar's *Stash*, *Quick stash all changes*, the graph's *Stash Changes* and *Stash Changes…*
+  (whole tree) name the ignored files (without *Include untracked*, the untracked ones too) where
+  the last commit has a file or a folder and the changes of a file marked *Assume Unchanged*,
+  which git's stash threw away, and put them in the bin on **Stash Anyway** (*Stash Would Delete
+  Files*); a Git repository the stash would delete is refused. The look takes two git commands on
+  a thread, about 15% of the stash's own time on a 5,000-file repository under Windows and 9% on
+  a 50,000-file one.
 
 ### Fixed
 - ***Restart Conflict Resolution* of a file one side deleted brings the file back.** After a

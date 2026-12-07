@@ -218,6 +218,36 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Media priorità
 
+- [ ] **L'autostash che chiede: ciò che la fase 4 ha lasciato** (fase 4 del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026,
+  *Decisioni prese per la fase 4*, da rivedere con Matteo):
+  - **la lettura del pull viene dalla lista a schermo**: un file cancellato dopo l'ultima lettura
+    della lista (fino a 5 s con l'intervallo di default) non è visto e il pull con autostash parte
+    senza domanda, come prima della fase. **Fatto quando** un file cancellato un attimo prima del
+    pull è nominato lo stesso (per esempio un `lstat` dei soli percorsi che il watcher ha visto
+    cambiare dall'ultima lettura), sempre senza processi git in più nel caso senza file cancellati,
+    con un test e2e che cancella e tira subito;
+  - **il checkout con autostash rifiuta invece di chiedere** (`autostash_refusal`): **Fatto quando**
+    nomina ciò che andrebbe perso con *Stash Anyway* e *Cancel* come il pull, e *Stash Anyway* lo
+    mette nel Cestino; test core ed e2e;
+  - **il rebase dell'editor interattivo**: l'editor si chiude prima della domanda, e *Cancel* perde
+    il piano modificato. **Fatto quando** *Cancel* lascia l'editor aperto con il piano com'era, con
+    un test e2e;
+  - **dalla contro-revisione**: *Rebase onto*, il merge e i fast-forward (`ops/replay.rs`,
+    `branch.rs`) seguono `rebase.autoStash` / `merge.autoStash` di git senza domanda (**Fatto
+    quando** passano da `GitAutostashRun` come il pull, con un e2e per ciascuno); un pull già
+    aggiornato chiede e mette nel Cestino anche se git non farà l'autostash, e i controlli del
+    lavoro (ramo non più attivo, operazione in corso, conflitti) arrivano dopo il Cestino (**Fatto
+    quando** quei controlli girano prima del Cestino, e il pull chiede solo dopo il fetch se c'è
+    qualcosa da tirare); un cambio di scheda mentre la lettura gira lascia cadere l'azione senza
+    dirlo (**Fatto quando** la barra di stato lo dice); falsi positivi bassi: una cancellazione in
+    stage con non tracciati al suo posto (git rifiuta da sé), file in stage nella cartella di
+    mezzo (l'indice dello stash li salva), con `-u` i non tracciati della cartella di mezzo
+    (**Fatto quando** non sono nominati come persi e la cartella va nel Cestino solo per ciò che
+    andrebbe perso); un file *Assume Unchanged* diventato cartella nominato come `a` invece dei
+    suoi file (**Fatto quando** la domanda nomina i file e la rilettura vede quelli nuovi). **S**
+    ciascuna, la cartella con `-u` **M**.
+
 - [ ] **Hard Reset: ciò che resta del costo del guard** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
   minore 7 e il resto del 6). Il minore 6 è corretto prima della release: `HEAD` e il commit letti in-process,
   le quattro letture di git in parallelo, `ls-files` + `hash-object` di I1 sostituiti da un `git
@@ -574,8 +604,8 @@ Pull request e CI (dallo stesso piano):
   *Tolto dal piano* tiene i dettagli tecnici trovati provando con Git 2.56): annullare a ogni processo
   git le chiavi che eseguono comandi per un repository non fidato esplicitamente, contro una config
   cambiata dopo l'apertura; gix senza filtri e gli hook comparsi dopo per lo stesso caso; (lo stash
-  dell'utente con i non tracciati e pull/rebase con autostash che chiedono è la fase 4 del piano
-  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md));
+  dell'utente con i non tracciati e pull/rebase con autostash che chiedono: fatti nella fase 4 del
+  piano [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026);
   `--end-of-options` con un tipo e un controllo che legge i sorgenti. Bassa perché nessun
   concorrente lo fa (Client K e Client L spengono git
   finché il progetto non è fidato; Client B, Client D, Client C, Client A non controllano la config)
