@@ -14,8 +14,9 @@ mod common;
 
 use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget};
 use ctrlgit_core::ops::{
-    PullMode, PullOptions, WorkingTreePreview, git_autostash_asked, git_autostash_preview, pull,
-    pull_autostashes, stash_asked, stash_preview, stash_push_with_options,
+    AutostashSetting, PullMode, PullOptions, WorkingTreePreview, git_autostash_asked,
+    git_autostash_preview, merge_autostash_on, merge_autostash_said, merge_autostashes, pull,
+    pull_autostashes, setting_autostashes, stash_asked, stash_preview, stash_push_with_options,
 };
 use ctrlgit_core::{AppError, clear_git_command_log, get_git_command_log};
 use std::collections::BTreeMap;
@@ -703,4 +704,183 @@ fn a_pull_without_the_setting_autostashes_as_the_git_configuration_says() {
         "read in process: {:?}",
         get_git_command_log()
     );
+}
+
+/// `x` made a folder holding the ignored `x/build.log`: what git's autostash deletes.
+fn x_made_a_folder(pair: &Pair) {
+    // Deleted already when git's autostash put the deletion back.
+    let _ = fs::remove_file(pair.down.join("x"));
+    pair.write("x/build.log", "ignored\n");
+}
+
+/// The release review of 2026-12-07, I2: a merge, a fast-forward or a rebase run without
+/// `--autostash` autostashes when the git configuration says so, and only then. `git merge`
+/// (`--ff-only` too) reads `merge.autoStash` alone and stashes only when it moves the branch;
+/// `git rebase` reads `rebase.autoStash` alone and stashes even when the branch is up to date.
+/// Each row proved with Git 2.56 by hand, and the merge's here by what it deletes. The settings
+/// are read in process; the history only with `merge.autoStash` on.
+#[test]
+fn a_merge_or_a_rebase_autostashes_as_the_git_configuration_says() {
+    let pair = Pair::new(true);
+    let root = pair.root();
+    pair.git(&["fetch", "-q"]);
+    // `side`: a commit `origin/main` does not have, diverged from it.
+    pair.git(&["branch", "side"]);
+    pair.git(&["checkout", "-q", "side"]);
+    pair.write("side.txt", "side\n");
+    pair.git(&["add", "side.txt"]);
+    pair.git(&["commit", "-q", "-m", "side"]);
+    pair.git(&["checkout", "-q", "main"]);
+    let set = |merge: &str, rebase: &str| {
+        pair.git(&["config", "merge.autoStash", merge]);
+        pair.git(&["config", "rebase.autoStash", rebase]);
+    };
+
+    set("false", "false");
+    clear_git_command_log();
+    assert!(!setting_autostashes(root, AutostashSetting::Merge));
+    assert!(!setting_autostashes(root, AutostashSetting::Rebase));
+    assert!(!merge_autostashes(root, "origin/main", None, false));
+    assert!(!merge_autostashes(root, "origin/main", None, true));
+    assert!(
+        get_git_command_log().is_empty(),
+        "read in process: {:?}",
+        get_git_command_log()
+    );
+
+    set("true", "false");
+    assert!(setting_autostashes(root, AutostashSetting::Merge));
+    assert!(!setting_autostashes(root, AutostashSetting::Rebase));
+    assert!(merge_autostashes(root, "origin/main", None, false));
+    assert!(merge_autostashes(root, "origin/main", None, true));
+    assert!(
+        merge_autostashes(root, "side", None, false),
+        "a fast-forward"
+    );
+    assert!(
+        !merge_autostashes(root, "main", Some("side"), false),
+        "already up to date"
+    );
+    assert!(
+        merge_autostashes(root, "origin/main", Some("side"), false),
+        "a merge of two lines"
+    );
+    assert!(
+        !merge_autostashes(root, "origin/main", Some("side"), true),
+        "a fast-forward git can't do"
+    );
+    set("yes", "false");
+    assert!(
+        setting_autostashes(root, AutostashSetting::Merge),
+        "a boolean as git reads it"
+    );
+
+    set("false", "true");
+    assert!(!setting_autostashes(root, AutostashSetting::Merge));
+    assert!(setting_autostashes(root, AutostashSetting::Rebase));
+    assert!(!merge_autostashes(root, "origin/main", None, false));
+
+    // What the rule stands for: `git merge` deletes `x/build.log` with `merge.autoStash` on and
+    // a merge to do, and leaves it with nothing to merge or with the setting off.
+    x_made_a_folder(&pair);
+    set("true", "false");
+    ctrlgit_core::ops::merge(root, "side").expect("a fast-forward");
+    assert!(!pair.exists("x/build.log"), "git's autostash deleted it");
+    pair.git(&["reset", "-q", "--keep", "HEAD@{1}"]);
+    x_made_a_folder(&pair);
+    assert!(!merge_autostashes(root, "main", None, false));
+    ctrlgit_core::ops::merge(root, "main").expect("already up to date");
+    assert!(pair.exists("x/build.log"));
+    set("false", "true");
+    ctrlgit_core::ops::merge(root, "side").expect("a fast-forward");
+    assert!(
+        pair.exists("x/build.log"),
+        "rebase.autoStash is not the merge's"
+    );
+}
+
+/// A branch's `mergeOptions` and `merge.ff=only` change what `git merge` autostashes, as git
+/// reads them: `--autostash` there turns it on without the setting, `--no-autostash` off, and a
+/// merge git refuses (fast-forward only, histories with no common commit) autostashes nothing.
+/// The question names what turned it on.
+#[test]
+fn a_merge_autostashes_as_the_branch_options_and_merge_ff_say() {
+    let pair = Pair::new(true);
+    let root = pair.root();
+    pair.git(&["fetch", "-q"]);
+    pair.git(&["branch", "side"]);
+    pair.git(&["checkout", "-q", "side"]);
+    pair.write("side.txt", "side\n");
+    pair.git(&["add", "side.txt"]);
+    pair.git(&["commit", "-q", "-m", "side"]);
+    pair.git(&["checkout", "-q", "main"]);
+    // `lonely`: a commit of the empty tree with no parent, made without touching the working
+    // tree.
+    let empty_tree = pair.git(&["hash-object", "-t", "tree", "-w", "--stdin"]);
+    let lonely = pair.git(&["commit-tree", "-m", "lonely", empty_tree.trim()]);
+    pair.git(&["branch", "lonely", lonely.trim()]);
+    pair.git(&["config", "merge.autoStash", "false"]);
+
+    pair.git(&["config", "branch.main.mergeOptions", "--autostash"]);
+    assert!(merge_autostashes(root, "origin/main", None, false));
+    assert!(merge_autostashes(root, "side", None, false));
+    assert_eq!(merge_autostash_said(root, None), "branch.main.mergeOptions");
+    assert!(
+        !merge_autostashes(root, "origin/main", Some("side"), false),
+        "the options of main, not of side, a merge of two lines all the same"
+    );
+    assert!(merge_autostash_on(root, None));
+    assert!(!merge_autostash_on(root, Some("side")));
+
+    pair.git(&["config", "merge.autoStash", "true"]);
+    pair.git(&["config", "branch.main.mergeOptions", "--ff --no-autostash"]);
+    assert!(!merge_autostashes(root, "side", None, false));
+    assert_eq!(merge_autostash_said(root, None), "merge.autoStash");
+    pair.git(&[
+        "config",
+        "branch.main.mergeOptions",
+        "--no-autostash --autostash",
+    ]);
+    assert!(merge_autostashes(root, "side", None, false));
+    pair.git(&["config", "--unset", "branch.main.mergeOptions"]);
+
+    assert!(
+        !merge_autostashes(root, "lonely", Some("side"), false),
+        "no common commit: git refuses the merge"
+    );
+    pair.git(&["config", "merge.ff", "only"]);
+    assert!(
+        !merge_autostashes(root, "origin/main", Some("side"), false),
+        "diverged with merge.ff=only"
+    );
+    assert!(
+        merge_autostashes(root, "side", None, false),
+        "a fast-forward is still one"
+    );
+    pair.git(&["config", "branch.side.mergeOptions", "--ff"]);
+    assert!(
+        merge_autostashes(root, "origin/main", Some("side"), false),
+        "the branch's --ff wins over merge.ff=only"
+    );
+    assert!(
+        !merge_autostashes(root, "origin/main", Some("side"), true),
+        "the command's --ff-only wins over the branch's --ff"
+    );
+    pair.git(&["config", "--unset", "branch.side.mergeOptions"]);
+    pair.git(&["config", "merge.ff", "ONLY"]);
+    assert!(
+        merge_autostashes(root, "origin/main", Some("side"), false),
+        "git reads `only` as written: ONLY merges"
+    );
+    pair.git(&["config", "--unset", "merge.ff"]);
+    pair.git(&["config", "branch.side.mergeOptions", "--ff-only"]);
+    assert!(!merge_autostashes(root, "origin/main", Some("side"), false));
+
+    // What the rule stands for: with `--autostash` in the options and the setting off,
+    // `git merge` deletes `x/build.log`.
+    pair.git(&["config", "merge.autoStash", "false"]);
+    pair.git(&["config", "branch.main.mergeOptions", "--autostash"]);
+    x_made_a_folder(&pair);
+    ctrlgit_core::ops::merge(root, "side").expect("a fast-forward");
+    assert!(!pair.exists("x/build.log"), "git's autostash deleted it");
 }

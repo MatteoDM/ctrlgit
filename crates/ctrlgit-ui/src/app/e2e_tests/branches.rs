@@ -2408,8 +2408,13 @@ fn e2e_branch_menu_fast_forwards_and_rebases_the_current_branch() {
                     &ctx,
                     BranchAction::RebaseCurrentOnto("upstream".to_string()),
                 );
+                // The configuration is read on a thread first when the list may be old
+                // (`rebase.autoStash`, the release review of 2026-12-07, I2): the job is queued
+                // after it.
                 d.run_until("the rebase to end", |app| {
-                    app.local_jobs_pending == 0 && status_text(app).starts_with("Rebase")
+                    app.reads_pending == 0
+                        && app.local_jobs_pending == 0
+                        && status_text(app).starts_with("Rebase")
                 });
                 status_text(&d.app)
             };

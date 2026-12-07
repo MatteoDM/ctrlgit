@@ -484,3 +484,24 @@ cambio di scheda in roadmap, la frase del minore 5 per un file) sono corretti o 
 Dopo la contro-revisione (la frase del minore 5 per un file, con il suo test in `discard_in_the_way`):
 `discard_in_the_way` e `discard_invariants` rilanciati su Linux (10 e 29 passati) e su Windows (35 passati), fmt e
 clippy di nuovo puliti.
+
+**I2 e I3 corretti il 07/12/2026 dopo la v0.30.0** (ramo `claude/autostash-config-and-restart-reuc-a92159`, base
+`b3a7554b`). I2: merge, *Rebase onto*, i fast-forward, il checkout di un remoto che fa il fast-forward e il checkout
+di una PR passano da `ask_git_autostash_then` (`Autostashes` in `app/git_autostash.rs`; la regola in
+`ops::setting_autostashes`, `ops::merge_autostashes` e `ops::merge_autostash_on`, in `ops/remote.rs`, che leggono
+come git anche `merge.ff` e le `branch.<b>.mergeOptions` e non chiedono quando git rifiuta il merge prima dello
+stash); la domanda nomina l'impostazione che accende l'autostash, letta sul thread. Il checkout di un remoto decide
+se è dietro sul thread, con git, non dai conteggi letti dalla finestra. e2e in `e2e_tests/autostash_config.rs`,
+test core `a_merge_or_a_rebase_autostashes_as_the_git_configuration_says` e
+`a_merge_autostashes_as_the_branch_options_and_merge_ff_say`. I3: prima del proprio `git apply --3way` (*Apply file
+from stash*, *Apply Patch*), senza un'operazione in corso e senza file in conflitto, CtrlGit azzera i vecchi record
+resolve-undo (`git update-index --clear-resolve-undo`, `ops::conflict::forget_old_resolutions`), come fa già `git
+stash apply`: un processo git in più solo su quel ramo, e git riscrive l'indice solo se c'erano record. *Restart*
+resta com'era (tutti i record). Test core in `tests/conflict_sides.rs` (tre falliscono senza la correzione), e2e in
+`e2e_tests/conflicts.rs`. Due contro-revisioni: la prima ha confermato otto punti; la regola provata allora per I3
+(lo stage 2 del record uguale a `HEAD`) è caduta alla seconda, che ha mostrato un vecchio merge risolto con *ours* e
+riavviato, e un apply su un file in stage non più riavviato; da lì l'azzeramento prima dell'apply, che non ha limiti
+noti dentro CtrlGit. Corretti anche `merge.ff` letto come git (solo `only`), le `mergeOptions` del ramo della PR, il
+testo della domanda per le `mergeOptions` e un'asserzione debole. Ciò che resta (la PR chiede prima del fetch,
+l'anteprima rispetto a `HEAD` per un ramo non attivo, il checkout ripreso, `glab`/`az`, il pull e le
+`mergeOptions`, un `git apply --3way` lanciato dal terminale) è in roadmap.

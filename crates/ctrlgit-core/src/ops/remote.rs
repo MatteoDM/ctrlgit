@@ -164,17 +164,7 @@ pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> boo
     if options.autostash {
         return true;
     }
-    let text = |key: &str| -> Option<String> {
-        if crate::git::inproc::enabled() {
-            match crate::git::inproc::config_string(root, key) {
-                Ok(value) => return value,
-                Err(e) => log::debug!("in-process config {key} fell back to git: {e}"),
-            }
-        }
-        git_exec(root, &["config", "--get", key])
-            .ok()
-            .map(|value| value.trim().to_string())
-    };
+    let text = |key: &str| config_text(root, key);
     let rebases = match mode {
         PullMode::Rebase => true,
         PullMode::Merge => false,
@@ -191,12 +181,156 @@ pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> boo
                 })
         }
     };
-    let key = if rebases {
-        "rebase.autoStash"
-    } else {
-        "merge.autoStash"
+    setting_autostashes(
+        root,
+        if rebases {
+            AutostashSetting::Rebase
+        } else {
+            AutostashSetting::Merge
+        },
+    )
+}
+
+/// The setting of git's configuration that turns its autostash on for a command run without
+/// `--autostash` (the release review of 2026-12-07, I2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostashSetting {
+    /// `merge.autoStash`: `git merge`, a fast-forward (`git merge --ff-only`) included.
+    Merge,
+    /// `rebase.autoStash`: `git rebase`.
+    Rebase,
+}
+
+impl AutostashSetting {
+    /// The configuration's key, as git's documentation names it.
+    pub fn key(self) -> &'static str {
+        match self {
+            AutostashSetting::Merge => "merge.autoStash",
+            AutostashSetting::Rebase => "rebase.autoStash",
+        }
+    }
+}
+
+/// Whether git's configuration of the repository at `root` (its own, the user's or the
+/// system's, as git reads it) turns `setting` on: then `git merge` or `git rebase` stashes the
+/// changes and resets the working tree first, as `--autostash` does, and its reset deletes what
+/// the stash does not save ([`git_autostash_preview`]). Only `merge.autoStash` counts for a merge
+/// and only `rebase.autoStash` for a rebase (each proved with Git 2.56). Read in process when
+/// possible: no git process.
+pub fn setting_autostashes(root: &str, setting: AutostashSetting) -> bool {
+    super::config_bool(root, setting.key()) == Some(true)
+}
+
+/// Whether `git merge` of `target` (named as [`merge`] and [`fast_forward`] take it) into
+/// `into` (the branch checked out when `None`), with `--ff-only` when `fast_forward_only`, runs
+/// git's autostash: `merge.autoStash` on ([`setting_autostashes`]), or `--autostash` in
+/// `branch.<into>.mergeOptions` (and `--no-autostash` there turns it off), and a merge that
+/// moves the branch. git stashes only then: "Already up to date.", a fast-forward it can't do
+/// (`--ff-only`, also from `merge.ff = only` or the branch's options) and branches with no
+/// history in common leave the working tree as it is (each proved with Git 2.56). The
+/// configuration is read first, in process; the history (`git merge-base`, one to three) only
+/// when the autostash would run.
+pub fn merge_autostashes(
+    root: &str,
+    target: &str,
+    into: Option<&str>,
+    fast_forward_only: bool,
+) -> bool {
+    let (on, ff_only) = merge_settings(root, into, fast_forward_only);
+    if !on {
+        return false;
+    }
+    let target = super::branch_revision(root, target);
+    let into = match into {
+        Some(branch) => super::branch_revision(root, branch),
+        None => "HEAD".to_string(),
     };
-    super::config_bool(root, key) == Some(true)
+    if super::is_in_history_of(root, &target, &into) {
+        return false;
+    }
+    if super::is_in_history_of(root, &into, &target) {
+        return true;
+    }
+    // Two lines of history: a merge, unless only a fast-forward was asked for, or they have no
+    // commit in common (git refuses unrelated histories before it stashes).
+    !ff_only
+        && super::not_an_option(&target, "reference").is_ok()
+        && git_exec(root, &["merge-base", &into, &target]).is_ok()
+}
+
+/// Whether `git merge` into `into` (the branch checked out when `None`) runs with its autostash
+/// on, as the configuration and the branch's `mergeOptions` say, wherever the branches point:
+/// what a merge known only later (a pull request's, after its fetch) is asked about with. In
+/// process when possible.
+pub fn merge_autostash_on(root: &str, into: Option<&str>) -> bool {
+    merge_settings(root, into, false).0
+}
+
+/// `merge.autoStash` and `merge.ff=only` (git reads `only` as written), then
+/// `branch.<into>.mergeOptions`, which come after them, then the command line's `--ff-only`
+/// (`fast_forward_only`): whether the autostash is on and whether only a fast-forward is done.
+fn merge_settings(root: &str, into: Option<&str>, fast_forward_only: bool) -> (bool, bool) {
+    let mut on = setting_autostashes(root, AutostashSetting::Merge);
+    let mut ff_only =
+        fast_forward_only || config_text(root, "merge.ff").is_some_and(|value| value == "only");
+    let branch = match into {
+        Some(branch) => Some(branch.to_string()),
+        None => super::current_branch_name(root),
+    };
+    if let Some(options) =
+        branch.and_then(|branch| config_text(root, &format!("branch.{branch}.mergeOptions")))
+    {
+        for option in options.split_whitespace() {
+            match option {
+                "--autostash" => on = true,
+                "--no-autostash" => on = false,
+                "--ff-only" if !fast_forward_only => ff_only = true,
+                "--ff" | "--no-ff" if !fast_forward_only => ff_only = false,
+                _ => {}
+            }
+        }
+    }
+    (on, ff_only)
+}
+
+/// What turns git's autostash on for a merge into `into` (the branch checked out when `None`),
+/// as the question names it: `branch.<into>.mergeOptions` when they say `--autostash`, else
+/// `merge.autoStash`. Read in process when possible.
+pub fn merge_autostash_said(root: &str, into: Option<&str>) -> String {
+    let branch = match into {
+        Some(branch) => Some(branch.to_string()),
+        None => super::current_branch_name(root),
+    };
+    let key = branch.map(|branch| format!("branch.{branch}.mergeOptions"));
+    let said_by_the_branch = key
+        .as_deref()
+        .and_then(|key| config_text(root, key))
+        .and_then(|options| {
+            options
+                .split_whitespace()
+                .rev()
+                .find(|option| matches!(*option, "--autostash" | "--no-autostash"))
+                .map(|option| option == "--autostash")
+        })
+        .unwrap_or(false);
+    match key {
+        Some(key) if said_by_the_branch => key,
+        _ => AutostashSetting::Merge.key().to_string(),
+    }
+}
+
+/// The value of `key` in the git configuration of the repository at `root`, read in process
+/// when possible.
+fn config_text(root: &str, key: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::config_string(root, key) {
+            Ok(value) => return value,
+            Err(e) => log::debug!("in-process config {key} fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["config", "--get", key])
+        .ok()
+        .map(|value| value.trim().to_string())
 }
 
 /// What git's own autostash (`git pull --autostash`, and `git rebase --autostash` of the

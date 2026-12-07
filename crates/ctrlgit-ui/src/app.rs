@@ -4754,25 +4754,70 @@ impl CtrlGitApp {
         let target = branch_or_ref.to_string();
         let job_target = target.clone();
         let autostash = self.config.checkout_autostash;
-        self.queue_local_job_in(
-            root,
-            &format!("Checking out '{}'", target),
-            Some(JobFollowUp::Checkout { target }),
-            move |root| {
-                let run = || checkout(root, &job_target);
-                let done = if autostash {
-                    checkout_with_autostash(root, &job_target, run).map(
-                        |(message, note)| match note {
-                            Some(note) => format!("{message}; {note}"),
-                            None => message,
-                        },
-                    )
-                } else {
-                    run()
-                };
-                done.map_err(|e| failed("Checkout failed", e))
-            },
-        );
+        let job = move |root: &str| {
+            let run = || checkout(root, &job_target);
+            let done = if autostash {
+                checkout_with_autostash(root, &job_target, run).map(|(message, note)| match note {
+                    Some(note) => format!("{message}; {note}"),
+                    None => message,
+                })
+            } else {
+                run()
+            };
+            done.map_err(|e| failed("Checkout failed", e))
+        };
+        let label = format!("Checking out '{target}'");
+        // A remote branch whose local branch tracks it: when that branch is behind, the checkout
+        // fast-forwards it with `git merge --ff-only`, which `merge.autoStash` makes stash and
+        // reset first. Asked about then (the release review of 2026-12-07, I2). Whether it is
+        // behind is decided off the frame with the branches as they are now, not from the
+        // counts the window last read: with nothing in the way, or without the setting, no git
+        // process runs before the checkout.
+        let fast_forwards = self.local_tracking(branch_or_ref);
+        let Some((local, remote_branch)) = fast_forwards else {
+            self.queue_local_job_in(root, &label, Some(JobFollowUp::Checkout { target }), job);
+            return;
+        };
+        let run = git_autostash::GitAutostashRun {
+            checkout: Some(target),
+            ..git_autostash::GitAutostashRun::when(
+                git_autostash::Autostashes::Merge {
+                    target: format!("refs/remotes/{remote_branch}"),
+                    into: Some(local),
+                    fast_forward_only: true,
+                },
+                label,
+                "checkout",
+                "Nothing was checked out",
+                false,
+                job,
+            )
+        };
+        self.queue_asking_git_autostash(root, run);
+    }
+
+    /// The local branch of `remote_branch`'s name (`origin/feat`, or `refs/remotes/origin/feat`)
+    /// when it tracks it, with the remote branch's short name: the one a checkout of that remote
+    /// branch checks out and fast-forwards. From the branches as the window read them, wherever
+    /// they point.
+    fn local_tracking(&self, remote_branch: &str) -> Option<(String, String)> {
+        let repo = self.repo_state.as_ref()?;
+        let remote_branch = match remote_branch.strip_prefix("refs/remotes/") {
+            Some(name) => name,
+            None if repo.branches.iter().any(|b| b.name == remote_branch) => return None,
+            None => remote_branch,
+        };
+        repo.remote_branches
+            .iter()
+            .find(|rb| rb.name == remote_branch)?;
+        let name = ctrlgit_core::ops::local_name_of_remote_branch(remote_branch);
+        let local = repo.branches.iter().find(|b| {
+            b.name == name
+                && b.upstream
+                    .as_ref()
+                    .is_some_and(|u| u.name == remote_branch && !u.gone)
+        })?;
+        Some((local.name.clone(), remote_branch.to_string()))
     }
 
     /// The "Reset Local to Here" question for remote branch `remote_branch` (`origin/feat`), when

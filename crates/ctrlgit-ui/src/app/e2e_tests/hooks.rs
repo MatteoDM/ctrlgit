@@ -2294,8 +2294,10 @@ fn e2e_a_rebase_retry_never_rebases_a_branch_checked_out_since() {
                 &d.ctx.clone(),
                 BranchAction::RebaseCurrentOnto("main".into()),
             );
+            // After the read of the configuration on its thread, if any (I2 of the release
+            // review of 2026-12-07): a note still there from before would pass alone.
             d.run_until("the rebase to be refused again", |app| {
-                idle(app) && app.hook_notice.is_some()
+                app.reads_pending == 0 && idle(app) && app.hook_notice.is_some()
             });
             git(&repo, &["checkout", "-q", "release"]);
             d.app.refresh_state();

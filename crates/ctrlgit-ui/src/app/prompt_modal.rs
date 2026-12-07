@@ -748,7 +748,7 @@ pub(super) enum DialogRun {
     ),
     Job(QueuedJob),
     /// A job a hook may refuse before anything is in progress (`pre-rebase` on a drop): kept, to
-    /// run it again without hooks (`CtrlGitApp::queue_retryable_job`).
+    /// run it again without hooks (`CtrlGitApp::queue_retryable_job_in`).
     RetryableJob {
         label: String,
         /// What the hook note shows of it (the message a reword runs again with).
@@ -5517,10 +5517,12 @@ Commits on your local branches will not be affected."
                                                     let prov = *provider;
                                                     let head = pr.head_ref.clone();
                                                     let head_repo = pr.head_repo.clone();
-                                                    *run = DialogRun::job(queue(format!("Checking out {item_title} {sign}{num}"), None, move |root| {
-                                                        ctrlgit_core::checkout_pull_request(root, prov, num, Some(&head), Some(&head_repo))
-                                                            .map(|msg| format!("Checked out {sign}{num}: {msg}"))
-                                                            .map_err(|e| crate::app::failed(&format!("Failed to checkout {sign}{num}"), e))
+                                                    // Asked about first when `merge.autoStash` would delete something
+                                                    // (the release review of 2026-12-07, I2).
+                                                    let pull_request = super::actions::pull_request_checkout_run(prov, num, head, head_repo, format!("{sign}{num}"));
+                                                    *run = Some(DialogRun::GitAutostash(super::git_autostash::GitAutostashRun {
+                                                        label: format!("Checking out {item_title} {sign}{num}"),
+                                                        ..pull_request
                                                     }));
                                                     close = true;
                                                 }
