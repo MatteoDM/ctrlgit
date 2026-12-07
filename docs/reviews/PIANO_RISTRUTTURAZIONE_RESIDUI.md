@@ -1,6 +1,6 @@
 # Piano: ristrutturazione, i residui dei passi 1 e 3
 
-Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026; fase 3 fatta il 06/12/2026; fase 4 fatta il 07/12/2026** (proposto il 04/12/2026 da
+Stato: **approvato per fase il 05/12/2026; fase 1a fatta il 05/12/2026; fase 1b fatta il 05/12/2026; fase 1c fatta il 05/12/2026; fase 2a fatta il 05/12/2026; fase 2b fatta il 05/12/2026; fase 3 fatta il 06/12/2026; fase 4 fatta il 07/12/2026; fase 5 fatta il 07/12/2026; fase 6 fatta il 07/12/2026; piano concluso il 07/12/2026** (proposto il 04/12/2026 da
 `e0b92a8b`, rivisto lo stesso giorno da una contro-revisione con prove su Git 2.56.0). È ciò che resta della prima voce di *Alta priorità* di
 [`docs/ROADMAP.md`](../ROADMAP.md), "Ristrutturazione: le protezioni in un punto solo": i quattro passi
 sono fatti (piano della review del 26/11, fasi 2, 4, 5b, 9;
@@ -109,7 +109,7 @@ dopo l'altra, perché 2–5 toccano tutte `working_tree_guard.rs` e 2–4 anche 
 | 3 | **I lati di un conflitto.** *Use Ours*, *Use Theirs*, *Use Base* e il lato che cancella: il file com'è va nel Cestino (a Cestino acceso) quando differisce dal lato scelto, senza domanda, e il messaggio lo dice; nessun confronto con i marcatori (le etichette, `merge.conflictStyle`, rerere, `-X`, i filtri li rendono inaffidabili). Se Matteo lo vuole (domanda 2): anche *Restart Conflict Resolution*. `submodule update` nel modulo del guard e visto dal divieto. | fatta: `keep_a_conflict_version` e `restart_conflicts` in `working_tree_guard.rs`: il file com'è va nel Cestino (a Cestino acceso, senza domanda) quando il suo contenuto, letto come git lo salva (`hash-object`, con i filtri), non è il lato tenuto, per *Restart* nessuna versione del conflitto; ciò che sta dove git scrive il file (una cartella, un file al posto di una cartella del percorso) va nel Cestino, un repository lì fa rifiutare, a Cestino spento ogni cosa di mezzo fa rifiutare; a Cestino spento il lato scrive sopra come git; la barra di stato dice cosa ha preso il Cestino, la domanda di *Restart* dice il vero (Cestino o perso) ed entra nella palette. `update_submodules` è l'unico punto di `submodule update`; il divieto vede `checkout-index`, `rm` senza `--cached`, `submodule update` (eccezioni da 4, 6 righe, a 1). Tre difetti trovati e corretti (sotto); dalle due contro-revisioni, il lato che cancella un sottomodulo legge prima la sua cartella e rifiuta se dentro c'è lavoro (modifiche, non tracciati, ignorati, un repository), poi `git rm` senza `-f`; un link al posto di una cartella del percorso fa rifiutare, un file uguale byte per byte a una versione non va nel Cestino, *Restart* nella palette solo con qualcosa da rimettere. 24 test core, 2 e2e e due test UI. |
 | 4 | **Gli stash e gli autostash che chiedono.** L'insieme di `autostash_refusal` generalizzato ai percorsi (`stash push -u -- <paths>`); quando qualcosa andrebbe perso, una domanda che lo nomina, con *Stash Anyway* e *Cancel*, per *Stash Changes…*, gli stash rapidi (domanda 3: dove), il pull e il rebase con autostash; altrimenti nessuna domanda in più. | fatta (07/12/2026, ridotta): il pull, il rebase dell'editor, il drop che rigioca, squash e fixup con l'autostash di git chiedono quando il reset cancellerebbe qualcosa (letto dalla lista a schermo: nessun processo in più), *Stash Anyway* nel Cestino; gli stash dell'utente dell'albero intero chiedono anche loro (lettura di 1–2 processi, +14% / +9% su Windows); vedi *Decisioni prese per la fase 4* |
 | 5 | **Le classi 5, 6, 8 e 9 del generatore.** Tolte da `KNOWN` una alla volta, con il loro seme come test fisso (tocca `working_tree_guard.rs` e `nested.rs`); per la classe 9 (domanda 8) la conferma nomina il file ignorato che va nel Cestino dove git rimette una cartella; il generatore gira con `CTRLGIT_INVARIANT_CASES` alto prima del commit, numeri qui. | fatta (07/12/2026, ridotta): classe 8 (un discard in cui tutto resta dice *Nothing was discarded*: il restore conta solo se tocca una modifica vera, e la lettura delle cartelle con un gitlink non conta ciò che resta) e classe 9 (la conferma dice che il file di mezzo è ignorato e che nessuna lista lo mostra); la 6 era già sparita con `4875dd2c`, tolta anche lei; quattro semi come test fisso; la 5 resta in roadmap; vedi *Fase 5: com'è andata* |
-| 6 | **Chiusura.** Generatore con molti casi, suite completa, la voce di *Alta priorità* della roadmap chiusa o ridotta a ciò che resta, i punti da provare su Windows nella sezione 2 della roadmap. | da fare |
+| 6 | **Chiusura.** Generatore con molti casi, suite completa, la voce di *Alta priorità* della roadmap chiusa o ridotta a ciò che resta, i punti da provare su Windows nella sezione 2 della roadmap. | fatta (07/12/2026): un repository messo dove c'era un file committato (` T`, da file a gitlink) non è più cancellato con la sua storia: ogni discard lo tiene e lo nomina, *Hard Reset*, gli stash dell'albero intero e gli autostash rifiutano; il generatore impara la forma (in stage e no); 24 000 casi; la voce di *Alta priorità* chiusa, ciò che resta in *Residui della ristrutturazione* e nelle voci vicine; i punti Windows nella sezione 2; vedi *Fase 6: com'è andata* |
 
 ## Fuori dal piano, e perché
 
@@ -1133,3 +1133,88 @@ fasi 4 e 5*: classi 8 e 9, la 6 controllata, la 5 lasciata.
   0 falliti, 37 ignorati (120 binari); suite Windows (`win.sh test`) 2850 passati, 0 falliti, 38
   ignorati (121 binari); clippy incrociato per `aarch64-apple-darwin` e `x86_64-pc-windows-msvc`
   (toolchain di `~/.cache/ctrlgit-cross`) pulito.
+
+### Fase 6: com'è andata (07/12/2026)
+
+Fase fatta senza Matteo (pieni poteri alla regia): il difetto lasciato dalla fase 5 e la chiusura.
+
+- **Base.** Worktree a `763e2a2b` (il merge della fase 5).
+- **Il difetto: un repository dove c'era un file committato** (`rm f; git clone … f`, oppure
+  `git init f` con un commit: `git status` dice ` T f`, `git diff --raw` dice `:100644 160000 … T`;
+  vale anche per un eseguibile e un link). `worktree_diff` saltava ogni riga con un `160000`, e il
+  repository non era né cancellato né di mezzo per il guard. Provato con Git 2.56: `restore`,
+  `reset --hard`, `stash` e `stash -u` cancellano il repository, storia compresa, per scrivere il
+  file. Alla base (test esplorativi e binario mutante) lo cancellavano: il discard della riga a
+  Cestino acceso, *Discard All Unstaged* e *Discard all changes* dalla lista dell'app, *Hard Reset*,
+  l'autostash del checkout, gli stash dell'albero intero; messo in stage, anche il discard della riga
+  in stage a Cestino spento, la cui conferma diceva che restava come sottomodulo.
+- **La correzione** (`working_tree_guard.rs`, piccola: nessuna regola nuova). In `worktree_diff` una
+  riga da `100644`/`100755`/`120000` a `160000` è un file cancellato: la cartella al suo posto è
+  allora di mezzo (`in_the_way`), e un repository di mezzo resta ed è nominato
+  (`KeptWhy::InTheWayRepository`) oppure fa rifiutare, con le strade che esistevano già. I veri
+  sottomoduli (`160000`→`160000`) e il caso opposto (gitlink diventato file) passano come prima.
+  Dalla contro-revisione, per la forma in stage: `plan_discarding` a Cestino spento legge anche i
+  gitlink dati esattamente quando c'è una base (così la riga in stage rifiuta invece di cancellare),
+  un repository che resta perché di mezzo non è detto anche *Submodule*, e *Discard all changes* non
+  lo nomina due volte.
+- **Test core.** `tests/discard_in_the_way.rs`: dieci strade (la riga verso l'indice e verso `HEAD`,
+  *Discard All Unstaged* con le righe di git e con quelle dell'app, la riga `?? f/` dell'app,
+  *Discard all changes*, la cartella verso `HEAD` e verso l'indice, *Restore from HEAD*, *Restore
+  files from HEAD*) per file, eseguibile e link, Cestino acceso e spento: l'anteprima non dice perso
+  e nomina il repository, il repository e la sua storia restano, il Cestino non prende niente, il
+  messaggio lo nomina; l'autostash del checkout rifiuta; la forma in stage (riga, cartella,
+  *Discard all changes*, Cestino acceso e spento). `tests/hard_reset.rs`: verso `HEAD` e verso un
+  commit più vecchio, rifiutato prima. `tests/git_autostash.rs`: il pull (lista e lettura con git)
+  e gli stash con e senza non tracciati rifiutano. Le strade che alla base cancellavano sono state
+  viste cancellare prima di scrivere la correzione; con la riga della correzione spenta il
+  generatore trova il difetto (la corsa del mutante, sotto).
+- **Il generatore impara la forma.** `Change::BecameRepository` e `Change::BecameStagedRepository`:
+  un elemento che diventa *cartella con un repository* diventa, con un'estrazione a parte
+  (`AT_THE_FILE_DRAW`, per elemento: i semi fissi tengono i loro casi), un repository al percorso
+  del file nel 50% dei casi, un terzo di questi messo in stage (`git add -f --sparse`).
+  `CTRLGIT_INVARIANT_AT_THE_FILE=off` lo spegne. Classe nuova in `KNOWN`,
+  `the-apps-list-shows-a-repository-at-a-files-path-as-deleted-and-untracked`: la lista dell'app
+  (gix) mostra ` D f` e `?? f/` dove git dice ` T f`; nessuna perdita, voce in roadmap.
+- **Numeri del generatore** (`CTRLGIT_INVARIANT_KNOWN=fail`, build debug, processi in parallelo sui
+  6 core del nodo Linux):
+
+  | Corsa | Casi | Tempo | Classe 3 | 4 | 5 | Repository al percorso di un file (lista) | Nuove |
+  |---|---|---|---|---|---|---|---|
+  | Mutante (correzione spenta) | 1 800 (3 × 600) | 67 s | — | — | — | — | il difetto: `repository-changed` e `lost-not-named` in molte azioni |
+  | Correzione, forma non in stage | 12 000 (12 × 1 000) | 372 s | 10 | 4 | 3 | 452 | 1, c'era già alla base (sotto) |
+  | Codice finale, forma in stage compresa | 12 000 (12 × 1 000) | 381 s | 10 | 2 | 1 | 303 | 1, c'era già alla base (sotto) |
+
+  La "nuova" delle due corse lunghe (`0xe81c2b163a26dcc4` [2,3], `0xf743afaa16111cc4` [0,1],
+  `partly-but-nothing-changed` in *Discard All Unstaged*): un sottomodulo con il `.git` rotto fa
+  dire "fatto in parte" senza che niente cambi; provata con il binario mutante (la base), voce nuova
+  nella roadmap. Una corsa intermedia di 1 800 casi ha trovato `git add` che falliva fuori dal cono
+  sparse (il generatore, non l'app): `--sparse`, il seme ora passa.
+- **Contro-revisione** (07/12/2026, un agente nuovo con il solo diff, riproducendo in una copia):
+  1. **Confermato e corretto:** il repository messo in stage al posto del file, dato con la riga a
+     Cestino spento, era cancellato e la conferma diceva che restava come sottomodulo; *Discard all
+     changes* lo nominava due volte. Test nuovo
+     (`a_staged_repository_at_the_path_of_a_committed_file_is_never_deleted`), che fallisce sul
+     codice di prima.
+  2. **In roadmap** (*Un repository al percorso di un file: ciò che resta*): in un checkout sparse
+     il file fuori dal cono fa rifiutare quando potrebbe tenerlo; *Discard Submodule Changes* dice
+     due volte che tiene un repository al posto di un file del sottomodulo.
+  3. **Seconda passata sulle correzioni:** nessuna regressione (veri sottomoduli con un commit in
+     stage, gitlink appena aggiunti, sottomodulo diventato file, dodici binari di test della copia,
+     600 casi del generatore). Una nota minore che c'era già alla base, in roadmap: una cartella
+     committata sostituita da un clone messo in stage come gitlink, dove il discard scrive il file
+     di `HEAD` dentro il clone e la conferma dice insieme perso e tenuto come sottomodulo.
+- **Verify** (07/12/2026, sul codice finale, dopo la contro-revisione): `fmt --check` pulito;
+  clippy `-D warnings` pulito su Linux e su Windows (`win.sh clippy`); suite Linux 2964 passati,
+  0 falliti, 37 ignorati (120 binari); suite Windows (`win.sh test`) 2855 passati, 0 falliti, 38
+  ignorati (121 binari), i test nuovi compresi; il generatore su Windows con i suoi 11 casi di
+  default passato (44 s); clippy incrociato per `aarch64-apple-darwin` e `x86_64-pc-windows-msvc`
+  pulito.
+- **Ciò che resta e dove.** In `docs/ROADMAP.md`: *Residui della ristrutturazione* (la conferma di
+  restore e di *Undo Stash Apply*, il `trim` del gitdir in `inproc.rs`, il remote `~utente`,
+  `worktree remove --force`), *La lista dell'app mostra un repository al percorso di un file come
+  cancellato e non tracciato*, *Un repository al percorso di un file: ciò che resta*, *Generatore:
+  "fatto in parte" accanto a un sottomodulo dal `.git` rotto*, *Classi del generatore di invarianti
+  non prese dalla fase 4* (le classi 3, 4 e 5), *Dipendenza dalla versione di git del guard*
+  (lasciata fuori da questo piano); i punti da provare nella finestra vera con il Cestino di
+  Windows nella sezione 2, *Windows: il piano dei residui della ristrutturazione*. La voce di *Alta
+  priorità* "Ristrutturazione: le protezioni in un punto solo" è chiusa.

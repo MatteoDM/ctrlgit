@@ -540,6 +540,53 @@ fn a_stash_that_would_delete_a_repository_is_refused() {
     }
 }
 
+/// A committed file replaced by a repository with a commit at its very path (` T x`, `git
+/// diff` `:100644 160000`): the reset of git's autostash and of a stash deletes it with its
+/// history (Git 2.56). The pull and the stash, with the untracked files or without, are refused,
+/// read from the list or with git (found by phase 5 of the restructuring's leftovers: read with
+/// git, the stash and the pull went on).
+#[test]
+fn a_repository_at_the_path_of_a_committed_file_is_refused() {
+    for bin_on in [true, false] {
+        let pair = Pair::new(bin_on);
+        fs::remove_file(pair.down.join("x")).expect("rm x");
+        let x = pair.down.join("x");
+        fs::create_dir_all(&x).expect("x/");
+        git(&x, &["init", "-q", "-b", "main"]);
+        configure(&x);
+        write(&x, "n.txt", "n\n");
+        git(&x, &["add", "n.txt"]);
+        git(&x, &["commit", "-q", "-m", "its history"]);
+        assert!(pair.git(&["status", "--porcelain=v1"]).contains(" T x"));
+
+        let preview = preview_from_the_list(&pair);
+        let refusal = preview.refusal.clone().expect("refused");
+        assert!(
+            refusal.starts_with("Nothing was pulled: 'x/' holds a Git repository"),
+            "bin {bin_on}: {refusal}"
+        );
+        assert!(matches!(
+            git_autostash_asked(pair.root(), &preview, NOTHING),
+            Err(AppError::Refused(_))
+        ));
+        for untracked in [true, false] {
+            let preview = stash_preview(pair.root(), untracked, NOT_STASHED).expect("preview");
+            let refusal = preview.refusal.clone().expect("refused");
+            assert!(
+                refusal.starts_with("Nothing was stashed: 'x/' holds a Git repository"),
+                "bin {bin_on}, untracked {untracked}: {refusal}"
+            );
+            assert!(matches!(
+                stash_asked(pair.root(), untracked, &preview, NOT_STASHED),
+                Err(AppError::Refused(_))
+            ));
+        }
+        assert!(pair.exists("x/.git") && pair.exists("x/n.txt"));
+        assert_eq!(git(&x, &["log", "--format=%s"]), "its history\n");
+        assert!(bin().is_empty());
+    }
+}
+
 /// Untracked and ignored files out of the way, a file deleted with nothing in its place:
 /// nothing is lost, nothing is asked.
 #[test]

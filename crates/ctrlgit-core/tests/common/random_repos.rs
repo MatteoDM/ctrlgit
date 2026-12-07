@@ -105,7 +105,23 @@ pub enum Change {
     BecameFolder,
     /// Replaced by a folder holding a repository.
     BecameFolderWithRepository,
+    /// Replaced by a repository at its very path (`rm f; git clone … f`: `git status` lists ` T
+    /// f`, `git diff` `:100644 160000`). Never drawn by [`Element::change`]: half the files
+    /// drawn [`Change::BecameFolderWithRepository`] become it, from numbers of their own
+    /// ([`AT_THE_FILE_DRAW`]).
+    BecameRepository,
+    /// The same, then staged (`git add f`, git's "embedded git repository": `T  f`, a gitlink in
+    /// the index where `HEAD` has a file). A third of the files drawn [`Change::BecameRepository`]
+    /// become it, from the same numbers.
+    BecameStagedRepository,
 }
+
+/// What [`Case::generate`] draws [`Change::BecameRepository`] from, apart from the rest (phase 6
+/// of `docs/reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`, 07/12/2026), with the element's id: every
+/// other part of a seed's case is what it was before, and `CTRLGIT_INVARIANT_AT_THE_FILE=off`
+/// gives a seed printed before then the case it stood for. Chosen so that the seeds of the
+/// classes fixed keep their cases (`the_seeds_of_the_classes_fixed_stay_fixed`).
+pub const AT_THE_FILE_DRAW: u64 = 0xA7F1_1E00_0000_0E1F;
 
 /// The state of a submodule (or of an embedded repository) before the action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,6 +455,26 @@ impl Case {
                 kind,
                 pick: Pick::Rows,
             });
+        }
+        // A repository at the very path of the file it replaced, for half the files a folder
+        // with a repository replaced: from numbers of their own ([`AT_THE_FILE_DRAW`]).
+        let at_the_file_on =
+            std::env::var("CTRLGIT_INVARIANT_AT_THE_FILE").map_or(true, |v| v != "off");
+        for element in &mut elements {
+            let id = (element.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            if let Kind::Tracked { change, .. } = &mut element.kind
+                && *change == Change::BecameFolderWithRepository
+                && at_the_file_on
+            {
+                let mut draw = Rng::new(seed ^ AT_THE_FILE_DRAW ^ id);
+                if draw.chance(50) {
+                    *change = if draw.chance(33) {
+                        Change::BecameStagedRepository
+                    } else {
+                        Change::BecameRepository
+                    };
+                }
+            }
         }
         // From numbers of its own: the rest of a seed's case is what it was before the sparse
         // checkout came (2026-12-01), and `CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed
@@ -991,6 +1027,15 @@ pub fn build(case: &Case, area: &Path) -> Built {
                         &format!("e{id} history\n"),
                     );
                     built.repositories.push(format!("{path}/repo/"));
+                }
+                Change::BecameRepository | Change::BecameStagedRepository => {
+                    fs::remove_file(root.join(&path)).expect("delete");
+                    repository_with(&root.join(&path), "h.txt", &format!("e{id} history\n"));
+                    if change == Change::BecameStagedRepository {
+                        // `--sparse`: the file may be one git took for outside the cone.
+                        git(&root, &["add", "-f", "--sparse", "--", &path]);
+                    }
+                    built.repositories.push(format!("{path}/"));
                 }
             },
             Kind::Untracked => write(&root, &path, &format!("e{id} untracked\n")),

@@ -505,8 +505,33 @@ impl<'r> Guard<'r> {
                 }
             }
             // With the bin on every path is diffed (the bin takes what changed); with it off
-            // only the folders: a path given exactly is looked at on disk.
-            let diffed: &[String] = if bin { tracked.pathspecs } else { &folders };
+            // only the folders: a path given exactly is looked at on disk. But a gitlink of the
+            // index given exactly is diffed against `base` too: a repository staged where `base`
+            // has a file (`git add` of a clone made at a committed file's path) is a folder git
+            // deletes to write the file back, which the index alone does not say (the
+            // counter-review of phase 6 of the restructuring's residues).
+            let gitlinks_given: Vec<String> = if bin || tracked.base.is_none() {
+                Vec::new()
+            } else {
+                exact
+                    .iter()
+                    .filter(|pathspec| {
+                        tracked
+                            .gitlinks
+                            .contains(plain(pathspec).trim_end_matches('/'))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let folders_and_gitlinks: Vec<String>;
+            let diffed: &[String] = if bin {
+                tracked.pathspecs
+            } else if gitlinks_given.is_empty() {
+                &folders
+            } else {
+                folders_and_gitlinks = folders.iter().chain(&gitlinks_given).cloned().collect();
+                &folders_and_gitlinks
+            };
             if !bin {
                 written.extend(exact.iter().map(|pathspec| {
                     let path = plain(pathspec).trim_end_matches('/').to_string();
@@ -550,6 +575,17 @@ impl<'r> Guard<'r> {
                     )));
                 }
                 written.extend(written_by(&diff, tracked.conflicts));
+                // A gitlink of the index that `base` has as a file is no submodule kept, but a
+                // repository where git writes a file: named once, as that ([`in_the_way`]).
+                self.also_kept.retain(|kept| {
+                    kept.why != KeptWhy::Submodule
+                        || diff
+                            .deleted
+                            .binary_search_by(|file| {
+                                file.as_str().cmp(kept.path.trim_end_matches('/'))
+                            })
+                            .is_err()
+                });
                 changed = diff.changed;
                 added_by_index = diff.added.into_iter().collect();
                 gitlinks_moved = diff.gitlinks_moved;
@@ -1728,7 +1764,8 @@ struct WorktreeDiff {
     changed: Vec<String>,
     /// Of `changed`, those `base` lacks (old mode `000000`): added by the index.
     added: Vec<String>,
-    /// Deleted: missing, or something else in the way of the file ([`in_the_way`]).
+    /// Deleted: missing, or something else in the way of the file ([`in_the_way`]), a
+    /// repository at its very path included (`:100644 160000 … T`).
     deleted: Vec<String>,
     /// In conflict.
     unmerged: Vec<String>,
@@ -1745,8 +1782,9 @@ struct WorktreeDiff {
 /// index without one, sorted by what a restore does to them ([`WorktreeDiff`]); with
 /// `only_deleted` only the deleted ones, those in conflict and those of another type. A
 /// submodule's folder is never a change (it is never moved; the work inside is not looked at,
-/// `--ignore-submodules=dirty`), but a gitlink whose folder is a file or a link now is said. One
-/// `git diff --raw` per command line; nothing without a pathspec.
+/// `--ignore-submodules=dirty`), but a gitlink whose folder is a file or a link now is said, and
+/// a file or a link that a repository replaced at its very path is deleted. One `git diff --raw`
+/// per command line; nothing without a pathspec.
 fn worktree_diff(
     root: &str,
     base: Option<&str>,
@@ -1794,6 +1832,14 @@ fn worktree_diff(
                 }
                 _ if old == "160000" && new == "160000" && !only_deleted => {
                     &mut diff.gitlinks_moved
+                }
+                // A file or a link replaced by a repository at its very path (` T`, `rm f;
+                // git clone … f`): git deletes the repository, history and all, to write the
+                // file, as it does a folder where a file goes; listed as deleted, the folder is
+                // then in the way ([`in_the_way`]) and kept, being a repository (found by phase
+                // 5 of the restructuring's leftovers).
+                _ if new == "160000" && matches!(old, "100644" | "100755" | "120000") => {
+                    &mut diff.deleted
                 }
                 _ if old == "160000" || new == "160000" => continue,
                 Some('D') => &mut diff.deleted,
@@ -3632,12 +3678,18 @@ pub(crate) fn plan_changes_in<'r>(
         guard.read_assumed()?;
     }
     if let Some(gitlinks) = &gitlinks {
-        guard
-            .also_kept
-            .extend(gitlinks.paths.iter().map(|path| KeptPath {
+        // A gitlink staged where `HEAD` has a file is a repository in git's way, named as that.
+        let blocked: HashSet<&str> = guard.blocked.iter().map(|b| b.way.path()).collect();
+        let kept: Vec<KeptPath> = gitlinks
+            .paths
+            .iter()
+            .filter(|path| !blocked.contains(path.as_str()))
+            .map(|path| KeptPath {
                 path: format!("{path}/"),
                 why: KeptWhy::Submodule,
-            }));
+            })
+            .collect();
+        guard.also_kept.extend(kept);
     }
     Ok(ChangesPlan {
         guard,
