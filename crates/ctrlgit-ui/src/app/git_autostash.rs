@@ -260,16 +260,22 @@ impl GitAutostashRun {
                     ),
                 }
                 .map_err(|error| failed(&format!("{label} failed"), error))?;
-                let note = in_the_bin_note(&binned);
-                match job(root) {
-                    Ok(message) => Ok(format!("{message}{note}")),
-                    Err(error) if note.is_empty() => Err(error),
-                    Err(error) => Err(format!("{}{note}", error.trim_end_matches('.'))),
-                }
+                with_the_bin_note(job(root), &in_the_bin_note(&binned))
             }),
             ..self.clone()
         }
     }
+}
+
+/// The action's `result` with `note` ([`in_the_bin_note`]) after its last word, the message's as
+/// the error's: "…may need a force push; 'x/' is in the Trash", not "push.;" (the release
+/// review of 0.30.1, minor 1).
+fn with_the_bin_note(result: Result<String, String>, note: &str) -> Result<String, String> {
+    if note.is_empty() {
+        return result;
+    }
+    let noted = |text: String| format!("{}{note}", text.trim_end_matches('.'));
+    result.map(noted).map_err(noted)
 }
 
 /// A new [`GitAutostashRun::id`].
@@ -806,6 +812,41 @@ mod tests {
         assert_eq!(
             in_the_bin_note(&["x/".into(), "d".into()]),
             format!("; 'x/', 'd' are in the {bin}")
+        );
+    }
+
+    /// The note after the message's last word, a period there or not, as after the error's
+    /// (the release review of 0.30.1, minor 1: "…force push.; 'x/' is in the Trash").
+    #[test]
+    fn the_bin_note_follows_the_last_word_of_the_message() {
+        let note = "; 'x/' is in the Trash";
+        assert_eq!(
+            with_the_bin_note(
+                Ok("Rebased onto 'old'. The remote branch may need a force push.".into()),
+                note
+            ),
+            Ok(
+                "Rebased onto 'old'. The remote branch may need a force push; 'x/' is in the \
+                Trash"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            with_the_bin_note(Ok("Pull (merge) completed".into()), note),
+            Ok("Pull (merge) completed; 'x/' is in the Trash".to_string())
+        );
+        assert_eq!(
+            with_the_bin_note(Err("Rebase failed: conflicts.".into()), note),
+            Err("Rebase failed: conflicts; 'x/' is in the Trash".to_string())
+        );
+        // Nothing in the bin: the message as the action said it.
+        assert_eq!(
+            with_the_bin_note(Ok("Rebased onto 'old'.".into()), ""),
+            Ok("Rebased onto 'old'.".to_string())
+        );
+        assert_eq!(
+            with_the_bin_note(Err("Merge failed.".into()), ""),
+            Err("Merge failed.".to_string())
         );
     }
 }

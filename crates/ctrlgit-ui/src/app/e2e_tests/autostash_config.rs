@@ -139,6 +139,8 @@ fn stashed_anyway(d: &mut Driver, me: &Path, head: &str, said: &str) {
             )),
         "{status}"
     );
+    // The release review of 0.30.1, minor 1: "…may need a force push.; 'x/' is in the Trash".
+    assert!(!status.contains(".;"), "{status}");
 }
 
 /// *Merge into Current* of a branch's menu (and of the *Merge* dialog, the same code):
@@ -680,6 +682,142 @@ fn e2e_a_merge_without_the_autostash_settings_starts_no_git_process_first() {
                  question: fresh {:?}, old {:?}",
                 asked_counts[0], asked_counts[1]
             );
+        }
+    );
+}
+
+/// `origin/main` one commit ahead of `me` (another clone pushed `theirs.txt`), fetched: a pull
+/// has something to merge. Returns that commit.
+fn theirs_pushed(area: &Path, origin: &Path, me: &Path) -> String {
+    let other = clone_of(area, origin, "other");
+    fs::write(other.join("theirs.txt"), "theirs\n").expect("write theirs.txt");
+    git(&other, &["add", "theirs.txt"]);
+    git(&other, &["commit", "-qm", "theirs"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    git(me, &["fetch", "-q"]);
+    super::rewrite::rev(&other, "HEAD")
+}
+
+/// Whether the git the window runs reads `pull.autoStash` (2.51 and later), once its check
+/// answered (it is what the pull's question reads too, with no git process).
+fn git_reads_pull_autostash(d: &mut Driver) -> bool {
+    d.run_until("the git check", |app| app.git_check.installation.is_some());
+    ctrlgit_core::ops::git_version(&d.app.repo_root)
+        .is_none_or(|(major, minor, _)| (major, minor) >= ctrlgit_core::ops::PULL_AUTOSTASH_GIT)
+}
+
+/// The release review of 0.30.1, I1: with *Pull with autostash* off and only `pull.autoStash`
+/// on in the git configuration, git 2.51 and later autostash a pull all the same, and the Pull
+/// asks first; *Cancel* does nothing, *Stash Anyway* bins `x/build.log` and pulls. An older git
+/// ignores the setting: nothing is asked, and its merge leaves `x/` alone.
+#[test]
+fn e2e_a_pull_with_pull_autostash_asks_first() {
+    run_isolated!("e2e_a_pull_with_pull_autostash_asks_first", |area| {
+        let (origin, me) = in_the_way(area, Some("pull.autoStash"));
+        let theirs = theirs_pushed(area, &origin, &me);
+        let main = super::rewrite::rev(&me, "main");
+        let mut d = opened(&me);
+        d.app.config.pull_autostash = false;
+        if !git_reads_pull_autostash(&mut d) {
+            eprintln!("this git ignores pull.autoStash: no question");
+            d.app.execute_palette_command(PaletteCommand::PullMerge);
+            d.run_until("the pull and its refresh", |app| {
+                app.reads_pending == 0 && idle(app) && jobs_and_their_refresh_done(app)
+            });
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(super::rewrite::rev(&me, "HEAD"), theirs);
+            assert!(me.join("x/build.log").is_file());
+            return;
+        }
+        let pull_asks = |d: &mut Driver| {
+            d.app.execute_palette_command(PaletteCommand::PullMerge);
+            d.run_until("the autostash question", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::GitAutostashConfirm { .. })
+                )
+            });
+            d.settle();
+            let question = d
+                .visible_labels()
+                .into_iter()
+                .find(|label| label.contains("To keep"))
+                .unwrap_or_else(|| panic!("no question: {:?}", d.visible_labels()));
+            assert!(
+                question.starts_with("Before the pull, git's autostash saves")
+                    && question.contains("(1 file):\n  x/build.log\n"),
+                "{question}"
+            );
+        };
+        pull_asks(&mut d);
+        cancelled(&mut d, &me, &main);
+        pull_asks(&mut d);
+        stashed_anyway(&mut d, &me, &theirs, "Pull (merge) completed");
+    });
+}
+
+/// Without the autostash settings a pull with *Pull with autostash* off asks nothing and starts
+/// no git process before its `git pull`, something in the way or not; with `pull.autoStash`
+/// set to false over `merge.autoStash` (git 2.51 and later do not autostash) neither: the
+/// setting is read in process, and the git's version is the one the window's check read.
+#[test]
+fn e2e_a_pull_without_the_autostash_settings_starts_no_git_process_first() {
+    run_isolated!(
+        "e2e_a_pull_without_the_autostash_settings_starts_no_git_process_first",
+        |area| {
+            let (origin, me) = in_the_way(area, None);
+            let theirs = theirs_pushed(area, &origin, &me);
+            let main = super::rewrite::rev(&me, "main");
+            // Nothing in the way first: `x` back as it was.
+            fs::remove_dir_all(me.join("x")).expect("remove x/");
+            git(&me, &["checkout", "-q", "--", "x"]);
+            fs::write(me.join("feature.txt"), "mine\n").expect("write feature.txt");
+            let mut d = opened(&me);
+            d.app.config.pull_autostash = false;
+            let reads_pull_autostash = git_reads_pull_autostash(&mut d);
+            let root = d.app.repo_root.clone();
+            let pull_and_back = |d: &mut Driver| -> Vec<String> {
+                d.app.refresh_state();
+                d.run_until("the list of changes", idle);
+                d.app.working_read_at = Some(std::time::Instant::now());
+                assert!(!d.app.shown_list_may_be_old(&root));
+                ctrlgit_core::clear_git_command_log();
+                d.app.execute_palette_command(PaletteCommand::PullMerge);
+                d.run_until("the pull and its refresh", |app| {
+                    app.reads_pending == 0 && idle(app) && jobs_and_their_refresh_done(app)
+                });
+                assert!(d.app.prompt_modal.is_none());
+                assert_eq!(
+                    super::rewrite::rev(&me, "HEAD"),
+                    theirs,
+                    "{}",
+                    status_text(&d.app)
+                );
+                let log: Vec<String> = ctrlgit_core::get_git_command_log()
+                    .into_iter()
+                    .map(|entry| entry.command)
+                    .collect();
+                git(&me, &["reset", "-q", "--keep", &main]);
+                log.into_iter()
+                    .take_while(|command| !command.contains(" pull "))
+                    .collect()
+            };
+            let before = pull_and_back(&mut d);
+            assert!(before.is_empty(), "nothing in the way: {before:#?}");
+            // Something in the way, the settings off: git's merge leaves `x/` alone.
+            fs::remove_file(me.join("x")).expect("delete x");
+            fs::create_dir(me.join("x")).expect("create x/");
+            fs::write(me.join("x/build.log"), "ignored\n").expect("write x/build.log");
+            let before = pull_and_back(&mut d);
+            assert!(before.is_empty(), "in the way: {before:#?}");
+            assert!(me.join("x/build.log").is_file());
+            if reads_pull_autostash {
+                git(&me, &["config", "merge.autoStash", "true"]);
+                git(&me, &["config", "pull.autoStash", "false"]);
+                let before = pull_and_back(&mut d);
+                assert!(before.is_empty(), "pull.autoStash=false: {before:#?}");
+                assert!(me.join("x/build.log").is_file());
+            }
         }
     );
 }
