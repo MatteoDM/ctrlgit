@@ -659,8 +659,6 @@ fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPla
     // repository's files staged with `git add -A`, which a restore to `HEAD` deletes).
     guard.keep_repositories_holding(paths)?;
     guard.keep_repositories_holding(&split.index_files)?;
-    let folders_changed =
-        changed_besides_gitlinks(root, &split.holding_gitlinks, true, &split.gitlink_paths)?;
     // With a commit the tracked files go back to it; before the first, every file of the index
     // under them goes (a gitlink's folder stays).
     let (restored, added) = if has_head {
@@ -688,6 +686,13 @@ fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPla
     // the bin as those of the untracked folders do.
     guard.plan_discarding(restored, added, &cleaned, "Nothing was discarded")?;
     guard.refuse_when_every_row_stays(paths)?;
+    let folders_changed = changed_besides_gitlinks(
+        root,
+        &split.holding_gitlinks,
+        true,
+        &split.gitlink_paths,
+        |path| guard.leaves(path),
+    )?;
     Ok(FilesPlan {
         guard,
         has_head,
@@ -908,14 +913,17 @@ fn head_gitlink_ids(
 /// Whether a discard of the tracked `folders` (`:(literal)` pathspecs, each holding a gitlink)
 /// changes anything besides leaving those gitlinks: a file of theirs changed in the working
 /// tree, or with `with_head` also in the index; a gitlink among `gitlinks` only when its folder
-/// is gone (restored), or with `with_head` staged at another commit (taken back). `git status`
-/// with the work inside submodules ignored. Read before the discard; one command, only for such
+/// is gone (restored), or with `with_head` staged at another commit (taken back). A path that
+/// `leaves` says the discard leaves as it is (in git's way, or in a kept repository) does not
+/// count. `git status` with the work inside submodules ignored. Read before the discard, once
+/// planned; one command, only for such
 /// folders (none in the common case).
 fn changed_besides_gitlinks(
     root: &str,
     folders: &[String],
     with_head: bool,
     gitlinks: &std::collections::BTreeSet<String>,
+    leaves: impl Fn(&str) -> bool,
 ) -> AppResult<bool> {
     for batch in command_line_batches(folders) {
         let mut args = vec![
@@ -933,7 +941,11 @@ fn changed_besides_gitlinks(
             let mut status = entry.chars();
             let (index, worktree) = (status.next(), status.next());
             let staged = with_head && index.is_some_and(|x| x != ' ');
-            if gitlinks.contains(entry.get(3..).unwrap_or_default()) {
+            let path = entry.get(3..).unwrap_or_default();
+            if path.is_empty() || leaves(path) {
+                // What the discard leaves (in the way, or in a kept repository) is not discarded.
+                false
+            } else if gitlinks.contains(path) {
                 // At another commit: put back or kept by `put_back_discarded_submodules_in`.
                 staged || worktree == Some('D')
             } else {
@@ -1042,8 +1054,6 @@ fn plan_discard_unstaged_files<'r>(
     guard.keep_repositories_under(&split.untracked)?;
     guard.keep_repositories_holding(paths)?;
     guard.keep_repositories_holding(&split.index_files)?;
-    let folders_changed =
-        changed_besides_gitlinks(root, &split.holding_gitlinks, false, &split.gitlink_paths)?;
     let restored = Tracked {
         pathspecs: &split.tracked,
         base: None,
@@ -1062,6 +1072,13 @@ fn plan_discard_unstaged_files<'r>(
         "Nothing was discarded",
     )?;
     guard.refuse_when_every_row_stays(paths)?;
+    let folders_changed = changed_besides_gitlinks(
+        root,
+        &split.holding_gitlinks,
+        false,
+        &split.gitlink_paths,
+        |path| guard.leaves(path),
+    )?;
     Ok((guard, split, folders_changed))
 }
 

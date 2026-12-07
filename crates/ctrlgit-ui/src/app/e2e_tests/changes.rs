@@ -4918,6 +4918,65 @@ fn e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not
     );
 }
 
+/// Class 9 of the invariant generator, Matteo's answer of 05/12/2026: a committed folder (`out/`)
+/// the user replaced with a file the repository ignores. The list shows only `out/x.txt`
+/// deleted; its discard, with the bin on, puts the file `out` in the bin to write the folder
+/// back. The question names it as an ignored file no list shows, before the button turns on, and
+/// the discard does as it said.
+#[test]
+fn e2e_a_discard_question_names_an_ignored_file_where_git_puts_back_a_folder() {
+    run_isolated!(
+        "e2e_a_discard_question_names_an_ignored_file_where_git_puts_back_a_folder",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join(".gitignore"), "out\n").unwrap();
+            fs::create_dir_all(repo.join("out")).unwrap();
+            fs::write(repo.join("out/x.txt"), "x\n").unwrap();
+            git(&repo, &["add", "-f", ".gitignore", "out/x.txt"]);
+            git(&repo, &["commit", "-qm", "out"]);
+            fs::remove_dir_all(repo.join("out")).unwrap();
+            fs::write(repo.join("out"), "the user's own file\n").unwrap();
+            let mut d = Driver::open(&repo);
+            assert!(d.app.config.discard_to_trash, "the bin is on by default");
+            d.click_label("Changes");
+            d.context_click_label("x.txt");
+            d.click_label("Discard Changes...");
+            d.run_until("the guard's read", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DestructiveConfirm {
+                        read: GuardRead::Read(_),
+                        ..
+                    })
+                )
+            });
+            let bin = ctrlgit_core::trash::bin_name();
+            let said = format!(
+                "'out' is an ignored file where git puts back a folder, and no list of changes \
+                 shows it: it goes to the {bin} first."
+            );
+            assert!(
+                d.visible_labels().iter().any(|label| label.contains(&said)),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard changes");
+            d.run_until("the folder to come back", |_| {
+                repo.join("out/x.txt").is_file()
+            });
+            let binned: Vec<String> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+                .expect("the tests' bin")
+                .flatten()
+                .flat_map(|operation| fs::read_dir(operation.path()).into_iter().flatten())
+                .flatten()
+                .map(|item| fs::read_to_string(item.path()).unwrap_or_default())
+                .collect();
+            assert_eq!(binned, ["the user's own file\n"]);
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        },
+    );
+}
+
 /// Counter-review of `3407cef`: a file saved after the list was read, where a discard deletes,
 /// is in the read the confirmation shows; the check after the question compares with that read,
 /// so the question names it ("the list does not show it"), and the discard then deletes it as

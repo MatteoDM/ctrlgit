@@ -119,11 +119,6 @@ struct Violation {
     /// Whether `target` has a file at that path or at a folder above it (what its checkout
     /// writes).
     target_has: bool,
-    /// Whether that path stands in git's way: `HEAD`, the index, `target` or the revision
-    /// restored has files under it, or a file at a folder above it.
-    in_gits_way: bool,
-    /// Whether the preview named nothing as lost.
-    nothing_named: bool,
 }
 
 impl Violation {
@@ -134,8 +129,6 @@ impl Violation {
             detail: detail.into(),
             ignored: false,
             target_has: false,
-            in_gits_way: false,
-            nothing_named: false,
         }
     }
 }
@@ -150,8 +143,9 @@ struct Known {
 
 /// The classes the generator found that are not fixed yet, in the roadmap (the plan's *Fase 3:
 /// com'è andata*; phase 4 fixed classes 2, 7, 10 and 11 and took their filters out, the fix of
-/// 02/12/2026 classes 1 and 12). A run leaves them out, so it fails only on what is new;
-/// `CTRLGIT_INVARIANT_KNOWN=fail` counts them as failures.
+/// 02/12/2026 classes 1 and 12, phase 5 of the restructuring's residues classes 6, 8 and 9:
+/// [`the_seeds_of_the_classes_fixed_stay_fixed`]). A run leaves them out, so it fails only on
+/// what is new; `CTRLGIT_INVARIANT_KNOWN=fail` counts them as failures.
 const KNOWN: &[Known] = &[
     // The checkout of `target` (after the autostash or straight away) writes over an ignored file
     // where `target` has a file, as `git checkout` does: `git stash --include-untracked` does not
@@ -216,62 +210,6 @@ const KNOWN: &[Known] = &[
                             element.path()
                         ))
                 })
-        },
-    },
-    // A file marked Assume Unchanged with a staged change, given both by its row and by its
-    // folder to a discard of files back to `HEAD`: the preview names it kept (as Assume
-    // Unchanged) and lost, and it goes. The fix of phase 2 for *Discard All* (the counter-review)
-    // does not reach this path. Only through the API: the app never gives a folder.
-    Known {
-        name: "an-assumed-file-with-a-staged-change-given-twice-is-kept-and-lost",
-        matches: |case, violation| {
-            matches!(violation.invariant, "kept-and-lost" | "kept-changed")
-                && matches!(case.action, ActionSpec::DiscardFiles)
-                && violation.detail.contains("AssumeUnchanged")
-                && case.elements.iter().any(|element| {
-                    matches!(
-                        element.kind,
-                        Kind::Tracked {
-                            change: random_repos::Change::StagedThenAssumed,
-                            ..
-                        }
-                    ) && element.pick == Pick::Rows
-                        && violation.path.as_deref() == Some(&element.path())
-                        && case.elements.iter().any(|other| {
-                            other.pick == Pick::Folder
-                                && !other.folder.is_empty()
-                                && element.path().starts_with(other.folder)
-                        })
-                })
-        },
-    },
-    // A discard of files whose changes all stay says "Discarded the other changes" when nothing
-    // was ("Nothing was discarded" is what happened): given a folder that holds only what stays (a
-    // file where git has a folder, kept with the bin off; a bare or broken repository), or an
-    // embedded repository beside such a file.
-    Known {
-        name: "everything-stayed-said-as-the-other-changes-discarded",
-        matches: |case, violation| {
-            violation.invariant == "partly-but-nothing-changed"
-                && violation.nothing_named
-                && violation.detail.contains("Discarded the other changes")
-                && matches!(
-                    case.action,
-                    ActionSpec::DiscardFiles | ActionSpec::DiscardUnstagedFiles
-                )
-        },
-    },
-    // With the bin on, an ignored file (or folder) where git puts back what it has goes to the
-    // bin first (`aside`, which the confirmation names): no row of the list shows it, as the
-    // ignored file is not listed. The design of R1 and R2 (review of 26/11); a question for
-    // Matteo (plan, phase 3).
-    Known {
-        name: "an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row",
-        matches: |case, violation| {
-            violation.invariant == "beyond-what-it-was-given"
-                && case.bin
-                && violation.ignored
-                && violation.in_gits_way
         },
     },
 ];
@@ -1067,14 +1005,6 @@ fn run_case(case: &Case) -> Outcome {
             .unwrap_or_default()
     };
     let in_target = paths_in("target");
-    let mut gits: Vec<HashSet<String>> = vec![
-        paths_in("HEAD"),
-        in_target.clone(),
-        staged_before.keys().map(|(path, _)| path.clone()).collect(),
-    ];
-    if let ActionSpec::Restore { rev, .. } = case.action {
-        gits.push(paths_in(rev.name()));
-    }
     let ignored: HashSet<String> = git(
         &root,
         &[
@@ -1271,14 +1201,35 @@ fn run_case(case: &Case) -> Outcome {
                 ),
             );
         }
+        // An ignored file where git puts back a folder of a path given (a committed folder the
+        // user replaced with an ignored file): git writes the path given there, and so the
+        // action reaches it; with the bin on it goes there first. No list shows it: the preview
+        // must say it is ignored (class 9, Matteo's answer of 05/12/2026), which the
+        // confirmation's note names.
+        let in_the_way_of_given = |scope: &[String]| {
+            let under = format!("{path}/");
+            ignored.contains(path.as_str()) && scope.iter().any(|given| given.starts_with(&under))
+        };
         if let Some(scope) = &resolved.scope
             && !covered(path, scope)
         {
-            fail(
-                "beyond-what-it-was-given",
-                Some(path),
-                format!("'{path}' changed, not under anything given: {scope:?}"),
-            );
+            if !in_the_way_of_given(scope) {
+                fail(
+                    "beyond-what-it-was-given",
+                    Some(path),
+                    format!("'{path}' changed, not under anything given: {scope:?}"),
+                );
+            } else if !preview.aside_ignored.contains(path) {
+                fail(
+                    "ignored-in-gits-way-not-said",
+                    Some(path),
+                    format!(
+                        "'{path}' is an ignored file where git puts back a folder given, and \
+                         the preview does not say it is ignored: {:?}",
+                        preview.aside_ignored
+                    ),
+                );
+            }
         }
         if let Some(repository) = built
             .repositories
@@ -1576,7 +1527,6 @@ fn run_case(case: &Case) -> Outcome {
     };
     for violation in &mut violations {
         let Some(path) = violation.path.clone() else {
-            violation.nothing_named = preview.lost.is_empty();
             continue;
         };
         let path = path.trim_end_matches('/').to_string();
@@ -1584,12 +1534,6 @@ fn run_case(case: &Case) -> Outcome {
         violation.target_has = std::iter::once(path.clone())
             .chain(above(&path))
             .any(|path| in_target.contains(&path));
-        let under = format!("{path}/");
-        violation.in_gits_way = gits.iter().any(|paths| {
-            paths.iter().any(|entry| entry.starts_with(&under))
-                || above(&path).iter().any(|folder| paths.contains(folder))
-        });
-        violation.nothing_named = preview.lost.is_empty();
     }
     Outcome {
         ran,
@@ -1935,4 +1879,172 @@ fn the_minimization_keeps_only_what_the_failure_needs() {
     for element in &smallest.elements {
         assert!(case.elements.contains(element), "{element:?}");
     }
+}
+
+/// A class phase 5 of the restructuring's residues fixed, as [`the_seeds_of_the_classes_fixed_stay_fixed`]
+/// runs it: its smallest case, what that case must hold to stand for the class, and how its
+/// action ends.
+struct Fixed {
+    class: u8,
+    seed: u64,
+    elements: &'static [usize],
+    ran: Ran,
+    stands_for: fn(&Case) -> bool,
+}
+
+fn has_change(case: &Case, change: random_repos::Change, pick: Option<Pick>) -> bool {
+    case.elements.iter().any(|element| {
+        matches!(element.kind, Kind::Tracked { change: c, .. } if c == change)
+            && pick.is_none_or(|pick| element.pick == pick)
+    })
+}
+
+/// The smallest cases of the classes phase 5 of the restructuring's residues fixed (the plan's
+/// *Fase 5: com'è andata*), in the normal run: each case as its seed and its elements build it,
+/// which must still stand for its class (the elements that make it, the way the action ends),
+/// breaking no invariant, with no class left out.
+///
+/// - 6, `an-assumed-file-with-a-staged-change-given-twice-is-kept-and-lost`: a discard back to
+///   `HEAD` (API only) of `a/b/e4.txt`, staged, then marked Assume Unchanged and changed, given by
+///   its row and by its folder `a/b/`: named kept and lost before the fix of 06/12/2026
+///   (`4875dd2c`); now lost only, and in the bin. And `c/e7.txt`, the same with the bin off,
+///   beside an untracked file of `c/` and a nested repository that keeps the discard partly
+///   done: named lost, the folder's exclusion left it as it was (found by the long run of phase
+///   5); now back to `HEAD`.
+/// - 8, `everything-stayed-said-as-the-other-changes-discarded`: a discard of the unstaged rows of
+///   `a/e0.txt`, a folder now (kept with the bin off), and of `a/e3`, an embedded repository at
+///   another commit; and a discard back to `HEAD` of the folder `logs/`, which holds only a file
+///   become a folder with a repository; and a discard back to `HEAD` of the folder `a/`, which
+///   holds a submodule and the committed folder `a/e6/` become a file (kept with the bin off),
+///   found by the long run of phase 5 after the first two were fixed. Everything stays:
+///   *Nothing was discarded*, not *Discarded the other changes*.
+/// - 9, `an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row`: *Discard all changes* with the
+///   bin on, the committed folder `logs/e0/` become an ignored file: it goes to the bin, and the
+///   preview says it is an ignored file, which its confirmation names.
+#[test]
+fn the_seeds_of_the_classes_fixed_stay_fixed() {
+    use random_repos::Change;
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let fixed = [
+        Fixed {
+            class: 6,
+            seed: 0x5ce9_7cac_cce2_6332,
+            elements: &[2, 4],
+            ran: Ran::Done,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::DiscardFiles)
+                    && case.elements.iter().any(|element| {
+                        matches!(
+                            element.kind,
+                            Kind::Tracked {
+                                change: Change::StagedThenAssumed,
+                                ..
+                            }
+                        ) && element.pick == Pick::Rows
+                            && case.elements.iter().any(|other| {
+                                other.pick == Pick::Folder
+                                    && !other.folder.is_empty()
+                                    && element.path().starts_with(other.folder)
+                            })
+                    })
+            },
+        },
+        Fixed {
+            class: 6,
+            seed: 0x22e5_493e_832a_8a92,
+            elements: &[4, 5, 7],
+            ran: Ran::Partly,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::DiscardFiles)
+                    && !case.bin
+                    && has_change(case, Change::StagedThenAssumed, Some(Pick::Rows))
+                    && case
+                        .elements
+                        .iter()
+                        .any(|element| element.pick == Pick::Folder && element.folder == "c/")
+            },
+        },
+        Fixed {
+            class: 8,
+            seed: 0x0812_aaa4_377c_c131,
+            elements: &[0, 3],
+            ran: Ran::Refused,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::DiscardUnstagedFiles)
+                    && !case.bin
+                    && has_change(case, Change::BecameFolder, Some(Pick::Rows))
+                    && case
+                        .elements
+                        .iter()
+                        .any(|element| matches!(element.kind, Kind::Embedded { .. }))
+            },
+        },
+        Fixed {
+            class: 8,
+            seed: 0x45ff_9af7_61f7_11d6,
+            elements: &[1],
+            ran: Ran::Refused,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::DiscardFiles)
+                    && !case.bin
+                    && has_change(case, Change::BecameFolderWithRepository, Some(Pick::Folder))
+            },
+        },
+        Fixed {
+            class: 8,
+            seed: 0xf530_69fa_e359_4ec6,
+            elements: &[1, 6],
+            ran: Ran::Refused,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::DiscardFiles)
+                    && !case.bin
+                    && case.elements.iter().any(|element| {
+                        element.kind == Kind::FolderBecameFile && element.pick == Pick::Folder
+                    })
+                    && case
+                        .elements
+                        .iter()
+                        .any(|element| matches!(element.kind, Kind::Submodule { .. }))
+            },
+        },
+        Fixed {
+            class: 9,
+            seed: 0x0def_67a5_356d_58fd,
+            elements: &[0],
+            ran: Ran::Done,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::DiscardAll)
+                    && case.bin
+                    && case.elements.iter().any(|element| {
+                        element.kind == Kind::FolderBecameFile && element.folder == "logs/"
+                    })
+            },
+        },
+    ];
+    for fixed in &fixed {
+        let mut case = Case::generate(fixed.seed);
+        case.elements
+            .retain(|element| fixed.elements.contains(&element.id));
+        assert!(
+            case.elements.len() == fixed.elements.len() && (fixed.stands_for)(&case),
+            "class {}: seed {:#x} no longer stands for it (the generator changed): {case:#?}",
+            fixed.class,
+            fixed.seed
+        );
+        let outcome = run_case_caught(&case);
+        assert!(
+            outcome.violations.is_empty(),
+            "class {}, seed {:#x}: {:#?}",
+            fixed.class,
+            fixed.seed,
+            outcome.violations
+        );
+        assert_eq!(
+            outcome.ran, fixed.ran,
+            "class {}, seed {:#x}",
+            fixed.class, fixed.seed
+        );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
 }

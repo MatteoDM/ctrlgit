@@ -67,6 +67,25 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
+- [ ] **Un repository dove c'era un file committato è cancellato dai discard** (trovato il
+  07/12/2026 dalla fase 5 del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), lasciato fuori
+  perché fuori dal suo perimetro). Un file committato `c/e0.txt` sostituito da un repository allo
+  stesso percorso (`rm c/e0.txt; git clone … c/e0.txt`, o un link committato sostituito da un
+  clone): `git status` dà ` T c/e0.txt` e `git diff --raw HEAD` la riga `:100644 160000 … T`, che
+  `worktree_diff` (`ops/working_tree_guard.rs`) salta (`new == "160000"` → `continue`). Così il
+  guard non vede che lì git rimette un file, non tiene il repository e `git restore` lo cancella
+  con tutta la storia, senza nominarlo e senza Cestino. Provato con Git 2.56 il 07/12/2026: il
+  repository sparisce con *Discard* della riga a Cestino acceso, con *Discard all* della lista
+  delle modifiche non in stage e con *Discard all changes*, a Cestino acceso e spento, e con il
+  discard verso `HEAD` della cartella (API); solo *Discard* della riga a Cestino spento lo tiene
+  (la riga data esattamente passa da `in_the_way`). Il generatore non ha questa forma (il suo
+  `BecameFolderWithRepository` mette il repository in `<file>/repo/`). **Fatto quando** una voce
+  `100644`/`100755`/`120000` → `160000` del diff è trattata come un file che git rimette dove sta
+  una cartella con un repository (tenuta e nominata, come `'c/e0.txt/' stayed: … it holds a Git
+  repository`), con un test core per ognuna delle quattro strade a Cestino acceso e spento, e il
+  generatore ha la forma del repository al percorso del file.
+
 - [ ] **Ristrutturazione: le protezioni in un punto solo** (review 2026-11-26, sezione 12; chiesta
   da Matteo il 27/11/2026, che ha scelto i passi 1 e 3 prima della release 0.25.0, come fasi 2 e 4
   del piano di quella review, e i passi 2 e 4 dopo). Le review continuano a trovare lo
@@ -615,22 +634,59 @@ Pull request e CI (dallo stesso piano):
   la fase 4 del [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) prende solo le classi 2, 7,
   10, 11). Ognuna ha il suo filtro con lo stesso nome in `KNOWN` di
   `crates/ctrlgit-core/tests/discard_invariants_generated.rs`, e il suo caso minimo nel piano,
-  *Fase 3: com'è andata*. Le classi 5, 6 e 8 sono la fase 5 del piano
-  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md); 3 e 9 aspettano le sue
-  domande 7 e 8. Il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
+  *Fase 3: com'è andata*. Le classi 6, 8 e 9 sono chiuse dalla fase 5 (ridotta) del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026: i
+  loro filtri sono tolti e i loro semi sono il test `the_seeds_of_the_classes_fixed_stay_fixed`
+  (*Fase 5: com'è andata*). Restano tre filtri; nelle 12 000 prove della fase 5 la 3 è uscita 11
+  volte, la 4 mai, la 5 due. Il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
   CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_KNOWN=fail` (comando in `docs/DEVELOPMENT.md`):
   - 3, `checkout-writes-over-an-ignored-file-the-target-has` (`0x5b7317ce61feb`): il checkout
     (anche dopo l'autostash) scrive sopra un file ignorato dell'utente dove il ramo ha un file. Fa
-    quello che fa git; la decisione di Matteo è rimandata;
+    quello che fa git, e resta così (domanda 7 del piano dei residui, risposta del 05/12/2026): il
+    filtro resta come documentazione. **Fatto quando** Matteo decide diversamente; altrimenti la
+    voce si chiude togliendo la classe 3 da questo elenco e tenendo il filtro;
   - 4, `a-skip-worktree-pathspec-fails-git-restore-after-the-rest` (`0x170fee68965a7194`): un
     restore dato un file *Skip Worktree* fallisce dopo aver scritto gli altri file, e dice solo
     l'errore di git. Ristretta il 01/12/2026 (review 2026-12-01, fase 3, M1): il restore di un
     file *Skip Worktree* che git rifiuterebbe è rifiutato prima di toccare il Cestino; il filtro vale
-    solo per il discard verso `HEAD` di una cartella data intera, che solo l'API fa;
-  - 9, `an-ignored-file-in-gits-way-goes-to-the-bin-with-no-row` (`0xdef67a5356d58fd`): a Cestino
-    acceso un file ignorato dove git rimette una cartella va nel Cestino, nominato dalla conferma ma
-    in nessuna riga. Fa quello che fa git (e il disegno di R1/R2); la decisione di Matteo è
-    rimandata.
+    solo per il discard verso `HEAD` di una cartella data intera, che solo l'API fa. La
+    contro-revisione della fase 5 (07/12/2026) ha visto la stessa cosa per un file marcato *Assume
+    Unchanged* e *Skip Worktree* dato con la riga e con la cartella (`DiscardFiles` senza modifiche
+    in stage, `DiscardUnstagedFiles` anche con): git salta il file nel pathspec e fallisce dopo
+    aver scritto la cartella; a Cestino spento un `GitError` nudo, a Cestino acceso "fatto in parte"
+    con il file nel Cestino; l'anteprima lo dice tenuto e perso. Solo API, già così alla base.
+    **Fatto quando** quel discard rifiuta prima di scrivere (anche per il file dato con la cartella,
+    come fa `refuse_skip_worktree_git_keeps` per `plan_a_restore`) (o dice "fatto in parte" con ciò che ha
+    scritto), il filtro è tolto e il seme è un test fisso;
+  - 5, `the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches`
+    (`0x860b7016dedda19f`, elementi `0,1`): un file *Skip Worktree* cambiato in locale e dal ramo
+    `target`; l'autostash non rifiuta, lo stash non prende quella modifica, il checkout rifiuta di
+    nuovo e rimettere i non tracciati può fallire: il risultato è un errore, non "fatto in parte",
+    anche se il testo dice che i file sono nello stash. Lasciata fuori dalla fase 5 per scelta di
+    Matteo (07/12/2026): vista 1 volta in 2 400 casi prima della fase 5, 2 volte in 12 000 dopo.
+    **Fatto quando** l'autostash rifiuta prima
+    dello stash un file *Skip Worktree* con modifiche che `target` cambia (dicendo come andare
+    avanti), oppure finisce in "fatto in parte" con ciò che resta nello stash; il filtro è tolto e il
+    seme è un test fisso.
+- [ ] **Generatore: un repository tenuto riassunto in "and N more" non è detto** (trovato il
+  07/12/2026 dalla fase 5 del piano
+  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), che non lo
+  prende: c'era già prima). Seme `0xdfa74a250c4279c1`, elementi `0,1,3,4,5`: *Discard all
+  changes* a Cestino acceso con cinque repository rotti (`.git` che git non apre) e cartelle a metà
+  checkout; il messaggio ne nomina quattro e dice "and 1 more", e l'invariante
+  `kept-repository-not-said` vuole ogni repository tenuto nominato. Visto 1 volta in 12 000 casi.
+  **Fatto quando** si decide se il messaggio deve nominarli tutti (una lista lunga nella barra di
+  stato) o se l'invariante accetta "and N more" quando la conferma li ha nominati, e il seme è un
+  test fisso.
+- [ ] **Generatore: nessun invariante per un file detto perso che resta** (trovato il 07/12/2026
+  dalla fase 5). Un file *Assume Unchanged* con una modifica in stage, dato con la sua riga e con
+  la cartella in un discard verso `HEAD` (solo API), era detto perso e restava com'era; il
+  generatore l'ha visto solo quando un repository tenuto faceva dire "fatto in parte" a un
+  discard che non cambiava niente (seme `0x22e5493e832a8a92`, corretto dalla fase 5). Senza quel
+  repository il caso passa. **Fatto quando** il generatore controlla che ogni file che
+  l'anteprima dà per perso (o per il Cestino) sia cambiato dopo un'azione fatta, con le eccezioni
+  documentate, e una corsa lunga con `CTRLGIT_INVARIANT_KNOWN=fail` non trova altro (o ciò che
+  trova è in roadmap).
 - [ ] **Punti aperti della review 2026-12-01** (sezione 12 di
   [`CODE_REVIEW_2026-12-01.md`](reviews/CODE_REVIEW_2026-12-01.md), dai rapporti delle fasi; le due
   domande sui sottomoduli, decise e corrette il 02/12/2026, sono in `GIT_SEMANTICS_AUDIT.md`, 51):

@@ -63,6 +63,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Files*); a Git repository the stash would delete is refused. The look takes two git commands on
   a thread, about 15% of the stash's own time on a 5,000-file repository under Windows and 9% on
   a 50,000-file one.
+- **A discard's question names an ignored file where git puts back a folder as an ignored
+  file.** A committed folder replaced by a file the repository ignores shows in the list only
+  as its files deleted; with the bin on, discarding them puts that file in the bin first so the
+  folder can come back. The question said only that the file stood in git's way; it now says it
+  is an ignored file no list of changes shows (*'build' is an ignored file where git puts back a
+  folder, and no list of changes shows it: it goes to the Trash first.*).
 
 ### Fixed
 - ***Restart Conflict Resolution* of a file one side deleted brings the file back.** After a
@@ -98,6 +104,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   and marked *Assume Unchanged*, which *Discard all changes* deletes, is no longer said to stay;
   and the discard of its folder no longer ends with *Unable to mark file* once it has run (the
   file is left untracked, as its question says).
+- **A discard in which everything stays says *Nothing was discarded*.** Discarding a file
+  replaced by a folder (kept with the bin off, or because it holds a Git repository) together
+  with an embedded repository at another commit, a folder holding only such a file, or a folder
+  holding a submodule whose only other change is a file in git's way kept with the bin off, said
+  *Discarded the other changes, but …* though nothing had changed; it now says *Nothing was
+  discarded: …*, with the same reasons.
 - **The command palette finds the repository's files once its `>` is taken away.** Opened with
   Ctrl+Shift+P, then with the `>` deleted, it searched the file list of the last Ctrl+P, which
   missed the files added since, or none in a repository where Ctrl+P was never used (*No matching

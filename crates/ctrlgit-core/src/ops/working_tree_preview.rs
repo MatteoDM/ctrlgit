@@ -32,6 +32,11 @@ pub struct WorkingTreePreview {
     /// goes, ending in `/`; a file where a folder goes) and goes to the bin first: no row of a
     /// list of changes shows it.
     pub aside: Vec<String>,
+    /// Of [`Self::aside`], the files the repository's ignore rules ignore, where git puts back a
+    /// folder (a committed folder the user replaced with an ignored file): no list of changes
+    /// ever shows them, so the note names them as ignored files (class 9 of the generator,
+    /// Matteo's answer of 05/12/2026). Sorted.
+    pub aside_ignored: Vec<String>,
     /// Of [`Self::lost`], the files whose deletion is staged (`git rm --cached`, an ignored `.env`
     /// say) but that are still in the folder: going back to `HEAD` writes the committed version
     /// over them, which their row (a deletion) does not say. Sorted.
@@ -441,8 +446,25 @@ impl WorkingTreePreview {
                 one(files, "it", "them"),
             ));
         }
-        // What goes that no row of the list is: a folder or a file in git's way, to the bin.
-        let aside: Vec<&str> = self.aside.iter().map(String::as_str).collect();
+        // What goes that no row of the list is: a folder or a file in git's way, to the bin; an
+        // ignored file, which no list ever shows, said as one.
+        let (ignored, aside): (Vec<&str>, Vec<&str>) = self
+            .aside
+            .iter()
+            .map(String::as_str)
+            .partition(|path| self.aside_ignored.iter().any(|ignored| ignored == path));
+        if !ignored.is_empty() {
+            sentences.push(format!(
+                "{} {} where git puts back {}, and no list of changes shows {}: {} to the {} \
+                 first.",
+                quoted(&ignored),
+                one(&ignored, "is an ignored file", "are ignored files"),
+                one(&ignored, "a folder", "folders"),
+                one(&ignored, "it", "them"),
+                one(&ignored, "it goes", "they go"),
+                crate::trash::bin_name()
+            ));
+        }
         if !aside.is_empty() {
             sentences.push(format!(
                 "{} {} where git puts back what it has, and {} to the {} first.",
