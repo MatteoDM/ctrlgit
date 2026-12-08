@@ -1007,6 +1007,18 @@ pub struct CtrlGitApp {
     pub(crate) code_search: Option<code_search::CodeSearch>,
     /// *Range-Diff* (`git range-diff`), while open (`app/range_diff.rs`).
     pub(crate) range_diff: Option<range_diff::RangeDiff>,
+    /// The *Performance Report* while it measures (`app/perf_report.rs`); `None` costs nothing.
+    pub(crate) perf_report: Option<Box<perf_report::PerfReport>>,
+    /// Its window once done.
+    pub(crate) perf_report_window: Option<perf_report::PerfReportWindow>,
+    /// While the report times a stage or a discard: a job queued now is not started, and the
+    /// moment it reached the queue is kept here (`queue_local_job_in`).
+    pub(crate) measure_only: Option<Option<Instant>>,
+    /// Where the sidebar and the inspector were drawn last, for the report's wheel events.
+    pub(crate) perf_sidebar_rect: Option<Rect>,
+    pub(crate) perf_inspector_rect: Option<Rect>,
+    /// The report moved the pointer: it leaves the window on the next frame.
+    pub(crate) perf_pointer_gone: bool,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
     /// The local branch *Set Upstream…* sets, while the palette asks the remote branch.
@@ -1682,6 +1694,12 @@ impl CtrlGitApp {
             create_pr_kept: None,
             code_search: None,
             range_diff: None,
+            perf_report: None,
+            perf_report_window: None,
+            measure_only: None,
+            perf_sidebar_rect: None,
+            perf_inspector_rect: None,
+            perf_pointer_gone: false,
             take_file_path: None,
             upstream_of: None,
             save_version_pick: None,
@@ -4102,6 +4120,14 @@ impl CtrlGitApp {
     where
         F: FnOnce(&str) -> Result<String, String> + Send + 'static,
     {
+        // The Performance Report times a click up to here: what the window does before the
+        // queue, the copy of the state a job keeps included, and runs nothing.
+        if let Some(reached) = self.measure_only.as_mut() {
+            std::hint::black_box(self.repo_state.as_ref().map(action_check::BeforeWrites::of));
+            *reached = Some(Instant::now());
+            drop(job);
+            return true;
+        }
         self.redo_available = false;
         self.remember_before_writes(root);
         if !self.repo_work.queue(root, label, Box::new(job), follow_up) {
@@ -5254,9 +5280,16 @@ impl CtrlGitApp {
 }
 
 impl eframe::App for CtrlGitApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.window_state.track(ctx);
+        // The Performance Report times the frames while it runs, and only then.
+        if let Some(report) = self.perf_report.as_mut() {
+            report.frame_started(frame.info().cpu_usage);
+        }
         self.run_logic(ctx);
+        if self.perf_report.is_some() {
+            self.advance_perf_report(ctx);
+        }
     }
 
     /// On exit and every 30 seconds: the window's state, where eframe restores it from
@@ -5273,9 +5306,15 @@ impl eframe::App for CtrlGitApp {
     }
 
     /// While the startup animation plays, its keys and clicks skip it and reach nothing else.
+    /// While the Performance Report scrolls the lists, its wheel events, as the mouse's.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if let Some(splash) = self.splash.as_mut() {
             splash.take_input(raw_input);
+        }
+        if let Some(report) = self.perf_report.as_mut() {
+            report.give_input(raw_input);
+        } else if std::mem::take(&mut self.perf_pointer_gone) {
+            raw_input.events.push(egui::Event::PointerGone);
         }
     }
 
@@ -5547,6 +5586,7 @@ impl eframe::App for CtrlGitApp {
         };
 
         // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
+        self.perf_sidebar_rect = None;
         if self.is_sidebar_visible() && !alone {
             let sb_width = self.side_panels.left_drawn();
             let sidebar_response = egui::Panel::left("sidebar_panel")
@@ -5593,6 +5633,7 @@ impl eframe::App for CtrlGitApp {
                 });
 
             let sb_rect = sidebar_response.response.rect;
+            self.perf_sidebar_rect = Some(sb_rect);
             let sb_sep_rect = Rect::from_min_max(
                 pos2(sb_rect.right() - 4.0, sb_rect.top()),
                 pos2(sb_rect.right() + 4.0, sb_rect.bottom()),
@@ -5802,6 +5843,7 @@ impl eframe::App for CtrlGitApp {
         self.render_create_pr_window(&ctx);
         self.render_code_search(&ctx);
         self.render_range_diff(&ctx);
+        self.render_perf_report(&ctx);
         let repo_action =
             self.clone_repo_modal
                 .render(&ctx, &mut self.config, &mut self.settings_state);
@@ -6059,6 +6101,9 @@ impl eframe::App for CtrlGitApp {
             if !splash.show(&ctx) {
                 self.splash = None;
             }
+        }
+        if let Some(report) = self.perf_report.as_mut() {
+            report.frame_ended();
         }
     }
 
@@ -7451,6 +7496,7 @@ pub(crate) use repo_work::run_caught;
 mod code_search;
 mod line_history;
 mod markdown_view;
+mod perf_report;
 mod range_diff;
 mod shortcuts;
 mod status_bar;

@@ -20,7 +20,7 @@ has a sensible target without the mouse (the branch checked out, the latest stas
 gets the command for that target.
 
 - **In `ALL`**, in the group it belongs to; the title starts with one of `TITLE_PREFIXES`
-  (`Git:`, `Git LFS:`, `Bisect:`, `File:`, `Edit:`, `View:`, `Tabs:`, `Preferences:`, `AI:`),
+  (`Git:`, `Git LFS:`, `Bisect:`, `File:`, `Edit:`, `View:`, `Tabs:`, `Preferences:`, `AI:`, `Help:`),
   is unique, and ends with `…` when a dialog or a second step comes before anything runs.
   Test: `every_command_is_listed_once_with_a_category_and_its_own_title`.
 - **When it can run**: an arm in `PaletteCommand::unavailable` returning the sentence the user

@@ -40,12 +40,45 @@ impl CtrlGitApp {
         }
     }
 
+    /// A click on a file of the inspector's list (a commit's, a comparison's, or the changes
+    /// shown without a commit): its diff, read on a thread.
+    pub(super) fn open_listed_file(&mut self, file: FileChange) {
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.selected_file = Some(file.clone());
+        self.inspector_state.is_working_tree = false;
+        self.inspector_state.is_staged = false;
+        self.inspector_state.diff_selection.clear();
+        let diff_source = if let Some(ref md) = self.multi_commit_detail {
+            DiffSource::Compare {
+                from: md.base.clone(),
+                to: md.target.clone(),
+            }
+        } else if let Some(ref d) = self.commit_detail {
+            d.diff_source_for(&file)
+        } else {
+            let is_staged = self
+                .repo_state
+                .as_ref()
+                .map(|r| r.working.staged.iter().any(|f| f.path == file.path))
+                .unwrap_or(false);
+            self.inspector_state.is_working_tree = true;
+            self.inspector_state.is_staged = is_staged;
+            if is_staged {
+                DiffSource::Staged
+            } else {
+                DiffSource::Unstaged
+            }
+        };
+        self.request_file_diff(diff_source, &file, true);
+    }
+
     /// The inspector on the right (the commit's details or the working changes), and what is done
     /// with the actions it returns: stage, unstage, discard, commit, ...
     fn render_inspector_panel(&mut self, ui: &mut egui::Ui) {
         let visible = self.is_inspector_visible() && !self.first_screen_alone();
         if !visible {
             self.inspector_hovered = false;
+            self.perf_inspector_rect = None;
         }
         if visible {
             let insp_width = self
@@ -94,41 +127,7 @@ impl CtrlGitApp {
                         if let Some(action) = action {
                             match action {
                                 InspectorAction::SetFileView { tree } => self.set_file_view(tree),
-                                InspectorAction::SelectFile(file) => {
-                                    self.inspector_state.conflict_editor = None;
-                                    self.inspector_state.selected_file = Some(file.clone());
-                                    self.inspector_state.is_working_tree = false;
-                                    self.inspector_state.is_staged = false;
-                                    self.inspector_state.diff_selection.clear();
-                                    let diff_source =
-                                        if let Some(ref md) = self.multi_commit_detail {
-                                            DiffSource::Compare {
-                                                from: md.base.clone(),
-                                                to: md.target.clone(),
-                                            }
-                                        } else if let Some(ref d) = self.commit_detail {
-                                            d.diff_source_for(&file)
-                                        } else {
-                                            let is_staged = self
-                                                .repo_state
-                                                .as_ref()
-                                                .map(|r| {
-                                                    r.working
-                                                        .staged
-                                                        .iter()
-                                                        .any(|f| f.path == file.path)
-                                                })
-                                                .unwrap_or(false);
-                                            self.inspector_state.is_working_tree = true;
-                                            self.inspector_state.is_staged = is_staged;
-                                            if is_staged {
-                                                DiffSource::Staged
-                                            } else {
-                                                DiffSource::Unstaged
-                                            }
-                                        };
-                                    self.request_file_diff(diff_source, &file, true);
-                                }
+                                InspectorAction::SelectFile(file) => self.open_listed_file(file),
                                 InspectorAction::SelectWorkingFile { file, is_staged } => {
                                     self.select_working_file(file, is_staged);
                                 }
@@ -371,6 +370,7 @@ impl CtrlGitApp {
                 });
 
             let insp_rect = insp_response.response.rect;
+            self.perf_inspector_rect = Some(insp_rect);
             self.inspector_hovered = insp_response.response.hovered()
                 || insp_rect.contains(ui.ctx().pointer_latest_pos().unwrap_or_default());
             let insp_sep_rect = Rect::from_min_max(

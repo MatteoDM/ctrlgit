@@ -116,7 +116,9 @@ impl CtrlGitApp {
             // The submodules were probably edited in another window: read them now.
             self.read_submodules_next = true;
         }
-        if regained_focus || elapsed >= refresh_interval {
+        // Not while the Performance Report measures: its timed reads would share the machine
+        // with it. It reads what changed meanwhile when it ends.
+        if (regained_focus || elapsed >= refresh_interval) && self.perf_report.is_none() {
             self.last_periodic_refresh = now;
             if !self.is_refreshing {
                 self.refresh_incremental();
@@ -131,7 +133,7 @@ impl CtrlGitApp {
             // The watcher of the repository left may still have said something.
             should_refresh |= changed == self.repo_root;
         }
-        if should_refresh {
+        if should_refresh && self.perf_report.is_none() {
             self.refresh_incremental();
         }
 

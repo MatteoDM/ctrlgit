@@ -2231,6 +2231,7 @@ mod layout;
 mod markdown;
 mod markdown_limits;
 mod palette;
+mod perf_report;
 mod pull_request_window;
 mod remotes;
 mod repo_management;

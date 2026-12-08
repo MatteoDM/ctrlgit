@@ -22,7 +22,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
 | 1 | Il guard e le versioni di git (criterio 2) | M | fatta: script delle due git (2.45.4 e 2.56.1, tutti i test di `ctrlgit-core` passano), minimo provato 2.45, riga delle estensioni sconosciute nelle conferme, avviso rivisto |
-| 2 | Il *Performance Report* | L | da fare |
+| 2 | Il *Performance Report* | L | fatta: *Help → Performance Report* e la palette; apertura, stato con i due lettori, frame dello scorrimento, blocco della finestra su diff, stage, discard e refresh dopo, con le soglie; antivirus su Windows; non cambia il repository (sette test e2e, e la prova in release sul repository di 100 001 file del nodo Linux: ogni file identico, `.git` compreso); `bench_repos.py files` per i 100 000 file |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
 | 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
@@ -187,3 +187,38 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   Debian 12 (2.39) e Ubuntu 24.04 (2.43) sono la **prima fase della candidata alla 1.0**, non della
   0.31: la 0.31 resta sulle misure, così il *Performance Report* arriva presto al lavoro. Stima della
   regia: una fase M (il punto 1 è una correzione sola per circa 36 dei 44 test falliti con la 2.39).
+- 08/12/2026, fase 2 (*Performance Report*): **stage e discard si cronometrano sul thread della
+  finestra dal clic alla coda dei lavori, senza lanciarli** (la proposta della regia). Il discard
+  passa dalla sua domanda vera: si apre, il guard legge su un thread (il suo tempo è nel testo, non
+  nella soglia: la finestra non si ferma), si risponde *Discard* e ci si ferma alla coda
+  (`CtrlGitApp::measure_only`, controllato in `queue_local_job_in`). In più, perché il costo vero
+  di uno stage è anche nella lettura che il lavoro fa partire, il report misura **il refresh con
+  cui finisce un'azione**, lanciato da solo (legge e basta): il tempo fino a quando è disegnato e il
+  frame più lungo. Non serve chiedere a Matteo un'altra strada: la soglia è sul blocco della
+  finestra, e il lavoro git di stage e discard gira sul worker in ogni caso.
+- 08/12/2026, fase 2: **un frame** si misura come il tempo che eframe dà del frame
+  (`frame.info().cpu_usage`: il codice, la tassellazione e il disegno, senza l'attesa dello
+  schermo), o il tempo del codice della finestra se è più lungo; lo spazio più lungo fra due frame
+  (attesa dello schermo compresa) è nel testo come informazione. **L'apertura** è la lettura
+  completa che fa un'apertura, dopo aver rilasciato le maniglie gix e le cache del repository
+  (`inproc::forget_repository`), fino al primo frame disegnato: tre volte, la mediana. **Lo stato**:
+  `inproc::status_porcelain` contro `git status` (`working_status_with_git`), nove letture a
+  turno dopo una di riscaldamento, mediane e massimi. Il testo non nomina file né repository.
+- 08/12/2026, fase 2: il report sospende il refresh periodico e quello del watcher mentre misura
+  (le letture cronometrate non si sovrappongono), e alla fine ne fa uno. Ciò che non misura è la
+  voce di *Bassa priorità* "Ciò che il *Performance Report* non misura".
+- 08/12/2026, fase 2, dalla contro-revisione: **un passo che aspetta più di un minuto è lasciato
+  fuori** (una nota nel testo) e il report va avanti, sempre in avanti, fino alla fine: una domanda
+  di discard aperta dal report si chiude senza risposta, mai lasciata a un clic. I tempi
+  "fino a quando è disegnato" (apertura, diff, refresh dopo) si prendono alla fine del frame che
+  applica il risultato, non di quello prima. **`git status` gira come lo fa girare CtrlGit**
+  (`core.fsmonitor=false`, senza lock opzionali), e il testo lo dice: con un fsmonitor acceso, il
+  `git status` del terminale può essere più veloce. Il testo non nomina percorsi: un valore che
+  non è un booleano (un hook di fsmonitor) è detto *set*, e negli errori il repository e la home
+  diventano `<repository>` e `~`.
+- 08/12/2026, fase 2, **scelta di Matteo**: stage e discard fermati alla coda bastano per la soglia
+  (il blocco della finestra), ma non dicono quanto aspetta l'utente: il lavoro di git sul worker
+  (lettura e riscrittura dell'indice, sotto l'antivirus) e il refresh dopo una modifica vera.
+  Matteo ha scelto di chiudere la fase così; la misura del lavoro vero, con la strada proposta (il
+  vero `git add` su una copia dell'indice fuori dal repository), è nella voce di *Bassa priorità*
+  "Ciò che il *Performance Report* non misura".

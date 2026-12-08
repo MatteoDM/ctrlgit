@@ -64,6 +64,8 @@ impl CtrlGitApp {
                 // A third menu on the bar only where the repository and its branch keep
                 // their room beside it.
                 let view_menu_on_bar = left_w >= ui_px(330.0);
+                // And a fourth, Help, where there is room for it too.
+                let help_menu_on_bar = left_w >= ui_px(390.0);
 
                 let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
                 let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
@@ -180,6 +182,12 @@ impl CtrlGitApp {
                                 if !view_menu_on_bar {
                                     ui.separator();
                                     ui.menu_button("View", |ui| self.view_menu_entries(ui, &ctx));
+                                }
+                                if !help_menu_on_bar {
+                                    if view_menu_on_bar {
+                                        ui.separator();
+                                    }
+                                    ui.menu_button("Help", |ui| self.help_menu_entries(ui));
                                 }
                                 ui.separator();
                                 if ui
@@ -403,6 +411,9 @@ impl CtrlGitApp {
                             // the end of the File menu.
                             if view_menu_on_bar {
                                 ui.menu_button("View", |ui| self.view_menu_entries(ui, &ctx));
+                            }
+                            if help_menu_on_bar {
+                                ui.menu_button("Help", |ui| self.help_menu_entries(ui));
                             }
 
                             ui.separator();
@@ -736,6 +747,34 @@ impl CtrlGitApp {
             )
         {
             self.editor_file_path = None;
+        }
+    }
+
+    /// The Help menu: the keyboard shortcuts, and the Performance Report of the repository open.
+    fn help_menu_entries(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Keyboard Shortcuts").clicked() {
+            self.execute_palette_command(PaletteCommand::OpenShortcuts);
+            crate::popup::close(ui);
+        }
+        ui.separator();
+        let blocked = if self.repo_state.is_none() {
+            Some("Open a repository first")
+        } else {
+            self.perf_report_blocked()
+        };
+        let entry = ui
+            .add_enabled(blocked.is_none(), egui::Button::new("Performance Report"))
+            .on_hover_text(
+                "Measure CtrlGit on this repository (open, status, scrolling, clicks) and copy \
+                 the numbers to paste in a chat; nothing in the repository is changed",
+            );
+        let entry = match blocked {
+            Some(why) => entry.on_disabled_hover_text(why),
+            None => entry,
+        };
+        if entry.clicked() {
+            self.start_perf_report();
+            crate::popup::close(ui);
         }
     }
 
