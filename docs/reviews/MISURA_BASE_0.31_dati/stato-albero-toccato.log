@@ -1,0 +1,36 @@
+# In-process status read (bench_status) on a fresh index and on a 'touched' tree (dates changed, content unchanged)
+# Windows node: repository reset100k (a copy of files100k), release, 08/12/2026 ~21:20-21:42.
+# Touching = [IO.File]::SetLastWriteTime(now) on every 'git ls-files' entry. 'git status alone' in bench_status
+# runs with the isolated config of the benchmarks (GIT_CONFIG_NOSYSTEM, no core.fscache) and does not write the index.
+# The 'plain git status' line is git with the user's config, which refreshes and writes the index.
+# Script: win-bench3.sh (outside the repo); output as captured:
+=== bench_status on reset100k, index fresh (CPU 1%)
+refresh status: 212.3ms median, 0.0 git processes each; `git status` alone: 1.8s median (0 entries listed)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 46.61s
+refresh status over 60 reads, the probes included: 211.4ms mean
+touched in 18 s
+=== bench_status on reset100k, every file touched (CPU 3%)
+refresh status: 1.1s median, 0.0 git processes each; `git status` alone: 10.9s median (0 entries listed)
+refresh status over test bench_status ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 274.05s
+=== bench_status on reset100k, every file touched, again (CPU 2%)
+refresh status: 1.2s median, 0.0 git processes each; `git status` alone: 10.9s median (0 entries listed)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 272.64s
+refresh status over 60 reads, the probes included: 1.1s mean
+plain git status (writes the index): 6082 ms
+=== bench_status on reset100k, after a plain git status (CPU 0%)
+refresh status: 211.9ms median, 0.0 git processes each; `git status` alone: 1.8s median (0 entries listed)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 46.24s
+refresh status over 60 reads, the probes included: 209.6ms mean
+
+# Linux node: repository touch100k = 'cp -a --reflink=always files100k touch100k', release, 08/12/2026 ~21:27.
+# Run 1: right after the copy (new inodes and ctime: git's stat data no longer match, the same as a touched tree).
+# Run 2: after 'git ls-files -z | xargs -0 touch'. Then 'git status --porcelain' (user config: writes the index, 22 entries).
+# Run 3: after that git status.
+refresh status: 183.1ms median, 0.0 git processes each; `git status` alone: 545.1ms median (22 entries listed)
+refresh status over 60 reads, the probes included: 186.2ms mean
+refresh status: 187.6ms median, 0.0 git processes each; `git status` alone: 542.6ms median (22 entries listed)
+refresh status over 60 reads, the probes included: 188.6ms mean
+22
+refresh status: 62.4ms median, 0.0 git processes each; `git status` alone: 64.8ms median (22 entries listed)
+refresh status over 60 reads, the probes included: 62.5ms mean

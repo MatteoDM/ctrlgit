@@ -1,0 +1,36 @@
+# Machine facts, captured 08/12/2026 after the measurements (read-only queries; nothing changed since)
+## Linux node
+CPU(s):                                  6
+Model name:                              Intel(R) Core(TM) i5-8400 CPU @ 2.80GHz
+Thread(s) per core:                      1
+Core(s) per socket:                      6
+CPU(s) scaling MHz:                      96%
+CPU max MHz:                             4000.0000
+CPU min MHz:                             800.0000
+               total        used        free      shared  buff/cache   available
+Mem:              31           7           3           3          25          23
+/dev/sda2[/@home] btrfs on: sda   CT1000MX500SSD1 931.5G 0 sata
+7.2.15-4-omarchy
+PRETTY_NAME="Omarchy"
+git version 2.56.0
+## Windows node
+Name                      : Intel(R) Core(TM) i5-10400T CPU @ 2.00GHz
+NumberOfCores             : 6
+NumberOfLogicalProcessors : 12
+MaxClockSpeed             : 1992
+23.6 GB RAM
+FriendlyName                   MediaType BusType  GB
+------------                   --------- -------  --
+Micron_MTFDHBA256TDV-1AY1AABFA SSD       NVMe    238
+DriveLetter FileSystem
+----------- ----------
+          C NTFS      
+Caption     : Microsoft Windows 11 Pro
+BuildNumber : 26300
+git version 2.56.1.windows.2
+core.fscache (system): true
+AMRunningMode             : Normal
+RealTimeProtectionEnabled : False
+OnAccessProtectionEnabled : False
+IoavProtectionEnabled     : False
+BehaviorMonitorEnabled    : False

@@ -92,6 +92,38 @@ Tra parentesi, i client che ce l'hanno.
   turno, e dà mediane, massimi e il rapporto contro la soglia di 1,2 ×, con `core.fscache`,
   `core.untrackedCache`, `core.fsmonitor`, `index.sparse` e l'antivirus attivo. Si decide con il
   testo che Matteo incolla dal PC di lavoro, confrontato con quello dei nodi (fase 3).
+  **Misurato nella fase 3** ([`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md), 08/12/2026,
+  100 001 file, cinque report per nodo): sul nodo Windows, **con la protezione in tempo reale di
+  Defender spenta**, in processo 225–230 ms contro 154–155 ms di `git status` con `core.fscache`
+  (**1,46–1,49 ×: la soglia di 1,2 × del criterio 3 non passa già senza antivirus**), e CtrlGit
+  legge con il lettore in processo ("status read by: in process"); sul nodo Linux 0,94–1,11 ×
+  (passa). Senza `core.fscache` (la configurazione isolata di `bench_status`) `git status` sul nodo
+  impiega 1,8 s: il vantaggio di git su Windows viene dalla sua configurazione di sistema,
+  probabilmente da `core.fscache` (non provato da solo). **Fatto quando** la rilettura dello stato
+  di un repository di 100 000 file sta entro 1,2 × `git status` nel *Performance Report* del nodo
+  Windows e in quello del PC di lavoro (per esempio `status_choice` che su Windows cronometra i due
+  lettori anche senza sparse index, con il monitor spento, e tiene il più veloce), con i report
+  prima/dopo nel commit. Ferma la 1.0 (criterio 3).
+
+- [ ] ***Interactive Rebase 'a' onto 'b'* su Windows con 800 e più commit già in `b`: il piano
+  non parte** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
+  minore 13; **riprodotto nella fase 3 della 0.31**,
+  [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 5.2). `empty_commits`
+  (`interactive_rebase.rs:387-403`) mette sulla riga di `git log --no-walk` l'hash di ogni commit
+  del ramo che `b` ha già con un altro hash, 41 caratteri l'uno. Con la storia di
+  `scripts/bench_repos.py rebase-onto` (un ramo di 1 550 commit, i primi n portati su `main` da un
+  `git rebase`) sul nodo Windows: fino a 790 il piano si legge (850 ms), **da 800 in su fallisce**
+  ("Failed to start git process: The filename or extension is too long. (os error 206)", riga di
+  32 910 caratteri contro il limite di 32 767 di `CreateProcess`); su Linux nessun limite. Non perde
+  nulla (l'editor non si apre e l'errore è detto; riprodotto anche nella finestra vera), ma
+  l'azione non si può fare: **per il criterio 3 ferma la 1.0**, se Matteo considera realistica la
+  storia. Lo stesso schema in `cherry_pick_plan` (*Interactive Cherry-Pick* di più di circa 790
+  commit scelti: due `rev-list` e un `log --no-walk` con tutti gli hash, e prima un `git rev-parse`
+  per ogni commit scelto), non misurato. **Fatto
+  quando** gli hash passano da `--stdin` (o a lotti, come `drop_plan`) in `empty_commits` e in
+  `cherry_pick_plan` (con i `rev-parse` in un solo processo), un test con 900 commit già in `b`
+  passa su Windows, e `bench_rebase_onto` sul
+  nodo Windows legge il piano di `landed` (1 500 commit). **S.**
 
 ### Media priorità
 
@@ -101,6 +133,27 @@ Tra parentesi, i client che ce l'hanno.
   README mescola presentazione e configurazione, ARCHITECTURE e DEVELOPMENT vanno controllati dopo la
   ristrutturazione, e `docs/reviews/` è pubblico. **Fatto quando** è vero il "Fatto quando" del
   criterio 10. Si fa durante il periodo d'uso senza funzionalità nuove (criterio 7).
+
+- [ ] **Su un albero "toccato" ogni rilettura dello stato rilegge il contenuto dei file, finché
+  qualcuno non riscrive l'indice** (trovato nella fase 3 della 0.31,
+  [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 3). Quando i file hanno la
+  data cambiata e il contenuto uguale (un programma che li riscrive uguali, una copia della
+  cartella, una sincronizzazione), i dati di `stat` dell'indice non corrispondono più e il lettore
+  in processo deve rileggere ogni file per sapere che non è cambiato; non scrive mai l'indice,
+  quindi lo rifà a ogni refresh. Sul nodo Windows,
+  100 001 file toccati: **1,1–1,2 s per rilettura, sempre**, contro 212 ms con l'indice fresco;
+  sul nodo Linux 183–188 ms contro 62 ms. Un `git status` normale (6,1 s la prima volta su
+  Windows) o *Refresh Git's View* riscrivono l'indice e si torna a 212 ms; anche i `git diff` dei
+  guard lo rinfrescano, quando l'utente fa un'azione che li usa. Il rapporto del *Performance
+  Report* non lo vede (il suo `git status` non riscrive l'indice ed è lento anche lui sullo stesso
+  albero): il problema è il costo assoluto, 1,1–1,2 s a ogni refresh senza fine, mentre un `git
+  status` da terminale paga una volta (6,1 s) e poi torna a circa 155 ms. **Fatto quando** il lettore in processo, se trova file
+  con la data cambiata e il contenuto uguale, fa rinfrescare l'indice una volta sul worker (per
+  esempio `git update-index -q --refresh` o lo `status` di *Refresh Git's View*, solo se
+  `index.lock` è libero e nessuna azione di CtrlGit è in corso, come fa `git status` con i lock
+  opzionali), e `bench_status` su un albero toccato torna al numero dell'indice fresco dalla seconda
+  lettura, sul nodo Windows; il comportamento rispetta la skill `git-semantics` (un `git status`
+  da terminale fa lo stesso). **S–M.**
 
 - [ ] **Revisione dell'interfaccia: menu, palette e impostazioni con gli occhi di un utente nuovo**
   (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
@@ -414,10 +467,21 @@ Tra parentesi, i client che ce l'hanno.
   che il commit cambia, due volte (anteprima ed esecuzione: `big-reset`, 50 000 percorsi, 449–558
   ms per lettura su Linux); con più di 1 000 file *Skip Worktree* una `lstat` per ognuno (96 118 su
   `big-sparse`, minore 7); la misura con Defender acceso, non fatta (non si cambia la sua
-  configurazione sul nodo). **Fatto quando** le sonde vanno per cartella (`read_dir`), il ramo con
+  configurazione sul nodo). **Misurato nella fase 3 della 0.31**
+  ([`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 5.1, `bench_hard_reset`, lo
+  stesso stato su 100 001 file): nodo Windows domanda 193 ms (4 processi), esecuzione 3 669 ms (5
+  processi), di cui **3 490 ms del solo `git reset --hard`**: il guard pesa circa 0,2 s per lettura,
+  il 10 %; nodo Linux 77 + 246 ms. Sotto le soglie del criterio 3 (gira su un thread): non ferma la
+  1.0. Trovato nella stessa misura: **su un albero "toccato"** (date cambiate, contenuto uguale) i
+  `git diff` del guard rileggono ogni file, **32 s su Windows** e circa 2 s su Linux per la prima
+  lettura (poi 217–223 e 56 ms), e la domanda dell'Hard Reset aspetta tutto quel tempo: circa 5 ×
+  un `git status` normale sullo stesso albero (6,1 s). Non verificato: sullo stesso nodo la voce
+  diceva 3 738 ms "dal clic alla fine", la fase 3 dà 3 862 ms per il solo core (rumore, metodo
+  diverso o una regressione di 0,1–0,4 s). **Fatto quando** le sonde vanno per cartella (`read_dir`), il ramo con
   più di 1 000 file *Skip Worktree* non fa `lstat` che non usa, e una misura con Defender acceso
-  resta sotto il doppio di v0.28.0; numeri prima/dopo nel commit (un test `#[ignore]` che genera il
-  repository con `git fast-import`). **S–M.**
+  resta sotto il doppio di v0.28.0; numeri prima/dopo nel commit (`bench_hard_reset`, e la prima
+  lettura di un albero toccato con `bench_cancel_diff_lock`, che sta entro 2 × un `git status`
+  normale sullo stesso albero). **S–M.**
 
 - [ ] **Hard Reset su Windows con un file tenuto aperto** (stessa revisione, minore 8; percorso W5):
   il Cestino prende parte dei file e si ferma, il reset non parte e il working tree resta a metà
@@ -668,7 +732,19 @@ Pull request e CI (dallo stesso piano):
     (`core.fsmonitor=false`), e lo dice; con un fsmonitor acceso quello del terminale può essere
     più veloce, e il confronto a 1,2 × è contro il `git status` di CtrlGit.
   **Fatto quando** i numeri della fase 3 e del PC di lavoro dicono se una di queste serve, e
-  quella entra nel report, o la voce va nei *Limiti noti*.
+  quella entra nel report, o la voce va nei *Limiti noti*. La fase 3 (08/12/2026,
+  [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 6) non ne chiede nessuna: le
+  soglie che passano sui nodi passano con margine (apertura 0,3 s su 3, frame 28 ms su 50, clic 13
+  ms su 100), quella che non passa (lo stato su Windows) non dipende da loro; resta il PC di lavoro.
+
+- [ ] **L'heap dopo l'uscita da Compare e il diff unificato sopra i riferimenti della skill
+  `performance`** (fase 3 della 0.31, [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md)
+  sezione 4): `bench_compare_navigation` dà 12,6 MB dopo l'uscita da Compare su tutti e due i nodi,
+  contro i 5 MB della tabella della skill (del 24/10/2026); `bench_workflows` dà il diff di 100 000
+  righe unificato a riposo a 1,15 ms sul nodo Linux contro 1,0 ms (+15 %, una esecuzione). Nessuna
+  soglia toccata. **Fatto quando** si sa se sono regressioni (la stessa misura su un commit di fine
+  ottobre) o riferimenti vecchi: nel primo caso la causa è corretta o spiegata, nel secondo la
+  tabella della skill ha i numeri nuovi. **S.**
 
 - [ ] ***Save and mark resolved* e *Mark resolved* girano ancora sul thread della finestra**
   (06/12/2026, dalla sessione che ha portato i lati di un conflitto e *Restart* nella coda del
@@ -794,11 +870,6 @@ Pull request e CI (dallo stesso piano):
   **Fatto quando** il consiglio dipende da cosa c'è (ignorati: `--all`) e un test lo segue fino al
   reset. **S.**
 
-- [ ] ***Interactive Rebase 'a' onto 'b'* su Windows con centinaia di commit già in `b`** (stessa
-  revisione, minore 13): `empty_commits` mette tutti gli hash sulla riga di comando; oltre ~790
-  supera i 32 767 caratteri di CreateProcess (`interactive_rebase.rs:387-403`). **Fatto quando**
-  gli hash passano da `--stdin` e un test con 900 commit passa su Windows. **S.**
-
 - [ ] **Domanda di fiducia: due testi da stringere** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
   minori 22 e 24; il 23, i caratteri di formato, è corretto prima della release): un valore con
   molti spazi va a capo e la seconda metà parte dal bordo come un'altra riga (`prompt_modal.rs`,
@@ -824,7 +895,15 @@ Pull request e CI (dallo stesso piano):
   **Fatto quando** un `diff` senza `--cached` né `--no-index` conta come comando che scrive
   l'indice, misurato il costo (risolvere la cartella di git e due `stat` per ogni diff dell'app,
   anche quelli di un file a ogni selezione) e, se pesa, solo per i `diff` dei guard; test Windows
-  con un *Cancel* a metà. **S.**
+  con un *Cancel* a metà. **Riprodotto nella fase 3 della 0.31**
+  ([`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 5.3,
+  `bench_cancel_diff_lock`): sul nodo Windows, 100 001 file toccati (date cambiate, contenuto
+  uguale), la prima lettura del guard di un Hard Reset dura 31,8 s; un *Cancel* a 28 s (quando
+  `git diff` rinfresca l'indice) lascia `index.lock` e il comando dopo che scrive l'indice fallisce;
+  un *Cancel* a 0,1–24 s no. Basta un file toccato con il contenuto uguale perché `git diff`
+  rinfreschi l'indice sotto il lock (anche con `GIT_OPTIONAL_LOCKS=0`): con pochi file la finestra
+  è più corta, non assente (non provato). Su Linux nessuna prova è caduta nella finestra del lock:
+  che `SIGTERM` lo tolga è atteso, non riprodotto. Non ferma la 1.0 (niente va perso, l'offerta dei 30 s lo toglie). **S.**
 
 - [ ] **Palette: dopo un comando a due passi `Ctrl+Shift+P` mette il cursore prima di `> `**
   (stessa revisione, minore 25; riprodotto due volte): quello che si scrive diventa una ricerca di
@@ -1103,7 +1182,14 @@ Pull request e CI (dallo stesso piano):
     discard, `Guard::finish`; verifica su Windows di `5a11300`).
 
 - [ ] **Il difftool con molti file su Windows**: mette tutti i percorsi scelti su una riga sola,
-  senza lotti (passata Windows del 26/11/2026).
+  senza lotti (passata Windows del 26/11/2026). **Misurato nella fase 3 della 0.31**
+  ([`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 5.4,
+  `bench_difftool_paths`): sul nodo Windows parte con 834 percorsi di 28 caratteri e non con 835
+  ("The filename or extension is too long. (os error 206)"); in generale circa 32 700 / (lunghezza
+  del percorso + 11), cioè circa 460 file con percorsi di 60 caratteri. Niente va perso (l'errore è
+  nella barra di stato); non è una soglia del criterio 3. **Fatto quando** *Open in Diff Tool* con
+  più percorsi di quanti ne stanno su una riga li passa a lotti (più `git difftool` in fila) o con
+  un `--pathspec-from-file`, e `bench_difftool_paths` sul nodo Windows apre 5 000 percorsi. **S.**
 - [ ] **Il rifiuto di un percorso con `:`** (`contained`, `Refusal::Outside`): per `docs/C:x` (uno
   stream o un'unità, rifiutato dalla passata Windows del 26/11/2026) il messaggio dice "(a symbolic
   link)".

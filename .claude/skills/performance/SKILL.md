@@ -320,6 +320,25 @@ reads `CTRLGIT_BENCH_REPO`):
 cargo test --release -p ctrlgit-core --test bench_worktrees -- --ignored --nocapture
 ```
 
+The points of criterion 3 of the 1.0 (`docs/reviews/MISURA_BASE_0.31.md`, the numbers of both nodes):
+the Hard Reset's guard (question and reset, git processes), the *Interactive Rebase onto* plan
+with hundreds of commits already in the other branch (the Windows command-line limit), the diff tool
+with many paths, and whether *Cancel* during the guard's read leaves `index.lock` (it touches every
+file first). The Hard Reset and lock ones change the repository: give them a clone you can lose.
+
+```bash
+python scripts/bench_repos.py files <scratch>/files100k              # 100 000 files, the criterion's repository
+python scripts/bench_repos.py rebase-onto <scratch>/rebase-onto      # feature with 1 500 commits already in `landed*`
+CTRLGIT_BENCH_REPO=<clone of files100k> cargo test --release -p ctrlgit-core --test bench_hard_reset -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/rebase-onto cargo test --release -p ctrlgit-core --test bench_rebase_onto -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/files100k cargo test --release -p ctrlgit-core --test bench_difftool_paths -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<clone of files100k> cargo test --release -p ctrlgit-core --test bench_cancel_diff_lock -- --ignored --nocapture
+```
+
+On Windows these run with `win.sh run`, on repositories under the checkout's `target\bench\`; the
+*Performance Report* in the real window with `win.sh shot <steps> --node-repo target/bench/files100k
+--release`, the text brought back by the steps file's `clip` step (`run-app` skill).
+
 **A change of up to ~10 % after a commit that doesn't touch the code being measured can be code
 layout, not a regression.** The linker puts ctrlgit-core's code before the dependencies' code, so
 any change in ctrlgit-core moves the code of zlib-rs, gix and the rest by a multiple of 16 bytes,
