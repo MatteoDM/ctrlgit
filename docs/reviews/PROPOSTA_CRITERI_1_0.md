@@ -1,6 +1,7 @@
 # Proposta: i criteri della 1.0
 
-Proposta del 07/12/2026, dopo la v0.30.0, da decidere con Matteo. Oggi la roadmap ha 122 voci aperte (2 di
+Proposta del 07/12/2026, dopo la v0.30.0; decisa con Matteo il 07 e l'08/12/2026 (le due sezioni delle
+decisioni in fondo). Oggi la roadmap ha 122 voci aperte (2 di
 *Alta priorità*, 31 di *Media*, 46 di *Bassa*, 29 verifiche dal vivo, 14 di test e infrastruttura) e nessun
 traguardo: questa proposta dice quali di queste fermano la 1.0 e quali no, e che cosa deve essere vero il
 giorno in cui si tagga.
@@ -80,10 +81,10 @@ False`, controllato il 07/12/2026), e Matteo ha deciso di lasciarla spenta. Quin
   li copia negli appunti. Matteo lo lancia con CtrlGit installato e incolla il testo in una sessione.
   Segue la skill `feature-completeness`: va nella palette e chiede niente da configurare.
 
-**Fatto quando** le soglie qui sotto (proposte, da fissare con Matteo) sono rispettate in due posti: sul
+**Fatto quando** le soglie qui sotto (approvate da Matteo l'08/12/2026) sono rispettate in due posti: sul
 nodo Windows, e nel *Performance Report* del PC di lavoro, su un repository di lavoro vero.
 
-| Su un repository di 100 000 file tracciati | Soglia proposta |
+| Su un repository di 100 000 file tracciati | Soglia |
 | :--- | :--- |
 | Apertura fino al grafo disegnato | ≤ 3 s |
 | Rilettura dello stato dopo una modifica | ≤ 1,2 × `git status` sulla stessa macchina |
@@ -130,14 +131,14 @@ Come si prova:
   (`CTRLGIT_CONFIG_DIR`) e il token passa da Git Credential Manager o da `gh`.
 - **GitLab.com**: l'account di Matteo è sul Chromebook, non sui nodi. Lui crea un token personale con
   scadenza breve (7 giorni) e scope `api`, su un progetto usa e getta, e lo dà alla sessione di prova. Va
-  solo nella configurazione di prova e si revoca alla fine. Senza token, GitLab va con gli altri servizi
-  in *Preview*.
+  solo nella configurazione di prova e si revoca alla fine (scelto da Matteo l'08/12/2026: il token lo crea
+  quando si arriva alla candidata).
 
 Per Azure DevOps e Bitbucket (Cloud e Data Center), mai provati con un account reale, ci sono due strade:
 1. provarli allo stesso modo prima della 1.0;
 2. marcarli **Preview** nell'app e nel README, e provarli dopo.
 
-Propongo la 2: Matteo non ha account su quei servizi.
+Si va con la 2: Matteo non ha account su quei servizi.
 
 ### 6. Le piattaforme
 
@@ -155,7 +156,7 @@ della sezione 2. Le note della 1.0 lo dicono.
 
 **Fatto quando:**
 - dopo l'ultima funzionalità nuova, Matteo ha usato CtrlGit come client principale sui repository di
-  lavoro per **3 settimane** (proposta);
+  lavoro per **4 settimane** (Matteo, 08/12/2026; la proposta diceva 3);
 - nelle **ultime 2** non è emerso nessun bloccante o importante nuovo;
 - il registro dei crash è vuoto.
 
@@ -219,8 +220,9 @@ Il `CHANGELOG.md` resta il registro dettagliato: la guida non lo ripete.
 - **ARCHITECTURE e DEVELOPMENT** sono controllati contro il codice, con una contro-revisione.
 - **Un test controlla** che ogni comando della palette sia nominato nella guida, accanto ai test di
   `feature-completeness`.
-- **C'è una decisione di Matteo su `docs/reviews/`**: resta com'è, va in un archivio (un ramo o una
-  cartella fuori dal pacchetto), oppure resta solo l'indice.
+- **`docs/reviews/` è in archivio** come ha deciso Matteo l'08/12/2026 (decisione 5 qui sotto): i
+  documenti chiusi nel ramo `archive/reviews`, in `main` l'indice, i documenti aperti e i test
+  esplorativi ancora legati a una voce aperta.
 
 **Quando**: durante il periodo d'uso senza funzionalità nuove (criterio 7). Se la scriviamo prima, va
 riscritta a ogni cambio.
@@ -243,12 +245,12 @@ riscritta a ogni cambio.
    (criterio 3).
 3. **Candidata alla 1.0**:
    - prove dal vivo su Windows (criterio 4);
-   - account veri su GitHub, e su GitLab se c'è il token, con Azure DevOps e Bitbucket in *Preview*
-     (criterio 5);
+   - account veri su GitHub e su GitLab (il token di 7 giorni di Matteo), con Azure DevOps e Bitbucket in
+     *Preview* (criterio 5);
    - la guida per SmartScreen (criterio 9);
    - da qui, niente funzionalità nuove.
-4. **Periodo d'uso** (criterio 7), con le sole correzioni, la documentazione (criterio 10) e la revisione
-   completa (criterio 8).
+4. **Periodo d'uso** di 4 settimane (criterio 7), con le sole correzioni, la documentazione e l'archivio
+   di `docs/reviews/` (criterio 10) e la revisione completa (criterio 8).
 5. **1.0.0**.
 
 ## Decisioni di Matteo (07/12/2026)
@@ -260,11 +262,28 @@ riscritta a ogni cambio.
 - **macOS**: nessun Mac sui nodi, quindi fuori dalla 1.0 (criterio 6).
 - **Firma del codice**: niente budget, la 1.0 esce senza firma (criterio 9).
 
-## Domande ancora aperte
+## Decisioni di Matteo (08/12/2026)
 
-1. La definizione della 1.0 ti va bene così?
-2. **GitLab**: crei un token di 7 giorni su un progetto usa e getta, o va in *Preview* insieme ad Azure
-   DevOps e Bitbucket?
-3. Le **soglie di prestazioni** del criterio 3: vanno bene o le cambiamo?
-4. Il **periodo d'uso**: 3 settimane, con le ultime 2 pulite, ti sembra giusto?
-5. **`docs/reviews/`**: resta pubblico com'è, va in un archivio, o resta solo l'indice (criterio 10)?
+Le cinque domande rimaste aperte il 07/12, chiuse con la nuova regia dopo la 0.30.1:
+
+1. **La definizione della 1.0** va bene così.
+2. **GitLab**: Matteo crea un token personale di 7 giorni (scope `api`) su un progetto usa e getta
+   quando si arriva alla candidata, non prima. Va solo nella configurazione di prova e si revoca alla
+   fine. GitLab.com si prova quindi con un account vero; solo Azure DevOps e Bitbucket vanno in
+   *Preview* (criterio 5).
+3. **Le soglie del criterio 3** vanno bene come sono, compresa la rilettura dello stato entro 1,2 ×
+   `git status`.
+4. **Il periodo d'uso** è di **4 settimane**, e nelle **ultime 2** non deve emergere nessun bloccante
+   o importante nuovo (criterio 7, cambiato da 3 settimane).
+5. **`docs/reviews/`** va in archivio durante il periodo d'uso, con la documentazione (criterio 10):
+   - i documenti chiusi vanno nel ramo `archive/reviews`, con la loro storia;
+   - in `main` restano:
+     - l'indice, con i link al ramo;
+     - i documenti aperti (piani in corso, questa proposta, l'ultima revisione);
+     - i test esplorativi ancora legati a una voce aperta, finché la voce si chiude o il test
+       entra nella suite come `#[ignore]`;
+   - i link della roadmap puntano al ramo.
+
+   Matteo ha chiesto se così si perdono informazioni per le correzioni. No:
+   - ogni punto non corretto di una revisione chiusa è già in roadmap con il suo *Fatto quando*;
+   - il ramo si legge senza checkout (`git show archive/reviews:docs/reviews/<file>`).

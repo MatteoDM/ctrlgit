@@ -1,0 +1,128 @@
+# Piano della 0.31
+
+Stato: in corso (approvato da Matteo l'08/12/2026, da `main` a `ff3a5ee5`, la v0.30.1).
+
+La 0.31 è il secondo passo del percorso verso la 1.0 in
+[`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md). Copre:
+- il criterio 2, il guard e le versioni di git;
+- il criterio 3, le prestazioni: il *Performance Report* e la misura di base sui nodi;
+- dal criterio 1, i minori della 0.30.1 che possono perdere un file.
+
+**Come si lavora:**
+- una fase alla volta, ognuna in una sessione sua, in un worktree tagliato da `main` dopo il merge della
+  fase prima;
+- ogni fase ha una contro-revisione indipendente e la suite Linux e Windows (skill `verify`,
+  `windows-node`);
+- niente si lascia fuori in silenzio: ciò che una fase non fa va chiesto a Matteo o scritto in
+  `docs/ROADMAP.md` nello stesso commit;
+- il commit si fa sul sì di Matteo; la regia fa il merge `--no-ff`, verifica e chiede il push.
+
+## Fasi
+
+| Fase | Che cosa | Taglia | Stato |
+| :--- | :--- | :--- | :--- |
+| 1 | Il guard e le versioni di git (criterio 2) | M | da fare |
+| 2 | Il *Performance Report* | L | da fare |
+| 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
+| 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
+| 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
+
+### Fase 1: il guard e le versioni di git
+
+È la voce di *Alta priorità* "Dipendenza dalla versione di git del guard".
+
+L'avviso all'avvio sotto Git 2.35 c'è già: `RECOMMENDED_GIT` in `crates/ctrlgit-core/src/ops/tools.rs`,
+mostrato da `crates/ctrlgit-ui/src/app/git_check.rs`. Restano:
+- i test del guard e della semantica girano con 2.35.8 e 2.56.0 (sul nodo Linux in
+  `~/.cache/ctrlgit-gits/<versione>/bin`), con uno script;
+- `docs/DEVELOPMENT.md` dice come si lanciano e che cosa si fa quando esce una git nuova;
+- un'estensione `extensions.*` che CtrlGit non conosce aggiunge una riga alla conferma (l'elenco di ciò
+  che va perso potrebbe essere incompleto), senza rifiutare; le estensioni note vanno come oggi;
+- il testo dell'avviso sotto la 2.35 si ricontrolla: dice anche che le previsioni del guard sono provate
+  dalla 2.35 in su?
+
+**Niente blocchi legati alla versione di git** (Matteo, 06/12/2026).
+
+**Fatto quando:**
+- sono veri i tre punti della voce di roadmap;
+- il rapporto ha il numero dei test passati con ciascuna delle due git;
+- la voce esce dalla roadmap ed entra nel `CHANGELOG.md`, con la guida per l'utente se cambia qualcosa che
+  si vede.
+
+### Fase 2: il *Performance Report*
+
+È la voce di *Alta priorità* "*Performance Report*: misurare CtrlGit sul PC di lavoro", e il suo *Fatto
+quando* è quello della fase.
+
+Il comando sta nella palette e nel menu *Help*. Misura sul repository aperto:
+- l'apertura fino al grafo disegnato;
+- la rilettura dello stato in processo e con `git status`;
+- i frame più lenti dello scorrimento del grafo e delle liste;
+- il blocco della finestra su stage, discard di un file e apertura di un diff.
+
+Poi aggiunge i file tracciati, la versione di git, il sistema e l'antivirus attivo, e copia il rapporto
+negli appunti.
+
+Il punto delicato è misurare stage e discard senza toccare il lavoro dell'utente. La proposta della regia
+è cronometrare solo ciò che gira sul thread della finestra fino alla coda dei lavori, senza lanciare
+l'azione: la soglia del criterio 3 parla proprio del blocco della finestra. La sessione lo prova con la
+contro-revisione, e chiede a Matteo se serve un'altra strada.
+
+### Fase 3: la misura di base sui nodi
+
+Viene dopo la fase 2, così i numeri dei nodi vengono dallo stesso report che Matteo lancia al lavoro, e
+si possono confrontare.
+
+Si misura su un repository di 100 000 file tracciati (`scripts/bench_repos.py`):
+- con il report;
+- con i `bench_` di `ctrlgit-ui`, in release;
+- sul nodo Linux e sul nodo Windows, dove Defender resta spento.
+
+Nella stessa sessione si misurano anche i quattro punti del criterio 3:
+- il costo del guard dell'Hard Reset;
+- l'*Interactive Rebase* con più di 790 commit già nel ramo di destinazione, su Windows;
+- l'`index.lock` lasciato da un `git diff` fermato con *Cancel*;
+- il difftool con molti file.
+
+**Fatto quando:**
+- `MISURA_BASE_0.31.md` ha la tabella delle soglie del criterio 3 per i due nodi, ognuna con "passa" o
+  "non passa";
+- il rebase oltre i 790 commit è riprodotto o escluso con una storia realistica;
+- ciò che supera una soglia è in roadmap.
+
+### Fase 4: i minori della 0.30.1 che possono perdere un file
+
+Dalla voce di roadmap *L'autostash della configurazione e I3: ciò che la revisione della 0.30.1 ha
+lasciato*, e da quella di I2:
+- il minore 3: la configurazione inclusa e `includeIf "onbranch:"`;
+- il minore 4: il checkout di un ramo remoto deciso dai rami letti dalla finestra;
+- il minore 12: le `mergeOptions` lette più semplici di git;
+- dalla voce di I2: il checkout ripreso dopo uno interrotto, che fa il fast-forward senza la domanda;
+- nella stessa fase, perché toccano gli stessi file:
+  - i testi dei minori 16 e 17;
+  - la domanda del pull che non nomina l'impostazione;
+  - la riga del minore 18 nella skill `write-tests`.
+
+Gli altri minori (5–11, 13–15, 19) restano in roadmap: non perdono contenuto, o sono rari.
+
+**Fatto quando:** ogni punto rispetta il *Fatto quando* della sua voce di roadmap ed esce dalla roadmap.
+
+### Fase 5: la revisione mirata e la release
+
+La revisione mirata di `v0.30.1..main` si fa come le altre:
+- lettori in parallelo su una build seme;
+- percorsi nella finestra vera;
+- le due suite;
+- la contro-revisione dei bloccanti.
+
+Si correggono i bloccanti e gli importanti che toccano la release, poi Matteo lancia `/release`.
+
+## Dopo la 0.31
+
+Matteo lancia il *Performance Report* sul PC di lavoro e incolla il testo in una sessione. Con quei numeri
+si sceglie il lettore dello stato sui repository grandi: è la voce di *Alta priorità* "Lettura in-process
+dello stato due volte più lenta di `git status` su Windows". La scelta diventa una 0.31.x o la 0.32.
+
+## Decisioni prese
+
+- 08/12/2026, Matteo: piano approvato in quest'ordine.
