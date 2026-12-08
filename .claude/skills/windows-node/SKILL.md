@@ -29,7 +29,7 @@ Everything goes through `scripts/win.sh`; `scripts/win.sh help` prints the usage
 | `win.sh package [--dry-run]` | sync, `scripts/package.ps1`: setup.exe and portable zip in `dist\` (`dist\dry-run\` with `--dry-run`). It packages the synced working tree: for a release, run it on the clean, tagged checkout (`release` skill). |
 | `win.sh linux-packages [--dry-run]` | The Linux packages of tag `vX.Y.Z` (the version in `Cargo.toml`) in Docker on Windows, with the arm64 smoke test, copied into `dist\`. `--dry-run` packages the synced snapshot with no tag anywhere, into `dist\dry-run\`. |
 | `win.sh fetch <dir> [--version X.Y.Z] [--dry-run]` | Copies `dist\ctrlgit-vX.Y.Z-*` (`dist\dry-run\` with `--dry-run`) into `<dir>`. |
-| `win.sh shot [<steps>] [--repo <dir>] [--hold <file>]… [--release] [--no-build]` | The real window: builds, ships a throwaway repository, has the desk agent play the steps in the desktop session, brings the shots back to `target/win-shots/<id>/` (`run-app` skill). |
+| `win.sh shot [<steps>] [--repo <dir> \| --node-repo <folder>] [--hold <file>]… [--release] [--no-build]` | The real window: builds, ships a throwaway repository (or opens one already under the Windows checkout's `target/` with `--node-repo`, e.g. a 100 000-file benchmark repository too big to ship each time), has the desk agent play the steps in the desktop session, brings the shots back to `target/win-shots/<id>/` (`run-app` skill). |
 | `win.sh run '<cmd.exe line>'` | Runs a command line in the checkout, without syncing. Avoid `"` in it. |
 | `win.sh stop` | Stops a `win.sh` job still running on Windows, and its containers. |
 

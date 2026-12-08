@@ -37,6 +37,8 @@
 #   type <text>         literal text
 #   sleep <ms>
 #   shot [name]         screenshot of the whole desktop to shots\NN[-name].png
+#   clip [name]         the clipboard's text to shots\clipNN[-name].txt (UTF-8), e.g. a report the
+#                       app copied; nothing is pasted anywhere
 # If the file takes no screenshot, one is taken at the end. Input goes only to the test app: before
 # each click, wheel, keys or type step its window (or one of its dialogs) must be in front.
 #
@@ -203,7 +205,7 @@ function Read-Steps([string[]] $lines) {
             # CtrlGit, not the desktop.
             'keys' { [bool]$arg -and $arg -notmatch '\^\{ESC\}|%\{(TAB|ESC)\}|%\(\{TAB\}' }
             'type' { [bool]$arg }
-            'shot' { $arg -match '^[\w.-]*$' }
+            { $_ -in 'shot', 'clip' } { $arg -match '^[\w.-]*$' }
             default { $false }
         }
         if (-not $ok) { throw "Steps line ${n}: cannot run '$line'" }
@@ -241,6 +243,7 @@ function Invoke-Job([string] $dir) {
     New-Item -ItemType Directory -Force $shots, $configDir | Out-Null
     $steps = @(Read-Steps (Get-Content -Encoding UTF8 (Join-Path $dir 'steps.txt')))
     $script:shotCount = 0
+    $script:clipCount = 0
     $held = @()
     $app = $null
     $jobStart = Get-Date
@@ -288,6 +291,15 @@ function Invoke-Job([string] $dir) {
             } finally { $g.Dispose(); $bmp.Dispose() }
         }
 
+        function Save-Clip([string] $name) {
+            $text = Get-Clipboard -Raw
+            if ($null -eq $text) { $text = '' }
+            $script:clipCount++
+            $file = 'clip{0:D2}{1}.txt' -f $script:clipCount, $(if ($name) { "-$name" } else { '' })
+            [System.IO.File]::WriteAllText((Join-Path $shots $file), $text, (New-Object System.Text.UTF8Encoding $false))
+            Write-Note "clipboard $file ($($text.Length) characters)"
+        }
+
         # Input goes only to the test app: before each input step its window (or one of its own
         # dialogs) must be in front; one attempt to bring it back, then the job stops.
         function Assert-AppInFront {
@@ -330,6 +342,7 @@ function Invoke-Job([string] $dir) {
                 'type' { [System.Windows.Forms.SendKeys]::SendWait(($s.Arg -replace '([+^%~(){}\[\]])', '{$1}')) }
                 'sleep' { Wait-Checked ([int]$s.Arg) }
                 'shot' { Save-Shot $s.Arg }
+                'clip' { Save-Clip $s.Arg }
             }
             Wait-Checked 150
         }

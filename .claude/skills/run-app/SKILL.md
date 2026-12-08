@@ -117,6 +117,11 @@ shot after-rebase
 - `activate` waits (up to 60 s) for the test window and brings it to the front; start with it, then sleep a few
   seconds for the first frame. `keys` takes `SendKeys` syntax (`^` Ctrl, `+` Shift, `%` Alt, `{ENTER}`); `type` sends
   text literally.
+  `clip <name>` saves the clipboard's text to `shots/clipNN-<name>.txt`: the text the app copied (the *Performance
+  Report*), whole, without reading it off a screenshot.
+- A big repository built on Windows once (e.g. `scripts/bench_repos.py files`, its `.git` copied there and checked
+  out under the checkout's `target\bench\`) is opened with `--node-repo target/bench/<name>` instead of `--repo`:
+  nothing is shipped, and it stays after the job.
 - Leave **15 s after an action that runs git** when the machine is loaded: the antivirus slows every git process, and
   a shot taken too early shows the busy state.
 - Prefer the command palette and shortcuts to clicks: they do not depend on the layout. For a click, take a first run

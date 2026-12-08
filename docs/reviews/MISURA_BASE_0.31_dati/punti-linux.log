@@ -1,0 +1,56 @@
+=== hard_reset on reset100k (load 0.00)
+100001 tracked files; each run: 20 changed, 5 of them staged, 10 untracked; reset from f6d91e97ea to 8c15605b43
+run 1: question 80ms (4 git processes, 20 named), reset 245ms (5 git processes), 325ms in all
+run 2: question 77ms (4 git processes, 20 named), reset 243ms (5 git processes), 320ms in all
+run 3: question 78ms (4 git processes, 20 named), reset 246ms (5 git processes), 324ms in all
+run 4: question 77ms (4 git processes, 20 named), reset 247ms (5 git processes), 324ms in all
+run 5: question 77ms (4 git processes, 20 named), reset 247ms (5 git processes), 324ms in all
+  the question's git processes:
+        11 ms  git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=all --ita-visible-in-index HEAD
+        42 ms  git diff-index --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none 8c15605b436308dcd9431eedcf5
+        51 ms  git -c diff.autoRefreshIndex=true diff --name-only -z --no-renames --ignore-submodules=all
+        55 ms  git diff --raw -z --no-abbrev --no-renames --ignore-submodules=dirty HEAD -- .
+  the reset's git processes:
+        12 ms  git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=all --ita-visible-in-index HEAD
+        32 ms  git diff-index --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none 8c15605b436308dcd9431eedcf5
+        50 ms  git -c diff.autoRefreshIndex=true diff --name-only -z --no-renames --ignore-submodules=all
+        54 ms  git diff --raw -z --no-abbrev --no-renames --ignore-submodules=dirty HEAD -- .
+       191 ms  git -c submodule.recurse=false reset --hard -q 8c15605b436308dcd9431eedcf50ba325390c9e7
+median of 5: question 77ms (max 80ms), reset 246ms (max 247ms), in all 324ms (max 325ms); git processes 4 + 5
+test bench_hard_reset_guard ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.26s
+=== rebase_onto on rebase-onto (load 0.08)
+feature onto landed-700 (700 commits already there): plan of 850 commits in 113ms, 5 git processes, longest command line 28810 characters
+feature onto landed-780 (780 commits already there): plan of 770 commits in 121ms, 5 git processes, longest command line 32090 characters
+feature onto landed-790 (790 commits already there): plan of 760 commits in 123ms, 5 git processes, longest command line 32500 characters
+feature onto landed-800 (800 commits already there): plan of 750 commits in 123ms, 5 git processes, longest command line 32910 characters
+feature onto landed-900 (900 commits already there): plan of 650 commits in 133ms, 5 git processes, longest command line 37010 characters
+feature onto landed-1000 (1000 commits already there): plan of 550 commits in 144ms, 5 git processes, longest command line 41110 characters
+feature onto landed-1200 (1200 commits already there): plan of 350 commits in 168ms, 5 git processes, longest command line 49310 characters
+feature onto landed (1500 commits already there): plan of 50 commits in 195ms, 5 git processes, longest command line 61610 characters
+test bench_rebase_onto_with_commits_already_applied ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+=== difftool on files100k (load 0.08)
+99981 clean tracked files, 28.0 characters per path on average (the first 5 000)
+  100 paths: started
+  250 paths: started
+  500 paths: started
+  750 paths: started
+  1000 paths: started
+  1500 paths: started
+  2000 paths: started
+  5000 paths: started
+every count started: no limit met up to 5000 paths
+test bench_difftool_with_many_paths ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.46s
+=== cancel_lock on lock100k (load 0.23)
+100001 files touched in 390ms
+uncancelled guard read of a touched tree: 2s (ok), index.lock after it: false
+the same read, index fresh: 56ms
+cancel after 100 ms: the read ended after 134ms (stopped: Git error: Cancelled before it finished), 3 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 250 ms: the read ended after 285ms (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 500 ms: the read ended after 536ms (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 1000 ms: the read ended after 1s (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 2000 ms: the read ended after 2s (stopped: Git error: Cancelled before it finished), 4 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+test bench_cancel_of_the_guard_read_and_index_lock ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.00s

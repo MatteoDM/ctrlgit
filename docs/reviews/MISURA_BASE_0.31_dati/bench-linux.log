@@ -1,0 +1,129 @@
+=== bench_status on big-sparse (load 1.18)
+    Finished `release` profile [optimized] target(s) in 0.18s
+     Running tests/bench_status.rs (/home/headless/.cache/ctrlgit-wt/fase3-misura-base/target/release/deps/bench_status-65e8bb041d3390d3)
+
+running 1 test
+status read in process
+refresh status: 24.9ms median, 0.0 git processes each; `git status` alone: 40.9ms median (42 entries listed)
+refresh status over 60 reads, the probes included: 25.4ms mean
+test bench_status ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 2.68s
+
+=== bench_status on files100k (load 1.18)
+    Finished `release` profile [optimized] target(s) in 0.18s
+     Running tests/bench_status.rs (/home/headless/.cache/ctrlgit-wt/fase3-misura-base/target/release/deps/bench_status-65e8bb041d3390d3)
+
+running 1 test
+status read in process
+refresh status: 61.2ms median, 0.0 git processes each; `git status` alone: 64.9ms median (22 entries listed)
+refresh status over 60 reads, the probes included: 61.9ms mean
+test bench_status ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 5.88s
+
+=== app::e2e_tests::bench::bench_workflows on big-history (load 1.33)
+    Finished `release` profile [optimized] target(s) in 0.28s
+     Running unittests src/lib.rs (/home/headless/.cache/ctrlgit-wt/fase3-misura-base/target/release/deps/ctrlgit_ui-34b5e5b701086c56)
+
+running 1 test
+full refresh: median 45.4 ms, max 79.8 ms over 3
+incremental refresh (idle tick): median 38.3 ms, max 44.6 ms over 5
+status: median 28.3 ms, max 29.5 ms over 5
+detail of HEAD (first is cold): median 0.7 ms, max 3.1 ms over 3
+config probes: full refresh 7, idle tick 7, cached detail 7
+open: 84ms; heap 12.0 MB
+working changes (tree), idle: median 0.99 ms, p90 1.85 ms, max 1.89 ms over 60 frames
+working changes (tree), scrolling: median 1.26 ms, p90 1.29 ms, max 1.42 ms over 200 frames
+wide commit shown (tree): 25ms
+wide commit (tree), idle: median 0.92 ms, p90 1.95 ms, max 2.12 ms over 60 frames
+wide commit (tree), scrolling: median 1.11 ms, p90 1.14 ms, max 1.18 ms over 200 frames
+working changes (flat), idle: median 0.91 ms, p90 0.93 ms, max 0.94 ms over 60 frames
+working changes (flat), scrolling: median 0.90 ms, p90 1.17 ms, max 1.25 ms over 200 frames
+wide commit shown (flat): 23ms
+wide commit (flat), idle: median 0.89 ms, p90 0.91 ms, max 1.15 ms over 60 frames
+wide commit (flat), scrolling: median 0.93 ms, p90 1.12 ms, max 1.19 ms over 200 frames
+huge diff shown: 50ms
+huge diff (Unified), idle: median 1.15 ms, p90 1.16 ms, max 1.16 ms over 30 frames
+huge diff (Unified), scrolling: median 1.62 ms, p90 1.69 ms, max 2.24 ms over 100 frames
+huge diff (SideBySide), idle: median 1.22 ms, p90 1.24 ms, max 1.24 ms over 30 frames
+huge diff (SideBySide), scrolling: median 1.70 ms, p90 1.92 ms, max 17.08 ms over 100 frames
+huge diff, Ctrl+F typing: median 7.96 ms, p90 21.77 ms, max 22.32 ms over 14 frames
+heap at the end: 34.1 MB
+test app::e2e_tests::bench::bench_workflows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1343 filtered out; finished in 2.61s
+
+=== app::e2e_tests::bench::bench_graph_navigation on big-history (load 1.30)
+    Finished `release` profile [optimized] target(s) in 0.34s
+     Running unittests src/lib.rs (/home/headless/.cache/ctrlgit-wt/fase3-misura-base/target/release/deps/ctrlgit_ui-34b5e5b701086c56)
+
+running 1 test
+open: 111ms, 1000 rows
+idle: median 0.98 ms, p90 1.84 ms, max 1.94 ms over 60 frames
+scrolling: median 1.53 ms, p90 1.60 ms, max 1.80 ms over 200 frames
+arrow key frames: median 0.96 ms, p90 1.08 ms, max 2.18 ms over 120 frames
+arrow key until details shown: median 1.86 ms, p90 1.92 ms, max 27.62 ms over 60 frames
+scroll to the end of the history: 508ms, 30001 rows, 41.3 MB live
+frames of 100 ms or more while loading: 0 (-0 ms in all), heap peak 45.5 MB, 0 full layouts and 0 pages laid out on the UI thread
+frames while loading to the end: median 0.85 ms, p90 1.73 ms, max 3.58 ms over 510 frames
+a refresh was running after loading: false
+scrolling deep in the history, 3 rows a frame: median 0.95 ms, p90 0.97 ms, max 1.02 ms over 100 frames
+jumps between 30% and 60% of the history: median 1.72 ms, p90 1.75 ms, max 1.77 ms over 40 frames
+arrow key deep in the history, every frame: median 1.05 ms, p90 1.11 ms, max 1.83 ms over 60 frames
+arrow key deep in the history, until details shown: median 1.97 ms, p90 2.03 ms, max 2.95 ms over 30 frames
+context menu deep in the history, its first frames: median 1.57 ms, p90 4.52 ms, max 4.52 ms over 4 frames
+context menu deep in the history, held open: median 0.94 ms, p90 0.97 ms, max 1.00 ms over 60 frames
+heap at the end: 42.6 MB live
+rows drawn as laid out: 480 checked, 0 kept whole
+test app::e2e_tests::bench::bench_graph_navigation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1343 filtered out; finished in 1.49s
+
+=== app::e2e_tests::bench::bench_compare_navigation on big-compare (load 1.30)
+    Finished `release` profile [optimized] target(s) in 0.28s
+     Running unittests src/lib.rs (/home/headless/.cache/ctrlgit-wt/fase3-misura-base/target/release/deps/ctrlgit_ui-34b5e5b701086c56)
+
+running 1 test
+heap after open: 2.4 MB
+idle on the graph: median 0.38 ms, p90 0.39 ms, max 0.39 ms over 60 frames
+files listed: 40ms, 5000 files
+first diffs shown: 52ms; heap 10.2 MB
+scrolling the diffs: median 1.02 ms, p90 1.35 ms, max 1.82 ms over 300 frames
+frame after a jump: median 0.86 ms, p90 0.97 ms, max 1.21 ms over 40 frames
+jump until its diff is shown: median 4.44 ms, p90 5.49 ms, max 5.92 ms over 40 frames
+idle after jumps: median 0.58 ms, p90 0.59 ms, max 0.69 ms over 60 frames
+heap after jumps: 53.7 MB
+scrolled through: 931ms, 1207 diffs in memory, heap 108.7 MB (peak 108.8 MB)
+scrolling through every file: median 1.54 ms, p90 1.70 ms, max 1.86 ms over 600 frames
+heap after leaving Compare: 12.6 MB
+test app::e2e_tests::bench::bench_compare_navigation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1343 filtered out; finished in 1.83s
+
+=== app::e2e_tests::bench::bench_workflows on files100k (load 1.28)
+    Finished `release` profile [optimized] target(s) in 0.28s
+     Running unittests src/lib.rs (/home/headless/.cache/ctrlgit-wt/fase3-misura-base/target/release/deps/ctrlgit_ui-34b5e5b701086c56)
+
+running 1 test
+full refresh: median 67.0 ms, max 93.5 ms over 3
+incremental refresh (idle tick): median 63.2 ms, max 63.9 ms over 5
+status: median 62.8 ms, max 63.6 ms over 5
+detail of HEAD (first is cold): median 0.0 ms, max 0.3 ms over 3
+config probes: full refresh 7, idle tick 7, cached detail 7
+open: 85ms; heap 14.7 MB
+working changes (tree), idle: median 0.76 ms, p90 0.95 ms, max 1.00 ms over 60 frames
+working changes (tree), scrolling: median 0.76 ms, p90 0.78 ms, max 1.03 ms over 200 frames
+wide commit shown (tree): 2ms
+wide commit (tree), idle: median 0.58 ms, p90 0.62 ms, max 0.71 ms over 60 frames
+wide commit (tree), scrolling: median 0.58 ms, p90 0.61 ms, max 0.64 ms over 200 frames
+working changes (flat), idle: median 0.72 ms, p90 0.76 ms, max 0.84 ms over 60 frames
+working changes (flat), scrolling: median 0.74 ms, p90 0.76 ms, max 0.82 ms over 200 frames
+wide commit shown (flat): 970µs
+wide commit (flat), idle: median 0.57 ms, p90 0.60 ms, max 0.62 ms over 60 frames
+wide commit (flat), scrolling: median 0.58 ms, p90 0.58 ms, max 0.64 ms over 200 frames
+heap at the end: 14.7 MB
+test app::e2e_tests::bench::bench_workflows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1343 filtered out; finished in 1.79s
+

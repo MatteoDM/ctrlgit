@@ -22,14 +22,17 @@
 #   scripts/win.sh fetch <dir> [--version X.Y.Z] [--dry-run]
 #                                       copy dist\ctrlgit-vX.Y.Z-* (dist\dry-run\ with --dry-run)
 #                                       from the Windows clone into <dir>
-#   scripts/win.sh shot [<steps>] [--repo <dir>] [--hold <file>]... [--release] [--no-build]
+#   scripts/win.sh shot [<steps>] [--repo <dir> | --node-repo <folder>] [--hold <file>]... [--release] [--no-build]
 #                                       the real window on Windows: builds ctrlgit (debug unless
 #                                       --release), ships a throwaway repository (<dir>, default
 #                                       scripts/demo-repo.sh), and has the desk agent in the desktop
 #                                       session play the steps file (format in the header of
 #                                       scripts/windows-desk-agent.ps1; default: activate, wait, one shot). Shots and logs
 #                                       land in target/win-shots/<id>/. --hold keeps a file of the
-#                                       repository open, as an editor does.
+#                                       repository open, as an editor does. --node-repo opens a
+#                                       repository already on Windows, a folder under the clone's
+#                                       target/ (e.g. target/bench/files100k, built there for a
+#                                       benchmark), instead of shipping one; it is kept after the job.
 #   scripts/win.sh run '<cmd>'          run a cmd.exe command line in the Windows clone (no sync)
 #   scripts/win.sh stop                 stop a win.sh job still running on Windows (Ctrl+C or a killed
 #                                       win.sh does that too; a closed SSH connection alone does not)
@@ -380,14 +383,15 @@ desk_ready() {
 }
 
 do_shot() {
-  local steps= repo= release=0 build=1 holds=() id tmp st age usable exe timeout done_text rc=0 out
+  local steps= repo= node_repo= release=0 build=1 holds=() id tmp st age usable exe timeout done_text rc=0 out
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo) repo=${2:?}; shift 2 ;;
+      --node-repo) check_arg "${2:?}"; node_repo=$2; shift 2 ;;
       --hold) check_arg "${2:?}"; holds+=("$2"); shift 2 ;;
       --release) release=1; shift ;;
       --no-build) build=0; shift ;;
-      -*) die "usage: win.sh shot [<steps>] [--repo <dir>] [--hold <file>]... [--release] [--no-build]" ;;
+      -*) die "usage: win.sh shot [<steps>] [--repo <dir> | --node-repo <folder>] [--hold <file>]... [--release] [--no-build]" ;;
       *) [ -z "$steps" ] || die "one steps file only"; steps=$1; shift ;;
     esac
   done
@@ -399,6 +403,20 @@ do_shot() {
     local bad
     bad=$(git -C "$repo" remote -v | awk '{ print $2 }' | sort -u | grep -Ev '^(file://|/|\.)' || true)
     [ -z "$bad" ] || die "$repo has a network remote ($bad): shot takes throwaway repositories only (remove it, or use a file:// one)"
+  fi
+  # A repository already on Windows (a benchmark's, too big to ship each time): under the clone's
+  # target\ only, which syncs keep and nothing else uses; the same rule on its remotes.
+  if [ -n "$node_repo" ]; then
+    [ -z "$repo" ] || die "--repo and --node-repo: one repository only"
+    [[ $node_repo == target/?* && $node_repo != *..* ]] \
+      || die "--node-repo takes a folder under the Windows clone's target/ (e.g. target/bench/files100k)"
+    node_repo="$CLONE\\${node_repo//\//\\}"
+    ps "if (Test-Path -LiteralPath '$node_repo\\.git') { exit 0 } else { exit 1 }" >/dev/null \
+      || die "no git repository at $node_repo on Windows"
+    local nbad
+    nbad=$(ps "git -C '$node_repo' remote -v; exit 0" | tr -d '\r' | awk '{ print $2 }' | sort -u \
+      | grep -Ev '^(file://|/|\.|[A-Za-z]:)' || true)
+    [ -z "$nbad" ] || die "$node_repo has a network remote ($nbad): shot takes throwaway repositories only"
   fi
 
   desk_ready                                    # fail fast, before a build that may take minutes
@@ -413,29 +431,34 @@ do_shot() {
   id="$(date +%Y%m%d-%H%M%S)-$$"
   tmp=$(mktemp -d)
   mkdir -p "$tmp/$id"
-  if [ -n "$repo" ]; then
+  if [ -n "$node_repo" ]; then
+    :
+  elif [ -n "$repo" ]; then
     tar -C "$repo" -cf "$tmp/repo.tar" . || die "could not pack $repo"
   else
     scripts/demo-repo.sh "$tmp/demo" >/dev/null || die "scripts/demo-repo.sh failed"
     tar -C "$tmp/demo" -cf "$tmp/repo.tar" .
   fi
   if [ -n "$steps" ]; then cp "$steps" "$tmp/$id/steps.txt"; else printf 'activate\nsleep 5000\nshot\n' > "$tmp/$id/steps.txt"; fi
-  local jobdir="$DESK\\jobs\\$id" hold_json= h
-  for h in "${holds[@]}"; do hold_json+="${hold_json:+, }\"${jobdir//\\/\\\\}\\\\repo\\\\${h//\//\\\\}\""; done
+  local jobdir="$DESK\\jobs\\$id" hold_json= h repo_win
+  repo_win=${node_repo:-$jobdir\\repo}
+  for h in "${holds[@]}"; do hold_json+="${hold_json:+, }\"${repo_win//\\/\\\\}\\\\${h//\//\\\\}\""; done
   cat > "$tmp/$id/run.json" <<EOF
-{ "exe": "${exe//\\/\\\\}", "repo": "${jobdir//\\/\\\\}\\\\repo", "configDir": "${jobdir//\\/\\\\}\\\\cfg", "holdOpen": [${hold_json}] }
+{ "exe": "${exe//\\/\\\\}", "repo": "${repo_win//\\/\\\\}", "configDir": "${jobdir//\\/\\\\}\\\\cfg", "holdOpen": [${hold_json}] }
 EOF
   # steps.txt for the reader of the job folder: count the time the agent may need.
   timeout=$(awk 'BEGIN { t = 120 } { $0 = tolower($0) } /^[ \t]*sleep[ \t]/ { t += int($2 / 1000) + 1; next } /^[ \t]*activate/ { t += 60; next } /^[ \t]*[a-z]/ { t += 5 } END { print t }' "$tmp/$id/steps.txt")
 
   ps "New-Item -ItemType Directory -Force '$DESK\\jobs' | Out-Null" >/dev/null \
     && scp -q -r "${SSH_OPTS[@]}" "$tmp/$id" "$HOST:$DESK_SCP/jobs/" \
-    && scp -q "${SSH_OPTS[@]}" "$tmp/repo.tar" "$HOST:$DESK_SCP/jobs/$id/repo.tar" \
+    && { [ -n "$node_repo" ] || scp -q "${SSH_OPTS[@]}" "$tmp/repo.tar" "$HOST:$DESK_SCP/jobs/$id/repo.tar"; } \
     || { rm -rf "$tmp"; die "could not copy the job to Windows"; }
   rm -rf "$tmp"
   # Unpack the repository, then drop the job into the inbox (written aside, then renamed: the agent
   # never reads half a file).
-  ps "New-Item -ItemType Directory -Force '$jobdir\\repo' | Out-Null; tar -xf '$jobdir\\repo.tar' -C '$jobdir\\repo'; if (\$LASTEXITCODE) { 'tar failed'; exit 1 }; Remove-Item '$jobdir\\repo.tar'; New-Item -ItemType Directory -Force '$DESK\\inbox' | Out-Null; Set-Content -Path '$DESK\\inbox\\$id.tmp' -Value '$jobdir' -Encoding ascii; Move-Item '$DESK\\inbox\\$id.tmp' '$DESK\\inbox\\$id.job'" \
+  local unpack=
+  [ -n "$node_repo" ] || unpack="New-Item -ItemType Directory -Force '$jobdir\\repo' | Out-Null; tar -xf '$jobdir\\repo.tar' -C '$jobdir\\repo'; if (\$LASTEXITCODE) { 'tar failed'; exit 1 }; Remove-Item '$jobdir\\repo.tar'; "
+  ps "${unpack}New-Item -ItemType Directory -Force '$DESK\\inbox' | Out-Null; Set-Content -Path '$DESK\\inbox\\$id.tmp' -Value '$jobdir' -Encoding ascii; Move-Item '$DESK\\inbox\\$id.tmp' '$DESK\\inbox\\$id.job'" \
     || die "could not queue the job on Windows"
   say "job $id queued; waiting up to ${timeout}s for the desk agent"
 

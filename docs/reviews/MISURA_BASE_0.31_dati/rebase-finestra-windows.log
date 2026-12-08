@@ -1,0 +1,55 @@
+# Interactive Rebase Current Branch onto, in the real window on the Windows node (release, desk agent, session 1)
+# Repository target/bench/rebase-onto (scripts/bench_repos.py rebase-onto), feature checked out. win.sh shot --node-repo.
+
+## steps (landed-780)
+# Interactive Rebase Current Branch onto landed-780, feature checked out
+activate
+maximize
+sleep 8000
+shot open
+keys ^+p
+sleep 1000
+type Interactive Rebase Current Branch onto
+sleep 1000
+keys {ENTER}
+sleep 1500
+type landed-780
+sleep 1000
+shot chosen
+keys {ENTER}
+sleep 8000
+shot after
+
+## steps (landed-1000)
+# Interactive Rebase Current Branch onto landed-1000, feature checked out
+activate
+maximize
+sleep 8000
+shot open
+keys ^+p
+sleep 1000
+type Interactive Rebase Current Branch onto
+sleep 1000
+keys {ENTER}
+sleep 1500
+type landed-1000
+sleep 1000
+shot chosen
+keys {ENTER}
+sleep 8000
+shot after
+
+## landed-780 (job 20261208-214247-3984752), what the 'after' screenshot shows
+Interactive Rebase editor open: 'Rebasing feature onto landed-780', Pick rows from 'c7854f5 feature: step 1549' down,
+buttons Autosquash / Reset / Cancel / Start Rebase. Git Console (11), no error.
+Last command in app.log: git log --no-walk=unsorted --format=%x01%H --shortstat ... <780 hashes: the commits landed-780 already has> (started).
+
+## landed-1000 (job 20261208-214324-3985008), what the 'after' screenshot shows
+No editor; the graph of feature stays. Status bar, in red: "Cannot rebase 'feature' onto 'landed-1000': Git error: Failed to start git proc..."
+(cut by the width of the status bar). Git Console (9) with 1 warning.
+Last command in app.log: git log --no-walk=unsorted --format=%x01%H --shortstat ... <hashes> (1000 hashes; the command that could not start).
+
+## counted in the two app.log files (the last 'git log --no-walk=unsorted' line, with the '[git] <folder> $ ' prefix)
+landed-780: 780 hashes, 32 158 characters (the command ran)
+landed-1000: 1000 hashes, 41 178 characters (the command could not start)
+The 'after' screenshots are rebase-finestra-landed-780.jpg and rebase-finestra-landed-1000.jpg (resized to 1152 px).

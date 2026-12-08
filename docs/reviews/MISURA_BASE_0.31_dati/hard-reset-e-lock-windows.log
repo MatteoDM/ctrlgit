@@ -1,0 +1,58 @@
+win.sh: log: /home/headless/Work/ctrlgit/.claude/worktrees/fase3-misura-base-e6be70/target/win-logs/20261208-212503-sync.log
+win.sh: bundle 20K (^2445abb39b33469cca836089b355127eeccfd99d)
+win.sh: Windows clone at 17b59712 (2s)
+win.sh: log: /home/headless/Work/ctrlgit/.claude/worktrees/fase3-misura-base-e6be70/target/win-logs/20261208-212506-run.log
+   Compiling ctrlgit-core v0.30.1 (C:\Users\headless\Projects\ctrlgit\crates\ctrlgit-core)
+    Finished `release` profile [optimized] target(s) in 2.26s
+  Executable tests\bench_cancel_diff_lock.rs (target\release\build\ctrlgit-core/80eb8655fd359ca2\out\bench_cancel_diff_lock-80eb8655fd359ca2.exe)
+  Executable tests\bench_hard_reset.rs (target\release\build\ctrlgit-core/25ce0b21399020ae\out\bench_hard_reset-25ce0b21399020ae.exe)
+=== hard reset (CPU %)
+win.sh: log: /home/headless/Work/ctrlgit/.claude/worktrees/fase3-misura-base-e6be70/target/win-logs/20261208-212511-run.log
+    Finished `release` profile [optimized] target(s) in 0.48s
+     Running tests\bench_hard_reset.rs (target\release\build\ctrlgit-core/25ce0b21399020ae\out\bench_hard_reset-25ce0b21399020ae.exe)
+
+running 1 test
+100001 tracked files; each run: 20 changed, 5 of them staged, 10 untracked; reset from f6d91e97ea to 8c15605b43
+run 1: question 254.786ms (4 git processes, 20 named), reset 3.672s (5 git processes), 3.926s in all
+run 2: question 193.124ms (4 git processes, 20 named), reset 3.669s (5 git processes), 3.862s in all
+run 3: question 191.151ms (4 git processes, 20 named), reset 3.668s (5 git processes), 3.859s in all
+run 4: question 278.934ms (4 git processes, 20 named), reset 3.705s (5 git processes), 3.984s in all
+run 5: question 191.656ms (4 git processes, 20 named), reset 3.651s (5 git processes), 3.843s in all
+  the question's git processes:
+       110 ms  git diff-index --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none 8c15605b436308dcd9431eedcf5
+       124 ms  git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=all --ita-visible-in-index HEAD
+       142 ms  git -c diff.autoRefreshIndex=true diff --name-only -z --no-renames --ignore-submodules=all
+       157 ms  git diff --raw -z --no-abbrev --no-renames --ignore-submodules=dirty HEAD -- .
+  the reset's git processes:
+       119 ms  git diff-index --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none 8c15605b436308dcd9431eedcf5
+       129 ms  git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=all --ita-visible-in-index HEAD
+       147 ms  git -c diff.autoRefreshIndex=true diff --name-only -z --no-renames --ignore-submodules=all
+       155 ms  git diff --raw -z --no-abbrev --no-renames --ignore-submodules=dirty HEAD -- .
+      3490 ms  git -c submodule.recurse=false reset --hard -q 8c15605b436308dcd9431eedcf50ba325390c9e7
+median of 5: question 193.124ms (max 278.934ms), reset 3.669s (max 3.705s), in all 3.862s (max 3.984s); git processes 4 + 5
+test bench_hard_reset_guard ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 48.87s
+
+=== cancel lock (CPU 4%)
+win.sh: log: /home/headless/Work/ctrlgit/.claude/worktrees/fase3-misura-base-e6be70/target/win-logs/20261208-212604-run.log
+    Finished `release` profile [optimized] target(s) in 0.47s
+     Running tests\bench_cancel_diff_lock.rs (target\release\build\ctrlgit-core/80eb8655fd359ca2\out\bench_cancel_diff_lock-80eb8655fd359ca2.exe)
+
+running 1 test
+100001 files touched in 12.862s
+uncancelled guard read of a touched tree: 31.813s (ok), index.lock after it: false
+the same read, index fresh: 223.430ms
+test bench_cancel_of_the_guard_read_and_index_lock has been running for over 60 seconds
+cancel after 4000 ms: the read ended after 4.108s (stopped: Git error: Cancelled before it finished), 3 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 8000 ms: the read ended after 8.103s (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 12000 ms: the read ended after 12.110s (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 16000 ms: the read ended after 16.116s (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 20000 ms: the read ended after 20.114s (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 24000 ms: the read ended after 24.138s (stopped: Git error: Cancelled before it finished), 5 of the last git commands failed; index.lock left: false; next `update-index --refresh`: ok
+cancel after 28000 ms: the read ended after 28.112s (stopped: Git error: Cancelled before it finished), 4 of the last git commands failed; index.lock left: true (3.9s old); next `update-index --refresh`: FAILED: 
+test bench_cancel_of_the_guard_read_and_index_lock ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 316.91s
+
+ALL-DONE

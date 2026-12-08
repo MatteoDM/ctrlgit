@@ -43,6 +43,7 @@ spiegano perché il codice è fatto così.
 | [`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md) | 2026-12-07 | I criteri della 1.0, decisi con Matteo il 07 e l'08/12/2026: che cosa vuol dire 1.0, i dieci criteri con il loro *Fatto quando*, il percorso. Aperta finché esce la 1.0 |
 | [`REVISIONE_RELEASE_0.30.1.md`](REVISIONE_RELEASE_0.30.1.md) | 2026-12-07 | La revisione mirata della release 0.30.1 (`v0.30.0..dbfd076b`): I1 e i minori 1 e 2 corretti prima della release, gli altri minori in roadmap |
 | [`PIANO_0_31.md`](PIANO_0_31.md) | 2026-12-08 | Il piano della 0.31: il guard e le versioni di git, il *Performance Report*, la misura di base sui nodi, i minori della 0.30.1 che possono perdere un file. In corso |
+| [`MISURA_BASE_0.31.md`](MISURA_BASE_0.31.md) | 2026-12-08 | La misura di base della 0.31 (fase 3) sul nodo Linux e sul nodo Windows: le quattro soglie del criterio 3 dal *Performance Report* (la rilettura dello stato su Windows non passa: 1,46–1,49 × `git status`), i benchmark, i quattro punti (il rebase con 800 e più commit già nel ramo di destinazione fallisce su Windows: ferma la 1.0 se la storia è realistica, la decide Matteo); un albero "toccato" rende ogni rilettura dello stato 1,1 s su Windows; i dati grezzi in [`MISURA_BASE_0.31_dati/`](MISURA_BASE_0.31_dati/) |
 
 Una nuova revisione va in questa cartella; le sue voci che restano aperte vanno nella roadmap.
 L'unica eccezione è `GIT_SEMANTICS_AUDIT.md`, il registro dei casi in cui CtrlGit si è

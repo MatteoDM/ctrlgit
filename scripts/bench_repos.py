@@ -28,6 +28,16 @@ skill), with `git fast-import`, in a few seconds:
                                    1000), 20 of them edited and 2 untracked: the repository the
                                    thresholds of criterion 3 of the 1.0 are set on, for the
                                    Performance Report (Help menu)
+  rebase-onto <dir> [applied] [new]
+                                   a project of 5 000 files with 300 commits on `main`, and
+                                   `feature` from `main~50` with `applied` + `new` commits
+                                   (defaults 1500 and 50); `landed` is the first `applied` of them
+                                   rebased onto `main` with `git rebase` (other hashes, same
+                                   patches), and `landed-<n>` the first n of those for n in 700,
+                                   780, 790, 800, 900, 1000 and 1200 up to `applied`. `feature` is
+                                   checked out: *Interactive Rebase Current Branch onto* `landed`
+                                   lists the `new` commits, `applied` of them already in
+                                   `landed` (criterion 3 of the 1.0: the command line on Windows)
 
 Run the benchmarks against them, in release mode:
 
@@ -205,6 +215,56 @@ def files(repo, files=100000, commits=1000):
             f.write("new\n")
 
 
+def rebase_onto(repo, applied=1500, new=50):
+    """A long feature branch whose first `applied` commits landed on another branch by a rebase:
+    `landed` (and `landed-<n>`) hold them with other hashes and the same patches, `feature` has
+    `new` more. Each commit edits one or two files of the feature's folders, which `main` never
+    touches after the branch point, so the rebase has no conflict."""
+    importer = init(repo)
+    write = importer.stdin.write
+    shared = lambda i: f"src/module{i % 40:02d}/part_{i:04d}.rs"
+    when = [1700000000]
+
+    def commit(ref, message, parent=None):
+        when[0] += 97
+        message = message.encode() + b"\n"
+        write(f"commit {ref}\ncommitter Bench <bench@example.invalid> {when[0]} +0000\n"
+              f"data {len(message)}\n".encode() + message)
+        if parent:
+            write(f"from {parent}\n".encode())
+
+    commit("refs/heads/main", "initial import")
+    for i in range(5000):
+        blob(write, shared(i), f"// part {i}\nfn part_{i}() {{}}\n".encode() * 4)
+    for c in range(1, 300):
+        commit("refs/heads/main", f"main: change {c}")
+        i = (c * 37) % 5000
+        blob(write, shared(i), f"// part {i}, change {c}\nfn part_{i}() {{}}\n".encode() * 4)
+        if c == 249:
+            write(b"reset refs/heads/feature\nfrom refs/heads/main\n\n")
+    feature_file = lambda c: f"feature/area{c % 25:02d}/item_{c % 400:03d}.rs"
+    for c in range(applied + new):
+        commit("refs/heads/feature", f"feature: step {c}")
+        blob(write, feature_file(c), f"// step {c}\nfn step_{c}() {{}}\n".encode() * 3)
+        if c % 3 == 0:
+            blob(write, f"feature/notes/step_{c:05d}.md", f"Step {c}.\n".encode())
+    finish(importer, repo)
+    subprocess.run(["git", "-C", repo, "reset", "-q", "--hard", "main"], check=True)
+    run = lambda *args: subprocess.run(["git", "-C", repo, *args], check=True)
+    run("branch", "-f", "landed", f"feature~{new}")
+    # The same patches on top of main, as a teammate's `git rebase main` makes them.
+    rebase = subprocess.run(["git", "-C", repo, "-c", "user.name=Teammate", "-c",
+                             "user.email=teammate@example.invalid", "rebase", "-q", "main",
+                             "landed"], capture_output=True)
+    if rebase.returncode != 0:
+        sys.exit(f"git rebase failed: {rebase.stderr.decode()}")
+    for n in (700, 780, 790, 800, 900, 1000, 1200):
+        if n < applied:
+            run("branch", f"landed-{n}", f"landed~{applied - n}")
+    run("checkout", "-q", "feature")
+    run("gc", "-q")
+
+
 def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False):
     importer = init(repo)
     write = importer.stdin.write
@@ -249,7 +309,7 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False
 
 if __name__ == "__main__":
     kinds = {"compare": compare, "history": history, "conflicts": conflicts, "sparse": sparse,
-             "merges": merges, "files": files,
+             "merges": merges, "files": files, "rebase-onto": rebase_onto,
              "conflicts-code": lambda repo, *counts: conflicts(repo, *counts, code=True)}
     if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)

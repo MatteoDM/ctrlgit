@@ -24,7 +24,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | 1 | Il guard e le versioni di git (criterio 2) | M | fatta: script delle due git (2.45.4 e 2.56.1, tutti i test di `ctrlgit-core` passano), minimo provato 2.45, riga delle estensioni sconosciute nelle conferme, avviso rivisto |
 | 2 | Il *Performance Report* | L | fatta: *Help → Performance Report* e la palette; apertura, stato con i due lettori, frame dello scorrimento, blocco della finestra su diff, stage, discard e refresh dopo, con le soglie; antivirus su Windows; non cambia il repository (sette test e2e, e la prova in release sul repository di 100 001 file del nodo Linux: ogni file identico, `.git` compreso); `bench_repos.py files` per i 100 000 file |
 | 2b | Lo scorrimento lento e due errori dei menu | S–M | fatta, provata da Matteo su Windows l'08/12/2026 (va bene; Wayland resta in roadmap): pixel × 3 (× 1 su macOS) senza la divisione per lo zoom, righe per scatto di Windows, *Scroll Speed* in *Appearance*; *File* con una sola *Open Repository…* (`Ctrl+O`), *Check for Updates* in *Help*; misure e scelte in *Decisioni prese* |
-| 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
+| 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | fatta: [`MISURA_BASE_0.31.md`](MISURA_BASE_0.31.md), cinque *Performance Report* per nodo in release sul repository di 100 001 file; passano apertura, scorrimento e clic; **la rilettura dello stato su Windows non passa** (1,46–1,49 × `git status`, senza antivirus); **il rebase con 800 e più commit già in "b" fallisce su Windows** (riprodotto anche nella finestra vera: ferma la 1.0 se Matteo considera realistica la storia); `index.lock` riprodotto in una finestra stretta; difftool fino a 834 percorsi; Hard Reset 9 processi, il guard il 10 %; trovato l'albero "toccato" (1,1 s per rilettura dello stato su Windows); contro-revisione fatta; le voci in roadmap |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
 | 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
 
@@ -273,3 +273,16 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   quando *Help* sta dentro *File*, con la barra stretta) e nella palette *Help: Check for Updates*.
 - 08/12/2026, Matteo (dopo la fase 2b): ha provato la build su Windows, lo scorrimento va bene. Resta in
   roadmap la prova su Linux con Wayland ("Lo scorrimento: ciò che resta da provare").
+- 08/12/2026, fase 3, **come si è misurato**: il repository di 100 001 file è lo stesso sui due nodi
+  (stesso `.git`, su Windows `git init` del posto, `fetch` e `reset --hard`, poi le stesse 20 modifiche
+  e i 2 non tracciati: stesso `HEAD` e stesso `git status`); cinque report per nodo invece di tre,
+  ognuno con un avvio nuovo, il testo letto dagli appunti. Per Windows due strumenti piccoli:
+  `win.sh shot --node-repo` (un repository già sul nodo, sotto `target\`) e il passo `clip` del desk
+  agent. Per i quattro punti quattro test `#[ignore]` di `ctrlgit-core` (`bench_hard_reset`,
+  `bench_rebase_onto`, `bench_difftool_paths`, `bench_cancel_diff_lock`) e la storia
+  `bench_repos.py rebase-onto`. Nessun cambiamento all'app.
+- 08/12/2026, fase 3, **i risultati che decidono**: la rilettura dello stato su Windows non passa
+  la soglia già sul nodo senza antivirus (la voce di *Alta priorità* ha ora un *Fatto quando*); il
+  rebase "a" onto "b" con 800 e più commit già in "b" fallisce su Windows (`os error 206`): per il
+  criterio 3 **ferma la 1.0** se la storia è realistica (argomentato nel documento, la decisione è di Matteo), e la voce sale in *Alta priorità*. Hard Reset, `index.lock` e
+  difftool non superano soglie: restano nelle loro voci, con i numeri.
