@@ -906,6 +906,7 @@ impl CtrlGitApp {
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
             hook_retry: self.hook_retry_offered(),
             git_busy: self.git_action_running() || self.repo_busy(&self.repo_root),
+            perf_report_blocked: self.perf_report_blocked(),
             bisecting: repo.is_some_and(|r| r.bisect.is_some()),
             redo_available: self.redo_available,
             repo_tabs: self.open_repo_tabs.len(),
@@ -1961,6 +1962,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::ShowLineHistory => self.show_selected_lines_history(),
             PaletteCommand::CheckForUpdates => self.check_for_updates(),
+            PaletteCommand::PerformanceReport => self.start_perf_report(),
             PaletteCommand::RangeDiffPrevious => {
                 if let Some(branch) = self.repo_state.as_ref().and_then(|r| r.branch.clone()) {
                     self.open_range_diff_of_previous_version(&branch);

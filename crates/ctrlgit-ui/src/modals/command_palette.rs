@@ -221,6 +221,8 @@ pub struct PaletteContext {
     pub selected_commits: usize,
     pub worktree_selected: bool,
     pub selection_off_branch: bool,
+    /// Why the Performance Report can't start now (`CtrlGitApp::perf_report_blocked`).
+    pub perf_report_blocked: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -404,6 +406,8 @@ pub enum PaletteCommand {
     RangeDiffPrevious,
     RangeDiffUpstream,
     CheckForUpdates,
+    /// Measures CtrlGit on the repository open and copies the numbers (`app/perf_report.rs`).
+    PerformanceReport,
 }
 
 /// Why nothing of the pull requests runs.
@@ -421,6 +425,7 @@ pub const TITLE_PREFIXES: &[&str] = &[
     "Tabs: ",
     "Preferences: ",
     "AI: ",
+    "Help: ",
 ];
 
 impl PaletteCommand {
@@ -513,6 +518,7 @@ impl PaletteCommand {
         PaletteCommand::CloneRepo,
         PaletteCommand::InitRepo,
         PaletteCommand::CheckForUpdates,
+        PaletteCommand::PerformanceReport,
         PaletteCommand::RevealInFileManager,
         PaletteCommand::OpenInTerminal,
         PaletteCommand::OpenInEditor,
@@ -880,6 +886,9 @@ impl PaletteCommand {
                 "Git: Range-Diff Current Branch with Its Upstream… (after a force push)"
             }
             PaletteCommand::CheckForUpdates => "File: Check for Updates (Latest CtrlGit Release)",
+            PaletteCommand::PerformanceReport => {
+                "Help: Performance Report (Measure CtrlGit on This Repository)"
+            }
         }
     }
 
@@ -984,6 +993,7 @@ impl PaletteCommand {
             CommitAndPush if !c.has_remotes => Some(NO_REMOTE),
             Commit | CommitAndPush if !c.has_staged => Some("Nothing is staged"),
             AddCoAuthor if !c.has_commits => Some(NO_COMMITS),
+            PerformanceReport if c.perf_report_blocked.is_some() => c.perf_report_blocked,
             UsePreviousCommitMessage if !c.has_message_history => {
                 Some("No commit message written in this repository yet")
             }
@@ -1373,6 +1383,7 @@ impl PaletteCommand {
             ShowLineHistory => Codicon::History,
             RangeDiffPrevious | RangeDiffUpstream => Codicon::GitCompare,
             CheckForUpdates => Codicon::ArrowUp,
+            PerformanceReport => Codicon::Info,
         }
     }
 }
@@ -2126,6 +2137,7 @@ mod tests {
     /// A context where every command can run.
     fn everything() -> PaletteContext {
         PaletteContext {
+            perf_report_blocked: None,
             has_repo: true,
             file_shown: true,
             find_in_view: true,

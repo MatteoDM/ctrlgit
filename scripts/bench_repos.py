@@ -23,6 +23,11 @@ skill), with `git fast-import`, in a few seconds:
                                    in 50 top folders, `kept` of them checked out (default 2), 40
                                    files of the cone edited and 2 untracked; `sparse_index` 1
                                    writes the index sparse: the refresh's status
+  files    <dir> [files] [commits]  `files` tracked files (default 100000) all checked out, in 50
+                                   folders of 20 subfolders, over `commits` commits (default
+                                   1000), 20 of them edited and 2 untracked: the repository the
+                                   thresholds of criterion 3 of the 1.0 are set on, for the
+                                   Performance Report (Help menu)
 
 Run the benchmarks against them, in release mode:
 
@@ -174,6 +179,32 @@ def sparse(repo, files=100000, kept=2, sparse_index=0):
             f.write("new\n")
 
 
+def files(repo, files=100000, commits=1000):
+    """`files` files checked out, the first commit adding them all and each later one editing a
+    file; then 20 files edited and 2 untracked in the working tree."""
+    importer = init(repo)
+    write = importer.stdin.write
+    path = lambda i: f"area{i % 50:02d}/sub{(i // 50) % 20:02d}/file_{i:06d}.txt"
+    for c in range(commits):
+        message = b"files\n" if c == 0 else f"edit {c}\n".encode()
+        write(f"commit refs/heads/main\ncommitter Bench <bench@example.invalid> "
+              f"{1700000000 + c * 60} +0000\ndata {len(message)}\n".encode() + message)
+        if c == 0:
+            blob(write, "README.md", b"top level\n")
+            for i in range(files):
+                blob(write, path(i), f"file {i}\n".encode() * 5)
+        else:
+            i = (c * 7919) % files
+            blob(write, path(i), f"file {i}, edit {c}\n".encode() * 5)
+    finish(importer, repo)
+    for i in range(20):
+        with open(os.path.join(repo, path(i * 4999 % files)), "a") as f:
+            f.write("uncommitted edit\n")
+    for i in range(2):
+        with open(os.path.join(repo, f"area0{i}", f"untracked_{i}.txt"), "w") as f:
+            f.write("new\n")
+
+
 def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False):
     importer = init(repo)
     write = importer.stdin.write
@@ -218,7 +249,7 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False
 
 if __name__ == "__main__":
     kinds = {"compare": compare, "history": history, "conflicts": conflicts, "sparse": sparse,
-             "merges": merges,
+             "merges": merges, "files": files,
              "conflicts-code": lambda repo, *counts: conflicts(repo, *counts, code=True)}
     if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)

@@ -161,6 +161,11 @@ impl CtrlGitApp {
         let left = self.repo_root.clone();
         let ctx = self.repaint.clone();
         let mut said = Said::default();
+        // Before the view is kept with the tab of the repository left: given back as the report
+        // found it.
+        if self.stop_perf_report_for_switch() {
+            said.names.push("the Performance Report".to_string());
+        }
         said.names.extend(self.close_dialogs_left(next));
         let CtrlGitApp {
             // About the repository shown, closed below.
@@ -173,6 +178,14 @@ impl CtrlGitApp {
             create_pr_kept,
             code_search,
             range_diff,
+            // The Performance Report measures the repository shown: stopped above, the view given
+            // back (its finished window names no repository and stays).
+            perf_report: _,
+            measure_only,
+            perf_report_window: _,
+            perf_sidebar_rect: _,
+            perf_inspector_rect: _,
+            perf_pointer_gone: _,
             large_repo,
             settings_state,
             // The dialogs, closed above by `close_dialogs_left`; one set aside while an answer
@@ -499,6 +512,7 @@ impl CtrlGitApp {
             super::code_search::put_away(search, &ctx);
         }
         take_left(range_diff, next, &mut said);
+        *measure_only = None;
         take_left(large_repo.window_about_a_repository(), next, &mut said);
         said.names
             .extend(settings_state.close_what_is_about_the_repository_left());

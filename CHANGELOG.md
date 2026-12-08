@@ -12,6 +12,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Performance Report** (*Help → Performance Report*, *Help: Performance Report* in the palette):
+  measures CtrlGit on the repository open, on your machine and with its antivirus, and copies a
+  short text to paste in a chat. It times the open until the graph is drawn, the status read by
+  CtrlGit and by `git status`, the longest frame while the graph and the lists scroll, and how
+  long the window stops on opening a diff, a stage, a discard of a file and the refresh after
+  them, each with the threshold of CtrlGit 1.0 and *pass* or *FAIL*; it adds the tracked files,
+  the versions of CtrlGit and git, the build, the system, and on Windows the antivirus. It
+  changes nothing in the repository: the stage and the discard are timed up to the job queue and
+  not run. It shows what it is measuring, with *Cancel*. A new *Help* menu holds it, with
+  *Keyboard Shortcuts*.
+- `scripts/bench_repos.py files`: a repository of 100 000 tracked files, all checked out, the
+  size the Performance Report's thresholds are set for.
+
 ### Changed
 - **A repository extension CtrlGit does not know is said in the confirmations.** In a
   repository at format version 1 with an `extensions.*` CtrlGit does not know, the questions

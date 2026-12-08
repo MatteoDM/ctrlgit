@@ -731,11 +731,21 @@ impl CtrlGitApp {
 
         self.remember_hidden_refs();
 
+        // A Performance Report running gives the view back first: its rows, selection and the
+        // graph's top as it found them.
+        let perf_top = if path != self.repo_root {
+            self.give_back_perf_view_before_switch()
+        } else {
+            None
+        };
         // The commit at the top of the graph left, before its rows go to the cache.
-        let top = self
-            .repo_state
-            .as_ref()
-            .and_then(|repo| self.graph_state.top_row(repo));
+        let top = match perf_top {
+            Some(top) => top,
+            None => self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| self.graph_state.top_row(repo)),
+        };
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();

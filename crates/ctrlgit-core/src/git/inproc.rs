@@ -679,6 +679,47 @@ pub fn unmerged_paths(root: &str) -> InprocResult<Vec<String>> {
     Ok(paths)
 }
 
+/// What the *Performance Report* says of the index: how many files it tracks (`git ls-files |
+/// wc -l`), whether it is a sparse index (whose folder entries count as one each), and its
+/// first regular file checked out, which the report times a stage and a discard of when no
+/// change is listed. Read only: the index file is not written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedFiles {
+    pub count: usize,
+    pub sparse: bool,
+    pub first_file: Option<String>,
+}
+
+/// [`TrackedFiles`] of the repository at `root`.
+pub fn tracked_files(root: &str) -> InprocResult<TrackedFiles> {
+    use gix::index::entry::{Flags, Mode, Stage};
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    let mut count = 0;
+    let mut last: Option<&gix::bstr::BStr> = None;
+    let mut first_file = None;
+    for entry in index.entries() {
+        let path = entry.path(&index);
+        // A conflicted file has up to three entries: one file.
+        if last != Some(path) {
+            count += 1;
+        }
+        last = Some(path);
+        if first_file.is_none()
+            && entry.stage() == Stage::Unconflicted
+            && matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+            && !entry.flags.contains(Flags::SKIP_WORKTREE)
+        {
+            first_file = Some(lossy(path));
+        }
+    }
+    Ok(TrackedFiles {
+        count,
+        sparse: index.is_sparse(),
+        first_file,
+    })
+}
+
 /// All conflict stage entries in the index grouped by path (`(mode, object_id, stage)`),
 /// as `git ls-files --unmerged -z` lists them.
 pub fn unmerged_stage_records(

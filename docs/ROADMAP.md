@@ -87,24 +87,11 @@ Tra parentesi, i client che ce l'hanno.
   revisione (passata sul PC aziendale), chiusa il 21/11/2026 senza passata: non ha più un posto
   dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
   binario di prova, da ricreare come dice la fase 7). Dal 07/12/2026 la misura del PC aziendale passa
-  dal *Performance Report* (voce qui sotto).
-
-- [ ] ***Performance Report*: misurare CtrlGit sul PC di lavoro** (scelto da Matteo il 07/12/2026 per
-  la 0.31; [`reviews/PROPOSTA_CRITERI_1_0.md`](reviews/PROPOSTA_CRITERI_1_0.md), criterio 3). Sul PC di
-  lavoro, con l'antivirus aziendale, non c'è Claude, e sul nodo Windows la protezione in tempo reale di
-  Defender resta spenta: senza questo comando il costo dell'antivirus non si misura. **Fatto quando**:
-  - un comando dell'app (palette, menu *Help*) misura sul repository aperto:
-    - l'apertura fino al grafo disegnato;
-    - la rilettura dello stato con il lettore in-process e con `git status`;
-    - i frame più lenti dello scorrimento del grafo e delle liste;
-    - il blocco della finestra su stage, discard di un file e apertura di un diff, su un file scelto
-      dal comando senza toccare il lavoro dell'utente;
-  - aggiunge al rapporto il numero di file tracciati, la versione di git, il sistema e l'antivirus
-    attivo;
-  - copia il rapporto negli appunti come testo breve, che Matteo incolla in una sessione;
-  - non cambia niente nel repository: un test lo prova;
-  - segue la skill `feature-completeness`, la guida per l'utente lo spiega, e c'è la voce nel
-    `CHANGELOG.md`.
+  dal *Performance Report*, che **ora c'è** (piano della 0.31, fase 2: *Help → Performance
+  Report*): legge lo stato con il lettore in-process e con `git status`, nove volte ciascuno a
+  turno, e dà mediane, massimi e il rapporto contro la soglia di 1,2 ×, con `core.fscache`,
+  `core.untrackedCache`, `core.fsmonitor`, `index.sparse` e l'antivirus attivo. Si decide con il
+  testo che Matteo incolla dal PC di lavoro, confrontato con quello dei nodi (fase 3).
 
 ### Media priorità
 
@@ -588,6 +575,32 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **Ciò che il *Performance Report* non misura** (piano della 0.31, fase 2, 08/12/2026). Il
+  report misura le quattro soglie del criterio 3 come sono scritte; restano fuori, con il motivo:
+  - **l'apertura a freddo**: rilascia le maniglie gix e le cache di CtrlGit, ma la cache dei file
+    del sistema resta calda (svuotarla chiede i diritti di amministratore), e non conta la
+    creazione della scheda, il watcher e il controllo della fiducia, che girano su thread loro;
+  - **la rilettura dello stato "dopo una modifica"**: il report non modifica file, quindi legge lo
+    stato com'è (i due lettori guardano comunque ogni file);
+  - **il lavoro vero di stage e discard**, cioè quanto aspetta l'utente e non quanto si ferma la
+    finestra: il `git add` o il `git checkout -- file` sul worker, che leggono e riscrivono tutto
+    l'indice (diversi MB su 100 000 file) passando da `index.lock`, proprio le scritture che
+    l'antivirus aziendale scansiona; e il refresh dopo una modifica vera (quello misurato gira su
+    un albero fermo). Scelto da Matteo l'08/12/2026: la fase 2 si chiude senza. La strada proposta
+    (A): il vero `git add` con `GIT_INDEX_FILE` su una copia dell'indice nella cartella temporanea
+    del sistema, su un file tracciato senza modifiche (nessun oggetto scritto in `.git`), e per il
+    discard la stessa riscrittura più `git checkout-index --prefix=<temp>/`; il testo dice che la
+    copia sta fuori dal repository (un antivirus con la cartella dei progetti esclusa la vede
+    diversamente). Scartata la strada B (stage e unstage veri sul repository: riscrive l'indice);
+  - **il commit, il push, il fetch, il checkout**: scrivono, e il report non cambia niente;
+  - **la memoria** (l'heap del processo) e il disco (SSD o no);
+  - **l'antivirus su Linux e macOS** (nessuna lettura: il criterio 3 parla di Windows);
+  - **il `git status` con l'fsmonitor dell'utente**: il report fa girare `git status` come CtrlGit
+    (`core.fsmonitor=false`), e lo dice; con un fsmonitor acceso quello del terminale può essere
+    più veloce, e il confronto a 1,2 × è contro il `git status` di CtrlGit.
+  **Fatto quando** i numeri della fase 3 e del PC di lavoro dicono se una di queste serve, e
+  quella entra nel report, o la voce va nei *Limiti noti*.
 
 - [ ] ***Save and mark resolved* e *Mark resolved* girano ancora sul thread della finestra**
   (06/12/2026, dalla sessione che ha portato i lati di un conflitto e *Restart* nella coda del

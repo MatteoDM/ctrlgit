@@ -205,7 +205,7 @@ impl CtrlGitApp {
         self.start_refresh(false, false);
     }
 
-    fn start_refresh(&mut self, announce: bool, full: bool) {
+    pub(super) fn start_refresh(&mut self, announce: bool, full: bool) {
         if self.repo_root.is_empty() {
             return;
         }
