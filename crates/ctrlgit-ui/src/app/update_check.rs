@@ -1,6 +1,6 @@
 //! The notice of a new version of CtrlGit (`ctrlgit_core::update_check`): the latest release on
 //! GitHub, read on a thread — when the window opens if the last look is a day old, then once a
-//! day while it stays open, and when asked (*File → Check for Updates*). A newer release is said
+//! day while it stays open, and when asked (*Help → Check for Updates*). A newer release is said
 //! in the status bar, with a link to its page; CtrlGit never updates itself.
 
 use super::*;

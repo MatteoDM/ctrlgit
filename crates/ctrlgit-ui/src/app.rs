@@ -1019,6 +1019,11 @@ pub struct CtrlGitApp {
     pub(crate) perf_inspector_rect: Option<Rect>,
     /// The report moved the pointer: it leaves the window on the next frame.
     pub(crate) perf_pointer_gone: bool,
+    /// The lines a wheel notch scrolls in the system's mouse settings (Windows), read at the
+    /// start and each time the window comes back to the front, where they may have changed.
+    system_wheel: crate::scroll::SystemWheel,
+    /// Whether a trackpad gesture is going on, as egui sees it (`scroll::PixelGesture`).
+    pixel_gesture: crate::scroll::PixelGesture,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
     /// The local branch *Set Upstream…* sets, while the palette asks the remote branch.
@@ -1700,6 +1705,8 @@ impl CtrlGitApp {
             perf_sidebar_rect: None,
             perf_inspector_rect: None,
             perf_pointer_gone: false,
+            system_wheel: crate::scroll::SystemWheel::read(),
+            pixel_gesture: crate::scroll::PixelGesture::default(),
             take_file_path: None,
             upstream_of: None,
             save_version_pick: None,
@@ -5306,10 +5313,31 @@ impl eframe::App for CtrlGitApp {
     }
 
     /// While the startup animation plays, its keys and clicks skip it and reach nothing else.
-    /// While the Performance Report scrolls the lists, its wheel events, as the mouse's.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    /// The wheel and the trackpad scroll as far as the system's other apps (`scroll.rs`).
+    /// While the Performance Report scrolls the lists, its wheel events, as the mouse's: after
+    /// the scaling, so it measures the same distances on every machine.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if let Some(splash) = self.splash.as_mut() {
             splash.take_input(raw_input);
+        }
+        let (mut focused, mut wheel) = (false, false);
+        for event in &raw_input.events {
+            focused |= matches!(event, egui::Event::WindowFocused(true));
+            wheel |= matches!(event, egui::Event::MouseWheel { .. });
+        }
+        if focused {
+            self.system_wheel = crate::scroll::SystemWheel::read();
+        }
+        if wheel {
+            let time = raw_input.time.unwrap_or_else(|| ctx.input(|i| i.time));
+            self.pixel_gesture
+                .start_where_missing(&mut raw_input.events, time);
+            crate::scroll::WheelScaling {
+                speed: self.config.scroll_speed,
+                zoom_factor: ctx.zoom_factor(),
+                system: self.system_wheel,
+            }
+            .apply(&mut raw_input.events);
         }
         if let Some(report) = self.perf_report.as_mut() {
             report.give_input(raw_input);

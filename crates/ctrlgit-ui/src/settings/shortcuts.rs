@@ -66,7 +66,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::NewTab, Shortcut::CloseTab]),
         action: "New / Close Repository Tab",
         context: "Global",
-        description: "Open another repository in a new top-bar tab, or close the active tab",
+        description: "Open another repository in a new top-bar tab (as Open Repository and the tab bar's +), or close the active tab",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::NextTab, Shortcut::PreviousTab]),

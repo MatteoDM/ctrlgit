@@ -234,6 +234,26 @@ pub(super) fn render_appearance_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &[
+            "scroll",
+            "scrolling",
+            "wheel",
+            "mouse",
+            "trackpad",
+            "touchpad",
+            "speed",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Scrolling",
+            "How far the mouse wheel and the trackpad move the graph, lists, diffs, the editor and the terminal",
+            |ui| changed |= render_scroll_speed_row(ui, config),
+        );
+    }
+
     if matches_filter(filter, &["stash", "toolbar", "scm", "quick actions"]) {
         card_frame(
             ui,
@@ -644,6 +664,41 @@ fn render_startup_animation_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool
                 config.startup_animation = pace.setting().to_string();
                 changed = true;
             }
+        }
+    });
+    changed
+}
+
+/// *Scroll Speed*: a percentage of the default distance (a wheel notch as far as a browser's),
+/// in steps of 10%, applied at once.
+fn render_scroll_speed_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let title = "Scroll Speed";
+    let desc = "How far one mouse-wheel notch or a trackpad swipe scrolls, in every view; 100% scrolls as far as a browser, whatever the interface zoom";
+    if !row_shown(title, desc) {
+        return false;
+    }
+    let range = ctrlgit_core::config::SCROLL_SPEED_RANGE;
+    let percent_range = *range.start() * 100.0..=*range.end() * 100.0;
+    let mut percent = (config.scroll_speed.clamp(*range.start(), *range.end()) * 100.0).round();
+    let control_w = slider_width(
+        ui,
+        [
+            format!("{:.0}", percent_range.start()),
+            format!("{:.0}", percent_range.end()),
+        ],
+        "%",
+    );
+    let mut changed = false;
+    labeled_row(ui, title, desc, control_w, |ui| {
+        let response = ui.add(
+            egui::Slider::new(&mut percent, percent_range)
+                .step_by(10.0)
+                .suffix("%"),
+        );
+        crate::icons::name_field(ui, &response, title);
+        if response.changed() {
+            config.scroll_speed = (percent / 10.0).round() / 10.0;
+            changed = true;
         }
     });
     changed

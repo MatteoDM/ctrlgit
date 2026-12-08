@@ -20,6 +20,7 @@ pub mod markdown;
 pub mod modals;
 pub mod popup;
 pub mod rebase_editor;
+pub mod scroll;
 pub mod settings;
 pub mod sidebar;
 pub mod splash;

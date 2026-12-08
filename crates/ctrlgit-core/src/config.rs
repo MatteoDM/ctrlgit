@@ -21,6 +21,8 @@ pub const UI_ZOOM_MAX: f32 = 1.8;
 /// Bounds of `ctrlgit.ui.fontSize` and `ctrlgit.editor.fontSize`.
 pub const UI_FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 10.0..=22.0;
 pub const EDITOR_FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 9.0..=24.0;
+/// Bounds of `ctrlgit.ui.scrollSpeed`: half and three times the default distance.
+pub const SCROLL_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
 /// Application version recorded alongside exported/saved settings.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -819,6 +821,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.ui.zoomFactor", default = "default_ui_zoom_factor")]
     pub ui_zoom_factor: f32,
 
+    /// How far the mouse wheel and the trackpad scroll, relative to the default (`1.0`, as a
+    /// browser does): every view, whatever the interface zoom.
+    #[serde(rename = "ctrlgit.ui.scrollSpeed", default = "default_scroll_speed")]
+    pub scroll_speed: f32,
+
     /// The animation the window opens with: `cinematic` (2.4 s), `quick` (1.3 s) or `off`. Any
     /// key or click skips it. An unknown value is `cinematic`.
     #[serde(
@@ -1147,6 +1154,12 @@ impl AppConfig {
             default_ui_zoom_factor(),
         );
         clamp_f32(
+            &mut self.scroll_speed,
+            *SCROLL_SPEED_RANGE.start(),
+            *SCROLL_SPEED_RANGE.end(),
+            default_scroll_speed(),
+        );
+        clamp_f32(
             &mut self.editor_font_size,
             *EDITOR_FONT_SIZE_RANGE.start(),
             *EDITOR_FONT_SIZE_RANGE.end(),
@@ -1456,6 +1469,9 @@ fn default_sidebar_width() -> f32 {
 fn default_ui_zoom_factor() -> f32 {
     1.0
 }
+pub fn default_scroll_speed() -> f32 {
+    1.0
+}
 pub fn default_ui_font_size() -> f32 {
     16.0
 }
@@ -1633,6 +1649,7 @@ impl Default for AppConfig {
             repository_refresh_interval_seconds: default_repository_refresh_interval_seconds(),
             sidebar_width: default_sidebar_width(),
             ui_zoom_factor: default_ui_zoom_factor(),
+            scroll_speed: default_scroll_speed(),
             ui_font_size: default_ui_font_size(),
             ui_theme: default_ui_theme(),
             startup_animation: default_startup_animation(),
@@ -2613,10 +2630,27 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_speed_edited_by_hand_is_held_to_the_slider() {
+        let (config, _) = parse_config(r#"{"ctrlgit.ui.scrollSpeed": 10.0}"#);
+        assert_eq!(config.scroll_speed, *SCROLL_SPEED_RANGE.end());
+        let (config, _) = parse_config(r#"{"ctrlgit.ui.scrollSpeed": 0.0}"#);
+        assert_eq!(config.scroll_speed, *SCROLL_SPEED_RANGE.start());
+        let mut config = AppConfig {
+            scroll_speed: f32::NAN,
+            ..AppConfig::default()
+        };
+        assert!(config.sanitize());
+        assert_eq!(config.scroll_speed, default_scroll_speed());
+        let (config, _) = parse_config(r#"{"ctrlgit.ui.scrollSpeed": 1.7}"#);
+        assert_eq!(config.scroll_speed, 1.7, "a speed in range stays as it is");
+    }
+
+    #[test]
     fn older_config_files_get_the_default_sizes() {
         let config: AppConfig = serde_json::from_str(r#"{"ctrlgit.sidebarWidth":240.0}"#).unwrap();
 
         assert_eq!(config.ui_zoom_factor, 1.0);
+        assert_eq!(config.scroll_speed, 1.0, "the default scroll speed");
         assert_eq!(config.pull_mode, "gitConfig");
         assert!(!config.git_skip_hooks_when_replaying);
         assert!(config.git_save_credentials);

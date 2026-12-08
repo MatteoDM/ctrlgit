@@ -1552,6 +1552,7 @@ fn e2e_compare_edit_mode_keeps_the_line_at_the_top() {
         open_compare(&mut d);
         let wheel = |d: &mut Driver, delta: Vec2| {
             d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+            let delta = d.pixels_for_points(delta);
             d.step(vec![Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta,

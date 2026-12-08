@@ -132,6 +132,7 @@ fn e2e_the_palette_offers_only_what_opens_a_repository_without_one() {
 
             palette_with(&mut d, "");
             assert!(d.has("File: Open Repository…"), "{:?}", d.visible_labels());
+
             let listed: Vec<PaletteCommand> = d
                 .app
                 .command_palette
@@ -141,6 +142,20 @@ fn e2e_the_palette_offers_only_what_opens_a_repository_without_one() {
                 .collect();
             assert!(listed.contains(&PaletteCommand::InitRepo));
             assert!(listed.contains(&PaletteCommand::CloneRepo));
+            // Looks at CtrlGit's releases, under Help as in the menu.
+            assert!(listed.contains(&PaletteCommand::CheckForUpdates));
+            assert!(
+                PaletteCommand::CheckForUpdates
+                    .title()
+                    .starts_with("Help: Check for Updates")
+            );
+            // One command opens a repository, in a tab of its own.
+            assert!(
+                !listed
+                    .iter()
+                    .any(|command| command.title().contains("New Repository Tab")),
+                "{listed:?}"
+            );
             assert!(!listed.contains(&PaletteCommand::Push));
             assert!(!listed.contains(&PaletteCommand::Commit));
             assert!(

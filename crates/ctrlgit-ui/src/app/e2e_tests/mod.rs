@@ -521,6 +521,13 @@ impl Driver {
         }
     }
 
+    /// The pixels a trackpad sends to scroll `points` (`crate::scroll` multiplies them): for the
+    /// tests that move a view by an exact distance with a pixel wheel event.
+    fn pixels_for_points(&self, points: Vec2) -> Vec2 {
+        points
+            / (crate::scroll::PIXEL_POINTS * self.ctx.zoom_factor() * self.app.config.scroll_speed)
+    }
+
     fn step(&mut self, events: Vec<Event>) {
         self.step_with(events, |_| {});
     }
@@ -2238,6 +2245,7 @@ mod repo_management;
 mod repos;
 mod restore;
 mod rewrite;
+mod scrolling;
 mod sections;
 mod settings;
 mod ssh;

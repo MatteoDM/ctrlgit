@@ -378,7 +378,7 @@ pub(super) fn render_general_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Check for new versions",
-                    "Once a day, read the latest release of CtrlGit on GitHub and say in the status bar when a newer one is out, with a link to its page. CtrlGit never updates itself; File > Check for Updates looks now",
+                    "Once a day, read the latest release of CtrlGit on GitHub and say in the status bar when a newer one is out, with a link to its page. CtrlGit never updates itself; Help > Check for Updates looks now",
                     &mut config.update_check,
                 );
             },

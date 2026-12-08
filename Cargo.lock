@@ -1224,6 +1224,7 @@ dependencies = [
  "unicode-general-category",
  "vt100",
  "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

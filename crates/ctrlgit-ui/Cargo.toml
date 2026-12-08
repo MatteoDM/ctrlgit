@@ -46,6 +46,10 @@ vt100 = "0.18"
 # overrides, zero-width spaces): the Unicode category of a character. egui's text already uses it.
 unicode-general-category = "1.1"
 
+[target.'cfg(windows)'.dependencies]
+# The lines a wheel notch scrolls, as set in Windows' mouse settings (scroll.rs).
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 # egui-winit reads what window_state.rs writes (its tests).
 egui-winit = { version = "0.37.0", default-features = false, features = ["serde"] }

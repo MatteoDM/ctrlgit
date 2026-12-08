@@ -23,7 +23,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | :--- | :--- | :--- | :--- |
 | 1 | Il guard e le versioni di git (criterio 2) | M | fatta: script delle due git (2.45.4 e 2.56.1, tutti i test di `ctrlgit-core` passano), minimo provato 2.45, riga delle estensioni sconosciute nelle conferme, avviso rivisto |
 | 2 | Il *Performance Report* | L | fatta: *Help → Performance Report* e la palette; apertura, stato con i due lettori, frame dello scorrimento, blocco della finestra su diff, stage, discard e refresh dopo, con le soglie; antivirus su Windows; non cambia il repository (sette test e2e, e la prova in release sul repository di 100 001 file del nodo Linux: ogni file identico, `.git` compreso); `bench_repos.py files` per i 100 000 file |
-| 2b | Lo scorrimento lento e due errori dei menu | S–M | da fare |
+| 2b | Lo scorrimento lento e due errori dei menu | S–M | fatta nel codice, **manca la prova di Matteo**: pixel × 3 (× 1 su macOS) senza la divisione per lo zoom, righe per scatto di Windows, *Scroll Speed* in *Appearance*; *File* con una sola *Open Repository…* (`Ctrl+O`), *Check for Updates* in *Help*; misure e scelte in *Decisioni prese* |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
 | 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
@@ -227,3 +227,43 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   fase 2; dentro entrano anche due errori evidenti dei menu (il doppione *New Repository Tab…* /
   *Open Repository…* e *Check for Updates* in *Help*). La revisione completa dell'interfaccia resta
   nella candidata alla 1.0.
+- 08/12/2026, fase 2b, **le misure prima della correzione** (stesso repository di 400 commit,
+  righe del grafo di 28 punti, zoom 100% = scala 1,1):
+
+  | Dove | Input | Unità | CtrlGit prima | Riferimento |
+  | :--- | :--- | :--- | :--- | :--- |
+  | Windows (nodo, 96 DPI, 3 righe per scatto) | 1 scatto (desk agent, `mouse_event` 120) | righe | 109 px = 99 punti = 3,5 righe | Chromium: 100 px (sorgente, `lines × 100/3`); Esplora file: 3 righe |
+  | Windows | 4 scatti | righe | 440 px = 400 punti | 400 px |
+  | Linux, Xvfb (X11) | 1 scatto (XTest) | righe, contate due volte | 220 px = 200 punti | Chromium 120 px; Nautilus 59 px (finestra di 490 px) |
+  | Wayland, trackpad | gesto | pixel | 1 pixel → 0,91 punti (÷ zoom; a 150%: 0,61) | GTK 4: 1 pixel per pixel; Chromium: ÷ 10 × 120, circa 12 |
+  | macOS, trackpad | gesto | pixel | 1 punto → 0,91 punti (÷ zoom) | le app di Apple: 1 punto per punto |
+
+  La causa della regia vale per i pixel (Wayland, macOS) e per lo zoom; **non per la rotella su
+  Windows**, che winit manda sempre a righe (anche il touchpad di precisione e le rotelle ad alta
+  risoluzione, come frazioni di scatto) e che scorreva già quanto Chromium. Su Windows però winit
+  ignora le righe per scatto di sistema, che Chromium ed Esplora file seguono. Su Xvfb winit conta
+  due volte lo scatto simulato (il pulsante e il valutatore di XTest): con una rotella vera X11
+  marca il pulsante come emulato e winit lo scarta. Un trackpad vero non si può generare sui nodi:
+  Wayland e macOS li prova Matteo.
+- 08/12/2026, fase 2b, **la correzione**: `scroll.rs`, nell'`raw_input_hook` prima che egui legga
+  gli eventi (il Performance Report aggiunge i suoi dopo, non scalati): i pixel × 3 (× 1 su macOS,
+  come le app di Apple) × lo zoom di egui, che egui-winit aveva diviso; le righe × le righe per
+  scatto di Windows ÷ 3 (*una schermata* diventa una pagina), lette all'avvio e quando la finestra
+  torna davanti; tutto × *Scroll Speed*. Con `Ctrl`/`⌘` la rotella resta di egui (zoom) e non si
+  tocca. La morbidezza di egui resta: le misure non dicono che conti (il problema era la distanza).
+  Costo: qualche moltiplicazione per evento della rotella, niente nei frame senza. Un gesto del
+  trackpad che winit manda senza `Start` (Wayland, dopo uno scatto della rotella) ne riceve uno, o
+  egui lo spalmerebbe e ne perderebbe una parte alla fine del gesto. Non distinguibile da winit: una
+  rotella ad alta risoluzione su Wayland arriva come pixel (circa 140 punti per scatto invece di 100),
+  da guardare nella prova di Matteo (voce della roadmap).
+- 08/12/2026, fase 2b, ***Scroll Speed***: `ctrlgit.ui.scrollSpeed`, 50–300% a passi del 10%,
+  predefinito 100%, in *Appearance* (una scheda *Scrolling*, accanto a zoom e dimensione del testo);
+  la palette la trova in *Preferences: Color Theme and Appearance (Zoom, Scroll Speed)*.
+- 08/12/2026, fase 2b, **la scorciatoia**: in *File* resta *Open Repository…* con `Ctrl+O` (`⌘O`),
+  la scorciatoia che i client git usano per aprire un repository; in CtrlGit un repository aperto
+  va sempre in una scheda sua, quindi la voce fa già ciò che faceva *New Repository Tab…*.
+  `Ctrl+T` non sparisce: resta il tasto del `+` della barra delle schede, come nei client git (dove
+  `Ctrl+T` è la scheda nuova), e la pagina delle scorciatoie dice che fa la stessa cosa. Il doppione
+  della palette, *Tabs: New Repository Tab…*, è tolto. *Check for Updates* è in *Help* (anche
+  quando *Help* sta dentro *File*, con la barra stretta) e nella palette *Help: Check for Updates*.
+
