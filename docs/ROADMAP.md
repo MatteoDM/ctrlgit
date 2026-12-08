@@ -123,6 +123,9 @@ Tra parentesi, i client che ce l'hanno.
     (`open_repository_dialog`, `app/top_bar.rs`), con due scorciatoie diverse;
   - *Check for Updates* sta in *File* e non nel menu *Help*, che la fase 2 della 0.31 ha aggiunto per il
     *Performance Report*;
+
+  (questi due li corregge la fase 2b della 0.31, scelta di Matteo dell'08/12/2026; il resto della
+  revisione resta qui)
   - con la barra stretta *View* (e *Help*) finiscono dentro *File*.
 
   **Che cosa guarda**, nella finestra vera:
@@ -150,6 +153,12 @@ Tra parentesi, i client che ce l'hanno.
 
   **Quando**: prima del blocco delle funzionalità della candidata alla 1.0, perché cambia cose che si
   vedono. La revisione è in sola lettura e si può fare prima.
+
+- [ ] **Lo scorrimento è lento, con la rotella e con il trackpad** (Matteo, 08/12/2026: "va poco", su
+  ogni macchina e sistema, in tutte le viste). È la fase 2b del piano della 0.31
+  ([`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)), che ha la causa probabile e il **Fatto quando**:
+  lo scatto di 100 punti (`theme.rs`, `WHEEL_NOTCH_POINTS`) vale solo per gli eventi "a righe"; il
+  trackpad e molte rotelle arrivano "a pixel" e scorrono 1:1, divisi per la scala della finestra.
 
 - [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
   minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test

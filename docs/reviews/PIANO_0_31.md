@@ -68,6 +68,49 @@ Il punto delicato è misurare stage e discard senza toccare il lavoro dell'utent
 l'azione: la soglia del criterio 3 parla proprio del blocco della finestra. La sessione lo prova con la
 contro-revisione, e chiede a Matteo se serve un'altra strada.
 
+### Fase 2b: lo scorrimento lento e due errori dei menu
+
+Aggiunta da Matteo l'08/12/2026: lo scorrimento è lento, "va poco", su ogni macchina e sistema dove
+CtrlGit è installato, con la rotella e con il trackpad, in tutte le viste.
+
+**Causa probabile, trovata dalla regia leggendo il codice:**
+- `theme.rs` porta lo scatto della rotella a 100 punti (`line_scroll_speed`, `WHEEL_NOTCH_POINTS`), ma
+  egui lo applica solo agli eventi "a righe" (`MouseWheelUnit::Line`, `wheel_state.rs` di egui 0.37);
+- egui-winit traduce gli eventi "a pixel" (`PixelDelta`) in punti 1:1, divisi per la scala della finestra
+  (`MouseWheelUnit::Point`);
+- "a pixel" arrivano il trackpad e molte rotelle: Wayland/libinput, le rotelle ad alta risoluzione su
+  Windows. Lì nessuno moltiplica, e lo zoom dell'interfaccia riduce ancora il movimento.
+
+**Che cosa si fa:**
+- si misura prima, sul nodo Linux (Xvfb e, se c'è, Wayland) e sul nodo Windows: quali eventi arrivano,
+  di che unità, e quanti punti scorre la vista per uno scatto e per un gesto del trackpad, confrontati con
+  un browser e con Esplora file / un file manager;
+- si moltiplicano anche gli eventi a pixel, prima che egui li riceva (per esempio
+  `eframe::App::raw_input_hook`), in modo che rotella e trackpad scorrano come nelle app di riferimento,
+  in tutte le viste (grafo con il suo scroll in `graph/canvas.rs`, liste, diff, editor, terminale);
+- un'impostazione *Scroll speed* (skill `add-setting`), come la sensibilità della rotella di VS Code;
+- la morbidezza di egui resta (il problema è la distanza, non la morbidezza), a meno che le misure dicano
+  il contrario: allora si chiede a Matteo;
+- **due errori evidenti dei menu** (Matteo, 08/12/2026; la revisione completa dell'interfaccia resta nella
+  candidata alla 1.0, voce di roadmap "Revisione dell'interfaccia"):
+  - nel menu *File*, *New Repository Tab…* e *Open Repository…* chiamano la stessa funzione
+    (`open_repository_dialog`, `app/top_bar.rs`), con due scorciatoie diverse: resta una voce sola, con
+    il nome e la scorciatoia che usano i client git per aprire un repository in una scheda nuova. Si
+    controlla dove la scorciatoia che sparisce è usata (palette, barra delle schede, pagina delle
+    scorciatoie nelle Impostazioni, guida) e si sceglie che cosa fa, per esempio la stessa azione;
+  - *Check for Updates* passa da *File* al menu *Help*, aggiunto dalla fase 2.
+
+**Fatto quando:**
+- il rapporto ha la tabella prima/dopo: unità e punti per scatto e per gesto, su Linux e Windows, accanto
+  a quelli delle app di riferimento;
+- uno scatto e un gesto scorrono come nelle app di riferimento, con *Scroll speed* al valore predefinito;
+- un test e2e manda un evento a righe e uno a pixel e controlla di quanto scorrono il grafo e una lista,
+  anche con lo zoom dell'interfaccia diverso da 100%;
+- l'impostazione è nelle Impostazioni, nella guida e nel `CHANGELOG.md`;
+- nel menu *File* c'è una voce sola per aprire un repository e *Check for Updates* sta in *Help*, con
+  la palette, la guida, il `CHANGELOG.md` e i test di `feature-completeness` aggiornati;
+- Matteo l'ha provato sulla sua macchina e dice che va bene.
+
 ### Fase 3: la misura di base sui nodi
 
 Viene dopo la fase 2, così i numeri dei nodi vengono dallo stesso report che Matteo lancia al lavoro, e
