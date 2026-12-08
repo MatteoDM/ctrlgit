@@ -78,26 +78,6 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
-- [ ] **Dipendenza dalla versione di git del guard** (approvata da Matteo il 06/12/2026, da fare
-  dopo la release di quel giorno). Il guard dell'Hard Reset, dei discard e del rebase che mette da
-  parte i file prevede da sé che cosa git butterà, e per farlo ricopia regole di git
-  (`strbuf_realpath_forgiving`, `relative_url`, `is_nonbare_repository_dir`, come git accorcia i
-  nomi dei ref): se una git futura ne cambia una, la previsione sbaglia, fino a perdere ciò che la
-  conferma non ha nominato. Le scritture le fa sempre git; reftable e SHA-256 sono già gestiti
-  (`gitdir.rs`, `inproc.rs`). **Fatto quando**:
-  1. i test del guard e della semantica girano anche con la git più vecchia supportata e con
-     l'ultima uscita (per esempio in Docker sul nodo Windows, o qui), con scritto come si lanciano
-     e che cosa si fa quando esce una git nuova;
-  2. la versione minima di git è scritta nel README e controllata all'avvio, con un messaggio
-     chiaro (`ops/tools.rs` legge la versione ma non dichiara un minimo);
-  3. con un'estensione del repository (`extensions.*`) che CtrlGit non conosce il guard **non
-     rifiuta**: la conferma aggiunge una riga che dice che l'elenco di ciò che va perso potrebbe
-     essere incompleto, e decide l'utente; le estensioni note (`worktreeConfig`, `partialClone`,
-     `refStorage`, `objectFormat`…) vanno come oggi.
-
-  **Niente blocchi legati alla versione di git**: Matteo li ha esclusi, fermerebbero gli utenti a
-  ogni aggiornamento di Git for Windows.
-
 - [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
   (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
   sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su
@@ -134,6 +114,80 @@ Tra parentesi, i client che ce l'hanno.
   README mescola presentazione e configurazione, ARCHITECTURE e DEVELOPMENT vanno controllati dopo la
   ristrutturazione, e `docs/reviews/` è pubblico. **Fatto quando** è vero il "Fatto quando" del
   criterio 10. Si fa durante il periodo d'uso senza funzionalità nuove (criterio 7).
+
+- [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
+  minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test
+  di `ctrlgit-core` passano con 2.45.4 e 2.56.1 (`scripts/test-guard-with-git.sh`). Con una git più
+  vecchia gira, con l'avviso sopra il grafo (mai un blocco), ma i test trovano cose sbagliate. Test
+  falliti su 1672: 2.44.4: 4; 2.43.7: 4; 2.42.4: 35; 2.39.5: 44; 2.35.8: 81. Le git delle LTS:
+  **Debian 12 ha la 2.39** (provata con la 2.39.5; la git di Apple su macOS è la stessa), **Ubuntu
+  24.04 la 2.43** (provata con la 2.43.7); l'avviso lì compare a ogni avvio (*Dismiss* non si ricorda
+  fra un avvio e l'altro). Se diventa una fase della 0.31 o della candidata lo decide la regia con
+  Matteo. Ogni punto è chiuso quando il suo **Fatto quando** è vero; **la voce** è chiusa quando lo
+  script passa con la git più vecchia scelta e `RECOMMENDED_GIT`, README, guida e avviso scendono a
+  quella versione. Un fallimento si riproduce con `scripts/test-guard-with-git.sh --build <versione>`
+  e poi `scripts/test-guard-with-git.sh <versione>`.
+  1. **Push con lease sotto la 2.43** — **Debian 12 sì**, Ubuntu 24.04 no. Il controllo del *force
+     with lease* e la spiegazione di un push rifiutato (`ops::remote`, `ops::explain_push_refusal`)
+     passano a `git rev-list --stdin` un `--not`: la 2.35 e la 2.39 lo rifiutano ("options not
+     supported in --stdin mode": il push con lease fallisce), la 2.42 lo legge diversamente (un push
+     lecito rifiutato, una riscrittura presa per *OwnUnverified*). Circa 35 test di `test_push_ops.rs`
+     e `ops_workflows_e2e.rs`, più `the_commits_and_their_order_are_git_revlists_whatever_the_dates`
+     (`inproc_walk.rs`, che usa la stessa forma). **Fatto quando** i commit da escludere sono scritti
+     come `^<commit>`, che ogni git legge, e quei test passano con 2.35.8, 2.39.5 e 2.42.4.
+  2. **`safe.bareRepository` sotto la 2.38: sicurezza** — nessuna delle due LTS (la 2.39 l'ha).
+     CtrlGit passa `safe.bareRepository=explicit` per non aprire un repository bare nascosto in una
+     cartella senza `.git`; una git più vecchia ignora la chiave e le impostazioni di quel repository
+     girano (`repo_trust_what_git_takes.rs`, 3 test con la 2.35.8). **Fatto quando** con una git sotto
+     la 2.38 CtrlGit non lancia git in una cartella così (o la rifiuta prima), e i 3 test passano con
+     2.35.8.
+  3. **Il guard negli sparse checkout sotto la 2.37** — nessuna delle due LTS. Prima della 2.37 git
+     non tratta come normale un file *Skip Worktree* presente su disco: l'elenco di ciò che va perso
+     sbaglia (`working_tree_preview.rs`, 4 test con la 2.35.8). **Fatto quando** il guard segue la
+     regola della git che gira (`ops::git_version`) e i 4 test passano con 2.35.8 e 2.56.1.
+  4. **Letture che danno un risultato diverso da git sotto la 2.45** — **Debian 12 e Ubuntu 24.04**:
+     `a_folder_in_a_git_folder_gives_its_working_tree` (una cartella dentro `.git` apre la cartella
+     sopra invece del working tree, `hidden_bare_repository.rs`), `refresh_reads_match_git_test` (un
+     tag annidato letto in processo diversamente da git), `whole_conflicts_agree_with_git_on_random_merges`
+     (`git merge-file` fallisce su un caso casuale). Solo con la 2.44: l'anteprima dei conflitti del
+     rebase, dove `git merge-tree` rifiuta un albero come base ("expected commit type":
+     `a_rebase_preview_says_which_commit_stops_on_which_files`,
+     `the_conflict_preview_reads_the_branch_and_an_unambiguous_name_is_kept`). **Fatto quando** questi
+     test passano con 2.39.5, 2.43.7 e 2.44.4.
+  5. **I casi minori** — **Debian 12**: `git stash store` che accetta un commit che non è uno stash
+     (`lost_commits.rs`), gli id accorciati di `range-diff` (`range_diff.rs`), un drop continuato fino
+     in fondo che l'Undo non riconosce più come drop (`a_drop_continued_or_skipped_to_its_end_is_undone_as_a_drop`).
+     Solo sotto la 2.39: il drop e il suo Undo con i rami impilati senza `--update-refs` (prima della
+     2.38; 7 test di `drop_commits.rs` non controllano la versione), il fetch in background che scrive
+     `FETCH_HEAD` (il watcher si sveglia a ogni fetch, `refresh_ops.rs`), il clone sparse parziale
+     (`large_repos.rs`), un drop fermato da un hook (`test_hooks.rs`). **Fatto quando** ognuno fa con
+     la git vecchia ciò che la guida dice, o lo dice, e il suo test passa con 2.35.8.
+  6. **I test che danno per scontata una git nuova** — tutte le git sotto la 2.46:
+     `status_follows_show_untracked_files_in_process_and_with_git` scrive `status.showUntrackedFiles
+     =false`, che git accetta dalla 2.46 (va scritto `no`). Solo sotto la 2.39: il protocollo `file`
+     nei sottomoduli annidati delle fixture (`submodule_management.rs`, `submodule_push.rs`: 18 test),
+     le premesse sulla cache degli untracked (`refresh_git_view.rs`, `status_choice.rs`). **Fatto
+     quando** ogni test prova il comportamento della git che gira, o salta dicendo perché, e lo script
+     passa con la git più vecchia scelta.
+
+- [ ] **La riga delle estensioni sconosciute nelle domande dei sottomoduli** (contro-revisione della
+  fase 1 della 0.31, 08/12/2026). Le conferme che elencano ciò che va perso dicono, con
+  un'estensione del repository che CtrlGit non conosce, che l'elenco potrebbe essere incompleto
+  (`WorkingTreePreview::unknown_extensions`). Non lo dicono *Discard Submodule Changes*, *Delete
+  Submodule* e *Deinitialize* (`SubmoduleDiscardPreview`, `SubmoduleWorkLost`), che hanno letture
+  loro e dove git lavora anche nel repository del sottomodulo. **Fatto quando** quelle domande
+  leggono le estensioni del repository e del sottomodulo (`git::extensions::unknown_extensions`) e
+  aggiungono la stessa riga, con un test.
+
+- [ ] **Un URL relativo di sottomodulo con un solo remoto che non è `origin`, con git 2.45–2.50**
+  (piano della 0.31, fase 1, 08/12/2026). CtrlGit risolve un URL relativo di `.gitmodules` come
+  `git submodule sync` della 2.51 e successive (l'unico remoto); fino alla 2.50 git usa
+  `branch.<ramo>.remote`, altrimenti `origin` (`builtin/submodule--helper.c`,
+  `repo_get_default_remote`, controllato sul sorgente della 2.46.4). Con una git così e un solo
+  remoto con un altro nome, dopo *Sync URL* la riga resta con ⚠ `URL ≠`: falso allarme, niente si
+  perde. Il caso è saltato da `a_relative_url_is_resolved_as_git_submodule_sync_resolves_it` con git
+  più vecchie della 2.51. **Fatto quando** il confronto segue la regola della git che gira (la
+  versione è già nota, `ops::git_version`) e il test copre i due casi.
 
 - [ ] **L'autostash della configurazione che chiede: ciò che la correzione di I2 ha lasciato**
   ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), I2, corretto il 07/12/2026

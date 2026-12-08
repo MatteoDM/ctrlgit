@@ -21,7 +21,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
-| 1 | Il guard e le versioni di git (criterio 2) | M | da fare |
+| 1 | Il guard e le versioni di git (criterio 2) | M | fatta: script delle due git (2.45.4 e 2.56.1, tutti i test di `ctrlgit-core` passano), minimo provato 2.45, riga delle estensioni sconosciute nelle conferme, avviso rivisto |
 | 2 | Il *Performance Report* | L | da fare |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
@@ -126,3 +126,17 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
 ## Decisioni prese
 
 - 08/12/2026, Matteo: piano approvato in quest'ordine.
+- 08/12/2026, Matteo (fase 1): la git più nuova provata è l'ultima uscita, **2.56.1** (non la 2.56.0).
+- 08/12/2026, Matteo (fase 1): il **minimo provato è Git 2.45**, la prima versione con cui passano
+  tutti i test di `ctrlgit-core` (2.35.8: 81 falliti; 2.39.5: 44; 2.42.4: 35; 2.43.7 e 2.44.4: 4). Resta un
+  avviso, mai un blocco. Le cause sotto la 2.45 sono la voce di *Media priorità* "Le git più vecchie
+  della 2.45", ognuna con il suo *Fatto quando* e le LTS che tocca (Debian 12: 2.39; Ubuntu 24.04:
+  2.43); se diventa una fase della 0.31 o della candidata lo decide la regia con Matteo.
+- 08/12/2026, fase 1: i test "del guard e della semantica" sono **tutti i test di `ctrlgit-core`**
+  (unità e integrazione) più i 100 casi del generatore: il guard e le regole della skill
+  `git-semantics` stanno lì, e un elenco di file mancherebbe il test successivo. I test della UI
+  controllano le finestre, che leggono ciò che dice il core.
+- 08/12/2026, fase 1: la riga delle estensioni compare solo con `core.repositoryFormatVersion` ≥ 1
+  (provato con git vero: con la 0 git ignora un'estensione che non conosce), nelle conferme che
+  elencano ciò che va perso; a domanda spenta non si dice nulla; il rebase che mette da parte i file
+  non ha una domanda e non cambia. Le estensioni note sono le dieci della 2.56.1.

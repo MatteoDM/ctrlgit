@@ -108,6 +108,19 @@ app runs `hard_reset_unasked` (an empty preview): refused, naming what would go 
 whenever anything would go, `lost_staged` included. Tests: `tests/hard_reset.rs`, the generator's `HardReset`,
 `e2e_hard_reset_confirmation_*`, `e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`.
 
+**A repository extension CtrlGit does not know.** The guard copies rules of git; an
+`extensions.*` changes how git stores or reads the repository. git reads them from the common
+Git directory's `config` (no `include`): at `core.repositoryFormatVersion` 1 one git does not
+know refuses every command, at 0 git ignores it (a new extension is read only at 1 since git
+2.28). So an extension CtrlGit does not know (`git::extensions::KNOWN_EXTENSIONS`, the ten of git
+2.56) at version 1 adds a line to every question that lists what goes
+(`WorkingTreePreview::unknown_extensions`, `extensions_note`, read in process once per
+question): the list may be incomplete. Never a refusal (Matteo, 06/12/2026). A new git's
+extension joins the list once the guard handles it and `scripts/test-guard-with-git.sh` passes
+with that git. Tests: `tests/unknown_extensions.rs`,
+`every_guard_question_says_an_unknown_extension_may_leave_its_list_incomplete`;
+GIT_SEMANTICS_AUDIT.md, 57.
+
 **Discard of a submodule.** `git restore` and `git checkout -- <path>` leave a submodule at
 another commit and exit 0; every discard of files (one, *Discard all* of the list, the graph's
 *Discard all changes*) then puts it back at the commit the index records, `git submodule update

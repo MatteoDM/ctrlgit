@@ -5871,6 +5871,81 @@ mod trust_question_tests {
         });
     }
 
+    /// With a repository extension CtrlGit does not know, every question of the guard (a
+    /// discard, *Discard All*, a Hard Reset, an autostash, a stash) adds that its list may be
+    /// incomplete, after what it names, and is not refused; a refusal is said alone (criterion
+    /// 2 of the 1.0).
+    #[test]
+    fn every_guard_question_says_an_unknown_extension_may_leave_its_list_incomplete() {
+        use super::{DestructiveAction, GuardPreview, hard_reset_note};
+        use ctrlgit_core::ops::WorkingTreePreview;
+        let incomplete = "This repository uses an extension CtrlGit does not know \
+                          ('extensions.fancy'): if your git knows it, it may throw away files this \
+                          question does not name, so what it says may be incomplete; if it does \
+                          not, git refuses to run here.";
+        let preview = WorkingTreePreview {
+            lost: vec!["a.txt".to_string()],
+            unknown_extensions: vec!["extensions.fancy".to_string()],
+            ..Default::default()
+        };
+        let note = hard_reset_note(&preview).expect("a note");
+        assert!(
+            note.starts_with("Thrown away, as no commit holds it (1 file).")
+                && note.ends_with(incomplete),
+            "{note}"
+        );
+        for action in [
+            DestructiveAction::DiscardAll {
+                operation: None,
+                repositories: Vec::new(),
+            },
+            DestructiveAction::DiscardFiles(vec!["a.txt".to_string()]),
+        ] {
+            let read = GuardPreview::new(preview.clone(), &action, "/r", &["a.txt".to_string()]);
+            assert_eq!(read.note.as_deref(), Some(incomplete), "{action:?}");
+        }
+        let two = WorkingTreePreview {
+            unknown_extensions: vec!["extensions.a".to_string(), "extensions.b".to_string()],
+            ..Default::default()
+        };
+        assert!(
+            two.note().is_some_and(|note| note.starts_with(
+                "This repository uses extensions CtrlGit does not know ('extensions.a', \
+                 'extensions.b'): if your git knows them,"
+            )),
+            "{:?}",
+            two.note()
+        );
+        let unread = WorkingTreePreview {
+            unknown_extensions: vec![ctrlgit_core::git::extensions::UNREAD.to_string()],
+            ..Default::default()
+        };
+        assert!(
+            unread.note().is_some_and(|note| note.starts_with(
+                "CtrlGit could not look for the extensions this repository uses: its \
+                 configuration is larger than 16 MiB."
+            )),
+            "{:?}",
+            unread.note()
+        );
+        let refused = WorkingTreePreview {
+            unknown_extensions: vec!["extensions.fancy".to_string()],
+            ..WorkingTreePreview::refused("Nothing was reset: 'x/' is in its way.")
+        };
+        assert_eq!(
+            hard_reset_note(&refused).as_deref(),
+            Some("The reset can't run: 'x/' is in its way.")
+        );
+        let stash = super::super::git_autostash::GitAutostashRun::stash("Stash", true, |_| {
+            Ok(String::new())
+        });
+        let text = super::super::git_autostash::git_autostash_question(&stash, &preview);
+        assert!(
+            text.ends_with(&format!("and stash again.\n\n{incomplete}")),
+            "{text}"
+        );
+    }
+
     /// A Hard Reset's note says where each file goes once read: to the bin, lost for good with
     /// the bin off, a staged version with no file on disk lost whatever the bin, or nothing; and
     /// its question then no longer says it before the note (phase 2b, counter-review).

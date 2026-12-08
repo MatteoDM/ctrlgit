@@ -2298,3 +2298,24 @@ con i filtri non legge l'indice come `git add`). Test: `tests/conflict_sides.rs`
 `restart_conflict_resolution_restores_staged_three_way_and_delete_modify_conflicts`,
 `e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin`,
 `e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it`.
+
+### 57. Un'estensione del repository che CtrlGit non conosce (piano della 0.31, fase 1, 08/12/2026)
+
+Il guard prevede da sé che cosa git butterà; un'estensione (`extensions.*`) cambia come git salva
+o legge il repository, e una che CtrlGit non conosce può fargli buttare ciò che la conferma non
+nomina. Provato con Git 2.35.8 e 2.56.0 (`read_repository_format` in `setup.c`, letto dalla
+`config` della cartella comune, senza `include`): con `core.repositoryFormatVersion` 1
+un'estensione che git non conosce fa rifiutare ogni comando ("unknown repository extension
+found": `status` e `reset --hard` escono con errore e non toccano nulla); con la versione 0 git la
+ignora (dalla 2.28 un'estensione nuova si legge solo con la versione 1; `noop-v1`,
+`relativeWorktrees`, `submodulePathConfig` con la versione 0 fanno rifiutare la 2.56,
+`refStorage = true` è un valore che la 2.56 rifiuta). Quindi solo un repository alla versione 1 con
+un'estensione che CtrlGit non conosce, e che la git dell'utente conosce, può cambiare ciò che git
+fa. Decisione di Matteo (06/12/2026): **nessun rifiuto**. Ora le conferme che elencano ciò che va
+perso (discard, *Discard All*, Hard Reset, autostash e stash) aggiungono una riga che dice che
+l'elenco potrebbe essere incompleto, e che una git che non la conosce rifiuta di lavorare lì. Le
+dieci estensioni della 2.56 vanno come prima (`KNOWN_EXTENSIONS`). Letto in processo (`.git`,
+`commondir`, `config`), una volta per domanda. A domanda spenta non si dice nulla. Il rebase che
+mette da parte i file non ha una domanda: nel caso peggiore lascia fare a git ciò che git
+farebbe. Test: `tests/unknown_extensions.rs`,
+`every_guard_question_says_an_unknown_extension_may_leave_its_list_incomplete`.

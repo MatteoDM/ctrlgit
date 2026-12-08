@@ -64,6 +64,10 @@ pub struct WorkingTreePreview {
     /// Whether [`Self::refusal`] is the system's bin's, which would not keep the files: a
     /// question then no longer says they go there.
     pub refused_by_the_bin: bool,
+    /// The repository's extensions CtrlGit does not know
+    /// ([`crate::git::extensions::unknown_extensions`]): git may throw away what this read does
+    /// not name, so the question says its list may be incomplete. Never a refusal.
+    pub unknown_extensions: Vec<String>,
 }
 
 /// Something an action reaches and leaves as it is ([`WorkingTreePreview::kept`]).
@@ -258,6 +262,49 @@ impl WorkingTreePreview {
         if let Some(refusal) = &self.refusal {
             return Some(refusal.clone());
         }
+        let notes: Vec<String> = self
+            .kept_note(named)
+            .into_iter()
+            .chain(self.extensions_note())
+            .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
+
+    /// The sentence a question adds when the repository has extensions CtrlGit does not know
+    /// ([`Self::unknown_extensions`]); `None` otherwise. What git does with one (git 2.35 to
+    /// 2.56, `read_repository_format`): one it knows changes how it stores or reads the
+    /// repository, one it does not know refuses every command at format version 1.
+    pub fn extensions_note(&self) -> Option<String> {
+        if self.unknown_extensions.is_empty() {
+            return None;
+        }
+        if self.unknown_extensions == [crate::git::extensions::UNREAD] {
+            return Some(
+                "CtrlGit could not look for the extensions this repository uses: its \
+                 configuration is larger than 16 MiB. If one of them changes how git handles \
+                 files, git may throw away files this question does not name."
+                    .to_string(),
+            );
+        }
+        let one = self.unknown_extensions.len() == 1;
+        let names: Vec<String> = self
+            .unknown_extensions
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect();
+        Some(format!(
+            "This repository uses {} CtrlGit does not know ({}): if your git knows {}, it may \
+             throw away files this question does not name, so what it says may be incomplete; if \
+             it does not, git refuses to run here.",
+            if one { "an extension" } else { "extensions" },
+            names.join(", "),
+            if one { "it" } else { "them" },
+        ))
+    }
+
+    /// [`Self::note_besides`] without the extensions: what stays and why, what goes that a list
+    /// of changes does not show, and where the files go.
+    fn kept_note(&self, named: &[String]) -> Option<String> {
         let quoted = |paths: &[&str]| {
             let owned: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
             let list: Vec<&String> = owned.iter().collect();
@@ -631,7 +678,22 @@ pub fn working_tree_preview(
             super::working_tree_guard::hard_reset_preview(root, commit)
         }
     };
-    as_preview(previewed).map(|preview| refused_by_the_bin(root, preview))
+    as_preview(previewed)
+        .map(|preview| with_unknown_extensions(root, refused_by_the_bin(root, preview)))
+}
+
+/// `preview` with the extensions of the repository at `root` CtrlGit does not know
+/// ([`WorkingTreePreview::unknown_extensions`]), which its question names: read in process (the
+/// `.git` file, `commondir`, `config`), once per question, never a refusal. A submodule's own
+/// extensions are not read: the questions of the submodules have their own reads.
+pub(crate) fn with_unknown_extensions(
+    root: &str,
+    preview: WorkingTreePreview,
+) -> WorkingTreePreview {
+    WorkingTreePreview {
+        unknown_extensions: crate::git::extensions::unknown_extensions(Path::new(root)),
+        ..preview
+    }
 }
 
 /// `preview`, refused when the system's bin would not keep what it puts there

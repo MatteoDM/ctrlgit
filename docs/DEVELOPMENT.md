@@ -9,8 +9,9 @@ code is organised, see [ARCHITECTURE.md](ARCHITECTURE.md); for what the app does
 ## 1. Setup
 
 1. **Rust** 1.95 or newer (edition 2024; `rust-version` in `Cargo.toml`), installed with [rustup](https://rustup.rs).
-2. **Git** 2.35+ on `PATH`. CtrlGit runs the `git` command for every operation (older versions
-   run, but *Stash staged* needs 2.35 and remembering a password for the session needs 2.31).
+2. **Git** 2.45+ on `PATH`. CtrlGit runs the `git` command for every operation and is tested
+   from 2.45 on (older versions run, with a warning; *Stash staged* needs 2.35 and remembering a
+   password for the session needs 2.31).
 3. **Linux only**: the windowing and GPU libraries listed in the
    [README](../README.md#prerequisites).
 4. **VS Code** with the **rust-analyzer** extension. VS Code proposes it when you open the folder
@@ -140,6 +141,36 @@ trace of the commands CtrlGit runs, dozens of lines a case). The classes found a
 are left out by the named filters of `KNOWN` in the test; `CTRLGIT_INVARIANT_KNOWN=fail` counts
 them too. The generator's own two tests (same seed, same case; the minimization) build no
 repository and stay in the normal run.
+
+**Testing with other git versions.** The working tree's guard (the confirmations of the
+discards, *Discard All*, the Hard Reset, the autostash and the stash, and the rebase that sets
+files aside) foresees by itself what git throws away, copying rules of git. So its tests, and
+those of the git semantics rules, run with the oldest git CtrlGit is tested with (2.45.4,
+`RECOMMENDED_GIT` in `crates/ctrlgit-core/src/ops/tools.rs`) and the newest one released, each
+built from its sources into `~/.cache/ctrlgit-gits/<version>`:
+
+```bash
+scripts/test-guard-with-git.sh                  # 2.45.4 and the newest version in the cache
+scripts/test-guard-with-git.sh 2.56.1           # one version of the cache
+scripts/test-guard-with-git.sh --build 2.57.0   # download, check and build a version into the cache
+```
+
+It puts that git first on `PATH` (where CtrlGit and the tests' fixtures find it) and runs every
+test of `ctrlgit-core`, unit and integration, then the generator's 100 cases (*Generated
+invariants*, below); the numbers of each git are printed at the end, the output is in
+`target/git-versions/<version>.log`. All of `ctrlgit-core` rather than a list of files: the guard
+and the git semantics rules live there, and a list would miss the next test. The UI tests check
+the dialogs, which read what the core says. Building git needs a C compiler, `make` and the
+headers of zlib, curl and OpenSSL (`build-essential libz-dev libcurl4-openssl-dev libssl-dev`
+on Debian). On Windows the usual suite runs with the node's Git for Windows.
+
+**When a new git comes out**, before the next release:
+1. `scripts/test-guard-with-git.sh --build <version>`, then `scripts/test-guard-with-git.sh`.
+2. A test that fails is a defect to fix, in CtrlGit or in the test, never a test to skip: the
+   guard may now promise what that git does not do. Read the release notes for what changed.
+3. A new repository extension in that git (`setup.c`, `handle_extension`) goes into
+   `KNOWN_EXTENSIONS` (`crates/ctrlgit-core/src/git/extensions.rs`) once the guard handles it;
+   until then the confirmations say their list may be incomplete in a repository that uses it.
 
 **Init templates.** The `.gitignore` templates and the licenses of the Init tab are built into
 the binary from `crates/ctrlgit-core/templates/` (kept byte for byte by `.gitattributes`). To
