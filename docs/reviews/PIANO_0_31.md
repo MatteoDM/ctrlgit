@@ -23,7 +23,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | :--- | :--- | :--- | :--- |
 | 1 | Il guard e le versioni di git (criterio 2) | M | fatta: script delle due git (2.45.4 e 2.56.1, tutti i test di `ctrlgit-core` passano), minimo provato 2.45, riga delle estensioni sconosciute nelle conferme, avviso rivisto |
 | 2 | Il *Performance Report* | L | fatta: *Help → Performance Report* e la palette; apertura, stato con i due lettori, frame dello scorrimento, blocco della finestra su diff, stage, discard e refresh dopo, con le soglie; antivirus su Windows; non cambia il repository (sette test e2e, e la prova in release sul repository di 100 001 file del nodo Linux: ogni file identico, `.git` compreso); `bench_repos.py files` per i 100 000 file |
-| 2b | Lo scorrimento lento e due errori dei menu | S–M | fatta nel codice, **manca la prova di Matteo**: pixel × 3 (× 1 su macOS) senza la divisione per lo zoom, righe per scatto di Windows, *Scroll Speed* in *Appearance*; *File* con una sola *Open Repository…* (`Ctrl+O`), *Check for Updates* in *Help*; misure e scelte in *Decisioni prese* |
+| 2b | Lo scorrimento lento e due errori dei menu | S–M | fatta, provata da Matteo su Windows l'08/12/2026 (va bene; Wayland resta in roadmap): pixel × 3 (× 1 su macOS) senza la divisione per lo zoom, righe per scatto di Windows, *Scroll Speed* in *Appearance*; *File* con una sola *Open Repository…* (`Ctrl+O`), *Check for Updates* in *Help*; misure e scelte in *Decisioni prese* |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
 | 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
@@ -271,4 +271,5 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   `Ctrl+T` è la scheda nuova), e la pagina delle scorciatoie dice che fa la stessa cosa. Il doppione
   della palette, *Tabs: New Repository Tab…*, è tolto. *Check for Updates* è in *Help* (anche
   quando *Help* sta dentro *File*, con la barra stretta) e nella palette *Help: Check for Updates*.
-
+- 08/12/2026, Matteo (dopo la fase 2b): ha provato la build su Windows, lo scorrimento va bene. Resta in
+  roadmap la prova su Linux con Wayland ("Lo scorrimento: ciò che resta da provare").

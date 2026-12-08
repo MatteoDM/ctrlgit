@@ -155,22 +155,20 @@ Tra parentesi, i client che ce l'hanno.
   - un e2e con un provider GitLab finto clicca una MR della sidebar e la trova, e filtra con `!n`, `#n`
     e `n`.
 
-- [ ] **Lo scorrimento è lento, con la rotella e con il trackpad** (Matteo, 08/12/2026: "va poco", su
-  ogni macchina e sistema, in tutte le viste). È la fase 2b del piano della 0.31
-  ([`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)), fatta nel codice (`scroll.rs`, *Scroll Speed* in
-  *Appearance*): gli eventi a pixel scorrono 3 punti per pixel (1 su macOS) e non più divisi per lo zoom,
-  lo scatto segue le righe per scatto di Windows. **Resta aperta finché Matteo non l'ha provata** sulle
-  sue macchine e dice che va bene (l'ultimo punto del *Fatto quando*). Che cosa le misure non hanno
-  potuto provare, da guardare nella sua prova:
+- [ ] **Lo scorrimento: ciò che resta da provare** (fase 2b del piano della 0.31,
+  [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md); `scroll.rs`, *Scroll Speed* in *Appearance*). La
+  correzione è fatta e **Matteo l'ha provata su Windows l'08/12/2026: va bene**. Le misure dei nodi non
+  hanno potuto provare:
   - un trackpad e una rotella ad alta risoluzione veri **su Wayland** (il nodo Linux ha solo Xvfb, X11):
     il guadagno di 3 sta fra GTK 4 (1 pixel per pixel) e Chromium (circa 12); una rotella ad alta
     risoluzione (scatti non discreti) arriva come pixel, circa 47 per scatto, quindi circa 140 punti per
-    scatto invece di 100: se Matteo la trova troppo veloce, va riconosciuta a parte (da winit non si
-    distingue da un trackpad);
+    scatto invece di 100, e da winit non si distingue da un trackpad;
   - **macOS** (nessun nodo): lì il trackpad resta 1:1 come nelle app di Apple, solo corretto per lo zoom;
   - un **touchpad di precisione su Windows**: winit lo riceve come frazioni di scatto, come la rotella.
-  Se il valore predefinito va ancora poco su una di queste, si cambia la costante (`PIXEL_POINTS` o
-  `WHEEL_NOTCH_POINTS`), non il cursore.
+
+  **Fatto quando** Matteo l'ha provato su Linux con Wayland (Hyprland) con rotella e trackpad. Se il
+  valore predefinito non va, si cambia la costante (`PIXEL_POINTS` o `WHEEL_NOTCH_POINTS`), non il
+  cursore. macOS si prova quando c'è un Mac (criterio 6 della 1.0).
 
 - [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
   minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test
