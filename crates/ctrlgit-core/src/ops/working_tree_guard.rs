@@ -923,6 +923,8 @@ impl<'r> Guard<'r> {
             kept,
             refusal: None,
             refused_by_the_bin: false,
+            // Filled by the question's read (`with_unknown_extensions`).
+            unknown_extensions: Vec::new(),
         }
         .without_assumed_that_go()
     }

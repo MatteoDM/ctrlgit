@@ -460,13 +460,18 @@ pub(super) fn git_autostash_question(
     } else {
         what
     };
-    format!(
+    let question = format!(
         "{how} ({} file{}):\n{}\n{fate} To keep {them}, cancel, move {them} out of the \
          way{assumed}, and {again} again.",
         preview.lost.len(),
         if one { "" } else { "s" },
         names.join("\n"),
-    )
+    );
+    // An extension CtrlGit does not know: the list may be incomplete (criterion 2 of the 1.0).
+    match preview.extensions_note() {
+        Some(note) => format!("{question}\n\n{note}"),
+        None => question,
+    }
 }
 
 impl CtrlGitApp {

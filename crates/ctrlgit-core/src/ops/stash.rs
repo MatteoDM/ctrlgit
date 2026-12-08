@@ -86,8 +86,12 @@ pub fn stash_preview(
     include_untracked: bool,
     nothing_done: &str,
 ) -> AppResult<WorkingTreePreview> {
-    super::working_tree_guard::stash_preview(root, include_untracked, nothing_done)
-        .map(|preview| super::working_tree_preview::refused_by_the_bin(root, preview))
+    super::working_tree_guard::stash_preview(root, include_untracked, nothing_done).map(|preview| {
+        super::working_tree_preview::with_unknown_extensions(
+            root,
+            super::working_tree_preview::refused_by_the_bin(root, preview),
+        )
+    })
 }
 
 /// Whether `git stash push` of the whole working tree of `root` (with `include_untracked`,

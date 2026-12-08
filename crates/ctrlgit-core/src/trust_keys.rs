@@ -82,8 +82,8 @@ const SCOPED_SECTIONS: &[&str] = &["credential", "http", "sendemail", "sideband"
 /// remote named `--upload-pack=<command>` reaches git's command line wherever its name does.
 const SUBSECTION_READS_AS_AN_OPTION: &[&str] = &["remote"];
 
-/// Every key `git help --config` prints in Git 2.35 and in Git 2.56.1 (the minimum recommended and
-/// the latest), and the wildcards that stand for whole sections of messages and colours.
+/// Every key `git help --config` prints in Git 2.35 and in Git 2.56.1 (the oldest git CtrlGit
+/// was run with when it was made, and the latest), and the wildcards that stand for whole sections of messages and colours.
 /// Generated from those lists, then classified by hand; a key a newer git prints goes here.
 #[rustfmt::skip]
 const GIT_KEYS: &[(&str, Class)] = &[

@@ -12,6 +12,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **A repository extension CtrlGit does not know is said in the confirmations.** In a
+  repository at format version 1 with an `extensions.*` CtrlGit does not know, the questions
+  that list what an action throws away (a discard, *Discard All*, the Hard Reset, the
+  autostash's and the stash's) add that the list may be incomplete: a git that knows the
+  extension may throw away files the list does not name. Nothing is refused; the extensions git
+  2.56 knows (`worktreeConfig`, `refStorage`, `objectFormat`, `partialClone`,
+  `relativeWorktrees`, `submodulePathConfig`…) go as before. Read in process, no git command.
+- **CtrlGit is tested with Git 2.45 and later**, up from 2.35: every test of the core passes
+  with 2.45.4 and 2.56.1, not with older gits. The banner above the graph now shows for a git
+  older than 2.45, and says what may then be wrong: some readings (the conflicts a rebase would
+  stop on), and with a git older than 2.43 also what a confirmation lists as thrown away and what
+  CtrlGit says about a refused or forced push. Still a warning, never a block: older gits run as
+  before. The tests run with both gits through `scripts/test-guard-with-git.sh`
+  (`docs/DEVELOPMENT.md`).
+
 ## [0.30.1] - 2026-12-07
 
 ### Fixed

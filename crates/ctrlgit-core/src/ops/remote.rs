@@ -391,8 +391,12 @@ pub fn git_autostash_preview(
     written: Option<&[(String, bool)]>,
     nothing_done: &str,
 ) -> AppResult<WorkingTreePreview> {
-    super::working_tree_guard::git_autostash_preview(root, written, nothing_done)
-        .map(|preview| super::working_tree_preview::refused_by_the_bin(root, preview))
+    super::working_tree_guard::git_autostash_preview(root, written, nothing_done).map(|preview| {
+        super::working_tree_preview::with_unknown_extensions(
+            root,
+            super::working_tree_preview::refused_by_the_bin(root, preview),
+        )
+    })
 }
 
 /// *Stash Anyway* of the question that showed `shown` ([`git_autostash_preview`]), before the

@@ -5,6 +5,23 @@
 use super::*;
 use ctrlgit_core::ops::{GitInstallation, RECOMMENDED_GIT};
 
+/// What the banner says under the title of a git older than [`RECOMMENDED_GIT`]: that CtrlGit
+/// is tested from that version on, and what the tests found wrong with older ones
+/// (`scripts/test-guard-with-git.sh`, `docs/ROADMAP.md`): with 2.43 and 2.44 a few readings
+/// (the conflict preview of a rebase), below 2.43 also the confirmations' lists of what goes
+/// and what CtrlGit says about a push. A warning, never a block (Matteo, 06/12/2026).
+fn old_git_detail() -> String {
+    format!(
+        "CtrlGit is tested with Git {}.{} and later. Most of it works with an older git, but \
+         some of what it shows may be wrong (such as the conflicts a rebase would stop on), and \
+         with a git older than 2.43 also what a discard or a Hard Reset throws away, as its \
+         confirmation lists it, and what CtrlGit says about a refused or forced push. What needs \
+         a newer git (Stash Staged Changes) says so when used. Update Git, or choose a newer one \
+         in Settings → General.",
+        RECOMMENDED_GIT.0, RECOMMENDED_GIT.1
+    )
+}
+
 /// Where Git is downloaded from, for the banner's button.
 const GIT_DOWNLOAD_URL: &str = "https://git-scm.com/downloads";
 
@@ -72,9 +89,7 @@ impl CtrlGitApp {
                     "{version} is older than Git {}.{}",
                     RECOMMENDED_GIT.0, RECOMMENDED_GIT.1
                 ),
-                "Most of CtrlGit works; what needs a newer git (Stash Staged Changes) says so \
-                 when used. Update Git, or choose a newer one in Settings → General."
-                    .to_string(),
+                old_git_detail(),
                 warning(),
             ),
             _ => return,
@@ -138,5 +153,24 @@ impl CtrlGitApp {
                     }
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// An old git is said with what it may cost, and never blocks anything (criterion 2 of
+    /// the 1.0).
+    #[test]
+    fn an_old_git_is_said_with_the_guard_tested_from_the_recommended_version() {
+        let detail = super::old_git_detail();
+        assert!(
+            detail.starts_with("CtrlGit is tested with Git 2.45 and later.")
+                && detail.contains(
+                    "with a git older than 2.43 also what a discard or a Hard Reset throws away, \
+                     as its confirmation lists it, and what CtrlGit says about a refused or \
+                     forced push"
+                ),
+            "{detail}"
+        );
     }
 }

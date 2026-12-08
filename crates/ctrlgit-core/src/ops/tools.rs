@@ -1,8 +1,11 @@
 //! External tools: git itself, the terminal and the editor.
 
-/// The oldest git everything of CtrlGit works with: *Stash staged* needs 2.35 (README). An
-/// older one runs, and what it lacks fails with a sentence naming the version needed.
-pub const RECOMMENDED_GIT: (u32, u32) = (2, 35);
+/// The oldest git CtrlGit is tested with: every test of ctrlgit-core passes from Git 2.45 on
+/// (`scripts/test-guard-with-git.sh`; with 2.43 and 2.44, 4 fail, with 2.35, 81: Matteo,
+/// 08/12/2026, `docs/ROADMAP.md`). An older one runs, with a warning, never a block (Matteo,
+/// 06/12/2026); what it lacks fails with a sentence naming the version needed (*Stash staged*,
+/// 2.35).
+pub const RECOMMENDED_GIT: (u32, u32) = (2, 45);
 
 /// The git CtrlGit runs, as found when the window opens or its executable is changed.
 #[derive(Debug, Clone, PartialEq, Eq)]

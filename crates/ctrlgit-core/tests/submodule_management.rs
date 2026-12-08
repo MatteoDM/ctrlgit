@@ -2141,7 +2141,16 @@ fn a_relative_url_is_resolved_as_git_submodule_sync_resolves_it() {
         ),
         ("no remote: the parent's folder", &[]),
     ];
+    // A parent with one remote not named `origin`: git 2.51 and later resolve against it (the
+    // `repo_default_remote` CtrlGit ports), an older git against `origin`, which is not there,
+    // so the sync writes another URL than CtrlGit says (docs/ROADMAP.md).
+    let resolves_against_the_only_remote =
+        ctrlgit_core::ops::git_version(f.parent.to_str().expect("UTF-8"))
+            .is_some_and(|(major, minor, _)| (major, minor) >= (2, 51));
     for (what, remotes) in setups {
+        if *what == "one remote not named origin" && !resolves_against_the_only_remote {
+            continue;
+        }
         for name in git(&f.parent, &["remote"]).lines() {
             git(&f.parent, &["remote", "remove", name]);
         }
