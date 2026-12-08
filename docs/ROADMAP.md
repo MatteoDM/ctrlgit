@@ -141,6 +141,24 @@ Tra parentesi, i client che ce l'hanno.
   **Quando**: prima del blocco delle funzionalità della candidata alla 1.0, perché cambia cose che si
   vedono. La revisione è in sola lettura e si può fare prima.
 
+- [ ] **Il clic su una merge request di GitLab cerca `#numero`** (Matteo, 08/12/2026, con uno
+  screenshot su un repository di GIMP; piano della 0.31, fase 4). Il clic su una MR della sidebar
+  (`SidebarAction::ShowPullRequest`, `app/actions.rs`) apre *GitLab Merge Requests* con il filtro
+  `#3095` e lo stato *ALL*, ma la finestra confronta i numeri con `!` su GitLab (`prompt_modal.rs`,
+  `sign`): "No Merge Requests match the active filter". Lo stesso errore, più piccolo:
+  - il filtro della sidebar (`sidebar/mod.rs`, `num_str`) confronta sempre con `#`, quindi su GitLab
+    `!3095` non trova la MR che la sidebar stessa mostra come `!3095`;
+  - il suggerimento del campo dice "Search by #number" anche su GitLab.
+
+  Va controllato anche che cosa usa Azure DevOps, che nella sua interfaccia scrive le PR `!123`, e che
+  una MR fuori dalle 50 caricate dalla finestra si trovi lo stesso (oggi "Showing 0 of 50").
+  **Fatto quando**:
+  - il segno del numero viene da una funzione sola del provider, usata da sidebar, finestra, filtri e
+    suggerimenti;
+  - il clic su una MR la mostra nella finestra;
+  - un e2e con un provider GitLab finto clicca una MR della sidebar e la trova, e filtra con `!n`, `#n`
+    e `n`.
+
 - [ ] **Lo scorrimento è lento, con la rotella e con il trackpad** (Matteo, 08/12/2026: "va poco", su
   ogni macchina e sistema, in tutte le viste). È la fase 2b del piano della 0.31
   ([`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)), che ha la causa probabile e il **Fatto quando**:

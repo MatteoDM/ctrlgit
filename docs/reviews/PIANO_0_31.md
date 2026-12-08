@@ -149,6 +149,11 @@ lasciato*, e da quella di I2:
 
 Gli altri minori (5–11, 13–15, 19) restano in roadmap: non perdono contenuto, o sono rari.
 
+Entra anche un difetto segnalato da Matteo l'08/12/2026 (aggiunto alla fase dalla regia): **un clic su
+una merge request di GitLab nella sidebar apre la finestra delle merge request filtrata con `#3095`
+invece di `!3095`, e non trova nulla** (voce di roadmap "Il clic su una merge request di GitLab cerca
+`#numero`").
+
 **Fatto quando:** ogni punto rispetta il *Fatto quando* della sua voce di roadmap ed esce dalla roadmap.
 
 ### Fase 5: la revisione mirata e la release
