@@ -140,3 +140,7 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   (provato con git vero: con la 0 git ignora un'estensione che non conosce), nelle conferme che
   elencano ciò che va perso; a domanda spenta non si dice nulla; il rebase che mette da parte i file
   non ha una domanda e non cambia. Le estensioni note sono le dieci della 2.56.1.
+- 08/12/2026, Matteo (dopo la fase 1): i punti della voce "Le git più vecchie della 2.45" che toccano
+  Debian 12 (2.39) e Ubuntu 24.04 (2.43) sono la **prima fase della candidata alla 1.0**, non della
+  0.31: la 0.31 resta sulle misure, così il *Performance Report* arriva presto al lavoro. Stima della
+  regia: una fase M (il punto 1 è una correzione sola per circa 36 dei 44 test falliti con la 2.39).

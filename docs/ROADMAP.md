@@ -122,8 +122,9 @@ Tra parentesi, i client che ce l'hanno.
   falliti su 1672: 2.44.4: 4; 2.43.7: 4; 2.42.4: 35; 2.39.5: 44; 2.35.8: 81. Le git delle LTS:
   **Debian 12 ha la 2.39** (provata con la 2.39.5; la git di Apple su macOS è la stessa), **Ubuntu
   24.04 la 2.43** (provata con la 2.43.7); l'avviso lì compare a ogni avvio (*Dismiss* non si ricorda
-  fra un avvio e l'altro). Se diventa una fase della 0.31 o della candidata lo decide la regia con
-  Matteo. Ogni punto è chiuso quando il suo **Fatto quando** è vero; **la voce** è chiusa quando lo
+  fra un avvio e l'altro). **Matteo, 08/12/2026: è la prima fase della candidata alla 1.0**, con i
+  punti che toccano la 2.39 e la 2.43 (1, 4, e quelli di 5 e 6 che toccano Debian 12): il minimo provato
+  scende allora a 2.39; i punti 2 e 3 (sotto la 2.38) restano qui. Ogni punto è chiuso quando il suo **Fatto quando** è vero; **la voce** è chiusa quando lo
   script passa con la git più vecchia scelta e `RECOMMENDED_GIT`, README, guida e avviso scendono a
   quella versione. Un fallimento si riproduce con `scripts/test-guard-with-git.sh --build <versione>`
   e poi `scripts/test-guard-with-git.sh <versione>`.

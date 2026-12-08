@@ -244,6 +244,9 @@ riscritta a ogni cambio.
    *Performance Report* da lanciare al lavoro; con quei numeri si sceglie la lettura dello stato
    (criterio 3).
 3. **Candidata alla 1.0**:
+   - per prima, le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43): la voce di roadmap "Le git più vecchie
+     della 2.45", punti che toccano quelle due versioni; il minimo provato scende a 2.39 (Matteo,
+     08/12/2026; criterio 2);
    - prove dal vivo su Windows (criterio 4);
    - account veri su GitHub e su GitLab (il token di 7 giorni di Matteo), con Azure DevOps e Bitbucket in
      *Preview* (criterio 5);
