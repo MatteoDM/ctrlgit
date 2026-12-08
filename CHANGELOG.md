@@ -25,8 +25,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Keyboard Shortcuts*.
 - `scripts/bench_repos.py files`: a repository of 100 000 tracked files, all checked out, the
   size the Performance Report's thresholds are set for.
+- **Scroll Speed** (*Settings → Appearance → Scrolling*, `ctrlgit.ui.scrollSpeed`, 50–300%,
+  default 100%): how far a mouse-wheel notch and a trackpad swipe scroll, in every view (the
+  graph, the lists, diffs, the editor, the terminal, the dialogs). The palette's *Preferences:
+  Color Theme and Appearance (Zoom, Scroll Speed)* opens the page.
 
 ### Changed
+- **The File menu opens a repository with one entry**, *Open Repository…* (`Ctrl+O`, `⌘O` on
+  macOS): *New Repository Tab…* did the same with another key and is gone, as is *Tabs: New
+  Repository Tab…* in the palette. `Ctrl+T` and the tab bar's `+` still open a repository in a
+  new tab. **Check for Updates** moved from *File* to *Help* (*Help: Check for Updates* in the
+  palette).
 - **A repository extension CtrlGit does not know is said in the confirmations.** In a
   repository at format version 1 with an `extensions.*` CtrlGit does not know, the questions
   that list what an action throws away (a discard, *Discard All*, the Hard Reset, the
@@ -41,6 +50,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   CtrlGit says about a refused or forced push. Still a warning, never a block: older gits run as
   before. The tests run with both gits through `scripts/test-guard-with-git.sh`
   (`docs/DEVELOPMENT.md`).
+
+### Fixed
+- **Scrolling went too short with a trackpad, and the shorter the larger the interface zoom.**
+  A trackpad (macOS, Wayland), a Magic Mouse and the in-between steps of a high-resolution wheel
+  on Wayland report pixels, which scrolled less than one point each and were divided by the
+  interface zoom: they now scroll as far at every zoom, three points per pixel (one on macOS,
+  as its own apps do). A wheel notch still scrolls 100 points, as a browser does, and on Windows
+  it now follows *Mouse → Roll the mouse wheel to scroll* (lines per notch, or one screen) as
+  Windows' own apps and the browsers do.
 
 ## [0.30.1] - 2026-12-07
 

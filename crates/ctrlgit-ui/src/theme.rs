@@ -1143,15 +1143,15 @@ pub fn configure_theme(ctx: &egui::Context) {
         style.spacing.window_margin = egui::Margin::same(DIALOG_MARGIN);
     });
     // One mouse-wheel notch moves 100 points, as in Chromium and the apps built on it:
-    // egui's 40 is little more than one graph row. Trackpads report points and are unaffected.
-    ctx.options_mut(|options| options.input_options.line_scroll_speed = WHEEL_NOTCH_POINTS);
+    // egui's 40 is little more than one graph row. The speed chosen in Settings, the system's
+    // lines per notch and the trackpad's pixels are applied before egui reads them (scroll.rs).
+    ctx.options_mut(|options| {
+        options.input_options.line_scroll_speed = crate::scroll::WHEEL_NOTCH_POINTS;
+    });
     // Ctrl+ / Ctrl- / Ctrl+0 are the app's: egui's would step the window's scale, not the zoom
     // counted from `UI_ZOOM_BASE`, and reset it to 91%.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
 }
-
-/// How far one mouse-wheel notch scrolls.
-pub const WHEEL_NOTCH_POINTS: f32 = 100.0;
 
 /// Hashes, commands and other short code inside the interface: it follows the interface's
 /// font size, not the editor's.
@@ -1348,7 +1348,7 @@ mod tests {
         configure_theme(&ctx);
         assert_eq!(
             ctx.options(|o| o.input_options.line_scroll_speed),
-            WHEEL_NOTCH_POINTS
+            crate::scroll::WHEEL_NOTCH_POINTS
         );
     }
 

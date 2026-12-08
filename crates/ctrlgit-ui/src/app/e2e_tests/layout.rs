@@ -76,6 +76,54 @@ fn e2e_the_view_menu_does_what_its_keys_do() {
     });
 }
 
+/// Matteo, 08/12/2026: the File menu had *New Repository Tab…* and *Open Repository…*, one
+/// action with two keys, and *Check for Updates* sat in File, not in Help. One entry opens a
+/// repository (in a tab of its own), with the key of the git clients; Help looks for updates,
+/// in a narrow window too, where Help is at the end of File.
+#[test]
+fn e2e_file_opens_a_repository_once_and_help_checks_for_updates() {
+    run_isolated!(
+        "e2e_file_opens_a_repository_once_and_help_checks_for_updates",
+        |area| {
+            use crate::keys::Shortcut;
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.click_label("File");
+            assert_eq!(
+                d.count_text("Open Repository…"),
+                1,
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has(&Shortcut::OpenRepository.label()));
+            assert!(!d.has("New Repository Tab…"), "{:?}", d.visible_labels());
+            assert!(
+                !d.has(&Shortcut::NewTab.label()),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Check for Updates"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.click_label("Help");
+            assert!(d.has("Check for Updates"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.viewport = vec2(640.0, 800.0);
+            d.settle();
+            assert!(!d.has("Help"), "{:?}", d.visible_labels());
+            d.click_label("File");
+            assert!(!d.has("Check for Updates"), "{:?}", d.visible_labels());
+            d.click_label("Help");
+            assert!(d.has("Check for Updates"), "{:?}", d.visible_labels());
+            d.viewport = VIEWPORT;
+        }
+    );
+}
+
 /// Seen in the real window on 2026-12-05: a full HD laptop at 150 % (1280 × 820 points of the
 /// system's) with CtrlGit's zoom at 180 % is about 646 points wide, and the sidebar and the
 /// inspector at their default widths left the graph nothing; the toolbar stood as a column. Both

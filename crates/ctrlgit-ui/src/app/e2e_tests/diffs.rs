@@ -3406,6 +3406,7 @@ fn e2e_the_edit_mode_keeps_the_line_at_the_top_and_the_sideways_scroll() {
             let mut d = Driver::open(&repo);
             let wheel = |d: &mut Driver, over: Pos2, delta: Vec2| {
                 d.step(vec![Event::PointerMoved(over)]);
+                let delta = d.pixels_for_points(delta);
                 d.step(vec![Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta,

@@ -384,7 +384,6 @@ pub enum PaletteCommand {
     RerereRun,
     RerereToggle,
     AiGenerateCommitMessage,
-    NewRepoTab,
     CloseRepoTab,
     NextRepoTab,
     PrevRepoTab,
@@ -524,7 +523,6 @@ impl PaletteCommand {
         PaletteCommand::OpenInEditor,
         PaletteCommand::MoveRepoToCategory,
         PaletteCommand::ToggleRepositoriesView,
-        PaletteCommand::NewRepoTab,
         PaletteCommand::OpenRecentInBackground,
         PaletteCommand::CloseRepoTab,
         PaletteCommand::NextRepoTab,
@@ -755,7 +753,9 @@ impl PaletteCommand {
             PaletteCommand::OpenSubmodulesSettings => {
                 "Preferences: Submodules & Worktrees (Submodule Status)"
             }
-            PaletteCommand::OpenThemeSettings => "Preferences: Color Theme and Appearance",
+            PaletteCommand::OpenThemeSettings => {
+                "Preferences: Color Theme and Appearance (Zoom, Scroll Speed)"
+            }
             PaletteCommand::OpenAiSettings => "Preferences: AI Assistant",
             PaletteCommand::OpenShortcuts => "Preferences: Keyboard Shortcuts",
             PaletteCommand::ClearPathFilter => "View: Clear Path Filter from Graph",
@@ -855,7 +855,6 @@ impl PaletteCommand {
                 "Git: Toggle Reuse of Recorded Resolutions (rerere.enabled)"
             }
             PaletteCommand::AiGenerateCommitMessage => "AI: Generate Commit Message",
-            PaletteCommand::NewRepoTab => "Tabs: New Repository Tab…",
             PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
             PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
             PaletteCommand::PrevRepoTab => "Tabs: Previous Repository Tab",
@@ -885,7 +884,7 @@ impl PaletteCommand {
             PaletteCommand::RangeDiffUpstream => {
                 "Git: Range-Diff Current Branch with Its Upstream… (after a force push)"
             }
-            PaletteCommand::CheckForUpdates => "File: Check for Updates (Latest CtrlGit Release)",
+            PaletteCommand::CheckForUpdates => "Help: Check for Updates (Latest CtrlGit Release)",
             PaletteCommand::PerformanceReport => {
                 "Help: Performance Report (Measure CtrlGit on This Repository)"
             }
@@ -912,7 +911,6 @@ impl PaletteCommand {
             PaletteCommand::CloneRepo => Some(Shortcut::CloneRepository),
             PaletteCommand::OpenSettings => Some(Shortcut::Settings),
             PaletteCommand::OpenReflog => Some(Shortcut::Reflog),
-            PaletteCommand::NewRepoTab => Some(Shortcut::NewTab),
             PaletteCommand::CloseRepoTab => Some(Shortcut::CloseTab),
             PaletteCommand::NextRepoTab => Some(Shortcut::NextTab),
             PaletteCommand::PrevRepoTab => Some(Shortcut::PreviousTab),
@@ -936,7 +934,6 @@ impl PaletteCommand {
                 | CloneRepo
                 | InitRepo
                 | CheckForUpdates
-                | NewRepoTab
                 | CloseRepoTab
                 | NextRepoTab
                 | PrevRepoTab
@@ -1369,7 +1366,6 @@ impl PaletteCommand {
             SaveShownVersionAs => Codicon::File,
             CreatePullRequest | CheckoutPullRequest => Codicon::GitFork,
             LfsPull => Codicon::ArrowDown,
-            NewRepoTab => Codicon::Add,
             CloseRepoTab => Codicon::Close,
             NextRepoTab => Codicon::ChevronRight,
             PrevRepoTab => Codicon::ArrowLeft,
@@ -2471,6 +2467,8 @@ mod tests {
                             command,
                             // Opens a page of Settings, as the `Preferences:` commands do.
                             PaletteCommand::LfsOpenSettings
+                            // Looks at CtrlGit's releases, not at a repository.
+                            | PaletteCommand::CheckForUpdates
                         ),
                     "{command:?} is offered without a repository"
                 );

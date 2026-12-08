@@ -106,14 +106,10 @@ Tra parentesi, i client che ce l'hanno.
   (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
   revisioni hanno guardato se CtrlGit fa ciò che fa git, non se l'interfaccia ha senso per chi la apre la
   prima volta, e ci sono errori grossolani che un utente nota subito. Esempi trovati dalla regia:
-  - nel menu *File*, *New Repository Tab…* e *Open Repository…* chiamano la stessa funzione
-    (`open_repository_dialog`, `app/top_bar.rs`), con due scorciatoie diverse;
-  - *Check for Updates* sta in *File* e non nel menu *Help*, che la fase 2 della 0.31 ha aggiunto per il
-    *Performance Report*;
-
-  (questi due li corregge la fase 2b della 0.31, scelta di Matteo dell'08/12/2026; il resto della
-  revisione resta qui)
   - con la barra stretta *View* (e *Help*) finiscono dentro *File*.
+
+  (I due errori di *File* trovati dalla regia, *New Repository Tab…* doppione di *Open Repository…* e
+  *Check for Updates* fuori da *Help*, li ha corretti la fase 2b della 0.31.)
 
   **Che cosa guarda**, nella finestra vera:
   - la barra dei menu, i menu contestuali (commit, file, rami, sidebar, schede), la palette e le
@@ -161,9 +157,20 @@ Tra parentesi, i client che ce l'hanno.
 
 - [ ] **Lo scorrimento è lento, con la rotella e con il trackpad** (Matteo, 08/12/2026: "va poco", su
   ogni macchina e sistema, in tutte le viste). È la fase 2b del piano della 0.31
-  ([`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)), che ha la causa probabile e il **Fatto quando**:
-  lo scatto di 100 punti (`theme.rs`, `WHEEL_NOTCH_POINTS`) vale solo per gli eventi "a righe"; il
-  trackpad e molte rotelle arrivano "a pixel" e scorrono 1:1, divisi per la scala della finestra.
+  ([`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)), fatta nel codice (`scroll.rs`, *Scroll Speed* in
+  *Appearance*): gli eventi a pixel scorrono 3 punti per pixel (1 su macOS) e non più divisi per lo zoom,
+  lo scatto segue le righe per scatto di Windows. **Resta aperta finché Matteo non l'ha provata** sulle
+  sue macchine e dice che va bene (l'ultimo punto del *Fatto quando*). Che cosa le misure non hanno
+  potuto provare, da guardare nella sua prova:
+  - un trackpad e una rotella ad alta risoluzione veri **su Wayland** (il nodo Linux ha solo Xvfb, X11):
+    il guadagno di 3 sta fra GTK 4 (1 pixel per pixel) e Chromium (circa 12); una rotella ad alta
+    risoluzione (scatti non discreti) arriva come pixel, circa 47 per scatto, quindi circa 140 punti per
+    scatto invece di 100: se Matteo la trova troppo veloce, va riconosciuta a parte (da winit non si
+    distingue da un trackpad);
+  - **macOS** (nessun nodo): lì il trackpad resta 1:1 come nelle app di Apple, solo corretto per lo zoom;
+  - un **touchpad di precisione su Windows**: winit lo riceve come frazioni di scatto, come la rotella.
+  Se il valore predefinito va ancora poco su una di queste, si cambia la costante (`PIXEL_POINTS` o
+  `WHEEL_NOTCH_POINTS`), non il cursore.
 
 - [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
   minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test

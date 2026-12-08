@@ -88,16 +88,9 @@ impl CtrlGitApp {
                             // File: where repositories come from and the application itself.
                             // Repository: what to do with the one that is open. Nothing in both.
                             ui.menu_button("File", |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new("New Repository Tab…")
-                                            .shortcut_text(crate::keys::Shortcut::NewTab.label()),
-                                    )
-                                    .clicked()
-                                {
-                                    self.open_repository_dialog();
-                                    crate::popup::close(ui);
-                                }
+                                // A repository opens in a tab of its own: one entry, with the
+                                // key the git clients use (Ctrl+T, the tab bar's +, does the
+                                // same).
                                 if ui
                                     .add(egui::Button::new("Open Repository…").shortcut_text(
                                         crate::keys::Shortcut::OpenRepository.label(),
@@ -190,16 +183,6 @@ impl CtrlGitApp {
                                     ui.menu_button("Help", |ui| self.help_menu_entries(ui));
                                 }
                                 ui.separator();
-                                if ui
-                                    .button("Check for Updates")
-                                    .on_hover_text(
-                                        "Look for a newer release of CtrlGit on GitHub now",
-                                    )
-                                    .clicked()
-                                {
-                                    self.check_for_updates();
-                                    crate::popup::close(ui);
-                                }
                                 if ui.button("Quit").clicked() {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
@@ -750,7 +733,8 @@ impl CtrlGitApp {
         }
     }
 
-    /// The Help menu: the keyboard shortcuts, and the Performance Report of the repository open.
+    /// The Help menu: the keyboard shortcuts, the Performance Report of the repository open, and
+    /// the look for a newer CtrlGit.
     fn help_menu_entries(&mut self, ui: &mut egui::Ui) {
         if ui.button("Keyboard Shortcuts").clicked() {
             self.execute_palette_command(PaletteCommand::OpenShortcuts);
@@ -774,6 +758,15 @@ impl CtrlGitApp {
         };
         if entry.clicked() {
             self.start_perf_report();
+            crate::popup::close(ui);
+        }
+        ui.separator();
+        if ui
+            .button("Check for Updates")
+            .on_hover_text("Look for a newer release of CtrlGit on GitHub now")
+            .clicked()
+        {
+            self.check_for_updates();
             crate::popup::close(ui);
         }
     }

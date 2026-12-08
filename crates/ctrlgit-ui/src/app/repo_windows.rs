@@ -186,6 +186,9 @@ impl CtrlGitApp {
             perf_sidebar_rect: _,
             perf_inspector_rect: _,
             perf_pointer_gone: _,
+            // The system's mouse settings, the same for every repository.
+            system_wheel: _,
+            pixel_gesture: _,
             large_repo,
             settings_state,
             // The dialogs, closed above by `close_dialogs_left`; one set aside while an answer

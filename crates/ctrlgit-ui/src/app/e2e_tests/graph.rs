@@ -2995,10 +2995,12 @@ fn assert_prefix_of_git(d: &Driver, expected: &[(String, Vec<String>)], what: &s
     );
 }
 
+/// A turn of the wheel that scrolls `dy` points.
 fn wheel(d: &mut Driver, dy: f32) {
+    let delta = d.pixels_for_points(vec2(0.0, dy));
     d.step(vec![Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, dy),
+        delta,
         phase: egui::TouchPhase::Move,
         modifiers: Modifiers::NONE,
         source: egui::MouseWheelSource::Wheel,

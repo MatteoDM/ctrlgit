@@ -2006,9 +2006,6 @@ impl CtrlGitApp {
             PaletteCommand::AiGenerateCommitMessage => {
                 self.trigger_ai_commit_generation();
             }
-            PaletteCommand::NewRepoTab => {
-                self.open_repository_dialog();
-            }
             PaletteCommand::CloseRepoTab => {
                 if let Some(pos) = self
                     .open_repo_tabs

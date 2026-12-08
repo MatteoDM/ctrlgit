@@ -5246,9 +5246,10 @@ fn changes_of_each_list(area: &Path, name: &str, count: usize) -> PathBuf {
 /// One turn of the wheel where the pointer is, `dy` points up (a negative one goes down), and
 /// the frames that take the list there: egui scrolls smoothly.
 fn wheel_on_list(d: &mut Driver, dy: f32) {
+    let delta = d.pixels_for_points(vec2(0.0, dy));
     d.step(vec![Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, dy),
+        delta,
         phase: egui::TouchPhase::Move,
         modifiers: Modifiers::NONE,
         source: egui::MouseWheelSource::Wheel,

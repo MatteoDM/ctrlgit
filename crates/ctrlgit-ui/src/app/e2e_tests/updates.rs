@@ -97,7 +97,7 @@ fn e2e_a_newer_version_is_said_in_the_status_bar_once_a_day() {
     );
 }
 
-/// *File: Check for Updates* looks now, whatever the setting, and says what it found.
+/// *Help: Check for Updates* looks now, whatever the setting, and says what it found.
 #[test]
 fn e2e_check_for_updates_says_what_it_found() {
     run_isolated!("e2e_check_for_updates_says_what_it_found", |area| {
