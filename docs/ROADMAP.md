@@ -115,6 +115,42 @@ Tra parentesi, i client che ce l'hanno.
   ristrutturazione, e `docs/reviews/` è pubblico. **Fatto quando** è vero il "Fatto quando" del
   criterio 10. Si fa durante il periodo d'uso senza funzionalità nuove (criterio 7).
 
+- [ ] **Revisione dell'interfaccia: menu, palette e impostazioni con gli occhi di un utente nuovo**
+  (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
+  revisioni hanno guardato se CtrlGit fa ciò che fa git, non se l'interfaccia ha senso per chi la apre la
+  prima volta, e ci sono errori grossolani che un utente nota subito. Esempi trovati dalla regia:
+  - nel menu *File*, *New Repository Tab…* e *Open Repository…* chiamano la stessa funzione
+    (`open_repository_dialog`, `app/top_bar.rs`), con due scorciatoie diverse;
+  - *Check for Updates* sta in *File* e non nel menu *Help*, che la fase 2 della 0.31 ha aggiunto per il
+    *Performance Report*;
+  - con la barra stretta *View* (e *Help*) finiscono dentro *File*.
+
+  **Che cosa guarda**, nella finestra vera:
+  - la barra dei menu, i menu contestuali (commit, file, rami, sidebar, schede), la palette e le
+    scorciatoie;
+  - le **Impostazioni**: le sezioni (`crates/ctrlgit-ui/src/settings/`, 12 pagine) e il posto di ogni
+    opzione.
+
+  **Che cosa cerca:**
+  - doppioni: voci diverse che fanno la stessa cosa, o una cosa con due nomi;
+  - voci nel menu o nella sezione sbagliata, sezioni da unire o da dividere;
+  - nomi diversi fra menu, palette, guida e impostazioni;
+  - scorciatoie doppie o in conflitto;
+  - **strade senza uscita**: una voce spenta senza il motivo, un'opzione che non cambia nulla, un
+    dialogo che non dice che cosa fare dopo, un messaggio d'errore senza via d'uscita, un link a una
+    sezione che non c'è;
+  - voci che non dicono il vero su ciò che fanno.
+
+  **Fatto quando:**
+  - un documento in `docs/reviews/` elenca ogni punto, con una proposta;
+  - Matteo ha deciso punto per punto;
+  - le correzioni decise sono fatte, con i test di `feature-completeness` aggiornati, la guida e il
+    `CHANGELOG.md`;
+  - un test impedisce che due voci di menu o della palette chiamino la stessa azione con nomi diversi.
+
+  **Quando**: prima del blocco delle funzionalità della candidata alla 1.0, perché cambia cose che si
+  vedono. La revisione è in sola lettura e si può fare prima.
+
 - [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
   minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test
   di `ctrlgit-core` passano con 2.45.4 e 2.56.1 (`scripts/test-guard-with-git.sh`). Con una git più

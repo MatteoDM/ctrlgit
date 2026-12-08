@@ -247,6 +247,8 @@ riscritta a ogni cambio.
    - per prima, le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43): la voce di roadmap "Le git più vecchie
      della 2.45", punti che toccano quelle due versioni; il minimo provato scende a 2.39 (Matteo,
      08/12/2026; criterio 2);
+   - la revisione dell'interfaccia: menu, palette e impostazioni, senza doppioni né strade senza
+     uscita (voce di roadmap in *Media*, chiesta da Matteo l'08/12/2026), con le correzioni che decide;
    - prove dal vivo su Windows (criterio 4);
    - account veri su GitHub e su GitLab (il token di 7 giorni di Matteo), con Azure DevOps e Bitbucket in
      *Preview* (criterio 5);
