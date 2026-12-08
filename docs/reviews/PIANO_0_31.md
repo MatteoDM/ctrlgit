@@ -23,6 +23,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | :--- | :--- | :--- | :--- |
 | 1 | Il guard e le versioni di git (criterio 2) | M | fatta: script delle due git (2.45.4 e 2.56.1, tutti i test di `ctrlgit-core` passano), minimo provato 2.45, riga delle estensioni sconosciute nelle conferme, avviso rivisto |
 | 2 | Il *Performance Report* | L | fatta: *Help → Performance Report* e la palette; apertura, stato con i due lettori, frame dello scorrimento, blocco della finestra su diff, stage, discard e refresh dopo, con le soglie; antivirus su Windows; non cambia il repository (sette test e2e, e la prova in release sul repository di 100 001 file del nodo Linux: ogni file identico, `.git` compreso); `bench_repos.py files` per i 100 000 file |
+| 2b | Lo scorrimento lento e due errori dei menu | S–M | da fare |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | da fare |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
 | 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
@@ -222,3 +223,7 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   Matteo ha scelto di chiudere la fase così; la misura del lavoro vero, con la strada proposta (il
   vero `git add` su una copia dell'indice fuori dal repository), è nella voce di *Bassa priorità*
   "Ciò che il *Performance Report* non misura".
+- 08/12/2026, Matteo: lo scorrimento lento (rotella e trackpad, ogni macchina) è la **fase 2b**, dopo la
+  fase 2; dentro entrano anche due errori evidenti dei menu (il doppione *New Repository Tab…* /
+  *Open Repository…* e *Check for Updates* in *Help*). La revisione completa dell'interfaccia resta
+  nella candidata alla 1.0.
