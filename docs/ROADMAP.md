@@ -116,8 +116,8 @@ Tra parentesi, i client che ce l'hanno.
   ("Failed to start git process: The filename or extension is too long. (os error 206)", riga di
   32 910 caratteri contro il limite di 32 767 di `CreateProcess`); su Linux nessun limite. Non perde
   nulla (l'editor non si apre e l'errore è detto; riprodotto anche nella finestra vera), ma
-  l'azione non si può fare: **per il criterio 3 ferma la 1.0**, se Matteo considera realistica la
-  storia. Lo stesso schema in `cherry_pick_plan` (*Interactive Cherry-Pick* di più di circa 790
+  l'azione non si può fare: **ferma la 1.0** (Matteo, 08/12/2026: storia realistica) **e si
+  corregge nella fase 4 della 0.31**. Lo stesso schema in `cherry_pick_plan` (*Interactive Cherry-Pick* di più di circa 790
   commit scelti: due `rev-list` e un `log --no-walk` con tutti gli hash, e prima un `git rev-parse`
   per ogni commit scelto), non misurato. **Fatto
   quando** gli hash passano da `--stdin` (o a lotti, come `drop_plan`) in `empty_commits` e in

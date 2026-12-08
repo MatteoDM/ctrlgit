@@ -149,6 +149,11 @@ lasciato*, e da quella di I2:
 
 Gli altri minori (5–11, 13–15, 19) restano in roadmap: non perdono contenuto, o sono rari.
 
+Entra anche **il rebase con 800 e più commit già nel ramo di destinazione**, che su Windows non parte
+(misurato dalla fase 3; Matteo, 08/12/2026: ferma la 1.0 e si corregge qui). Il suo *Fatto quando* è
+quello della voce di *Alta priorità* "*Interactive Rebase 'a' onto 'b'* su Windows con 800 e più
+commit già in `b`", con `cherry_pick_plan` compreso.
+
 Entra anche un difetto segnalato da Matteo l'08/12/2026 (aggiunto alla fase dalla regia): **un clic su
 una merge request di GitLab nella sidebar apre la finestra delle merge request filtrata con `#3095`
 invece di `!3095`, e non trova nulla** (voce di roadmap "Il clic su una merge request di GitLab cerca
@@ -286,3 +291,5 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   rebase "a" onto "b" con 800 e più commit già in "b" fallisce su Windows (`os error 206`): per il
   criterio 3 **ferma la 1.0** se la storia è realistica (argomentato nel documento, la decisione è di Matteo), e la voce sale in *Alta priorità*. Hard Reset, `index.lock` e
   difftool non superano soglie: restano nelle loro voci, con i numeri.
+- 08/12/2026, Matteo (dopo la fase 3): il rebase con 800 e più commit già nel ramo di destinazione, che
+  su Windows non parte, **ferma la 1.0** (la storia è realistica) e si corregge nella **fase 4**.
