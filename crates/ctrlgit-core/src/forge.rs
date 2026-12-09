@@ -61,6 +61,24 @@ impl ForgeProvider {
         }
     }
 
+    /// The sign before a pull request's number, as the service writes it: `!12` on GitLab
+    /// (merge requests) and Azure DevOps (its `!12` mentions and titles), `#12` elsewhere. Every
+    /// number CtrlGit shows, and every hint about typing one, takes it from here.
+    pub fn number_sign(&self) -> &'static str {
+        match self {
+            ForgeProvider::GitLab | ForgeProvider::AzureDevOps => "!",
+            ForgeProvider::GitHub
+            | ForgeProvider::Bitbucket
+            | ForgeProvider::BitbucketDataCenter
+            | ForgeProvider::None => "#",
+        }
+    }
+
+    /// Pull request `number` as the service writes it: `!12` or `#12`.
+    pub fn numbered(&self, number: u64) -> String {
+        format!("{}{number}", self.number_sign())
+    }
+
     /// The service of an account of Settings.
     pub fn from_hosting(kind: crate::hosting::HostingKind) -> Self {
         use crate::hosting::HostingKind as K;
@@ -1501,6 +1519,32 @@ impl Drop for TempFolder {
     }
 }
 
+/// Whether the text typed in a filter of pull requests (the sidebar's, the *Pull Requests*
+/// window's), trimmed and lowercased, finds `pr`: in its title, author or branches, or as its
+/// number. A number with a sign (`!12` or `#12`, either one whatever the service writes, since
+/// hands type `#` by habit) is that number only, the one a click on a pull request asks for, or
+/// the text of a title that names it ("Revert #12"); bare digits are found in the number too,
+/// as in the other fields.
+pub fn pull_request_matches(pr: &PullRequestItem, filter_lower: &str) -> bool {
+    if filter_lower.is_empty() {
+        return true;
+    }
+    let number = pr.number.to_string();
+    let numbered = filter_lower
+        .strip_prefix('!')
+        .or_else(|| filter_lower.strip_prefix('#'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let number_found = match numbered {
+        Some(digits) => digits.trim_start_matches('0') == number,
+        None => number.contains(filter_lower),
+    };
+    number_found
+        || pr.title.to_lowercase().contains(filter_lower)
+        || pr.author.to_lowercase().contains(filter_lower)
+        || pr.head_ref.to_lowercase().contains(filter_lower)
+        || pr.base_ref.to_lowercase().contains(filter_lower)
+}
+
 /// Whether `url`, which came from a forge server (a pull request's page), is a web page to open
 /// in the browser: `https://` or `http://` only. Anything else (`file:`, `smb:`, a protocol an
 /// application registered) would make the system open whatever the server chose.
@@ -2314,11 +2358,7 @@ pub fn checkout_pull_request(
                 let done = format!(
                     "Switched to {} {}{number_or_id}",
                     provider.item_name(),
-                    if provider == ForgeProvider::GitLab {
-                        "!"
-                    } else {
-                        "#"
-                    }
+                    provider.number_sign()
                 );
                 let submodules = crate::ops::submodules_git_could_not_update(&stderr);
                 return Err(crate::ops::not_updated(
@@ -2335,7 +2375,11 @@ pub fn checkout_pull_request(
             } else if !stderr.is_empty() {
                 stderr
             } else {
-                format!("Checked out {} #{number_or_id}", provider.item_name())
+                format!(
+                    "Checked out {} {}{number_or_id}",
+                    provider.item_name(),
+                    provider.number_sign()
+                )
             });
         }
     }
@@ -3032,6 +3076,43 @@ mod tests {
         assert_eq!(items[0].head_ref, "docs/mcp");
         assert_eq!(items[0].base_ref, "main");
         assert_eq!(items[0].state, PullRequestState::Open);
+    }
+
+    #[test]
+    fn a_number_is_written_and_found_as_the_service_writes_it() {
+        assert_eq!(ForgeProvider::GitLab.numbered(3095), "!3095");
+        assert_eq!(ForgeProvider::AzureDevOps.numbered(12), "!12");
+        assert_eq!(ForgeProvider::GitHub.numbered(12), "#12");
+        assert_eq!(ForgeProvider::Bitbucket.numbered(12), "#12");
+        let pr = PullRequestItem {
+            number: 3095,
+            title: "Fix the brushes".to_string(),
+            author: "ada".to_string(),
+            head_ref: "brushes".to_string(),
+            base_ref: "main".to_string(),
+            state: PullRequestState::Open,
+            is_draft: false,
+            url: String::new(),
+            updated_at: String::new(),
+            head_sha: String::new(),
+            head_repo: String::new(),
+        };
+        for found in [
+            "", "!3095", "#3095", "3095", "309", "!03095", "brush", "ada",
+        ] {
+            assert!(pull_request_matches(&pr, found), "{found}");
+        }
+        // With a sign, that number only.
+        for missed in ["!309", "#30950", "!", "#x", "3096"] {
+            assert!(!pull_request_matches(&pr, missed), "{missed}");
+        }
+        // Or a title that names it, as before the sign was the service's.
+        let revert = PullRequestItem {
+            title: "Revert #12".to_string(),
+            ..pr.clone()
+        };
+        assert!(pull_request_matches(&revert, "#12"));
+        assert!(!pull_request_matches(&revert, "!12"));
     }
 
     #[test]

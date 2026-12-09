@@ -1434,3 +1434,58 @@ fn area3_a_checkout_with_autostash_says_the_tracked_changes_came_back() {
         "kept"
     );
 }
+
+/// *Stash Files* of a selection of 1 500 files (a folder's): one stash, the paths on git's
+/// standard input. One `:(literal)` pathspec each on the command line was 70 000 characters,
+/// which cannot start on Windows (32 767), and splitting it would make several stashes. On
+/// Windows git's stash then hands them to the commands it runs on their command lines, which
+/// cannot start either: there it is refused before anything is done (it saved the stash and
+/// left the files changed, the Windows suite of 0.31's phase 4).
+#[test]
+fn a_stash_of_1500_selected_files_is_one_stash_with_a_short_command_line() {
+    let repo = initialized_repo();
+    let root = repo.path().to_str().expect("UTF-8 temp path").to_string();
+    let folder = repo.path().join("generated_sources_of_the_build");
+    std::fs::create_dir_all(&folder).expect("create folder");
+    let names: Vec<String> = (0..1600)
+        .map(|n| format!("generated_sources_of_the_build/module_{n:04}.txt"))
+        .collect();
+    for name in &names {
+        std::fs::write(repo.path().join(name), "base\n").expect("write file");
+    }
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "many files"]);
+    for name in &names {
+        std::fs::write(repo.path().join(name), "changed\n").expect("modify file");
+    }
+    let chosen = &names[..1500];
+
+    let since = ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id + 1);
+    let stashed = stash_push(&root, Some(chosen), false, Some("selected"));
+    if cfg!(windows) {
+        let error = stashed.expect_err("refused on Windows").to_string();
+        assert!(error.contains("Nothing was stashed: 1500 files"), "{error}");
+        assert_eq!(git(repo.path(), &["stash", "list"]), "");
+        assert_eq!(
+            git(repo.path(), &["diff", "--name-only"]).lines().count(),
+            1600
+        );
+        return;
+    }
+    stashed.expect("stash the selection");
+    let longest = ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id >= since && entry.repo_path == root)
+        .map(|entry| entry.command.len())
+        .max()
+        .unwrap_or(0);
+    assert!(longest < 24_000, "a command line of {longest} characters");
+
+    assert_eq!(git(repo.path(), &["stash", "list"]).lines().count(), 1);
+    let stashed = git(repo.path(), &["stash", "show", "--name-only", "stash@{0}"]);
+    assert_eq!(stashed.lines().count(), 1500);
+    let left = git(repo.path(), &["diff", "--name-only"]);
+    assert_eq!(left.lines().collect::<Vec<_>>(), names[1500..].to_vec());
+}

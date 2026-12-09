@@ -138,8 +138,11 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
             Some(files) => open_with_system_files(&key, files)?,
             None => gix::ThreadSafeRepository::open(&key).map_err(err)?,
         };
-        let (paths, system_files) = system_config_files(&shared.to_thread_local());
-        if learn_system_config_paths(paths) {
+        let opened = shared.to_thread_local();
+        let (paths, system_files) = system_config_files(&opened);
+        let learned_system = learn_system_config_paths(paths);
+        let learned_included = learn_included_config_files(&key, included_config_files(&opened));
+        if learned_system || learned_included {
             stamp = fresh_config_stamp(&key);
         }
         let mut repos = repos
@@ -201,6 +204,12 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
 pub fn forget_repository(root: &str) {
     if let Some(repos) = REPOS.get() {
         repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(std::path::Path::new(root));
+    }
+    if let Some(included) = INCLUDED_CONFIG_FILES.get() {
+        included
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(std::path::Path::new(root));
@@ -382,6 +391,17 @@ fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
             .iter()
             .cloned(),
     );
+    if let Some(included) = INCLUDED_CONFIG_FILES.get() {
+        files.extend(
+            included
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(root)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+    }
     ConfigStamp {
         files: files
             .iter()
@@ -393,6 +413,172 @@ fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
             .collect(),
         git: crate::git::exec::custom_git_executable(),
     }
+}
+
+/// By repository, the files its configuration reads that [`config_files_stamp`] does not list
+/// by itself: those `include.path` and `includeIf.<condition>.path` name, in any file of it
+/// (`~/.gitconfig` included), whether they exist yet or not, and its `HEAD` when an
+/// `includeIf "onbranch:…"` makes a branch switch change what is read. Learned at each opening
+/// ([`included_config_files`]); without them a setting put in an included file, or a branch
+/// switch under such an include, left the configuration read in process as it was (the
+/// release review of 0.30.1, minor 3: `merge.autoStash` in an included file was not seen, and
+/// a merge's autostash deleted a file without asking).
+static INCLUDED_CONFIG_FILES: OnceLock<Mutex<HashMap<PathBuf, Vec<PathBuf>>>> = OnceLock::new();
+
+/// Records `files` as the included files of the repository at `root`; whether they changed.
+fn learn_included_config_files(root: &std::path::Path, files: Vec<PathBuf>) -> bool {
+    let mut known = INCLUDED_CONFIG_FILES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if known
+        .get(root)
+        .map_or(files.is_empty(), |old| *old == files)
+    {
+        return false;
+    }
+    if files.is_empty() {
+        known.remove(root);
+    } else {
+        known.insert(root.to_path_buf(), files);
+    }
+    true
+}
+
+/// The files `repo`'s configuration includes, as [`INCLUDED_CONFIG_FILES`] keeps them: each
+/// `path` of an `include` or `includeIf` section, `~/` from the home folder and a relative path
+/// from the folder of the file that names it, as git takes them; and `HEAD` for an `onbranch:`
+/// condition. Sorted, without repeats. No file system call: read from the opened configuration.
+pub(crate) fn included_config_files(repo: &gix::Repository) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut files = BTreeSet::new();
+    for section in repo.config_snapshot().plumbing().sections() {
+        let header = section.header();
+        let name = header.name();
+        let condition = header.subsection_name();
+        let included = if name.eq_ignore_ascii_case(b"include") {
+            condition.is_none()
+        } else {
+            name.eq_ignore_ascii_case(b"includeIf") && condition.is_some()
+        };
+        if !included {
+            continue;
+        }
+        if condition.is_some_and(|condition| condition.starts_with(b"onbranch:")) {
+            files.insert(repo.git_dir().join("HEAD"));
+        }
+        let folder = section
+            .meta()
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent);
+        for value in section.values("path") {
+            let value = lossy(value.as_ref());
+            let path = match value.strip_prefix("~/") {
+                Some(rest) => match &home {
+                    Some(home) => home.join(rest),
+                    None => continue,
+                },
+                None if std::path::Path::new(&value).is_absolute() => PathBuf::from(&value),
+                None => match folder {
+                    Some(folder) => folder.join(&value),
+                    None => continue,
+                },
+            };
+            files.insert(path);
+        }
+    }
+    files.into_iter().collect()
+}
+
+/// The configuration git reads for `root`, from a repository opened for this read alone, not
+/// the pool's ([`open`]): every file read now, so a setting written since in a file the pool's
+/// stamp does not watch is seen. For the reads that decide whether git's autostash runs, where
+/// a stale answer deletes files without asking (the release review of 0.30.1, minor 3): a
+/// handful of files read, no git process.
+///
+/// `on_branch` (`feature`, a local branch's name) is the branch git will be on when it reads the
+/// configuration: a merge into a branch checked out first (the checkout of a remote branch, of a
+/// pull request) reads its `includeIf "onbranch:…"` files for that branch, not for the one
+/// checked out now (the counter-review of 0.31's phase 4). Only a configuration with such a
+/// condition, on another branch, is read a second time.
+pub(crate) fn unpooled_config(
+    root: &str,
+    on_branch: Option<&str>,
+) -> InprocResult<gix::config::File> {
+    require_enabled()?;
+    let key = PathBuf::from(root);
+    let shared = match chosen_git_system_files()? {
+        Some(files) => open_with_system_files(&key, &files)?,
+        None => gix::ThreadSafeRepository::open(&key).map_err(err)?,
+    };
+    let repo = shared.to_thread_local();
+    let file = repo.config_snapshot().plumbing().clone();
+    let Some(branch) = on_branch else {
+        return Ok(file);
+    };
+    let on_a_branch_condition = file.sections().any(|section| {
+        let header = section.header();
+        header.name().eq_ignore_ascii_case(b"includeIf")
+            && header
+                .subsection_name()
+                .is_some_and(|condition| condition.starts_with(b"onbranch:"))
+    });
+    let full = format!("refs/heads/{branch}");
+    let checked_out = repo
+        .head_name()
+        .ok()
+        .flatten()
+        .is_some_and(|head| head.as_bstr() == full.as_str());
+    if !on_a_branch_condition || checked_out {
+        return Ok(file);
+    }
+    on_branch_config(&repo, &file, &full)
+}
+
+/// The files `file` read directly (system, global, the repository's: not those they include),
+/// read again with their includes followed as on branch `full` (`refs/heads/feature`). The
+/// values of the environment and of the command line (`GIT_CONFIG_PARAMETERS`) have no file
+/// and are not in it: git sets none for the user's own merges.
+fn on_branch_config(
+    repo: &gix::Repository,
+    file: &gix::config::File,
+    full: &str,
+) -> InprocResult<gix::config::File> {
+    let mut read: Vec<gix::config::file::Metadata> = Vec::new();
+    for section in file.sections() {
+        let meta = section.meta();
+        if meta.level == 0
+            && meta.path.is_some()
+            && !read.iter().any(|known| known.path == meta.path)
+        {
+            read.push(meta.clone());
+        }
+    }
+    let name = gix::refs::FullName::try_from(full).map_err(err)?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let options = gix::config::file::init::Options {
+        includes: gix::config::file::includes::Options::follow(
+            gix::config::path::interpolate::Context {
+                git_install_dir: None,
+                home_dir: home.as_deref(),
+                home_for_user: Some(gix::config::path::interpolate::home_for_user),
+            },
+            gix::config::file::includes::conditional::Context {
+                git_dir: Some(repo.git_dir()),
+                branch_name: Some(name.as_ref()),
+            },
+        ),
+        lossy: false,
+        ignore_io_errors: true,
+    };
+    Ok(gix::config::File::from_paths_metadata(read, options)
+        .map_err(err)?
+        .unwrap_or_default())
 }
 
 /// The system configuration files the reader found opening a repository. [`config_stamp`]

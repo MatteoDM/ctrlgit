@@ -111,6 +111,10 @@ fn e2e_<area>_<behaviour>() {
   the window still whole and inside the screen after each, `assert_window_on_screen`).
 - Git actions started with `run_git_action_async` and refreshes run on threads: after a click that
   runs git, always `run_until` the resulting `app.repo_state`, never assert immediately.
+- `idle(app)` (`e2e_tests/hooks.rs`) is true while a read started by a click is still on its
+  thread (`read_then`: the autostash question's read, a plan's read): no job runs yet. Wait for
+  `app.reads_pending == 0 && idle(app)`, as `autostash_config.rs`, `branches.rs` and `hooks.rs`
+  do, or a test asserts before the action it clicked has even been queued.
 - Use `Driver::open_with(&repo, |app| ...)` to change initial state (e.g. expand a collapsed panel).
 - For destructive actions test both: cancel/Escape leaves the files intact, and confirming runs it.
 - Assert on the real repository (`git_stdout`, `fs::read_to_string`) as well as on `d.app` state.

@@ -7,7 +7,7 @@
 //! from the operation banner.
 
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_env};
+use crate::git::exec::{git_exec, git_exec_env, git_exec_stdin};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -157,42 +157,87 @@ fn parse_plan_records(output: &str) -> AppResult<Vec<(PlanCommit, usize)>> {
     Ok(commits)
 }
 
-/// The commits of an interactive cherry-pick, oldest first.
+/// The commits of an interactive cherry-pick, oldest first. Four git commands whatever the
+/// number of commits, each reading them from its standard input: a selection can hold thousands
+/// of commits, and on Windows a command line holds 32,767 characters.
 pub fn cherry_pick_plan(root: &str, hashes: &[String]) -> AppResult<Vec<PlanCommit>> {
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
-    let full: Vec<String> = hashes
-        .iter()
-        .map(|hash| {
-            git_exec(
-                root,
-                &["rev-parse", "--verify", &format!("{hash}^{{commit}}")],
-            )
-            .map(|full| full.trim().to_string())
-        })
-        .collect::<AppResult<_>>()?;
+    let full = resolve_commits(root, hashes)?;
     // Parents before children, which commit dates alone do not guarantee; commits HEAD already
     // contains are not walked and follow by date.
-    let mut walk = vec!["rev-list", "--topo-order", "--reverse"];
-    walk.extend(full.iter().map(String::as_str));
-    walk.extend(["--not", "HEAD"]);
-    let mut sorted: Vec<String> = git_exec(root, &walk)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|hash| full.contains(hash))
-        .collect();
-    let mut by_date = vec!["rev-list", "--no-walk=sorted", "--reverse"];
-    by_date.extend(full.iter().map(String::as_str));
-    for hash in git_exec(root, &by_date)?.lines().map(str::trim) {
+    let walk = stdin_lines(full.iter().map(String::as_str).chain(["^HEAD"]));
+    let mut sorted: Vec<String> = git_exec_stdin(
+        root,
+        &["rev-list", "--topo-order", "--reverse", "--stdin"],
+        &walk,
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(|line| line.trim().to_string())
+    .filter(|hash| full.contains(hash))
+    .collect();
+    let by_date = git_exec_stdin(
+        root,
+        &["rev-list", "--no-walk=sorted", "--reverse", "--stdin"],
+        &stdin_lines(full.iter().map(String::as_str)),
+    )?;
+    for hash in by_date.lines().map(str::trim) {
         if !hash.is_empty() && !sorted.iter().any(|known| known == hash) {
             sorted.push(hash.to_string());
         }
     }
-    let mut log_args = vec!["log", "--no-walk=unsorted", PLAN_FORMAT];
-    log_args.extend(sorted.iter().map(String::as_str));
-    parse_plan_commits(&git_exec(root, &log_args)?)
+    let output = git_exec_stdin(
+        root,
+        &["log", "--no-walk=unsorted", PLAN_FORMAT, "--stdin"],
+        &stdin_lines(sorted.iter().map(String::as_str)),
+    )?;
+    parse_plan_commits(&output)
+}
+
+/// One revision per line, for a git command that reads them with `--stdin`.
+pub(crate) fn stdin_lines<'a>(revisions: impl IntoIterator<Item = &'a str>) -> String {
+    let mut lines = String::new();
+    for revision in revisions {
+        lines.push_str(revision);
+        lines.push('\n');
+    }
+    lines
+}
+
+/// The full hash of the commit each of `hashes` names, in their order, in one git command
+/// (`git cat-file --batch-check`, which takes them on its standard input). Refused with the first
+/// that names no commit.
+fn resolve_commits(root: &str, hashes: &[String]) -> AppResult<Vec<String>> {
+    if let Some(hash) = hashes
+        .iter()
+        .find(|hash| hash.is_empty() || hash.contains(['\n', '\r']))
+    {
+        return Err(AppError::GitError(format!("'{hash}' is not a commit.")));
+    }
+    let input: String = hashes
+        .iter()
+        .map(|hash| format!("{hash}^{{commit}}\n"))
+        .collect();
+    let output = git_exec_stdin(
+        root,
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        &input,
+    )?;
+    let answers: Vec<&str> = output.lines().collect();
+    hashes
+        .iter()
+        .enumerate()
+        .map(
+            |(n, hash)| match answers.get(n).and_then(|a| a.split_once(' ')) {
+                Some((full, "commit")) => Ok(full.to_string()),
+                _ => Err(AppError::GitError(format!(
+                    "'{hash}' is not a commit of this repository."
+                ))),
+            },
+        )
+        .collect()
 }
 
 /// The base and commits of an interactive rebase of the current branch that reaches back to the
@@ -383,13 +428,15 @@ fn onto_commits(
 }
 
 /// The commits of `hashes` that change nothing (the tree of their parent): git keeps those in a
-/// rebase, whatever their patch id says. One git command, none without commits.
+/// rebase, whatever their patch id says. One git command, none without commits; the hashes go on
+/// its standard input, as a rebase onto a branch that already has hundreds of them lists them
+/// all (41 characters each: from about 800, too long for a Windows command line).
 fn empty_commits(root: &str, hashes: &[&str]) -> AppResult<std::collections::HashSet<String>> {
     let mut empty = std::collections::HashSet::new();
     if hashes.is_empty() {
         return Ok(empty);
     }
-    let mut args = vec![
+    let args = [
         "log",
         "--no-walk=unsorted",
         "--format=%x01%H",
@@ -397,10 +444,11 @@ fn empty_commits(root: &str, hashes: &[&str]) -> AppResult<std::collections::Has
         "--ignore-submodules=none",
         "--no-ext-diff",
         "--no-textconv",
+        "--stdin",
+        "--",
     ];
-    args.extend(hashes.iter().copied());
-    args.push("--");
-    for block in git_exec(root, &args)?.split('\u{1}') {
+    let output = git_exec_stdin(root, &args, &stdin_lines(hashes.iter().copied()))?;
+    for block in output.split('\u{1}') {
         let mut lines = block.lines();
         let Some(hash) = lines.next().map(str::trim).filter(|h| !h.is_empty()) else {
             continue;
@@ -640,6 +688,26 @@ fn short(hash: &str) -> &str {
 /// with Shift+click can hold thousands, and a command line has 32,767 characters on Windows.
 const COMMITS_PER_COMMAND: usize = 200;
 
+/// `git merge-base --octopus` of `commits`, which has no `--stdin`: in pieces of
+/// [`COMMITS_PER_COMMAND`], then of theirs. Empty without commits.
+pub(crate) fn octopus_merge_base(root: &str, commits: &[String]) -> AppResult<String> {
+    let mut bases = commits.to_vec();
+    while bases.len() > 1 {
+        bases = bases
+            .chunks(COMMITS_PER_COMMAND)
+            .map(|chunk| {
+                if chunk.len() == 1 {
+                    return Ok(chunk[0].clone());
+                }
+                let mut octopus = vec!["merge-base", "--octopus"];
+                octopus.extend(chunk.iter().map(String::as_str));
+                Ok(git_exec(root, &octopus)?.trim().to_string())
+            })
+            .collect::<AppResult<Vec<String>>>()?;
+    }
+    Ok(bases.pop().unwrap_or_default())
+}
+
 /// What dropping `hashes` from the current branch would do, or why it can't: a commit not on the
 /// branch, a merge among them or after them (a flat rebase would flatten it, losing what it
 /// resolved; see `docs/reviews/GIT_SEMANTICS_AUDIT.md`), every commit of the branch, detached
@@ -701,22 +769,8 @@ pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
         }
     }
     // On a straight line the common ancestor of the selection is its oldest commit; otherwise
-    // a merge joins them, which the range read below finds. In pieces, then theirs.
-    let mut oldest_of = selected.clone();
-    while oldest_of.len() > 1 {
-        oldest_of = oldest_of
-            .chunks(COMMITS_PER_COMMAND)
-            .map(|chunk| {
-                if chunk.len() == 1 {
-                    return Ok(chunk[0].clone());
-                }
-                let mut octopus = vec!["merge-base", "--octopus"];
-                octopus.extend(chunk.iter().map(String::as_str));
-                Ok(git_exec(root, &octopus)?.trim().to_string())
-            })
-            .collect::<AppResult<Vec<String>>>()?;
-    }
-    let oldest = oldest_of.pop().unwrap_or_default();
+    // a merge joins them, which the range read below finds.
+    let oldest = octopus_merge_base(root, &selected)?;
     let base = git_exec(
         root,
         &["rev-parse", "--verify", "--quiet", &format!("{oldest}^")],

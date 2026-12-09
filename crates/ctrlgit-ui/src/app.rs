@@ -4800,25 +4800,27 @@ impl CtrlGitApp {
             done.map_err(|e| failed("Checkout failed", e))
         };
         let label = format!("Checking out '{target}'");
-        // A remote branch whose local branch tracks it: when that branch is behind, the checkout
+        // A remote branch: when its local branch tracks it and is behind, the checkout
         // fast-forwards it with `git merge --ff-only`, which `merge.autoStash` makes stash and
-        // reset first. Asked about then (the release review of 2026-12-07, I2). Whether it is
-        // behind is decided off the frame with the branches as they are now, not from the
-        // counts the window last read: with nothing in the way, or without the setting, no git
-        // process runs before the checkout.
-        let fast_forwards = self.local_tracking(branch_or_ref);
-        let Some((local, remote_branch)) = fast_forwards else {
+        // reset first. Asked about then (the release review of 2026-12-07, I2), decided off the
+        // frame as the checkout decides, with the branches as they are now, never from those the
+        // window last read (the release review of 0.30.1, minor 4: an upstream set in a terminal
+        // since). With nothing in the way, or without the setting, no git process runs before
+        // the checkout. A local branch of that name is what the name means, as for git; the
+        // window's list says so only for its own repository.
+        let local_branch = self.repo_state.as_ref().is_some_and(|repo| {
+            repo.root == root
+                && !branch_or_ref.starts_with("refs/remotes/")
+                && repo.branches.iter().any(|b| b.name == branch_or_ref)
+        });
+        if local_branch {
             self.queue_local_job_in(root, &label, Some(JobFollowUp::Checkout { target }), job);
             return;
-        };
+        }
         let run = git_autostash::GitAutostashRun {
-            checkout: Some(target),
+            checkout: Some(target.clone()),
             ..git_autostash::GitAutostashRun::when(
-                git_autostash::Autostashes::Merge {
-                    target: format!("refs/remotes/{remote_branch}"),
-                    into: Some(local),
-                    fast_forward_only: true,
-                },
+                git_autostash::Autostashes::Checkout { target },
                 label,
                 "checkout",
                 "Nothing was checked out",
@@ -4827,30 +4829,6 @@ impl CtrlGitApp {
             )
         };
         self.queue_asking_git_autostash(root, run);
-    }
-
-    /// The local branch of `remote_branch`'s name (`origin/feat`, or `refs/remotes/origin/feat`)
-    /// when it tracks it, with the remote branch's short name: the one a checkout of that remote
-    /// branch checks out and fast-forwards. From the branches as the window read them, wherever
-    /// they point.
-    fn local_tracking(&self, remote_branch: &str) -> Option<(String, String)> {
-        let repo = self.repo_state.as_ref()?;
-        let remote_branch = match remote_branch.strip_prefix("refs/remotes/") {
-            Some(name) => name,
-            None if repo.branches.iter().any(|b| b.name == remote_branch) => return None,
-            None => remote_branch,
-        };
-        repo.remote_branches
-            .iter()
-            .find(|rb| rb.name == remote_branch)?;
-        let name = ctrlgit_core::ops::local_name_of_remote_branch(remote_branch);
-        let local = repo.branches.iter().find(|b| {
-            b.name == name
-                && b.upstream
-                    .as_ref()
-                    .is_some_and(|u| u.name == remote_branch && !u.gone)
-        })?;
-        Some((local.name.clone(), remote_branch.to_string()))
     }
 
     /// The "Reset Local to Here" question for remote branch `remote_branch` (`origin/feat`), when
@@ -7354,6 +7332,14 @@ mod tests {
         assert_eq!(app.config.recent_repos.first(), Some(&app.repo_root));
         assert!(app.editor_file_path.is_none());
         app.checkout_branch("topic");
+        // The window has not read the branches yet: whether "topic" is a remote branch to
+        // fast-forward is read on a thread first (the release review of 0.30.1, minor 4), whose
+        // answer queues the checkout.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.local_jobs_pending == 0 && std::time::Instant::now() < deadline {
+            app.apply_read_answers();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(
             app.local_jobs_pending, 1,
             "checkout runs on the local Git worker"

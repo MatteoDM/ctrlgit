@@ -25,7 +25,7 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | 2 | Il *Performance Report* | L | fatta: *Help → Performance Report* e la palette; apertura, stato con i due lettori, frame dello scorrimento, blocco della finestra su diff, stage, discard e refresh dopo, con le soglie; antivirus su Windows; non cambia il repository (sette test e2e, e la prova in release sul repository di 100 001 file del nodo Linux: ogni file identico, `.git` compreso); `bench_repos.py files` per i 100 000 file |
 | 2b | Lo scorrimento lento e due errori dei menu | S–M | fatta, provata da Matteo su Windows l'08/12/2026 (va bene; Wayland resta in roadmap): pixel × 3 (× 1 su macOS) senza la divisione per lo zoom, righe per scatto di Windows, *Scroll Speed* in *Appearance*; *File* con una sola *Open Repository…* (`Ctrl+O`), *Check for Updates* in *Help*; misure e scelte in *Decisioni prese* |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | fatta: [`MISURA_BASE_0.31.md`](MISURA_BASE_0.31.md), cinque *Performance Report* per nodo in release sul repository di 100 001 file; passano apertura, scorrimento e clic; **la rilettura dello stato su Windows non passa** (1,46–1,49 × `git status`, senza antivirus); **il rebase con 800 e più commit già in "b" fallisce su Windows** (riprodotto anche nella finestra vera: ferma la 1.0 se Matteo considera realistica la storia); `index.lock` riprodotto in una finestra stretta; difftool fino a 834 percorsi; Hard Reset 9 processi, il guard il 10 %; trovato l'albero "toccato" (1,1 s per rilettura dello stato su Windows); contro-revisione fatta; le voci in roadmap |
-| 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | da fare |
+| 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | fatta: il rebase con 800 e più commit già in "b" parte su Windows (`bench_rebase_onto` sul nodo: ogni `landed*` letto, `landed` da 1 500 commit in 681 ms, riga più lunga 189 caratteri; prima falliva da 800, 849 ms a 700; l'editor si apre nella finestra vera), cherry-pick, revert, stash, ricerca, grafo e sottomoduli con le liste su `--stdin`; minori 3, 4, 12, 16–18, la domanda del pull e il checkout ripreso, provati con git 2.45.4 e 2.56.1; finestra delle PR: segno del provider, filtri `!n`/`#n`/`n`, pulsanti con il loro spazio; contro-revisione fatta (onbranch del ramo del merge, opzioni brevi raggruppate, `--end-of-options` corretti); trovato sul nodo Windows lo stash di molti file scelti, ora rifiutato prima (*Limiti noti*); decisioni qui sotto |
 | 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
 
 ### Fase 1: il guard e le versioni di git
@@ -297,3 +297,38 @@ dello stato due volte più lenta di `git status` su Windows". La scelta diventa 
   difftool non superano soglie: restano nelle loro voci, con i numeri.
 - 08/12/2026, Matteo (dopo la fase 3): il rebase con 800 e più commit già nel ramo di destinazione, che
   su Windows non parte, **ferma la 1.0** (la storia è realistica) e si corregge nella **fase 4**.
+- 09/12/2026, fase 4, **le liste di commit su `--stdin`**: piano del rebase (`empty_commits`),
+  *Interactive Cherry-Pick* (`cherry_pick_plan`: un `cat-file --batch-check` al posto di un
+  `rev-parse` per commit, poi `rev-list`/`log --stdin`), commit di merge e ordine del grafo del
+  replay, ricerca e rami nascosti del grafo vanno sullo standard input di git (`--stdin` di
+  `log`/`rev-list`, con `^HEAD` e `--not` nelle righe: da git 2.42, il minimo è 2.45);
+  `merge-base --octopus`, che non legge lo standard input, va a lotti di 200. Il `cherry-pick` /
+  `revert` finale usa `--stdin` (non documentato, provato con 2.45.4 e 2.56.1: tiene l'ordine dato)
+  solo oltre `COMMAND_LINE_BUDGET` (24 000 caratteri): sotto, la riga resta quella di prima. Stash
+  di file scelti con `--pathspec-from-file`, sottomoduli in stage con `command_line_runs`,
+  Antigravity su Windows con l'elenco dei file tagliato. Le righe di comando rimaste che crescono
+  con una lista, ma corte nell'uso normale, sono in roadmap (*Bassa priorità*).
+- 09/12/2026, fase 4, **l'autostash letto come git**: le decisioni aprono il repository fuori dal
+  pool (`unpooled_config`, nessun processo git) e il timbro del pool guarda anche i file inclusi e
+  `HEAD` per `onbranch:`; un merge che git fa su un altro ramo (il checkout di un ramo remoto, di
+  una PR) legge i file `onbranch:` di quel ramo (dalla contro-revisione). Le `mergeOptions` come
+  `git merge` 2.56: `split_cmdline`, abbreviazioni univoche dall'elenco delle opzioni lunghe di
+  2.56, `-m`/`-F`/`-s`/`-X` anche raggruppate (`-qm`), `--` e `--end-of-options`,
+  `--allow-unrelated-histories`. Solo un testo che git non sa dividere conta come rifiuto: un'opzione
+  sconosciuta o ambigua, o un valore su un'opzione che non ne ha, fanno fallire anche `git merge`
+  (exit 129), ma contarli come rifiuto rischierebbe di non chiedere davanti a un'opzione che
+  l'elenco di CtrlGit non ha: si chiede una volta di troppo.
+- 09/12/2026, fase 4, **il checkout di un ramo remoto**: decide dal repository, sul thread della
+  domanda (`checkout_autostashes`, la logica di `checkout`), mai dai rami letti dalla finestra; va
+  diretto in coda solo un nome che la lista della finestra, dello stesso repository, dà come ramo
+  locale. Un checkout chiesto prima che la finestra abbia letto i rami passa dalla lettura sul
+  thread (0 processi git senza le impostazioni), poi parte. *Finish Checking Out* passa dalla
+  stessa domanda.
+- 09/12/2026, fase 4, **il numero delle PR**: `ForgeProvider::number_sign` (`!` su GitLab e Azure
+  DevOps, che scrive le PR `!123`; `#` su GitHub e Bitbucket) per sidebar, finestra, suggerimenti e
+  messaggi; i filtri con `pull_request_matches`: `!n` e `#n` (tutti e due, su ogni servizio) sono
+  quel numero o un titolo che lo contiene ("Revert #12"), `n` anche parte di un numero. La sidebar e
+  la finestra mostrano la stessa lista: una MR cliccata c'è sempre, e "Showing 0 of 50" veniva dal
+  segno. Righe con i pulsanti a destra: i pulsanti allocati prima, il testo tagliato con "…" e
+  intero al passaggio del mouse (finestra delle PR, *Locally Ignored Files*, *Recent Repositories*);
+  le altre due righe trovate, con testi limitati, sono nella voce "Revisione dell'interfaccia".

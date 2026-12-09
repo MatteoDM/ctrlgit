@@ -915,6 +915,52 @@ fn sendable_diff_bytes(limit: usize, recipient: AiRecipient, windows: bool) -> u
     }
 }
 
+/// The bytes of the summary of the files (`git diff --stat`, about 80 a file) that can go to
+/// `recipient`: on Windows Antigravity gets it on its command line with the diff, and a commit
+/// of hundreds of files made the line too long to start (32,767 characters).
+fn sendable_summary_bytes(recipient: AiRecipient, windows: bool) -> usize {
+    if windows && recipient == AiRecipient::Cli(AiCli::Antigravity) {
+        MAX_WINDOWS_ARGUMENT_BYTES / 4
+    } else {
+        usize::MAX
+    }
+}
+
+/// `text` cut to `bytes` at a character's boundary, with `note` after the cut.
+fn cut_to(text: &mut String, bytes: usize, note: &str) {
+    if text.len() <= bytes {
+        return;
+    }
+    let mut end = bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str(note);
+}
+
+/// The changes a commit message is asked from: the summary of the files and the diff, each cut
+/// to what can reach `recipient` ([`sendable_summary_bytes`], [`sendable_diff_bytes`]).
+fn commit_changes_text(
+    mut stat: String,
+    mut diff: String,
+    diff_limit: usize,
+    recipient: AiRecipient,
+    windows: bool,
+) -> String {
+    cut_to(
+        &mut stat,
+        sendable_summary_bytes(recipient, windows),
+        "\n[File summary truncated...]\n",
+    );
+    cut_to(
+        &mut diff,
+        sendable_diff_bytes(diff_limit, recipient, windows),
+        "\n\n[Diff truncated to fit context limit...]\n",
+    );
+    format!("File summary:\n{stat}\n\nPatch:\n{diff}")
+}
+
 /// What a commit message is asked from: the staged changes (or the working tree's if nothing is
 /// staged yet) in `repo_root`, for `recipient` alone, the one [`ai_recipient`] named to the user.
 /// A file of credentials or a secret told apart by its form is refused here; what only may be a
@@ -971,17 +1017,13 @@ pub fn prepare_ai_commit_message(
         doubtful_files(&diff_str)
     };
 
-    let limit = sendable_diff_bytes(config.commit_diff_limit_bytes(), recipient, cfg!(windows));
-    if diff_str.len() > limit {
-        let mut end = limit;
-        while end > 0 && !diff_str.is_char_boundary(end) {
-            end -= 1;
-        }
-        diff_str.truncate(end);
-        diff_str.push_str("\n\n[Diff truncated to fit context limit...]\n");
-    }
-
-    let combined_diff = format!("File summary:\n{}\n\nPatch:\n{}", stat_str, diff_str);
+    let combined_diff = commit_changes_text(
+        stat_str,
+        diff_str,
+        config.commit_diff_limit_bytes(),
+        recipient,
+        cfg!(windows),
+    );
     let (system, user) = build_commit_prompt(config.prompt_style, &combined_diff);
     Ok(AiCommitSend {
         recipient,
@@ -3150,6 +3192,35 @@ mod tests {
         assert_eq!(
             sendable_diff_bytes(100_000, AiRecipient::Cli(AiCli::Claude), true),
             100_000
+        );
+    }
+
+    /// A commit of 600 files for Antigravity on Windows, whose command line carries the whole
+    /// prompt: the summary of the files (80 bytes a file) was not cut, and with the diff the
+    /// line passed 32,767 characters and could not start.
+    #[test]
+    fn a_commit_of_600_files_fits_on_antigravitys_command_line_on_windows() {
+        let antigravity = AiRecipient::Cli(AiCli::Antigravity);
+        let stat: String = (0..600)
+            .map(|n| format!(" src/generated/module_{n:04}/file.rs | 12 ++++++------\n"))
+            .collect();
+        let diff = "+\"quoted\" line of a diff\n".repeat(10_000);
+        let text = commit_changes_text(stat.clone(), diff.clone(), 100_000, antigravity, true);
+        for style in [AiPromptStyle::ConventionalCommits, AiPromptStyle::Standard] {
+            let (system, user) = build_commit_prompt(style, &text);
+            let prompt = format!("{system}\n\n{user}");
+            // Each `"` goes as `\"` on a Windows command line.
+            let on_the_line = prompt.len() + prompt.matches('"').count();
+            assert!(
+                on_the_line < MAX_WINDOWS_ARGUMENT_BYTES,
+                "{on_the_line} bytes"
+            );
+        }
+        assert!(text.contains("[File summary truncated...]"));
+        let elsewhere = commit_changes_text(stat.clone(), diff, 100_000, antigravity, false);
+        assert!(
+            elsewhere.contains(&stat),
+            "on its standard input, all of it"
         );
     }
 

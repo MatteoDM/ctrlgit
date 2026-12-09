@@ -512,9 +512,9 @@ impl CtrlGitApp {
             SidebarAction::CheckoutPullRequest(number, head, head_repo) => {
                 let provider = self.sidebar_state.forge_provider;
                 let request = if provider == ctrlgit_core::ForgeProvider::GitLab {
-                    format!("MR !{number}")
+                    format!("MR {}", provider.numbered(number))
                 } else {
-                    format!("PR #{number}")
+                    format!("PR {}", provider.numbered(number))
                 };
                 let root = self.repo_root.clone();
                 let run =
@@ -536,10 +536,12 @@ impl CtrlGitApp {
                 if let Some(PromptModal::PullRequests {
                     filter,
                     state_filter,
+                    provider,
                     ..
                 }) = &mut self.prompt_modal
                 {
-                    *filter = format!("#{number}");
+                    // As the window writes it, `!12` on GitLab: what the filter field shows.
+                    *filter = provider.numbered(number);
                     *state_filter = "ALL".to_string();
                 }
             }

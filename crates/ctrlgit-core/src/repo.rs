@@ -820,15 +820,15 @@ fn assemble_repo_state_with_status(
                         muted_stashes,
                         ..
                     }) => {
-                        for r in visible_refs {
-                            log_args.push(r.clone());
-                        }
+                        // On git's standard input: every branch not muted, of a repository
+                        // with thousands, would not fit on a Windows command line.
+                        stdin_tips.extend(visible_refs.iter().cloned());
                         if !*hide_tags && muted_tags.is_empty() {
                             log_args.push("--tags".to_string());
                         } else if !*hide_tags || !muted_tags.is_empty() {
                             for t in &parsed_refs.tags {
                                 if tag_shown(*hide_tags, muted_tags, &t.name) {
-                                    log_args.push(format!("refs/tags/{}", t.name));
+                                    stdin_tips.push(format!("refs/tags/{}", t.name));
                                 }
                             }
                         }
@@ -1693,6 +1693,22 @@ fn tag_shown(hide_all: bool, listed: &[String], name: &str) -> bool {
     hide_all == listed.iter().any(|t| t == name)
 }
 
+/// `git log` with `args` and the revisions of `scope` (options such as `--branches` among them):
+/// the options on the command line, the revisions (refs and hashes, one per branch or tag shown,
+/// one per tag whose name a search matches: thousands in some repositories) on git's standard
+/// input, where they do not make the command line too long for Windows (32,767 characters).
+fn log_in_scope(root: &str, mut args: Vec<String>, scope: &[String]) -> AppResult<String> {
+    let (options, revisions): (Vec<&String>, Vec<&String>) =
+        scope.iter().partition(|arg| arg.starts_with('-'));
+    args.extend(options.into_iter().cloned());
+    if revisions.is_empty() {
+        return git_exec(root, &args);
+    }
+    args.push("--stdin".to_string());
+    let input = crate::interactive_rebase::stdin_lines(revisions.iter().map(|r| r.as_str()));
+    git_exec_stdin(root, &args, &input)
+}
+
 fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
     args.extend([
         "--branches".to_string(),
@@ -2337,9 +2353,7 @@ fn search_commits_universal(
         if let Some(until) = parsed_query.until_ts {
             log_args.push(format!("--until=@{until}"));
         }
-        log_args.extend(scope_args);
-        let str_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
-        let mut commits: Vec<Commit> = git_exec(root, &str_args)
+        let mut commits: Vec<Commit> = log_in_scope(root, log_args, &scope_args)
             .map(|out| parse_log(&out))
             .unwrap_or_default()
             .into_iter()
@@ -2409,17 +2423,14 @@ fn search_commits_universal(
 
     // 3. Fetch commit details for matched refs & SHAs
     if !target_hashes.is_empty() {
-        let mut no_walk_args: Vec<String> = vec![
+        let no_walk_args: Vec<String> = vec![
             "log".to_string(),
             "-z".to_string(),
             "--no-walk".to_string(),
             format!("--format={}", LOG_FORMAT),
         ];
-        for h in &target_hashes {
-            no_walk_args.push(h.clone());
-        }
-        let str_args: Vec<&str> = no_walk_args.iter().map(|s| s.as_str()).collect();
-        if let Ok(out) = git_exec(root, &str_args) {
+        let hashes: Vec<String> = target_hashes.into_iter().collect();
+        if let Ok(out) = log_in_scope(root, no_walk_args, &hashes) {
             for c in parse_log(&out) {
                 if seen_hashes.insert(c.hash.clone()) {
                     all_commits.push(c);
@@ -2465,7 +2476,7 @@ fn search_commits_universal(
     let count_arg = format!("--max-count={}", max_fetch + 50);
 
     // 4. Git log --grep (case-insensitive across commit messages)
-    let mut grep_args = vec![
+    let grep_args = vec![
         "log".to_string(),
         "-z".to_string(),
         "-i".to_string(),
@@ -2476,9 +2487,7 @@ fn search_commits_universal(
         count_arg.clone(),
         format!("--format={}", LOG_FORMAT),
     ];
-    grep_args.extend(scope_args.clone());
-    let str_grep: Vec<&str> = grep_args.iter().map(|s| s.as_str()).collect();
-    if let Ok(out) = git_exec(root, &str_grep) {
+    if let Ok(out) = log_in_scope(root, grep_args, &scope_args) {
         for c in parse_log(&out) {
             if seen_hashes.insert(c.hash.clone()) {
                 all_commits.push(c);
@@ -2487,7 +2496,7 @@ fn search_commits_universal(
     }
 
     // 5. Git log --author (case-insensitive across author name and email)
-    let mut author_args = vec![
+    let author_args = vec![
         "log".to_string(),
         "-z".to_string(),
         "-i".to_string(),
@@ -2496,9 +2505,7 @@ fn search_commits_universal(
         count_arg,
         format!("--format={}", LOG_FORMAT),
     ];
-    author_args.extend(scope_args);
-    let str_author: Vec<&str> = author_args.iter().map(|s| s.as_str()).collect();
-    if let Ok(out) = git_exec(root, &str_author) {
+    if let Ok(out) = log_in_scope(root, author_args, &scope_args) {
         for c in parse_log(&out) {
             if seen_hashes.insert(c.hash.clone()) {
                 all_commits.push(c);

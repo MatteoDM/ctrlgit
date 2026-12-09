@@ -1304,3 +1304,110 @@ fn a_full_refresh_of_an_unchanged_history_does_not_walk_it_again() {
     );
     ctrlgit_core::repo::set_history_lookahead(2);
 }
+
+/// The longest command line of the git commands run in `repo` since the log was cleared.
+fn longest_command_line(repo: &TestRepo) -> usize {
+    get_git_command_log()
+        .iter()
+        .filter(|entry| entry.repo_path == repo.root())
+        .map(|entry| entry.command.len())
+        .max()
+        .unwrap_or(0)
+}
+
+/// A search typed in a repository with 1 000 tags whose name it matches, and the graph and the
+/// search with a branch muted among 1 000: each named every ref on one command line, which
+/// cannot start on Windows past 32 767 characters (git's error was swallowed: no result, or no
+/// graph). The refs now go on git's standard input.
+#[test]
+fn a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input() {
+    let _turn = turn();
+    let repo = TestRepo::new("thousand_refs");
+    let mut stream = String::new();
+    for n in 0..1000 {
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{}\ncommitter A <a@example.invalid> {} +0000\n\
+             data 12\ncommit {n:05}\n{}M 100644 inline f.txt\ndata 6\n{n:05}\n\n",
+            n + 1,
+            1_700_000_000 + n * 60,
+            if n == 0 {
+                String::new()
+            } else {
+                format!("from :{n}\n")
+            },
+        ));
+    }
+    let mut import = common::git();
+    import
+        .args(["fast-import", "--quiet"])
+        .current_dir(&repo.0)
+        .stdin(std::process::Stdio::piped());
+    let mut child = import.spawn().expect("run git fast-import");
+    std::io::Write::write_all(&mut child.stdin.take().expect("input"), stream.as_bytes())
+        .expect("write the history");
+    assert!(child.wait().expect("git fast-import").success());
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    let hashes: Vec<String> = repo
+        .git(&["rev-list", "--reverse", "main"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut refs = String::new();
+    for (n, hash) in hashes.iter().enumerate() {
+        refs.push_str(&format!(
+            "create refs/tags/release-candidate-{n:04} {hash}\n\
+             create refs/heads/topic/a-branch-of-the-team-{n:04} {hash}\n"
+        ));
+    }
+    let mut update = common::git();
+    update
+        .args(["update-ref", "--stdin"])
+        .current_dir(&repo.0)
+        .stdin(std::process::Stdio::piped());
+    let mut child = update.spawn().expect("run git update-ref");
+    std::io::Write::write_all(&mut child.stdin.take().expect("input"), refs.as_bytes())
+        .expect("write the refs");
+    assert!(child.wait().expect("git update-ref").success());
+
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        clear_git_command_log();
+        let search = Filter::Message {
+            query: "release-candidate".to_string(),
+        };
+        let found = full_read(&repo, 3000, Some(&search), None);
+        assert_eq!(found.rows.len(), 1000, "in process {in_process}");
+        assert!(
+            longest_command_line(&repo) < 24_000,
+            "in process {in_process}: {}",
+            longest_command_line(&repo)
+        );
+
+        let mut visible: Vec<String> = (1..1000)
+            .map(|n| format!("refs/heads/topic/a-branch-of-the-team-{n:04}"))
+            .collect();
+        visible.push("refs/heads/main".to_string());
+        let muted = Scope::Muted {
+            visible_refs: visible,
+            muted_branches: vec!["topic/a-branch-of-the-team-0000".to_string()],
+            muted_tags: vec!["release-candidate-0000".to_string()],
+            muted_stashes: Vec::new(),
+            hide_tags: false,
+            hide_stashes: false,
+        };
+        clear_git_command_log();
+        let graph = full_read(&repo, 3000, None, Some(&muted));
+        assert_eq!(graph.rows.len(), 1000, "in process {in_process}");
+        let search = Filter::Message {
+            query: "commit 00099".to_string(),
+        };
+        let found = full_read(&repo, 3000, Some(&search), Some(&muted));
+        assert_eq!(found.rows.len(), 1, "in process {in_process}");
+        assert!(
+            longest_command_line(&repo) < 24_000,
+            "in process {in_process}: {}",
+            longest_command_line(&repo)
+        );
+    }
+    inproc::set_enabled(true);
+}

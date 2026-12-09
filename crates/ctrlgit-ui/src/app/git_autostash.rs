@@ -59,6 +59,11 @@ pub enum Autostashes {
     /// When the git configuration turns `setting` on ([`ctrlgit_core::ops::setting_autostashes`]):
     /// `git rebase` (`rebase.autoStash`, which stashes even when the branch is up to date).
     Setting(ctrlgit_core::ops::AutostashSetting),
+    /// The checkout of `target`, a remote branch: [`ctrlgit_core::ops::checkout`] fast-forwards
+    /// its local branch when that branch tracks it and is behind, with `git merge --ff-only`;
+    /// decided as the checkout decides, with the branches as they are when it is asked
+    /// ([`ctrlgit_core::ops::checkout_autostashes`]; the release review of 0.30.1, minor 4).
+    Checkout { target: String },
     /// The `git merge --ff-only` of a pull request's checkout, whose target is known only after
     /// its fetch: when `git merge` into the branch checked out, or into the local branch of the
     /// pull request's source branch `head`, would autostash
@@ -86,6 +91,9 @@ impl Autostashes {
                 *fast_forward_only,
             ),
             Autostashes::Setting(setting) => ctrlgit_core::ops::setting_autostashes(root, *setting),
+            Autostashes::Checkout { target } => {
+                ctrlgit_core::ops::checkout_autostashes(root, target)
+            }
             Autostashes::PullRequest { head } => {
                 ctrlgit_core::ops::merge_autostash_on(root, None)
                     || (!head.is_empty() && ctrlgit_core::ops::merge_autostash_on(root, Some(head)))
@@ -98,7 +106,9 @@ impl Autostashes {
     fn setting(&self) -> Option<String> {
         match self {
             Autostashes::Always | Autostashes::Pull(..) => None,
-            Autostashes::Merge { .. } | Autostashes::PullRequest { .. } => {
+            Autostashes::Merge { .. }
+            | Autostashes::Checkout { .. }
+            | Autostashes::PullRequest { .. } => {
                 Some(ctrlgit_core::ops::AutostashSetting::Merge.key().to_string())
             }
             Autostashes::Setting(setting) => Some(setting.key().to_string()),
@@ -114,12 +124,19 @@ impl Autostashes {
                 root,
                 into.as_deref(),
             )),
+            Autostashes::Checkout { target } => Some(ctrlgit_core::ops::merge_autostash_said(
+                root,
+                Some(ctrlgit_core::ops::local_name_of_remote_branch(target)),
+            )),
             Autostashes::PullRequest { head } => {
                 let said = ctrlgit_core::ops::merge_autostash_said(root, None);
                 if said != merge || head.is_empty() {
                     return Some(said);
                 }
                 Some(ctrlgit_core::ops::merge_autostash_said(root, Some(head)))
+            }
+            Autostashes::Pull(mode, options) => {
+                ctrlgit_core::ops::pull_autostash_said(root, *mode, *options)
             }
             _ => self.setting(),
         }
@@ -385,6 +402,17 @@ pub(super) fn in_the_way_read(repo: Option<&RepoState>) -> InTheWayRead {
     }
 }
 
+/// " (merge.autoStash is on in the git configuration)": what turns git's autostash on, as the
+/// question names it. The option in quotes: alone, `--autostash` looks like a dash and a word in
+/// the app's font (the release review of 0.30.1, minor 16).
+fn autostash_said_by(setting: &str) -> String {
+    if setting.ends_with(".mergeOptions") {
+        format!(" ('--autostash' is in {setting} of the git configuration)")
+    } else {
+        format!(" ({setting} is on in the git configuration)")
+    }
+}
+
 /// The question's text: what the action would delete and where it goes, or why it can't run.
 pub(super) fn git_autostash_question(
     run: &GitAutostashRun,
@@ -411,19 +439,27 @@ pub(super) fn git_autostash_question(
     } else {
         ("They", "go", "them")
     };
+    // The checkout of a remote branch autostashes in the fast-forward of its local branch that
+    // follows it, not before the checkout (the release review of 0.30.1, minor 17).
+    let before = match &run.autostashes {
+        Autostashes::Checkout { target } => {
+            let remote = target.strip_prefix("refs/remotes/").unwrap_or(target);
+            format!(
+                "After the checkout, before '{}' is fast-forwarded to '{remote}'",
+                ctrlgit_core::ops::local_name_of_remote_branch(remote)
+            )
+        }
+        _ => format!("Before the {what}"),
+    };
     let how = match run.resets {
         Resets::GitAutostash => format!(
-            "Before the {what}, git's autostash{} saves your changes and resets the working tree. \
+            "{before}, git's autostash{} saves your changes and resets the working tree. \
              It saves no untracked or ignored file and no repository, and the reset deletes what \
              stands where the last commit has a file",
             run.said
                 .clone()
                 .or_else(|| run.autostashes.setting())
-                .map(|setting| if setting.ends_with(".mergeOptions") {
-                    format!(" (--autostash is in {setting} of the git configuration)")
-                } else {
-                    format!(" ({setting} is on in the git configuration)")
-                })
+                .map(|setting| autostash_said_by(&setting))
                 .unwrap_or_default()
         ),
         Resets::Stash { include_untracked } => format!(
@@ -723,10 +759,51 @@ mod tests {
             ..merge.clone()
         };
         let text = git_autostash_question(&by_the_branch, &one);
+        // The release review of 0.30.1, minor 16: in quotes, `--autostash` no longer looks like a
+        // dash and a word.
         assert!(
             text.starts_with(
-                "Before the merge, git's autostash (--autostash is in branch.main.mergeOptions \
+                "Before the merge, git's autostash ('--autostash' is in branch.main.mergeOptions \
                  of the git configuration) saves your changes"
+            ),
+            "{text}"
+        );
+        // Minor 17: the checkout of a remote branch autostashes in the fast-forward after it.
+        let remote_checkout = GitAutostashRun::when(
+            Autostashes::Checkout {
+                target: "refs/remotes/origin/feature".into(),
+            },
+            "Checking out 'origin/feature'",
+            "checkout",
+            "Nothing was checked out",
+            false,
+            |_| Ok(String::new()),
+        );
+        let text = git_autostash_question(&remote_checkout, &one);
+        assert!(
+            text.starts_with(
+                "After the checkout, before 'feature' is fast-forwarded to 'origin/feature', \
+                 git's autostash (merge.autoStash is on in the git configuration) saves"
+            ) && text.ends_with("and check out again."),
+            "{text}"
+        );
+        // A pull without --autostash names what the git configuration turned on, read on the
+        // thread (the counter-review of the fixes of 0.30.1).
+        let configured_pull = GitAutostashRun {
+            said: Some("pull.autoStash".into()),
+            ..GitAutostashRun::pull(
+                "Pull",
+                ctrlgit_core::ops::PullMode::Merge,
+                ctrlgit_core::ops::PullOptions::default(),
+                true,
+                |_| Ok(String::new()),
+            )
+        };
+        let text = git_autostash_question(&configured_pull, &one);
+        assert!(
+            text.starts_with(
+                "Before the pull, git's autostash (pull.autoStash is on in the git \
+                 configuration) saves"
             ),
             "{text}"
         );

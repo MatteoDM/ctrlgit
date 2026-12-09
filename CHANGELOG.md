@@ -59,6 +59,38 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   as its own apps do). A wheel notch still scrolls 100 points, as a browser does, and on Windows
   it now follows *Mouse → Roll the mouse wheel to scroll* (lines per notch, or one screen) as
   Windows' own apps and the browsers do.
+- **A rebase onto a branch that already has 800 or more of its commits failed on Windows**
+  (*The filename or extension is too long*): the commits to replay and those already there were
+  listed on git's command line, past Windows' 32 767 characters. They now go on git's standard
+  input, as do the commits of an interactive cherry-pick or revert of many commits, the files of a
+  stash of many selected files, the branches and tags of a search or of a graph with many hidden
+  branches, and the submodules staged in a repository with hundreds of them. On Windows a stash of
+  more chosen files than git's own commands can carry is refused before anything is done: git
+  saved it and then could not put the files back, leaving the changes in both. *AI Generate* with
+  Antigravity, which takes the prompt on its command line, cuts the list of changed files of a
+  commit of hundreds of files to what fits there.
+- **The autostash question reads the git configuration as git does.** `merge.autoStash` in a file
+  your configuration includes (`include.path`, `includeIf`, `onbranch:`) was not seen, and
+  `branch.<name>.mergeOptions` was read word by word: now with git's quotes, an option shortened
+  to a prefix only it has (`--autost`), and `--allow-unrelated-histories`; words git can't split
+  make it refuse the merge, so nothing is asked.
+- **Checking out a remote branch asked nothing when the sidebar's branches were not up to date**
+  (a branch made to track it in a terminal a moment before): whether its local branch is
+  fast-forwarded is decided from the repository, when the checkout starts. *Finish Checking Out*
+  after a checkout that stopped asks too before it fast-forwards.
+- **The autostash question says what it is about**: `'--autostash'` in quotes (alone it read as a
+  dash and a word), *After the checkout, before 'feature' is fast-forwarded to 'origin/feature'*
+  for a remote branch, and for a pull without *Pull with autostash* the setting of your git
+  configuration that turned it on.
+- **A click on a GitLab merge request in the sidebar showed "No Merge Requests match the active
+  filter"**: the dialog was given `#3095` and numbers them `!3095`. Every number now takes its
+  sign from the service, `!` on GitLab and Azure DevOps and `#` elsewhere, the filters of the
+  sidebar and of the dialog find `!3095`, `#3095` and `3095`, and the dialog's hint writes the
+  service's sign.
+- **The *Checkout*, *Copy* and *Web* buttons of the *Pull Requests* dialog covered a long title**:
+  the title is cut with "…" in the room they leave, whole on hover. So are the paths of the
+  *Locally Ignored Files* dialog beside *Track File*, and of *Recent Repositories* in *Settings →
+  General* beside their remove button.
 
 ## [0.30.1] - 2026-12-07
 

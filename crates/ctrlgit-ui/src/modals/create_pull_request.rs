@@ -516,11 +516,7 @@ impl CreatePullRequestWindow {
         action: &mut Option<CreatePrAction>,
         close: &mut bool,
     ) {
-        let sign = if self.provider() == ForgeProvider::GitLab {
-            "!"
-        } else {
-            "#"
-        };
+        let sign = self.provider().number_sign();
         let item = self.item_name();
         let said = if created.already_open {
             format!(
