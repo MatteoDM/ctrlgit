@@ -159,6 +159,10 @@ una merge request di GitLab nella sidebar apre la finestra delle merge request f
 invece di `!3095`, e non trova nulla** (voce di roadmap "Il clic su una merge request di GitLab cerca
 `#numero`").
 
+Nella stessa finestra, segnalato da Matteo il 09/12/2026 con uno screenshot: **i pulsanti *Checkout*,
+*Copy* e *Web* si sovrappongono al titolo di una PR lungo** (voce di roadmap "I pulsanti della finestra
+delle PR coprono il titolo").
+
 **Fatto quando:** ogni punto rispetta il *Fatto quando* della sua voce di roadmap ed esce dalla roadmap.
 
 ### Fase 5: la revisione mirata e la release

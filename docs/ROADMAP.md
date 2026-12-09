@@ -208,6 +208,20 @@ Tra parentesi, i client che ce l'hanno.
   - un e2e con un provider GitLab finto clicca una MR della sidebar e la trova, e filtra con `!n`, `#n`
     e `n`.
 
+- [ ] **I pulsanti della finestra delle PR coprono il titolo** (Matteo, 09/12/2026, con uno screenshot
+  di *GitHub Pull Requests* su una PR di dependabot; piano della 0.31, fase 4). In `prompt_modal.rs`
+  (la riga di una PR, circa 5462–5530) il titolo è un `ui.label` intero dentro un `ui.horizontal`, e
+  *Web*, *Copy* e *Checkout* vengono dopo, in un `right_to_left` che non trova più spazio: con un
+  titolo lungo li disegna sopra il testo. **Fatto quando**:
+  - i pulsanti hanno il loro spazio, allocato per primo;
+  - il titolo si tronca con "…" nello spazio che resta, con il titolo intero al passaggio del mouse;
+  - un test e2e con un titolo lungo e la finestra stretta controlla che i rettangoli dei pulsanti
+    non tocchino quello del titolo.
+
+  Lo stesso schema (testo intero, poi pulsanti a destra) va cercato nelle altre righe con pulsanti
+  (sidebar, liste dei dialoghi): ciò che non si corregge qui va nella voce "Revisione
+  dell'interfaccia".
+
 - [ ] **Lo scorrimento: ciò che resta da provare** (fase 2b del piano della 0.31,
   [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md); `scroll.rs`, *Scroll Speed* in *Appearance*). La
   correzione è fatta e **Matteo l'ha provata su Windows l'08/12/2026: va bene**. Le misure dei nodi non
