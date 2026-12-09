@@ -408,11 +408,8 @@ pub(super) fn render_general_section(
                             let (icon_rect, _) =
                                 ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::Folder, text_muted());
-                            ui.label(
-                                egui::RichText::new(repo_path)
-                                    .font(font_small())
-                                    .color(text_primary()),
-                            );
+                            // The button first, the path in what it leaves: cut with "…",
+                            // whole on hover.
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -423,6 +420,19 @@ pub(super) fn render_general_section(
                                     {
                                         remove_repo = Some(idx);
                                     }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(repo_path)
+                                                        .font(font_small())
+                                                        .color(text_primary()),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
                                 },
                             );
                         });

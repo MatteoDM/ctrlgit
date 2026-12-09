@@ -153,14 +153,17 @@ fn kept_sentence(done: &ctrlgit_core::ops::PutBack, target: &str) -> Option<Stri
 
 /// Puts back the files git wrote, then checks out the target again, as the toolbar's checkout
 /// does (with the configured autostash), then applies the user's changes from the autostash of
-/// the cancelled checkout, if any, as that checkout would have.
-fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
+/// the cancelled checkout, if any, as that checkout would have. Asked about first as the
+/// toolbar's checkout is ([`CtrlGitApp::checkout_branch_in`]): the checkout of a remote branch
+/// fast-forwards its local branch, which `merge.autoStash` makes stash and reset first (the
+/// release review of 2026-12-07, what the fix of I2 left).
+fn finish_run(form: &CancelledCheckout) -> super::git_autostash::GitAutostashRun {
     let (paths, target, autostash) = (form.paths.clone(), form.target.clone(), form.autostash);
     let stash = form.stash.clone();
-    let follow_up = Some(JobFollowUp::Checkout {
-        target: target.clone(),
-    });
-    queue(format!("Checking out '{target}'"), follow_up, move |root| {
+    let label = format!("Checking out '{target}'");
+    let asked_target = target.clone();
+    let job = move |root: &str| {
+        let stash = stash.clone();
         let first_stash = autostash_before(root, stash.as_ref())?;
         let put_back = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
@@ -216,7 +219,20 @@ fn finish_job(form: &CancelledCheckout) -> Option<QueuedJob> {
                 still_kept(stash)
             ))),
         }
-    })
+    };
+    super::git_autostash::GitAutostashRun {
+        checkout: Some(asked_target.clone()),
+        ..super::git_autostash::GitAutostashRun::when(
+            super::git_autostash::Autostashes::Checkout {
+                target: asked_target,
+            },
+            label,
+            "checkout",
+            "Nothing was checked out",
+            false,
+            job,
+        )
+    }
 }
 
 /// The dialog: what was left, then *Put Back*, *Finish Checking Out* and *Leave As Is* (the
@@ -308,7 +324,7 @@ pub(super) fn render_cancelled_checkout(
             })
             .clicked()
         {
-            *run = DialogRun::job(finish_job(form));
+            *run = Some(DialogRun::GitAutostash(finish_run(form)));
             *close = true;
         }
         if super::prompt_modal::safe_choice(ui, "Leave As Is", focus_now) {

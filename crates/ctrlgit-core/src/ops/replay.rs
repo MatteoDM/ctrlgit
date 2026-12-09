@@ -389,25 +389,32 @@ pub fn revert_with_mainline(root: &str, hashes: &[String], mainline: Option<u32>
     replay_commits(root, "revert", hashes, mainline, false, false)
 }
 
-/// The merge commits among `hashes`, each with its parents, first parent first.
+/// The merge commits among `hashes`, each with its parents, first parent first. One git
+/// command, the hashes on its standard input: a selection can hold thousands of commits, and
+/// on Windows a command line holds 32,767 characters.
 pub fn merge_commits_among(root: &str, hashes: &[String]) -> AppResult<Vec<(String, Vec<String>)>> {
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = vec![
+    let args = [
         "rev-list",
         "--no-walk=unsorted",
         "--min-parents=2",
         "--parents",
+        "--stdin",
     ];
-    args.extend(hashes.iter().map(String::as_str));
-    Ok(git_exec(root, &args)?
+    Ok(git_exec_stdin(root, &args, &hash_lines(hashes))?
         .lines()
         .filter_map(|line| {
             let mut ids = line.split_whitespace().map(str::to_string);
             Some((ids.next()?, ids.collect()))
         })
         .collect())
+}
+
+/// `hashes`, one per line, for `--stdin`.
+fn hash_lines(hashes: &[String]) -> String {
+    crate::interactive_rebase::stdin_lines(hashes.iter().map(String::as_str))
 }
 
 fn replay_commits(
@@ -458,8 +465,17 @@ fn replay_commits(
     if let Some(parent) = mainline_arg.as_deref() {
         args.extend(["-m", parent]);
     }
-    args.extend(sorted_hashes.iter().map(String::as_str));
-    git_exec(root, &args)?;
+    // A long selection on git's standard input (`setup_revisions` reads `--stdin` for
+    // `cherry-pick` and `revert` too, proved with Git 2.45 and 2.56), in the order given; a
+    // short one on the command line, as before.
+    let length: usize = sorted_hashes.iter().map(|hash| hash.len() + 3).sum();
+    if length > crate::git::exec::COMMAND_LINE_BUDGET {
+        args.push("--stdin");
+        git_exec_stdin(root, &args, &hash_lines(&sorted_hashes))?;
+    } else {
+        args.extend(sorted_hashes.iter().map(String::as_str));
+        git_exec(root, &args)?;
+    }
     Ok(())
 }
 
@@ -476,12 +492,11 @@ fn in_graph_order(root: &str, hashes: &[String], oldest_first: bool) -> Vec<Stri
             .filter(|line| !line.is_empty())
             .collect()
     };
-    let mut by_date = vec!["rev-list", "--no-walk=sorted"];
+    let mut by_date = vec!["rev-list", "--no-walk=sorted", "--stdin"];
     if oldest_first {
         by_date.push("--reverse");
     }
-    by_date.extend(hashes.iter().map(String::as_str));
-    let Ok(dated) = git_exec(root, &by_date).map(lines) else {
+    let Ok(dated) = git_exec_stdin(root, &by_date, &hash_lines(hashes)).map(lines) else {
         return hashes.to_vec();
     };
     if dated.len() < 2 {
@@ -491,20 +506,17 @@ fn in_graph_order(root: &str, hashes: &[String], oldest_first: bool) -> Vec<Stri
             dated
         };
     }
-    let mut base_args = vec!["merge-base", "--octopus"];
-    base_args.extend(dated.iter().map(String::as_str));
-    let Ok(base) = git_exec(root, &base_args).map(|base| base.trim().to_string()) else {
+    let Ok(base) = crate::interactive_rebase::octopus_merge_base(root, &dated) else {
         return dated;
     };
-    let parents_of_base = format!("{base}^@");
-    let mut walk = vec!["rev-list", "--topo-order"];
+    let mut walk = vec!["rev-list", "--topo-order", "--stdin"];
     if oldest_first {
         walk.push("--reverse");
     }
-    walk.extend(dated.iter().map(String::as_str));
-    walk.extend(["--not", parents_of_base.as_str()]);
+    // `--not` on the standard input: git 2.42 and later.
+    let walked = format!("{}--not\n{base}^@\n", hash_lines(&dated));
     let wanted: std::collections::HashSet<&str> = dated.iter().map(String::as_str).collect();
-    let mut sorted: Vec<String> = git_exec(root, &walk)
+    let mut sorted: Vec<String> = git_exec_stdin(root, &walk, &walked)
         .map(lines)
         .unwrap_or_default()
         .into_iter()

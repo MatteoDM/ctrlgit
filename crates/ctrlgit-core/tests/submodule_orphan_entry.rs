@@ -336,3 +336,50 @@ fn a_gitlink_taken_out_of_the_index_only_is_no_longer_listed() {
         updates_each_listed(&top);
     });
 }
+
+/// 700 submodules staged at once (after `git submodule update --remote` and `git add` of all of
+/// them): every refresh read their staged gitlinks with one `ls-files` naming each, 43 000
+/// characters, which cannot start on Windows (32 767), and the submodules were then all kept
+/// as if no gitlink had been read. Now in runs that fit.
+#[test]
+fn seven_hundred_staged_submodules_are_read_with_short_command_lines() {
+    both_ways(|| {
+        let area = Area::new("many_staged");
+        let repo = repo(&area, "parent");
+        commit_file(&repo, "README.md", "parent\n");
+        let commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let paths: Vec<String> = (0..700)
+            .map(|n| format!("third_party/vendored-library-number-{n:04}"))
+            .collect();
+        let mut gitmodules = String::new();
+        let mut index = String::new();
+        for path in &paths {
+            gitmodules.push_str(&format!(
+                "[submodule \"{path}\"]\n\tpath = {path}\n\turl = ./{path}\n"
+            ));
+            index.push_str(&format!("160000 {commit} 0\t{path}\n"));
+        }
+        std::fs::write(repo.join(".gitmodules"), gitmodules).unwrap();
+        git(&repo, &["add", ".gitmodules"]);
+        let mut child = common::git()
+            .args(["update-index", "--index-info"])
+            .current_dir(&repo)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("run git update-index");
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), index.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+
+        let since = ctrlgit_core::get_git_command_log()
+            .last()
+            .map_or(0, |entry| entry.id + 1);
+        assert_eq!(listed(&repo).len(), 700);
+        let longest = ctrlgit_core::get_git_command_log()
+            .into_iter()
+            .filter(|entry| entry.id >= since && entry.repo_path == root(&repo))
+            .map(|entry| entry.command.len())
+            .max()
+            .unwrap_or(0);
+        assert!(longest < 24_000, "a command line of {longest} characters");
+    });
+}

@@ -105,26 +105,6 @@ Tra parentesi, i client che ce l'hanno.
   lettori anche senza sparse index, con il monitor spento, e tiene il più veloce), con i report
   prima/dopo nel commit. Ferma la 1.0 (criterio 3).
 
-- [ ] ***Interactive Rebase 'a' onto 'b'* su Windows con 800 e più commit già in `b`: il piano
-  non parte** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
-  minore 13; **riprodotto nella fase 3 della 0.31**,
-  [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 5.2). `empty_commits`
-  (`interactive_rebase.rs:387-403`) mette sulla riga di `git log --no-walk` l'hash di ogni commit
-  del ramo che `b` ha già con un altro hash, 41 caratteri l'uno. Con la storia di
-  `scripts/bench_repos.py rebase-onto` (un ramo di 1 550 commit, i primi n portati su `main` da un
-  `git rebase`) sul nodo Windows: fino a 790 il piano si legge (850 ms), **da 800 in su fallisce**
-  ("Failed to start git process: The filename or extension is too long. (os error 206)", riga di
-  32 910 caratteri contro il limite di 32 767 di `CreateProcess`); su Linux nessun limite. Non perde
-  nulla (l'editor non si apre e l'errore è detto; riprodotto anche nella finestra vera), ma
-  l'azione non si può fare: **ferma la 1.0** (Matteo, 08/12/2026: storia realistica) **e si
-  corregge nella fase 4 della 0.31**. Lo stesso schema in `cherry_pick_plan` (*Interactive Cherry-Pick* di più di circa 790
-  commit scelti: due `rev-list` e un `log --no-walk` con tutti gli hash, e prima un `git rev-parse`
-  per ogni commit scelto), non misurato. **Fatto
-  quando** gli hash passano da `--stdin` (o a lotti, come `drop_plan`) in `empty_commits` e in
-  `cherry_pick_plan` (con i `rev-parse` in un solo processo), un test con 900 commit già in `b`
-  passa su Windows, e `bench_rebase_onto` sul
-  nodo Windows legge il piano di `landed` (1 500 commit). **S.**
-
 ### Media priorità
 
 - [ ] **La documentazione per la 1.0** (chiesta da Matteo il 07/12/2026;
@@ -159,7 +139,12 @@ Tra parentesi, i client che ce l'hanno.
   (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
   revisioni hanno guardato se CtrlGit fa ciò che fa git, non se l'interfaccia ha senso per chi la apre la
   prima volta, e ci sono errori grossolani che un utente nota subito. Esempi trovati dalla regia:
-  - con la barra stretta *View* (e *Help*) finiscono dentro *File*.
+  - con la barra stretta *View* (e *Help*) finiscono dentro *File*;
+  - righe con un testo intero e poi i pulsanti a destra, che con un testo lungo li coprono (trovate
+    nella fase 4 della 0.31, che ha corretto la finestra delle PR, *Locally Ignored Files* e *Recent
+    Repositories*): la barra dei rami nascosti in cima al grafo (`app.rs`, "Elements hidden in
+    graph: …" con *Show All (Unmute All)*) e il piede della palette (`command_palette.rs`, il motivo
+    di un comando spento con il conto a destra), entrambe con testi limitati.
 
   (I due errori di *File* trovati dalla regia, *New Repository Tab…* doppione di *Open Repository…* e
   *Check for Updates* fuori da *Help*, li ha corretti la fase 2b della 0.31.)
@@ -189,38 +174,6 @@ Tra parentesi, i client che ce l'hanno.
 
   **Quando**: prima del blocco delle funzionalità della candidata alla 1.0, perché cambia cose che si
   vedono. La revisione è in sola lettura e si può fare prima.
-
-- [ ] **Il clic su una merge request di GitLab cerca `#numero`** (Matteo, 08/12/2026, con uno
-  screenshot su un repository di GIMP; piano della 0.31, fase 4). Il clic su una MR della sidebar
-  (`SidebarAction::ShowPullRequest`, `app/actions.rs`) apre *GitLab Merge Requests* con il filtro
-  `#3095` e lo stato *ALL*, ma la finestra confronta i numeri con `!` su GitLab (`prompt_modal.rs`,
-  `sign`): "No Merge Requests match the active filter". Lo stesso errore, più piccolo:
-  - il filtro della sidebar (`sidebar/mod.rs`, `num_str`) confronta sempre con `#`, quindi su GitLab
-    `!3095` non trova la MR che la sidebar stessa mostra come `!3095`;
-  - il suggerimento del campo dice "Search by #number" anche su GitLab.
-
-  Va controllato anche che cosa usa Azure DevOps, che nella sua interfaccia scrive le PR `!123`, e che
-  una MR fuori dalle 50 caricate dalla finestra si trovi lo stesso (oggi "Showing 0 of 50").
-  **Fatto quando**:
-  - il segno del numero viene da una funzione sola del provider, usata da sidebar, finestra, filtri e
-    suggerimenti;
-  - il clic su una MR la mostra nella finestra;
-  - un e2e con un provider GitLab finto clicca una MR della sidebar e la trova, e filtra con `!n`, `#n`
-    e `n`.
-
-- [ ] **I pulsanti della finestra delle PR coprono il titolo** (Matteo, 09/12/2026, con uno screenshot
-  di *GitHub Pull Requests* su una PR di dependabot; piano della 0.31, fase 4). In `prompt_modal.rs`
-  (la riga di una PR, circa 5462–5530) il titolo è un `ui.label` intero dentro un `ui.horizontal`, e
-  *Web*, *Copy* e *Checkout* vengono dopo, in un `right_to_left` che non trova più spazio: con un
-  titolo lungo li disegna sopra il testo. **Fatto quando**:
-  - i pulsanti hanno il loro spazio, allocato per primo;
-  - il titolo si tronca con "…" nello spazio che resta, con il titolo intero al passaggio del mouse;
-  - un test e2e con un titolo lungo e la finestra stretta controlla che i rettangoli dei pulsanti
-    non tocchino quello del titolo.
-
-  Lo stesso schema (testo intero, poi pulsanti a destra) va cercato nelle altre righe con pulsanti
-  (sidebar, liste dei dialoghi): ciò che non si corregge qui va nella voce "Revisione
-  dell'interfaccia".
 
 - [ ] **Lo scorrimento: ciò che resta da provare** (fase 2b del piano della 0.31,
   [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md); `scroll.rs`, *Scroll Speed* in *Appearance*). La
@@ -325,9 +278,6 @@ Tra parentesi, i client che ce l'hanno.
     interattivo con un ramo da attivare; se quel ramo non ha il file, chiede e mette nel Cestino ciò
     che non si sarebbe perso. **Fatto quando** l'anteprima legge rispetto all'albero del ramo di
     destinazione, con un test core;
-  - **il checkout ripreso dopo uno interrotto** (`app/half_done.rs`, `finish_job`) rifà `checkout` di un
-    ramo remoto, che può fare il fast-forward, senza la domanda. **Fatto quando** passa da
-    `ask_git_autostash_then` come `checkout_branch_in`, con un e2e;
   - **il checkout di un remoto il cui ramo locale non è attivo**: il fast-forward avviene dopo il
     checkout del ramo locale, ma la domanda legge ciò che è di mezzo rispetto a `HEAD` (come i
     trascinamenti qui sopra; dalla contro-revisione di I2). **Fatto quando** l'anteprima legge rispetto
@@ -348,20 +298,9 @@ Tra parentesi, i client che ce l'hanno.
 
 - [ ] **L'autostash della configurazione e I3: ciò che la revisione della 0.30.1 ha lasciato**
   ([`reviews/REVISIONE_RELEASE_0.30.1.md`](reviews/REVISIONE_RELEASE_0.30.1.md), 07/12/2026; I1 e i
-  minori 1 e 2 corretti prima della release, il pull e le `branch.<b>.mergeOptions` compresi). Ogni
-  punto rimanda al suo minore:
-  - **la configurazione letta in processo resta vecchia** (minore 3): il timbro del pool dei
-    repository (`git/inproc.rs`, `config_files_stamp`) non guarda i file di `include.path` /
-    `includeIf` né `HEAD` (`includeIf "onbranch:"`); *Merge*, i fast-forward e *Rebase onto* non
-    chiedono con `merge.autoStash` messo in un file incluso dopo la prima lettura, o dopo un cambio
-    di ramo. **Fatto quando** le decisioni dell'autostash leggono da un'apertura gix fuori dal pool
-    (0 processi git), e poi il timbro guarda anche i file inclusi e `HEAD`, con i due test core del
-    verificatore (file incluso, `onbranch:`). **S–M**;
-  - **il checkout di un ramo remoto decide dai rami letti dalla finestra** (minore 4,
-    `local_tracking` in `app.rs`): un upstream preso da terminale prima del refresh fa partire il
-    fast-forward senza domanda. **Fatto quando** un ramo remoto passa sempre da
-    `queue_asking_git_autostash` con una funzione del core che usa la logica di `checkout` (0
-    processi senza le impostazioni), con l'e2e dei due clic a 0 ms. **S–M**;
+  minori 1 e 2 corretti prima della release, il pull e le `branch.<b>.mergeOptions` compresi; i
+  minori 3, 4, 12 e 16–18 e la domanda del pull che non nominava l'impostazione corretti nella fase 4
+  del piano della 0.31). Ogni punto rimanda al suo minore:
   - **I3, i record resolve-undo** (minori 5–10): 5, `forget_old_resolutions` gira prima di un `git
     apply --3way` che poi rifiuta, e il record della risoluzione sparisce (**Fatto quando**
     l'azzeramento avviene dopo un `--3way` che ha lasciato conflitti, con il test core `c4_…`); 6, un
@@ -385,14 +324,16 @@ Tra parentesi, i client che ce l'hanno.
     contro-revisione con `CTRLGIT_NO_INPROC=1`. **Fatto quando** un solo `git config -z
     --get-regexp` legge tutte le chiavi dell'autostash (pull compreso), con un e2e in modalità "Git
     only" che conta i processi del merge e del pull. **S**;
-  - **le `mergeOptions` lette più semplici di git** (minore 12, `split_whitespace`): `'--autostash'`
-    tra virgolette, un'abbreviazione (`--autos`), `--allow-unrelated-histories --autostash` su
-    storie senza commit comune. **Fatto quando** sono lette come le legge git (`split_cmdline`,
-    abbreviazioni univoche, `--allow-unrelated-histories`), con un test core per ciascuna. **S**;
   - **falsi positivi rari, solo con l'autostash già acceso** (minore 13): `pull.twohead=resolve`,
     `includeIf "gitdir:"` del principale in un worktree collegato, `includeIf hasconfig:` con
     2.35.8, il `pull --rebase` di 2.35.8 che fa solo un fast-forward. **Fatto quando** ognuno è
     corretto o scritto nei *Limiti noti*. **S**;
+  - **`onbranch:` di un altro ramo con "Git only"** (dalla contro-revisione della fase 4 della
+    0.31): il checkout di un ramo remoto e quello di una PR fanno il merge sul ramo locale, e la
+    lettura in processo legge i file di `includeIf "onbranch:<quel ramo>"`; con `inProcessReads`
+    spento (o un'apertura in processo fallita) `git config` li legge per il ramo attivo, e
+    `merge.autoStash` messo solo lì non fa chiedere. **Fatto quando** anche quel caso legge i file
+    del ramo del merge, o è scritto nei *Limiti noti*. **S**;
   - **due azioni uguali di fila aprono due domande** (minore 14, `git_autostash.rs`, `id:
     next_run_id()`). **Fatto quando** merge, fast-forward e rebase usano `same_as_alike()` come pull e
     stash, con un e2e del doppio clic. **S**;
@@ -400,17 +341,6 @@ Tra parentesi, i client che ce l'hanno.
     lista più vecchia di 3 s, merge, rebase e fast-forward passano da un thread prima della coda;
     sospetto da lettura, non riprodotto). **Fatto quando** un e2e mostra che un *Push* cliccato subito
     dopo parte dopo, o la coda prenota il posto al clic. **S**;
-  - **i testi della domanda** (minori 16 e 17): `--autostash` sembra un trattino solo nel font
-    dell'app (**Fatto quando** è tra virgolette o in un riquadro, con il test unitario della
-    domanda); "Before the checkout" quando l'autostash parte nel `merge --ff-only` che segue
-    (**Fatto quando** il checkout di un remoto nomina il fast-forward, con il test unitario). **S**;
-  - **la domanda del pull non nomina l'impostazione** che accende l'autostash (`pull.autoStash`,
-    `rebase.autoStash`, `merge.autoStash`, le `mergeOptions`), come fanno merge e rebase: con *Pull
-    with autostash* spento l'utente non sa perché git lo farà (dalla contro-revisione delle
-    correzioni della 0.30.1; era così anche prima). **Fatto quando** `Autostashes::Pull` nomina
-    l'impostazione letta sul thread, con il test unitario della domanda e l'e2e del pull. **S**;
-  - **`idle()` è vero mentre la lettura della domanda è in volo** (minore 18). **Fatto quando** la
-    skill `write-tests` dice di aspettare anche `reads_pending == 0`. **S**;
   - **un'azione persa senza messaggio se il repository cambia durante la lettura** (minore 19,
     `apply_read_answers`): lo stesso punto del cambio di scheda nella voce della fase 4 qui sotto.
     **Fatto quando** la barra di stato lo dice, con un e2e. **S**.
@@ -721,6 +651,30 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **Righe di comando che crescono con la lista, rimaste** (fase 4 della 0.31: la ricerca dopo la
+  correzione del rebase con 800 e più commit, che ha messo su `--stdin` o a lotti piano del rebase,
+  *Interactive Cherry-Pick*, revert, stash di molti file, ricerca, rami nascosti del grafo e
+  sottomoduli in stage). Su Windows una riga oltre i 32 767 caratteri non parte ("The filename or
+  extension is too long"); questi casi richiedono liste che nell'uso normale restano corte:
+  - `ops/patch.rs`, `working_tree_patch`: un `:(exclude,literal)` per ogni repository annidato non
+    tracciato (centinaia solo in una cartella di cloni); serve una variante con l'ambiente di
+    `index::git_exec_pathspecs`;
+  - `ops/history.rs`, `bring_the_furthest_first`: le punte dei rami con la stessa data (un errore è
+    già ignorato);
+  - `ops/remote.rs`, `upload_lfs_before_push`: i tag del push (decine);
+  - `bisect.rs`: i commit segnati *good* (meno di 30 in un bisect reale);
+  - il messaggio di commit con `-m` (`ops/index.rs`, `ops/init.rs`): un messaggio di più di 30 000
+    caratteri;
+  - `repo.rs`, `add_user_history_refs`: gli hash degli stash in `get_commits` (solo i test);
+  - `difftool.rs` (`git difftool` non ha `--pathspec-from-file`) e `submodule sync/update`: oggi
+    ricevono al massimo due percorsi o i sottomoduli scelti;
+  - `ai.rs`, Antigravity su Windows: il limite conta i byte del testo, non la riga già quotata
+    (ogni `"` diventa `\"`): un diff fatto quasi solo di virgolette può ancora superarlo (dalla
+    contro-revisione della fase 4; la parte del diff era così anche prima).
+
+  **Fatto quando** ognuno passa da `--stdin`, `--pathspec-from-file` o lotti, o un test mostra che
+  la lista non può crescere, con un test core da 900 elementi per quelli corretti. **S** ciascuno.
 
 - [ ] **Ciò che il *Performance Report* non misura** (piano della 0.31, fase 2, 08/12/2026). Il
   report misura le quattro soglie del criterio 3 come sono scritte; restano fuori, con il motivo:
@@ -1488,6 +1442,14 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 ## 3. Limiti noti
 
 Accettati durante le revisioni, con il motivo. Si riaprono se diventano un problema reale.
+
+- **Su Windows uno stash di più di circa 400 file scelti non si fa** (fase 4 della 0.31, trovato
+  dalla suite del nodo Windows): CtrlGit passa i percorsi a `git stash push` sullo standard input,
+  ma git li ripassa sulla riga di comando ai processi che lancia (`git add`, `git diff`, `git
+  checkout`: `add_pathspecs` in `builtin/stash.c`), che oltre i 32 767 caratteri non partono; git
+  salvava lo stash e poi non ripuliva i file. CtrlGit lo dice prima e non fa nulla (*Stash all*, o
+  meno file per volta). Si supera solo costruendo lo stash senza `git stash` (un indice
+  temporaneo e `git stash store`), da valutare se qualcuno ne ha bisogno.
 
 - **Un SVG costruito apposta può ancora chiudere l'app** (contro-revisione del 22/11/2026):
   usvg e resvg ricorrono senza limite sulle catene di riferimenti (`clip-path`, `mask`, pattern,

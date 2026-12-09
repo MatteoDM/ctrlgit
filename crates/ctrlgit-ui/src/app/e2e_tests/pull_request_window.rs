@@ -1069,3 +1069,172 @@ fn e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off() {
         }
     );
 }
+
+/// The first page of a GitLab project's merge requests, as its REST API gives it: `!3095` down to
+/// `!3046`, the newest first. `!3095` is "Fix the brushes", the others "Another change": no
+/// title has a number, so a number found is the merge request's own.
+fn fifty_merge_requests() -> String {
+    let items: Vec<String> = (0..50u64)
+        .map(|i| {
+            let n = 3095 - i;
+            let title = if n == 3095 {
+                "Fix the brushes"
+            } else {
+                "Another change"
+            };
+            format!(
+                r#"{{"iid":{n},"title":"{title}","author":{{"username":"ada"}},"source_branch":"mr-{n}","target_branch":"main","state":"opened","web_url":"https://gitlab.example.invalid/g/p/-/merge_requests/{n}","updated_at":"2026-12-08T10:{:02}:00Z"}}"#,
+                59 - i
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// A GitLab server on 127.0.0.1 whose project `g/p` has the merge requests `page` (JSON), and a
+/// clone of it whose list has been read.
+fn repo_with_merge_requests(area: &Path, page: String) -> (FakeForge, Driver) {
+    let server = FakeForge::start(move |line, _| {
+        if line.starts_with("GET /api/v4/projects/g%2Fp/merge_requests") {
+            return (200, page.clone(), 0);
+        }
+        (200, "[]".to_string(), 0)
+    });
+    let (_origin, _me, mut d) = repo_on_service(
+        area,
+        &server.base,
+        "g/p",
+        ctrlgit_core::hosting::HostingKind::GitLabSelfManaged,
+    );
+    wait_for_the_pull_request_list(&mut d);
+    assert_eq!(
+        d.app.sidebar_state.pull_requests_error,
+        None,
+        "{:?}",
+        server.asked("GET")
+    );
+    d.app.sidebar_state.pull_requests_open = true;
+    d.settle();
+    (server, d)
+}
+
+/// Selects what the focused field holds and types `text` over it.
+fn retype(d: &mut Driver, text: &str) {
+    d.key(Key::A, Modifiers::COMMAND);
+    d.type_text(text);
+    d.settle();
+}
+
+/// A click on a merge request of the sidebar shows it in the window: GitLab numbers them `!3095`,
+/// and the window's filter once got `#3095` from the click while it compared `!3095` ("No Merge
+/// Requests match the active filter", Matteo, 08/12/2026). The window's filter finds it as `!n`,
+/// `#n` and `n`, and says how to; the sidebar's finds it as `!n`, the way it shows it.
+#[test]
+fn e2e_a_merge_request_clicked_in_the_sidebar_is_shown_and_found_by_its_number() {
+    run_isolated!(
+        "e2e_a_merge_request_clicked_in_the_sidebar_is_shown_and_found_by_its_number",
+        |area| {
+            let (_server, mut d) = repo_with_merge_requests(area, fifty_merge_requests());
+            assert_eq!(d.app.sidebar_state.pull_requests.len(), 50);
+            let row = "!3095: Fix the brushes";
+            assert!(d.has(row), "{:?}", d.visible_labels());
+
+            d.click_label(row);
+            d.settle();
+            let Some(PromptModal::PullRequests { filter, .. }) = &d.app.prompt_modal else {
+                panic!("the window: {:?}", d.visible_labels());
+            };
+            assert_eq!(filter, "!3095");
+            let one = "Showing 1 of 50 Merge Request(s)";
+            assert!(d.has(one), "{:?}", d.visible_labels());
+            assert!(d.has("Fix the brushes"), "{:?}", d.visible_labels());
+
+            // Typed in the window: `#n` by habit, `!n` as GitLab writes it, `n` alone.
+            d.click_label("Clear");
+            d.settle();
+            let hint = "Search by !number, title, author, branch...";
+            assert!(d.has(hint), "GitLab's sign: {:?}", d.visible_labels());
+            d.click_label(hint);
+            d.settle();
+            for typed in ["#3095", "!3095", "3095"] {
+                retype(&mut d, typed);
+                assert!(
+                    d.has(one) && d.has("Fix the brushes"),
+                    "{typed}: {:?}",
+                    d.visible_labels()
+                );
+            }
+            // A number with a sign is that one only, not every number it starts.
+            retype(&mut d, "!309");
+            assert!(d.has("No Merge Requests match the active filter (ALL)."));
+            d.click_label("Close");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+
+            // The sidebar's filter, with the number as the sidebar writes it.
+            d.click_label("Filter refs...");
+            d.settle();
+            d.type_text("!3090");
+            d.settle();
+            assert!(d.has("!3090: Another change"), "{:?}", d.visible_labels());
+            assert!(!d.has(row));
+        }
+    );
+}
+
+/// A long title in a narrow window is cut with "…" in what *Checkout*, *Copy* and *Web* leave:
+/// it once went on under them, the buttons drawn over its text (Matteo, 09/12/2026). The whole
+/// title is shown on hover.
+#[test]
+fn e2e_a_long_pull_request_title_leaves_its_buttons_their_room() {
+    run_isolated!(
+        "e2e_a_long_pull_request_title_leaves_its_buttons_their_room",
+        |area| {
+            let title = "Bump the dependencies of the brushes, the filters, the plug-ins and the \
+                         scripts to their latest versions, with the changes they ask for";
+            let page = format!(
+                r#"[{{"iid":7,"title":"{title}","author":{{"username":"dependabot"}},"source_branch":"deps","target_branch":"main","state":"opened","web_url":"https://gitlab.example.invalid/g/p/-/merge_requests/7","updated_at":"2026-12-09T08:00:00Z"}}]"#
+            );
+            let (_server, mut d) = repo_with_merge_requests(area, page);
+            d.viewport = vec2(760.0, 600.0);
+            d.settle();
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CheckoutPullRequest,
+            );
+            d.settle();
+            // The text of a hit is the whole title, cut or not: where it is drawn says.
+            let shown = d
+                .texts
+                .iter()
+                .rev()
+                .find(|hit| hit.text == title)
+                .unwrap_or_else(|| panic!("the title: {:?}", d.visible_labels()))
+                .clone();
+            for button in ["Checkout", "Copy", "Web"] {
+                let found = d.widget_matches(button);
+                let [widget] = found.as_slice() else {
+                    panic!("one `{button}`: {:?}", d.visible_labels());
+                };
+                assert!(
+                    !widget.rect.intersects(shown.rect),
+                    "`{button}` at {:?} on the title at {:?}",
+                    widget.rect,
+                    shown.rect
+                );
+            }
+            assert!(
+                d.has("Showing 1 of 1 Merge Request(s)"),
+                "the window stays in the screen: {:?}",
+                d.visible_labels()
+            );
+            // Cut, so its whole text comes on hover: a second text, in the tooltip.
+            assert_eq!(d.count_text(title), 1);
+            hover(&mut d, shown.center);
+            // egui shows a tooltip once the pointer rests for half a second.
+            for _ in 0..45 {
+                d.step(Vec::new());
+            }
+            assert_eq!(d.count_text(title), 2, "{:?}", d.visible_labels());
+        }
+    );
+}

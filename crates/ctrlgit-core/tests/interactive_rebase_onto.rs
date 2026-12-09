@@ -6,12 +6,15 @@
 mod common;
 
 use ctrlgit_core::interactive_rebase::{
-    OntoPlan, PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, onto_plan_out_of_date,
-    onto_rebase_plan, run_interactive_rebase,
+    OntoPlan, PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, cherry_pick_plan,
+    onto_plan_out_of_date, onto_rebase_plan, run_interactive_rebase,
 };
 use ctrlgit_core::ops::{abort_operation, continue_operation};
+use ctrlgit_core::{GitCommandLogEntry, get_git_command_log};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -109,6 +112,204 @@ impl Area {
         area.commit("f2.txt", "f2\n", "f2, picked into main");
         area
     }
+}
+
+/// Windows' limit on a command line (`CreateProcess`): a longer one cannot start ("The filename or
+/// extension is too long", os error 206). Linux has none this low, so the tests check the length.
+const WINDOWS_COMMAND_LINE: usize = 32_767;
+
+impl Area {
+    /// `main`: base, then `m1`. `feature`, from base: `f1` … `f<feature>`, each adding its own
+    /// file. `landed`, from `main`: the first `landed` of them made again there (other hashes,
+    /// same changes), as a rebase that landed most of a long branch leaves them. Written with
+    /// `git fast-import`, in a second where committing each would take minutes on Windows.
+    /// Checked out: `main`.
+    fn long_branch_mostly_landed(feature: usize, landed: usize) -> Self {
+        let area = Self::new();
+        let mut stream = String::new();
+        let mut commit =
+            |branch: &str, mark: usize, from: Option<usize>, file: &str, when: usize| {
+                stream.push_str(&format!(
+                    "commit refs/heads/{branch}\nmark :{mark}\n\
+                 author A <a@example.invalid> {when} +0000\n\
+                 committer {who} <c@example.invalid> {when} +0000\n\
+                 data {len}\n{subject}\n",
+                    who = if branch == "landed" { "Teammate" } else { "A" },
+                    len = file.len() + 1,
+                    subject = file,
+                ));
+                if let Some(from) = from {
+                    stream.push_str(&format!("from :{from}\n"));
+                }
+                stream.push_str(&format!(
+                    "M 100644 inline {file}.txt\ndata {}\n{file}\n\n",
+                    file.len() + 1
+                ));
+            };
+        commit("main", 1, None, "base", 1_700_000_000);
+        for n in 1..=feature {
+            let from = if n == 1 { 1 } else { 1 + n - 1 };
+            commit(
+                "feature",
+                1 + n,
+                Some(from),
+                &format!("f{n}"),
+                1_700_000_000 + n,
+            );
+        }
+        let m1 = 2 + feature;
+        commit("main", m1, Some(1), "m1", 1_700_100_000);
+        for n in 1..=landed {
+            let from = if n == 1 { m1 } else { m1 + n - 1 };
+            commit(
+                "landed",
+                m1 + n,
+                Some(from),
+                &format!("f{n}"),
+                1_700_200_000 + n,
+            );
+        }
+        let mut child = common::git()
+            .args(["fast-import", "--quiet"])
+            .current_dir(area.repo())
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("run git fast-import");
+        child
+            .stdin
+            .take()
+            .expect("its input")
+            .write_all(stream.as_bytes())
+            .expect("write the history");
+        assert!(child.wait().expect("git fast-import").success());
+        area.git(&["reset", "-q", "--hard", "main"]);
+        area
+    }
+}
+
+/// The git commands run in `area`'s repository since `since` (the log is shared by the tests of
+/// this file, which run at once).
+fn commands_since(area: &Area, since: u64) -> Vec<GitCommandLogEntry> {
+    let repo = area.root();
+    get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id >= since && entry.repo_path == repo)
+        .collect()
+}
+
+fn next_command_id() -> u64 {
+    get_git_command_log().last().map_or(0, |entry| entry.id + 1)
+}
+
+fn longest(commands: &[GitCommandLogEntry]) -> usize {
+    commands.iter().map(|c| c.command.len()).max().unwrap_or(0)
+}
+
+/// Criterion 3 of the 1.0 (`docs/reviews/MISURA_BASE_0.31.md`, 5.2): with 800 and more of the
+/// branch's commits already in the other one, the plan named each on one command line, too long
+/// for Windows, and the rebase could not start there.
+#[test]
+fn a_rebase_onto_a_branch_with_900_of_its_commits_lists_and_replays_the_rest() {
+    let area = Area::long_branch_mostly_landed(950, 900);
+    let since = next_command_id();
+    let plan = onto_rebase_plan(&area.root(), "feature", "landed").expect("plan");
+    let commands = commands_since(&area, since);
+    assert!(
+        longest(&commands) < WINDOWS_COMMAND_LINE / 4,
+        "a command line of {} characters: {:?}",
+        longest(&commands),
+        commands.iter().map(|c| c.command.len()).collect::<Vec<_>>()
+    );
+    assert_eq!(plan.commits.len(), 50);
+    assert_eq!(plan.commits[0].subject(), "f901");
+    let planned: Vec<String> = plan.commits.iter().map(|c| c.hash.clone()).collect();
+    assert_eq!(planned, gits_todo(&area, "landed", "feature"));
+
+    area.git(&["switch", "-q", "feature"]);
+    let target = target(&plan, "feature", "landed");
+    assert_eq!(
+        onto_plan_out_of_date(&area.root(), &target, &picks(&plan)).expect("check"),
+        None
+    );
+    let outcome =
+        run_interactive_rebase(&area.root(), &target, &picks(&plan)).expect("the rebase runs");
+    assert!(
+        matches!(outcome, RebaseOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(area.git(&["merge-base", "landed", "feature"]), plan.tip);
+    assert_eq!(area.subjects("landed..feature").len(), 50);
+    assert_eq!(area.read("f950.txt"), "f950\n");
+    assert_eq!(area.operation(), None);
+}
+
+/// *Interactive Cherry-Pick* of 900 commits: four git commands, each with a short command line
+/// (before, one `rev-parse` for each commit and three commands naming all of them).
+#[test]
+fn an_interactive_cherry_pick_of_900_commits_is_planned_in_four_short_commands() {
+    let area = Area::long_branch_mostly_landed(900, 0);
+    let mut chosen: Vec<String> = area
+        .git(&["rev-list", "main..feature"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    // Picked out of order and one by its short hash: planned oldest first, with full hashes.
+    chosen.swap(0, 899);
+    chosen[5].truncate(12);
+    let since = next_command_id();
+    let plan = cherry_pick_plan(&area.root(), &chosen).expect("plan");
+    let commands = commands_since(&area, since);
+    assert!(commands.len() <= 4, "{} git commands", commands.len());
+    assert!(
+        longest(&commands) < 200,
+        "a command line of {} characters",
+        longest(&commands)
+    );
+    let subjects: Vec<String> = plan.iter().map(|c| c.subject().to_string()).collect();
+    let expected: Vec<String> = (1..=900).map(|n| format!("f{n}")).collect();
+    assert_eq!(subjects, expected);
+    assert!(plan.iter().all(|c| c.hash.len() == 40));
+
+    let tree = area.git(&["rev-parse", "main^{tree}"]);
+    let error = cherry_pick_plan(&area.root(), &[chosen[0].clone(), tree.clone()])
+        .expect_err("a tree is no commit");
+    assert!(error.to_string().contains(&tree), "{error}");
+}
+
+/// *Revert* of 900 selected commits (the multi-selection's, as *Cherry-pick* reads it first):
+/// the merges among them, their order and git's `revert` took one argument per commit, and
+/// from about 800 the command could not start on Windows. Only `merge-base --octopus`, which
+/// has no `--stdin`, still names commits, 200 at a time (8 200 characters).
+#[test]
+fn a_revert_of_900_commits_runs_with_short_command_lines() {
+    let area = Area::long_branch_mostly_landed(900, 0);
+    area.git(&["switch", "-q", "feature"]);
+    let mut chosen: Vec<String> = area
+        .git(&["rev-list", "main..feature"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    chosen.swap(0, 450);
+    let since = next_command_id();
+    assert!(
+        ctrlgit_core::ops::merge_commits_among(&area.root(), &chosen)
+            .expect("read the merges")
+            .is_empty()
+    );
+    ctrlgit_core::ops::revert_multiple(&area.root(), &chosen).expect("revert them");
+    let commands = commands_since(&area, since);
+    assert!(
+        longest(&commands) < 24_000,
+        "a command line of {} characters",
+        longest(&commands)
+    );
+    // Newest first, as `git revert` of a range does.
+    let subjects = area.subjects("feature~900..feature");
+    assert_eq!(subjects.len(), 900);
+    assert_eq!(subjects[0], "Revert \"f900\"");
+    assert_eq!(subjects[899], "Revert \"f1\"");
+    assert_eq!(area.git(&["ls-files"]), "base.txt");
+    assert_eq!(area.operation(), None);
 }
 
 fn picks(plan: &OntoPlan) -> Vec<PlanStep> {

@@ -1508,27 +1508,25 @@ pub(crate) fn read_submodules_and_unlisted(
         .iter()
         .map(|file| file.path.as_str())
         .collect();
-    // The gitlinks staged in the parent's index, in one `ls-files` for all of them: only
-    // when one is staged.
+    // The gitlinks staged in the parent's index, in one `ls-files` for all of them (more when
+    // hundreds are staged: `ls-files` has no `--stdin`, and a Windows command line holds 32,767
+    // characters): only when one is staged.
     let staged_links: HashMap<String, String> = {
-        let mut args = vec!["ls-files".to_string(), "-s".to_string(), "-z".to_string()];
-        args.push("--".to_string());
         let staged: Vec<String> = paths
             .iter()
             .filter(|path| staged_paths.contains(**path))
             .map(|path| format!(":(literal){path}"))
             .collect();
-        if staged.is_empty() {
-            HashMap::new()
-        } else {
-            args.extend(staged);
-            crate::git::exec::git_exec(root, &args)
-                .map(|output| parse_staged_gitlinks(&output))
-                .unwrap_or_else(|_| {
-                    gitlinks_read = false;
-                    HashMap::new()
-                })
+        let mut links = HashMap::new();
+        for batch in crate::git::exec::command_line_runs(&staged) {
+            let mut args = vec!["ls-files", "-s", "-z", "--"];
+            args.extend(batch.iter().map(String::as_str));
+            match crate::git::exec::git_exec(root, &args) {
+                Ok(output) => links.extend(parse_staged_gitlinks(&output)),
+                Err(_) => gitlinks_read = false,
+            }
         }
+        links
     };
     // As git takes it, an entry of `.gitmodules` is a submodule only with a gitlink in the index:
     // a section left there after the gitlink left it (`git rm --cached`, committed or not) is

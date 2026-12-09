@@ -65,6 +65,11 @@ fn opened(me: &Path) -> Driver {
 /// Waits for the autostash question, checks that it names `x/build.log`, the action `what` and
 /// the setting `key` that turns the autostash on, and returns it.
 fn asked(d: &mut Driver, what: &str, key: &str) -> String {
+    asked_opening(d, &format!("Before the {what}"), key)
+}
+
+/// [`asked`] of a question that opens with `opening` ("Before the merge").
+fn asked_opening(d: &mut Driver, opening: &str, key: &str) -> String {
     d.run_until("the autostash question", |app| {
         matches!(
             app.prompt_modal,
@@ -83,14 +88,13 @@ fn asked(d: &mut Driver, what: &str, key: &str) -> String {
         .find(|label| label.contains("To keep"))
         .unwrap_or_else(|| panic!("no question: {:?}", d.visible_labels()));
     let said = if key.ends_with(".mergeOptions") {
-        format!("--autostash is in {key} of the git configuration")
+        format!("'--autostash' is in {key} of the git configuration")
     } else {
         format!("{key} is on in the git configuration")
     };
     assert!(
-        question.starts_with(&format!(
-            "Before the {what}, git's autostash ({said}) saves"
-        )) && question.contains("(1 file):\n  x/build.log\n"),
+        question.starts_with(&format!("{opening}, git's autostash ({said}) saves"))
+            && question.contains("(1 file):\n  x/build.log\n"),
         "{question}"
     );
     question
@@ -376,6 +380,11 @@ fn e2e_dropped_branches_merged_rebased_or_fast_forwarded_with_autostash_ask_firs
     );
 }
 
+/// How the question of the checkout of `origin/feature` opens: the autostash runs in the
+/// fast-forward that follows the checkout (the release review of 0.30.1, minor 17).
+const FAST_FORWARD_AFTER_CHECKOUT: &str =
+    "After the checkout, before 'feature' is fast-forwarded to 'origin/feature'";
+
 /// The checkout of a remote branch whose local branch tracks it and is behind: the checkout
 /// fast-forwards it with `git merge --ff-only`, which `merge.autoStash` makes stash first.
 /// Asked; *Stash Anyway* bins, checks out and fast-forwards.
@@ -398,10 +407,10 @@ fn e2e_checking_out_a_remote_branch_that_fast_forwards_asks_first() {
             );
             let mut d = opened(&me);
             d.app.checkout_branch("origin/feature");
-            asked(&mut d, "checkout", "merge.autoStash");
+            asked_opening(&mut d, FAST_FORWARD_AFTER_CHECKOUT, "merge.autoStash");
             cancelled(&mut d, &me, &main);
             d.app.checkout_branch("origin/feature");
-            asked(&mut d, "checkout", "merge.autoStash");
+            asked_opening(&mut d, FAST_FORWARD_AFTER_CHECKOUT, "merge.autoStash");
             stashed_anyway(
                 &mut d,
                 &me,
@@ -435,7 +444,7 @@ fn e2e_checking_out_a_remote_branch_decides_from_the_branches_as_they_are() {
             git(&other, &["push", "-q", "origin", "feature"]);
             git(&me, &["fetch", "-q"]);
             d.app.checkout_branch("origin/feature");
-            asked(&mut d, "checkout", "merge.autoStash");
+            asked_opening(&mut d, FAST_FORWARD_AFTER_CHECKOUT, "merge.autoStash");
             cancelled(&mut d, &me, &main);
 
             git(&me, &["branch", "-f", "feature", "origin/feature"]);
@@ -465,6 +474,110 @@ fn e2e_checking_out_a_remote_branch_decides_from_the_branches_as_they_are() {
                 Some("ignored\n")
             );
             assert!(binned_files().is_empty(), "{:?}", binned_files());
+        }
+    );
+}
+
+/// `origin/feature` one commit ahead of `feature` (another clone pushed `more.txt`), fetched:
+/// the checkout of `origin/feature` fast-forwards `feature`. Returns that commit.
+fn feature_moved_on(area: &Path, origin: &Path, me: &Path) -> String {
+    let other = clone_of(area, origin, "other");
+    git(&other, &["checkout", "-q", "feature"]);
+    fs::write(other.join("more.txt"), "more\n").expect("write more.txt");
+    git(&other, &["add", "more.txt"]);
+    git(&other, &["commit", "-qm", "more feature work"]);
+    git(&other, &["push", "-q", "origin", "feature"]);
+    git(me, &["fetch", "-q"]);
+    super::rewrite::rev(me, "origin/feature")
+}
+
+/// The release review of 0.30.1, minor 4: whether the checkout of a remote branch
+/// fast-forwards was decided from the branches the window last read. `feature` took
+/// `origin/feature` as its upstream in a terminal after that read, and the checkout clicked at
+/// once (no refresh between: the watcher ignores `.git/config`) asked nothing, and git's
+/// autostash deleted `x/build.log`. Now decided on the thread as the checkout decides: asked.
+/// Without `merge.autoStash`, nothing is asked and no git process runs before the checkout,
+/// something in the way or not.
+#[test]
+fn e2e_a_remote_checkout_asks_after_an_upstream_set_in_a_terminal() {
+    run_isolated!(
+        "e2e_a_remote_checkout_asks_after_an_upstream_set_in_a_terminal",
+        |area| {
+            let (origin, me) = in_the_way(area, Some("merge.autoStash"));
+            let remote = feature_moved_on(area, &origin, &me);
+            let main = super::rewrite::rev(&me, "main");
+            git(&me, &["branch", "--unset-upstream", "feature"]);
+            let mut d = opened(&me);
+            assert!(
+                d.app.repo_state.as_ref().is_some_and(|repo| repo
+                    .branches
+                    .iter()
+                    .any(|b| b.name == "feature" && b.upstream.is_none())),
+                "the window read feature without its upstream"
+            );
+            // In a terminal, then the checkout at once.
+            git(&me, &["branch", "-u", "origin/feature", "feature"]);
+            d.app.checkout_branch("origin/feature");
+            asked_opening(&mut d, FAST_FORWARD_AFTER_CHECKOUT, "merge.autoStash");
+            cancelled(&mut d, &me, &main);
+
+            // Without the setting: no question, no git process before the checkout, and git's
+            // fast-forward leaves `x/build.log` alone.
+            git(&me, &["config", "merge.autoStash", "false"]);
+            ctrlgit_core::clear_git_command_log();
+            d.app.checkout_branch("origin/feature");
+            // The checkout's own first command: how far `feature` is from `origin/feature`.
+            let before = commands_before(&mut d, "--left-right --count refs/heads/feature");
+            assert!(before.is_empty(), "{before:#?}");
+            assert!(d.app.prompt_modal.is_none(), "{}", status_text(&d.app));
+            assert_eq!(super::rewrite::rev(&me, "HEAD"), remote);
+            assert_eq!(
+                fs::read_to_string(me.join("x/build.log")).ok().as_deref(),
+                Some("ignored\n")
+            );
+        }
+    );
+}
+
+/// *Finish Checking Out* of the dialog a cancelled checkout leaves checks out again, and the
+/// checkout of a remote branch fast-forwards its local branch: with `merge.autoStash` it asked
+/// nothing, and git's autostash deleted `x/build.log` (the release review of 2026-12-07, what
+/// the fix of I2 left). Asked as the toolbar's checkout is; *Cancel* does nothing, *Stash
+/// Anyway* bins, checks out and fast-forwards.
+#[test]
+fn e2e_finish_checking_out_a_remote_branch_asks_first() {
+    run_isolated!(
+        "e2e_finish_checking_out_a_remote_branch_asks_first",
+        |area| {
+            let (origin, me) = in_the_way(area, Some("merge.autoStash"));
+            let remote = feature_moved_on(area, &origin, &me);
+            let main = super::rewrite::rev(&me, "main");
+            let mut d = opened(&me);
+            let root = d.app.repo_root.clone();
+            let cancelled_checkout = || {
+                PromptModal::CheckoutCancelled(Box::new(crate::app::half_done::CancelledCheckout {
+                    target: "origin/feature".into(),
+                    from: Some("main".into()),
+                    paths: Vec::new(),
+                    stash: None,
+                    autostash: false,
+                }))
+            };
+            d.app.open_dialog(root.clone(), cancelled_checkout());
+            d.settle();
+            d.click_label("Finish Checking Out 'origin/feature'");
+            asked_opening(&mut d, FAST_FORWARD_AFTER_CHECKOUT, "merge.autoStash");
+            cancelled(&mut d, &me, &main);
+            d.app.open_dialog(root, cancelled_checkout());
+            d.settle();
+            d.click_label("Finish Checking Out 'origin/feature'");
+            asked_opening(&mut d, FAST_FORWARD_AFTER_CHECKOUT, "merge.autoStash");
+            stashed_anyway(
+                &mut d,
+                &me,
+                &remote,
+                "Checked out 'feature' and fast-forwarded it to 'origin/feature'",
+            );
         }
     );
 }
@@ -744,8 +857,10 @@ fn e2e_a_pull_with_pull_autostash_asks_first() {
                 .find(|label| label.contains("To keep"))
                 .unwrap_or_else(|| panic!("no question: {:?}", d.visible_labels()));
             assert!(
-                question.starts_with("Before the pull, git's autostash saves")
-                    && question.contains("(1 file):\n  x/build.log\n"),
+                question.starts_with(
+                    "Before the pull, git's autostash (pull.autoStash is on in the git \
+                     configuration) saves"
+                ) && question.contains("(1 file):\n  x/build.log\n"),
                 "{question}"
             );
         };

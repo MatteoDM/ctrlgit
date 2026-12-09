@@ -2968,18 +2968,7 @@ Push:  {push}"));
                 if !active_include_drafts && pr.is_draft {
                     return false;
                 }
-                if !filter_lower.is_empty() {
-                    let num_str = format!("#{}", pr.number);
-                    let bare_num = pr.number.to_string();
-                    let title_match = pr.title.to_lowercase().contains(&filter_lower);
-                    let author_match = pr.author.to_lowercase().contains(&filter_lower);
-                    let head_match = pr.head_ref.to_lowercase().contains(&filter_lower);
-                    let base_match = pr.base_ref.to_lowercase().contains(&filter_lower);
-                    if !title_match && !author_match && !head_match && !base_match && !num_str.contains(&filter_lower) && bare_num != filter_lower {
-                        return false;
-                    }
-                }
-                true
+                ctrlgit_core::forge::pull_request_matches(pr, filter_lower.trim())
             }).collect();
 
             let mut refresh_prs_clicked = false;
@@ -2996,8 +2985,9 @@ Push:  {push}"));
             let is_gitlab = state.forge_provider == ctrlgit_core::forge::ForgeProvider::GitLab;
             let section_title = if is_gitlab { "MERGE REQUESTS" } else { "PULL REQUESTS" };
             let item_label = if is_gitlab { "merge requests" } else { "pull requests" };
-            // GitLab's words: merge requests, numbered `!12`.
-            let (request_term, number_sign) = if is_gitlab { ("Merge Request", "!") } else { ("Pull Request", "#") };
+            // GitLab's words: merge requests; numbered `!12` there and on Azure DevOps.
+            let request_term = state.forge_provider.item_name();
+            let number_sign = state.forge_provider.number_sign();
 
             // Read on request only: nothing listed yet, which "(0)" would call an empty list.
             let not_loaded = !config.pull_requests_auto_load
@@ -3228,7 +3218,7 @@ Push:  {push}"));
                             }
 
                             let tooltip = format!(
-                                "#{}: {}
+                                "{number_sign}{}: {}
 Author: {}
 Branch: {} → {}
 State: {}{}

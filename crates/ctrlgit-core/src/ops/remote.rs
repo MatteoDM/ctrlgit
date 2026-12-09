@@ -171,18 +171,35 @@ pub const PULL_AUTOSTASH_GIT: (u32, u32) = (2, 51);
 /// when possible: no git process. The git's version is the one the window's git check read;
 /// asked only with `pull.autoStash` set.
 pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> bool {
+    options.autostash
+        || pull_autostash_by_configuration(&AutostashConfig::read(root, None), mode).is_some()
+}
+
+/// What turns git's autostash on for a pull in `mode` with `options`, as its question names it:
+/// the key of the git configuration that [`pull_autostashes`] found on (`pull.autoStash`,
+/// `rebase.autoStash`, `merge.autoStash`, `branch.<name>.mergeOptions`). `None` when the pull
+/// asks for it itself (*Pull with autostash*, `--autostash`), or nothing turns it on. With
+/// *Pull with autostash* off the user would not know why git autostashes (the counter-review
+/// of the fixes of 0.30.1). Read in process when possible.
+pub fn pull_autostash_said(root: &str, mode: PullMode, options: PullOptions) -> Option<String> {
     if options.autostash {
-        return true;
+        return None;
     }
-    if let Some(on) = pull_autostash_setting(root) {
-        return on;
+    pull_autostash_by_configuration(&AutostashConfig::read(root, None), mode)
+}
+
+/// The key of `config` that turns git's autostash on for a pull in `mode` run without
+/// `--autostash`, or `None` when it stays off ([`pull_autostashes`]).
+fn pull_autostash_by_configuration(config: &AutostashConfig, mode: PullMode) -> Option<String> {
+    if let Some(on) = pull_autostash_set(config) {
+        return on.then(|| PULL_AUTOSTASH_KEY.to_string());
     }
-    let text = |key: &str| config_text(root, key);
+    let text = |key: &str| config.text(key);
     let rebases = match mode {
         PullMode::Rebase => true,
         PullMode::Merge => false,
         PullMode::FastForwardOnly | PullMode::GitConfig => {
-            let branch_rebase = super::current_branch_name(root)
+            let branch_rebase = super::current_branch_name(config.root)
                 .and_then(|branch| text(&format!("branch.{branch}.rebase")));
             branch_rebase
                 .or_else(|| text("pull.rebase"))
@@ -195,9 +212,16 @@ pub fn pull_autostashes(root: &str, mode: PullMode, options: PullOptions) -> boo
         }
     };
     if rebases {
-        setting_autostashes(root, AutostashSetting::Rebase)
-    } else {
-        merge_autostash_on(root, None)
+        let key = AutostashSetting::Rebase.key();
+        return (config.boolean(key) == Some(true)).then(|| key.to_string());
+    }
+    let options = branch_merge_options(config, None);
+    if !merge_options_autostash(config, &options) {
+        return None;
+    }
+    match options.autostash {
+        Some(true) => branch_merge_options_key(config, None),
+        _ => Some(AutostashSetting::Merge.key().to_string()),
     }
 }
 
@@ -209,8 +233,13 @@ pub const PULL_AUTOSTASH_KEY: &str = "pull.autoStash";
 /// git may not autostash costs a question) and `false` does not (not asking when it may would
 /// cost the files).
 pub fn pull_autostash_setting(root: &str) -> Option<bool> {
-    let on = super::config_bool(root, PULL_AUTOSTASH_KEY)?;
-    match super::git_version(root) {
+    pull_autostash_set(&AutostashConfig::read(root, None))
+}
+
+/// [`pull_autostash_setting`] from `config`.
+fn pull_autostash_set(config: &AutostashConfig) -> Option<bool> {
+    let on = config.boolean(PULL_AUTOSTASH_KEY)?;
+    match super::git_version(config.root) {
         Some((major, minor, _)) => ((major, minor) >= PULL_AUTOSTASH_GIT).then_some(on),
         None => on.then_some(true),
     }
@@ -243,7 +272,7 @@ impl AutostashSetting {
 /// and only `rebase.autoStash` for a rebase (each proved with Git 2.56). Read in process when
 /// possible: no git process.
 pub fn setting_autostashes(root: &str, setting: AutostashSetting) -> bool {
-    super::config_bool(root, setting.key()) == Some(true)
+    AutostashConfig::read(root, None).boolean(setting.key()) == Some(true)
 }
 
 /// Whether `git merge` of `target` (named as [`merge`] and [`fast_forward`] take it) into
@@ -261,11 +290,12 @@ pub fn merge_autostashes(
     into: Option<&str>,
     fast_forward_only: bool,
 ) -> bool {
-    let options = branch_merge_options(root, into);
-    if !merge_options_autostash(root, options.as_deref()) {
+    let config = AutostashConfig::read(root, into);
+    let options = branch_merge_options(&config, into);
+    if !merge_options_autostash(&config, &options) {
         return false;
     }
-    let ff_only = merge_ff_only(root, options.as_deref(), fast_forward_only);
+    let ff_only = merge_ff_only(&config, &options, fast_forward_only);
     let target = super::branch_revision(root, target);
     let into = match into {
         Some(branch) => super::branch_revision(root, branch),
@@ -278,10 +308,12 @@ pub fn merge_autostashes(
         return true;
     }
     // Two lines of history: a merge, unless only a fast-forward was asked for, or they have no
-    // commit in common (git refuses unrelated histories before it stashes).
+    // commit in common (git refuses unrelated histories before it stashes, unless the branch's
+    // options allow them).
     !ff_only
         && super::not_an_option(&target, "reference").is_ok()
-        && git_exec(root, &["merge-base", &into, &target]).is_ok()
+        && (options.allow_unrelated_histories
+            || git_exec(root, &["merge-base", &into, &target]).is_ok())
 }
 
 /// Whether `git merge` into `into` (the branch checked out when `None`) runs with its autostash
@@ -289,89 +321,328 @@ pub fn merge_autostashes(
 /// what a merge known only later (a pull request's, after its fetch) and a pull that merges are
 /// asked about with. In process when possible.
 pub fn merge_autostash_on(root: &str, into: Option<&str>) -> bool {
-    merge_options_autostash(root, branch_merge_options(root, into).as_deref())
+    let config = AutostashConfig::read(root, into);
+    merge_options_autostash(&config, &branch_merge_options(&config, into))
 }
 
 /// `branch.<into>.mergeOptions` (the branch checked out when `into` is `None`), which
-/// `git merge` reads after the rest of its configuration and before its command line.
-fn branch_merge_options(root: &str, into: Option<&str>) -> Option<String> {
+/// `git merge` reads after the rest of its configuration and before its command line, read as
+/// it reads them ([`MergeOptions::parse`]).
+fn branch_merge_options(config: &AutostashConfig, into: Option<&str>) -> MergeOptions {
+    branch_merge_options_key(config, into)
+        .and_then(|key| config.text(&key))
+        .map(|options| MergeOptions::parse(&options))
+        .unwrap_or_default()
+}
+
+/// `branch.<into>.mergeOptions`, the key (the branch checked out when `into` is `None`).
+fn branch_merge_options_key(config: &AutostashConfig, into: Option<&str>) -> Option<String> {
     let branch = match into {
         Some(branch) => Some(branch.to_string()),
-        None => super::current_branch_name(root),
+        None => super::current_branch_name(config.root),
     };
-    branch.and_then(|branch| config_text(root, &format!("branch.{branch}.mergeOptions")))
+    branch.map(|branch| format!("branch.{branch}.mergeOptions"))
 }
 
 /// `merge.autoStash`, then the last `--autostash` or `--no-autostash` of the branch's
-/// `options`: whether `git merge` autostashes.
-fn merge_options_autostash(root: &str, options: Option<&str>) -> bool {
-    let mut on = setting_autostashes(root, AutostashSetting::Merge);
-    for option in options.unwrap_or_default().split_whitespace() {
-        match option {
-            "--autostash" => on = true,
-            "--no-autostash" => on = false,
-            _ => {}
-        }
+/// `options`: whether `git merge` autostashes. Options git refuses stop it before anything.
+fn merge_options_autostash(config: &AutostashConfig, options: &MergeOptions) -> bool {
+    if options.refused {
+        return false;
     }
-    on
+    options
+        .autostash
+        .unwrap_or_else(|| config.boolean(AutostashSetting::Merge.key()) == Some(true))
 }
 
 /// `merge.ff=only` (git reads `only` as written), then the branch's `options`, which come after
 /// it, then the command line's `--ff-only` (`fast_forward_only`): whether only a fast-forward
 /// is done. Read only when the autostash is on.
-fn merge_ff_only(root: &str, options: Option<&str>, fast_forward_only: bool) -> bool {
+fn merge_ff_only(
+    config: &AutostashConfig,
+    options: &MergeOptions,
+    fast_forward_only: bool,
+) -> bool {
     if fast_forward_only {
         return true;
     }
-    let mut ff_only = config_text(root, "merge.ff").is_some_and(|value| value == "only");
-    for option in options.unwrap_or_default().split_whitespace() {
-        match option {
-            "--ff-only" => ff_only = true,
-            "--ff" | "--no-ff" => ff_only = false,
-            _ => {}
-        }
-    }
-    ff_only
+    options
+        .ff_only
+        .unwrap_or_else(|| config.text("merge.ff").is_some_and(|value| value == "only"))
 }
 
 /// What turns git's autostash on for a merge into `into` (the branch checked out when `None`),
 /// as the question names it: `branch.<into>.mergeOptions` when they say `--autostash`, else
 /// `merge.autoStash`. Read in process when possible.
 pub fn merge_autostash_said(root: &str, into: Option<&str>) -> String {
-    let branch = match into {
-        Some(branch) => Some(branch.to_string()),
-        None => super::current_branch_name(root),
-    };
-    let key = branch.map(|branch| format!("branch.{branch}.mergeOptions"));
+    let config = AutostashConfig::read(root, into);
+    let key = branch_merge_options_key(&config, into);
     let said_by_the_branch = key
         .as_deref()
-        .and_then(|key| config_text(root, key))
-        .and_then(|options| {
-            options
-                .split_whitespace()
-                .rev()
-                .find(|option| matches!(*option, "--autostash" | "--no-autostash"))
-                .map(|option| option == "--autostash")
-        })
-        .unwrap_or(false);
+        .and_then(|key| config.text(key))
+        .is_some_and(|options| MergeOptions::parse(&options).autostash == Some(true));
     match key {
         Some(key) if said_by_the_branch => key,
         _ => AutostashSetting::Merge.key().to_string(),
     }
 }
 
-/// The value of `key` in the git configuration of the repository at `root`, read in process
-/// when possible.
-fn config_text(root: &str, key: &str) -> Option<String> {
-    if crate::git::inproc::enabled() {
-        match crate::git::inproc::config_string(root, key) {
-            Ok(value) => return value,
-            Err(e) => log::debug!("in-process config {key} fell back to git: {e}"),
+/// The git configuration a decision about git's autostash reads: from a repository opened for
+/// it alone, outside the pool of in-process reads ([`crate::git::inproc::unpooled_config`]), so
+/// that a setting in a file the pool does not watch, or under an `includeIf "onbranch:"` of a
+/// branch checked out since, is read as git will read it (the release review of 0.30.1, minor
+/// 3). No git process; with in-process reads off, or an opening that fails, `git config` for
+/// each key.
+struct AutostashConfig<'a> {
+    root: &'a str,
+    file: Option<gix::config::File>,
+}
+
+impl<'a> AutostashConfig<'a> {
+    /// The configuration `git merge` into `into` reads (the branch checked out when `None`):
+    /// a branch checked out before the merge has its own `includeIf "onbranch:"` files. With
+    /// `git config` (in-process reads off) they are those of the branch checked out now.
+    fn read(root: &'a str, into: Option<&str>) -> Self {
+        let file = if crate::git::inproc::enabled() {
+            crate::git::inproc::unpooled_config(root, into)
+                .inspect_err(|e| log::debug!("in-process configuration fell back to git: {e}"))
+                .ok()
+        } else {
+            None
+        };
+        Self { root, file }
+    }
+
+    /// `git config --get <key>`.
+    fn text(&self, key: &str) -> Option<String> {
+        match &self.file {
+            Some(file) => file
+                .string(key)
+                .map(|value| crate::git::inproc::lossy(value.as_ref())),
+            None => git_exec(self.root, &["config", "--get", key])
+                .ok()
+                .map(|value| value.trim().to_string()),
         }
     }
-    git_exec(root, &["config", "--get", key])
-        .ok()
-        .map(|value| value.trim().to_string())
+
+    /// `git config --type=bool --get <key>`; a value git would refuse as a boolean is asked of
+    /// git, which says what it reads.
+    fn boolean(&self, key: &str) -> Option<bool> {
+        if let Some(file) = &self.file
+            && let Ok(value) = file.boolean(key)
+        {
+            return value;
+        }
+        git_exec(self.root, &["config", "--type=bool", "--get", key])
+            .ok()
+            .map(|value| value.trim() == "true")
+    }
+}
+
+/// What `branch.<name>.mergeOptions` says to `git merge`, read as git reads it (the release
+/// review of 0.30.1, minor 12): split as git splits a command line (`split_cmdline`: single and
+/// double quotes, backslashes), then each long option as `parse_options` takes it, a unique
+/// abbreviation included (`--autos` is `--autostash`; `--a` is ambiguous, and no option).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct MergeOptions {
+    /// The last `--autostash` (`true`) or `--no-autostash`.
+    autostash: Option<bool>,
+    /// The last `--ff-only` (`true`), `--ff` or `--no-ff` (`false`).
+    ff_only: Option<bool>,
+    /// The last `--[no-]allow-unrelated-histories`: a merge of histories with no commit in
+    /// common, which git otherwise refuses before it stashes.
+    allow_unrelated_histories: bool,
+    /// A string git cannot split (a quote not closed, a backslash at the end): every
+    /// `git merge` into the branch stops ("Bad branch.<name>.mergeoptions string") before it
+    /// does anything.
+    refused: bool,
+}
+
+/// The long options of `git merge` (Git 2.56: `git merge --git-completion-helper-all`; 2.45
+/// lacks `compact-summary`), against which an abbreviation must be unique. A newer git can only
+/// make one ambiguous, and an option read as none here then asks too often, never too little.
+const MERGE_LONG_OPTIONS: &[&str] = &[
+    "abort",
+    "allow-unrelated-histories",
+    "autostash",
+    "cleanup",
+    "commit",
+    "compact-summary",
+    "continue",
+    "edit",
+    "ff",
+    "ff-only",
+    "file",
+    "gpg-sign",
+    "into-name",
+    "log",
+    "message",
+    "overwrite-ignore",
+    "progress",
+    "quiet",
+    "quit",
+    "rerere-autoupdate",
+    "signoff",
+    "squash",
+    "stat",
+    "strategy",
+    "strategy-option",
+    "summary",
+    "verbose",
+    "verify",
+    "verify-signatures",
+    "no-abort",
+    "no-allow-unrelated-histories",
+    "no-autostash",
+    "no-cleanup",
+    "no-commit",
+    "no-compact-summary",
+    "no-continue",
+    "no-edit",
+    "no-ff",
+    "no-gpg-sign",
+    "no-into-name",
+    "no-log",
+    "no-message",
+    "no-overwrite-ignore",
+    "no-progress",
+    "no-quiet",
+    "no-quit",
+    "no-rerere-autoupdate",
+    "no-signoff",
+    "no-squash",
+    "no-stat",
+    "no-strategy",
+    "no-strategy-option",
+    "no-summary",
+    "no-verbose",
+    "no-verify",
+    "no-verify-signatures",
+];
+
+/// Long options of `git merge` whose value may be the next argument (`--strategy ours`).
+const MERGE_OPTIONS_WITH_A_VALUE: &[&str] = &[
+    "cleanup",
+    "file",
+    "into-name",
+    "message",
+    "strategy",
+    "strategy-option",
+];
+
+impl MergeOptions {
+    fn parse(text: &str) -> Self {
+        let mut options = MergeOptions::default();
+        let Some(args) = split_cmdline(text) else {
+            options.refused = true;
+            return options;
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--" || arg == "--end-of-options" {
+                break;
+            }
+            if let Some(long) = arg.strip_prefix("--") {
+                let (name, value) = match long.split_once('=') {
+                    Some((name, value)) => (name, Some(value)),
+                    None => (long, None),
+                };
+                let Some(option) = merge_long_option(name) else {
+                    continue;
+                };
+                match option {
+                    "autostash" => options.autostash = Some(true),
+                    "no-autostash" => options.autostash = Some(false),
+                    "ff-only" => options.ff_only = Some(true),
+                    "ff" | "no-ff" => options.ff_only = Some(false),
+                    "allow-unrelated-histories" => options.allow_unrelated_histories = true,
+                    "no-allow-unrelated-histories" => options.allow_unrelated_histories = false,
+                    _ if value.is_none() && MERGE_OPTIONS_WITH_A_VALUE.contains(&option) => {
+                        args.next();
+                    }
+                    _ => {}
+                }
+            } else if let Some(shorts) = arg.strip_prefix('-') {
+                // Short options, bundled too (`-qm <message>`): the first of `-m`, `-F`, `-s`
+                // and `-X` takes the rest of the word, or the next argument whatever it looks
+                // like (`-qm --no-autostash` is a message); `-S` takes the rest as its key.
+                let mut letters = shorts.chars();
+                while let Some(letter) = letters.next() {
+                    match letter {
+                        'm' | 'F' | 's' | 'X' => {
+                            if letters.as_str().is_empty() {
+                                args.next();
+                            }
+                            break;
+                        }
+                        'S' => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        options
+    }
+}
+
+/// The long option of `git merge` that `name` stands for: itself, or the only one it is an
+/// abbreviation of. `None` when it is none, or several.
+fn merge_long_option(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(exact) = MERGE_LONG_OPTIONS.iter().find(|option| **option == name) {
+        return Some(exact);
+    }
+    let mut found = MERGE_LONG_OPTIONS
+        .iter()
+        .filter(|option| option.starts_with(name));
+    match (found.next(), found.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
+/// `text` split into arguments as git's `split_cmdline` splits an alias or `mergeOptions`:
+/// whitespace between arguments; within single quotes everything as written; within double
+/// quotes and outside quotes a backslash takes the next character as it is. `None` for a quote
+/// left open or a backslash at the end, which git refuses.
+fn split_cmdline(text: &str) -> Option<Vec<String>> {
+    let mut args = Vec::new();
+    let mut arg = String::new();
+    let mut started = false;
+    let mut quoted: Option<char> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match quoted {
+            None if c.is_ascii_whitespace() => {
+                if started {
+                    args.push(std::mem::take(&mut arg));
+                    started = false;
+                }
+            }
+            None if c == '\'' || c == '"' => {
+                quoted = Some(c);
+                started = true;
+            }
+            Some(quote) if c == quote => quoted = None,
+            _ if c == '\\' && quoted != Some('\'') => {
+                arg.push(chars.next()?);
+                started = true;
+            }
+            _ => {
+                arg.push(c);
+                started = true;
+            }
+        }
+    }
+    if quoted.is_some() {
+        return None;
+    }
+    if started {
+        args.push(arg);
+    }
+    Some(args)
 }
 
 /// What git's own autostash (`git pull --autostash`, and `git rebase --autostash` of the

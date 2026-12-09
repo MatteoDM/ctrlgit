@@ -910,13 +910,14 @@ fn a_merge_autostashes_as_the_branch_options_and_merge_ff_say() {
 }
 
 /// The gits a pull's autostash is checked with: the one on PATH, and those of
-/// `~/.cache/ctrlgit-gits/<version>/bin` when this machine has them (the Linux node keeps 2.35.8
-/// and 2.56.0 there, built from their sources), each by its path.
+/// `~/.cache/ctrlgit-gits/<version>/bin` when this machine has them (the Linux node keeps 2.35.8,
+/// the oldest tested 2.45.4, 2.56.0 and 2.56.1 there, built from their sources), each by its
+/// path.
 fn gits_to_check() -> Vec<Option<PathBuf>> {
     let mut gits = vec![None];
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     if let Some(cache) = home.map(|home| PathBuf::from(home).join(".cache").join("ctrlgit-gits")) {
-        for version in ["2.35.8", "2.56.0"] {
+        for version in ["2.35.8", "2.45.4", "2.56.0", "2.56.1"] {
             let git = cache.join(version).join("bin").join("git");
             if git.is_file() {
                 gits.push(Some(git));
@@ -1008,6 +1009,11 @@ fn a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git
             );
             assert_eq!(asks, expected, "{named} {pairs:?} {mode:?}: CtrlGit asks");
             assert_eq!(
+                ctrlgit_core::ops::pull_autostash_said(root, mode, off).is_some(),
+                expected,
+                "{named} {pairs:?} {mode:?}: the question names what turned it on"
+            );
+            assert_eq!(
                 git_deletes(mode),
                 expected,
                 "{named} {pairs:?} {mode:?}: git's autostash deletes"
@@ -1018,6 +1024,22 @@ fn a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git
         for mode in [PullMode::GitConfig, PullMode::Merge, PullMode::Rebase] {
             check(&[("pull.autoStash", "true")], mode, knows);
         }
+        let said = |mode: PullMode| ctrlgit_core::ops::pull_autostash_said(root, mode, off);
+        if knows {
+            assert_eq!(said(PullMode::Merge).as_deref(), Some("pull.autoStash"));
+        }
+        assert_eq!(
+            ctrlgit_core::ops::pull_autostash_said(
+                root,
+                PullMode::Merge,
+                PullOptions {
+                    autostash: true,
+                    prune: false,
+                }
+            ),
+            None,
+            "a pull that asks for it names no setting"
+        );
         // ... and off over merge.autoStash and rebase.autoStash.
         check(
             &[("pull.autoStash", "false"), ("merge.autoStash", "true")],
@@ -1034,6 +1056,10 @@ fn a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git
             &[("branch.main.mergeOptions", "--autostash")],
             PullMode::Merge,
             true,
+        );
+        assert_eq!(
+            said(PullMode::Merge).as_deref(),
+            Some("branch.main.mergeOptions")
         );
         check(
             &[("branch.main.mergeOptions", "--autostash")],
@@ -1076,6 +1102,10 @@ fn a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git
         // later only.
         set(&[("rebase.autoStash", "true")]);
         assert!(pull_autostashes(root, PullMode::Rebase, off), "{named}");
+        assert_eq!(said(PullMode::Rebase).as_deref(), Some("rebase.autoStash"));
+        set(&[("merge.autoStash", "true")]);
+        assert_eq!(said(PullMode::Merge).as_deref(), Some("merge.autoStash"));
+        set(&[("rebase.autoStash", "true")]);
         assert!(!pull_autostashes(root, PullMode::Merge, off), "{named}");
         set(&[("pull.autoStash", "false"), ("rebase.autoStash", "true")]);
         assert_eq!(
@@ -1093,5 +1123,197 @@ fn a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git
         }
         set(&[]);
         assert!(!pull_autostashes(root, PullMode::GitConfig, off), "{named}");
+    }
+}
+
+/// A `side` branch one commit ahead of `main`, checked out: `main`; `lonely`, a commit with no
+/// parent (no history in common). For the merges below.
+fn with_side_and_lonely(pair: &Pair) {
+    pair.git(&["fetch", "-q"]);
+    pair.git(&["branch", "side"]);
+    pair.git(&["checkout", "-q", "side"]);
+    pair.write("side.txt", "side\n");
+    pair.git(&["add", "side.txt"]);
+    pair.git(&["commit", "-q", "-m", "side"]);
+    pair.git(&["checkout", "-q", "main"]);
+    let empty_tree = pair.git(&["hash-object", "-t", "tree", "-w", "--stdin"]);
+    let lonely = pair.git(&["commit-tree", "-m", "lonely", empty_tree.trim()]);
+    pair.git(&["branch", "lonely", lonely.trim()]);
+    pair.git(&["config", "merge.autoStash", "false"]);
+}
+
+/// `git merge <target>` with the git under test, from where `HEAD` is, with `x/build.log` in the
+/// way: whether its autostash deleted it. Put back as it was after.
+fn merge_deletes(pair: &Pair, target: &str) -> bool {
+    let before = pair.git(&["rev-parse", "HEAD"]).trim().to_string();
+    x_made_a_folder(pair);
+    let merged = ctrlgit_core::ops::merge(pair.root(), target);
+    let lost = !pair.exists("x/build.log");
+    let _ = fs::remove_dir_all(pair.down.join("x"));
+    if merged.is_ok() {
+        pair.git(&["reset", "-q", "--keep", &before]);
+    }
+    let _ = fs::remove_file(pair.down.join("x"));
+    pair.git(&["checkout", "-q", "--", "x"]);
+    lost
+}
+
+/// The release review of 0.30.1, minor 3: the configuration read in process was the pool's,
+/// whose stamp watched neither the files an `include.path` names nor `HEAD`, which an
+/// `includeIf "onbranch:"` depends on. `merge.autoStash` written in an included file after the
+/// window had read the repository, or reached by a branch switch, was not seen: CtrlGit did not
+/// ask, and the merge's autostash deleted `x/build.log`. The decision now reads from its own
+/// opening, and the pool's stamp watches both. With each git of [`gits_to_check`]: what CtrlGit
+/// answers, and what that git's merge does. No git process for the answer.
+#[test]
+fn merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_reads_it() {
+    let pair = Pair::new(false);
+    let root = pair.root();
+    with_side_and_lonely(&pair);
+    pair.git(&["config", "include.path", "autostash.inc"]);
+    pair.git(&["config", "includeIf.onbranch:topic.path", "on-topic.inc"]);
+    pair.git(&["branch", "topic"]);
+    let config = |name: &str| pair.down.join(".git").join(name);
+    for git in gits_to_check() {
+        let _git = GitUnderTest::set(git.as_deref());
+        let named = format!("{git:?}");
+        let _ = fs::remove_file(config("autostash.inc"));
+        let _ = fs::remove_file(config("on-topic.inc"));
+        // Read once, as the window does: the pool keeps the repository open.
+        assert_eq!(
+            ctrlgit_core::ops::config_bool(root, "merge.autoStash"),
+            Some(false)
+        );
+        assert!(!merge_autostashes(root, "side", None, false), "{named}");
+
+        // The included file, written after.
+        fs::write(config("autostash.inc"), "[merge]\n\tautoStash = true\n").expect("write");
+        clear_git_command_log();
+        assert!(merge_autostashes(root, "side", None, false), "{named}");
+        assert!(
+            get_git_command_log()
+                .iter()
+                .all(|c| c.command.contains("merge-base")),
+            "{named}: the configuration read in process: {:?}",
+            get_git_command_log()
+        );
+        assert_eq!(
+            ctrlgit_core::ops::config_bool(root, "merge.autoStash"),
+            Some(true),
+            "{named}: the pool's reads see it too"
+        );
+        assert!(
+            merge_deletes(&pair, "side"),
+            "{named}: git's autostash deletes"
+        );
+        fs::remove_file(config("autostash.inc")).expect("remove");
+
+        // `includeIf "onbranch:topic"`: on `main` it does not apply, on `topic` it does.
+        fs::write(config("on-topic.inc"), "[merge]\n\tautoStash = true\n").expect("write");
+        assert!(!merge_autostashes(root, "side", None, false), "{named}");
+        assert_eq!(
+            ctrlgit_core::ops::config_bool(root, "merge.autoStash"),
+            Some(false)
+        );
+        assert!(
+            !merge_deletes(&pair, "side"),
+            "{named}: on main git keeps it"
+        );
+        pair.git(&["checkout", "-q", "topic"]);
+        assert!(merge_autostashes(root, "side", None, false), "{named}");
+        assert_eq!(
+            ctrlgit_core::ops::config_bool(root, "merge.autoStash"),
+            Some(true),
+            "{named}: the pool's reads follow the branch"
+        );
+        assert!(
+            merge_deletes(&pair, "side"),
+            "{named}: on topic git deletes"
+        );
+        pair.git(&["checkout", "-q", "main"]);
+        // A merge into `topic` asked about from `main` (a remote branch's checkout, then its
+        // fast-forward): git merges on `topic`, so its `onbranch:topic` file counts (the
+        // counter-review of 0.31's phase 4).
+        assert!(
+            ctrlgit_core::ops::merge_autostash_on(root, Some("topic")),
+            "{named}"
+        );
+        assert!(
+            merge_autostashes(root, "side", Some("topic"), false),
+            "{named}"
+        );
+        assert!(
+            !ctrlgit_core::ops::merge_autostash_on(root, Some("main")),
+            "{named}"
+        );
+    }
+}
+
+/// The release review of 0.30.1, minor 12: `branch.<name>.mergeOptions` was split at spaces and
+/// compared whole, where `git merge` splits it as a command line and takes an option by a
+/// unique abbreviation. `'--autostash'` in quotes, `--autos`, and `--autostash` with
+/// `--allow-unrelated-histories` on histories with no commit in common made `git merge`
+/// autostash without a question. With each git of [`gits_to_check`]: what CtrlGit answers,
+/// and what that git's merge does to `x/build.log`.
+#[test]
+fn merge_options_are_read_as_git_merge_reads_them() {
+    let pair = Pair::new(false);
+    let root = pair.root();
+    with_side_and_lonely(&pair);
+    let cases: &[(&str, &str, bool)] = &[
+        // Quoted, as `git config` writes a value it is given with quotes.
+        ("'--autostash'", "side", true),
+        ("\"--autostash\"", "side", true),
+        // A unique abbreviation, and an ambiguous one (`--a`: abort, allow-…, autostash).
+        ("--autos", "side", true),
+        ("--au", "side", true),
+        ("--no-autos --autos", "side", true),
+        ("--autos --no-autos", "side", false),
+        ("--a", "side", false),
+        // Histories with no common commit: refused, unless the options allow them.
+        ("--autostash", "lonely", false),
+        ("--allow-unrelated-histories --autostash", "lonely", true),
+        ("--allow-un --autos", "lonely", true),
+        // A value that looks like an option is a value.
+        ("-m --autostash", "side", false),
+        ("--strategy-option --autostash", "side", false),
+        // Bundled short options: `-m` takes the next argument (the counter-review of 0.31's
+        // phase 4).
+        ("-qm --autostash", "side", false),
+        ("-qmmessage --autostash", "side", true),
+        // The options end at `--end-of-options` as at `--`.
+        ("--end-of-options --autostash", "side", false),
+        // A quote left open: git refuses every merge.
+        ("'--autostash", "side", false),
+        // Abbreviated `--ff-only` on two lines of history: no merge, nothing stashed.
+        ("--autostash --ff-o", "origin/main", false),
+    ];
+    for git in gits_to_check() {
+        let _git = GitUnderTest::set(git.as_deref());
+        for (options, target, expected) in cases {
+            let named = format!("{git:?} mergeOptions {options} into main from {target}");
+            pair.git(&["config", "branch.main.mergeOptions", options]);
+            // `origin/main` diverges from `main` once `main` has a commit of its own.
+            let own = *target == "origin/main";
+            if own {
+                pair.write("own.txt", "own\n");
+                pair.git(&["add", "own.txt"]);
+                pair.git(&["commit", "-q", "-m", "own"]);
+            }
+            assert_eq!(
+                merge_autostashes(root, target, None, false),
+                *expected,
+                "{named}: CtrlGit asks"
+            );
+            assert_eq!(
+                merge_deletes(&pair, target),
+                *expected,
+                "{named}: git's autostash deletes"
+            );
+            if own {
+                pair.git(&["reset", "-q", "--keep", "HEAD~"]);
+            }
+        }
+        pair.git(&["config", "--unset", "branch.main.mergeOptions"]);
     }
 }

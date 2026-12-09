@@ -204,6 +204,55 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     }
 }
 
+/// Whether [`checkout`] of `ref_name` runs git's autostash, decided as `checkout` decides what
+/// it does, with the branches as they are now: a remote branch whose local branch exists,
+/// tracks it and is behind it without commits of its own is fast-forwarded with
+/// `git merge --ff-only`, which autostashes when `git merge` into that branch would
+/// ([`merge_autostashes`]). The release review of 0.30.1, minor 4: decided from the branches
+/// the window last read, a local branch that took its upstream in a terminal since was
+/// fast-forwarded without the question. The configuration is read first, in process: without
+/// the settings no git process runs; with them, the upstream (`git rev-parse`) and the history.
+pub fn checkout_autostashes(root: &str, ref_name: &str) -> bool {
+    checkout_fast_forwards(root, ref_name).is_some_and(|(local, remote)| {
+        merge_autostashes(root, &format!("refs/remotes/{remote}"), Some(&local), true)
+    })
+}
+
+/// The local branch [`checkout`] of `ref_name` fast-forwards when it is behind, with the remote
+/// branch it tracks (`origin/feat`): `ref_name` names a remote branch, its local branch exists
+/// and tracks it, and `git merge` into that branch autostashes (else `None`, the rest unread).
+fn checkout_fast_forwards(root: &str, ref_name: &str) -> Option<(String, String)> {
+    not_an_option(ref_name, "reference").ok()?;
+    let named_remote = ref_name
+        .strip_prefix("refs/remotes/")
+        .filter(|_| reference_exists(root, ref_name));
+    let is_local_branch =
+        named_remote.is_none() && reference_exists(root, &format!("refs/heads/{ref_name}"));
+    let is_remote_ref = named_remote.is_some()
+        || (!is_local_branch && reference_exists(root, &format!("refs/remotes/{ref_name}")));
+    if !is_remote_ref {
+        return None;
+    }
+    let remote = named_remote.unwrap_or(ref_name);
+    let local = local_name_of_remote_branch(remote);
+    if !reference_exists(root, &format!("refs/heads/{local}"))
+        || !merge_autostash_on(root, Some(local))
+    {
+        return None;
+    }
+    let upstream = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            &format!("{local}@{{upstream}}"),
+        ],
+    )
+    .ok()?;
+    (upstream.trim() == format!("refs/remotes/{remote}"))
+        .then(|| (local.to_string(), remote.to_string()))
+}
+
 /// The local branch a remote-tracking branch is checked out as: `feat` for `origin/feat` (or
 /// `refs/remotes/origin/feat`), as [`checkout`] names it.
 pub fn local_name_of_remote_branch(remote_branch: &str) -> &str {

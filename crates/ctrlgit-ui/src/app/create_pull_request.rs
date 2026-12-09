@@ -262,11 +262,7 @@ impl CtrlGitApp {
             window.answer = None;
             match answer {
                 Ok(created) => {
-                    let sign = if window.provider() == ctrlgit_core::ForgeProvider::GitLab {
-                        "!"
-                    } else {
-                        "#"
-                    };
+                    let sign = window.provider().number_sign();
                     let status = if created.already_open {
                         format!(
                             "{} {sign}{} was already open for these branches",

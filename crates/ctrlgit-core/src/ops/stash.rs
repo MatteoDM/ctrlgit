@@ -39,15 +39,26 @@ pub fn stash_push_with_options(
         args.push(msg);
     }
 
-    // `:(literal)`: `a[1].txt` names that file, not `a1.txt` too.
+    // `:(literal)`: `a[1].txt` names that file, not `a1.txt` too. Hundreds of them go on git's
+    // standard input (a Windows command line holds 32,767 characters), never over several
+    // commands: each would make a stash of its own.
     let literal = paths.map(literal_pathspecs).unwrap_or_default();
-    if !literal.is_empty() {
-        args.push("--");
-        args.extend(literal.iter().map(String::as_str));
+    if !stash_paths_fit(&literal, cfg!(windows)) {
+        return Err(AppError::GitError(format!(
+            "Nothing was stashed: {} files are more than git can stash by name on Windows, \
+             where the commands git runs for them would be longer than 32,767 characters. \
+             Stash all the changes, or fewer files at a time.",
+            literal.len()
+        )));
     }
 
     let previous_stash = latest_stash(root)?;
-    if let Err(error) = git_exec(root, &args) {
+    let stashed = if literal.is_empty() {
+        git_exec(root, &args).map(drop)
+    } else {
+        super::index::git_exec_pathspecs(root, &args, &literal)
+    };
+    if let Err(error) = stashed {
         // Saved, then the files could not be cleaned (one in use by another program): said, so
         // that trying again does not stash the changes twice.
         if latest_stash(root).is_ok_and(|now| now.trim() != previous_stash.trim()) {
@@ -69,6 +80,18 @@ pub fn stash_push_with_options(
         ));
     }
     Ok(())
+}
+
+/// Whether `git stash push` can stash the `pathspecs` on this system: it reads them from its
+/// standard input, but hands them on the command line to the commands it runs itself (`git
+/// add`, `git diff`, `git checkout`: `add_pathspecs` in `builtin/stash.c`), which on Windows
+/// cannot start past 32,767 characters. There it saved the stash and then could not clean the
+/// files, leaving the changes in both (found on the Windows node, 0.31's phase 4): said before
+/// anything is done.
+fn stash_paths_fit(pathspecs: &[String], windows: bool) -> bool {
+    !windows
+        || pathspecs.iter().map(|spec| spec.len() + 3).sum::<usize>()
+            <= crate::git::exec::COMMAND_LINE_BUDGET
 }
 
 /// What a stash of the whole working tree (`git stash push`, with `include_untracked`
@@ -1151,4 +1174,22 @@ pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<
 pub fn stash_clear(root: &str) -> AppResult<()> {
     git_exec(root, &["stash", "clear"])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1 500 files of a folder fit on Linux and macOS, not on Windows; a few dozen everywhere.
+    #[test]
+    fn a_named_stash_is_refused_on_windows_only_past_its_command_line() {
+        let paths: Vec<String> = (0..1500)
+            .map(|n| format!("generated_sources_of_the_build/module_{n:04}.txt"))
+            .collect();
+        let many = literal_pathspecs(&paths);
+        let few = literal_pathspecs(&paths[..50]);
+        assert!(!stash_paths_fit(&many, true));
+        assert!(stash_paths_fit(&many, false));
+        assert!(stash_paths_fit(&few, true));
+    }
 }

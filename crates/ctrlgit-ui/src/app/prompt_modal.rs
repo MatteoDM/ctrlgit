@@ -4929,7 +4929,8 @@ Commits on your local branches will not be affected."
                                                     .color(badge_color)
                                                     .strong()
                                             );
-                                            ui.label(egui::RichText::new(&item.path).monospace());
+                                            // The button first, the path in what it leaves: cut with "…",
+                                            // whole on hover.
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if ui.button("Track File").clicked() {
                                                     let path = item.path.clone();
@@ -4947,6 +4948,9 @@ Commits on your local branches will not be affected."
                                                     }));
                                                     close = true;
                                                 }
+                                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    ui.add(egui::Label::new(egui::RichText::new(&item.path).monospace()).truncate());
+                                                });
                                             });
                                         });
                                         ui.separator();
@@ -5367,17 +5371,15 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::PullRequests { filter, state_filter, prs, provider } => {
-                        let is_gitlab = *provider == ctrlgit_core::ForgeProvider::GitLab;
-                        let item_title = if is_gitlab { "Merge Request" } else { "Pull Request" };
-                        // GitLab numbers merge requests `!12`.
-                        let sign = if is_gitlab { "!" } else { "#" };
+                        let item_title = provider.item_name();
+                        let sign = provider.number_sign();
                         let cli_tool = provider.cli_name();
 
                         ui.horizontal(|ui| {
                             ui.label("Filter:");
                             let filter_resp = ui.add(
                                 egui::TextEdit::singleline(filter)
-                                    .hint_text("Search by #number, title, author, branch...")
+                                    .hint_text(format!("Search by {sign}number, title, author, branch..."))
                                     .desired_width(ui.available_width() - 80.0)
                             );
                             crate::icons::name_field(ui, &filter_resp, "Filter");
@@ -5418,17 +5420,7 @@ Commits on your local branches will not be affected."
                             if !matches_state {
                                 return false;
                             }
-                            if filter_lower.is_empty() {
-                                return true;
-                            }
-                            let num_str = format!("{sign}{}", pr.number);
-                            let bare_num = pr.number.to_string();
-                            pr.title.to_lowercase().contains(&filter_lower)
-                                || pr.author.to_lowercase().contains(&filter_lower)
-                                || pr.head_ref.to_lowercase().contains(&filter_lower)
-                                || pr.base_ref.to_lowercase().contains(&filter_lower)
-                                || num_str.contains(&filter_lower)
-                                || bare_num == filter_lower
+                            ctrlgit_core::forge::pull_request_matches(pr, &filter_lower)
                         }).collect();
 
                         if filtered_prs.is_empty() {
@@ -5495,8 +5487,9 @@ Commits on your local branches will not be affected."
                                                     .color(accent())
                                                     .strong()
                                             );
-                                            ui.label(egui::RichText::new(&pr.title).color(text_primary()).strong());
-
+                                            // The buttons first, from the right edge; the title in what they
+                                            // leave, cut with "…" and whole on hover (Matteo, 09/12/2026:
+                                            // a long title had them drawn over it).
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if !pr.url.is_empty() {
                                                     // Only a web address: the server chose it.
@@ -5526,6 +5519,12 @@ Commits on your local branches will not be affected."
                                                     }));
                                                     close = true;
                                                 }
+                                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(egui::RichText::new(&pr.title).color(text_primary()).strong())
+                                                            .truncate(),
+                                                    );
+                                                });
                                             });
                                         });
 
