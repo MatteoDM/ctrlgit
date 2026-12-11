@@ -16,6 +16,8 @@ acceptance lines, and a **Differs** line where the code breaks a promise.
   operations take the shape of `docs/spec/feature-contract.md` (decision D1).
 - Work on the gaps (cards that differ, rules marked *Target*, risks) follows `docs/spec/roadmap.md`: one milestone at a
   time, its cards in order, each with tests named after the card (`area_action__what_it_checks`, rule R11.1).
+- The `project-spec` skill (`.claude/skills/project-spec/`) says how the specification is written: follow it to add
+  an area, rewrite cards or extend a document.
 
 ## Language
 

@@ -44,7 +44,8 @@ Left out: no clean room (this is not a rewrite), no proposals folder yet (a chan
   planned once in the roadmap. It rewrites the catalog's index. The `verify` skill runs it before every commit;
   `docs/spec/check.sh --tests` also lists the cards with no test named after them.
 - `catalog.py` is the checker of the project-spec skill, copied here so that anyone can run it (Python 3, standard
-  library only).
+  library only). The skill itself, which says how these documents are written and kept, is in
+  `.claude/skills/project-spec/`; its `scripts/catalog.py` and this copy stay the same file.
 
 ## Build
 
