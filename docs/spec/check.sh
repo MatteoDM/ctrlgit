@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Checks the specification against itself and the code: every card well formed, no dangling identifier, no word the
+# glossary avoids, every palette command on one card (R2.6), every setting on the settings page (R8.6), every card
+# that differs planned in the roadmap. Rewrites the catalog's index (features/README.md), keeping its statuses.
+#
+#   docs/spec/check.sh            the checks of the verify skill
+#   docs/spec/check.sh --tests    also lists the cards with no test named after them (R11.1, slow)
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+# Names that look like card identifiers but are git configuration keys, quoted in the documents.
+ignore="submodule.recurse,submodule.active,merge.tool,merge.guitool,merge.ff,lfs.fetchrecentrefsdays"
+ignore+=",lfs.fetchrecentcommitsdays,diff.tool,diff.relative,diff.noprefix,diff.guitool,diff.external"
+ignore+=",diff.algorithm,commit.cleanup"
+
+extra=()
+if [[ "${1:-}" == "--tests" ]]; then
+    extra=(--tests crates)
+fi
+
+python3 docs/spec/catalog.py docs/spec --index --fix-eol --ignore "$ignore" \
+    --commands crates/ctrlgit-ui/src/modals/command_palette.rs \
+    --command-pattern '(PaletteCommand::[A-Z][a-z][A-Za-z]+)' \
+    --settings crates/ctrlgit-core/src/config.rs \
+    --setting-pattern 'rename = "(ctrlgit\.[^"]+)"' \
+    "${extra[@]}"

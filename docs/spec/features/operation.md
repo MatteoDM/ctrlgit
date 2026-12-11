@@ -1,0 +1,315 @@
+# Operation in progress
+
+A merge, rebase, drop of commits, cherry-pick, revert or patch (`am`) that git stopped in the middle of, on a
+conflict, an `edit` step, a failing `exec` or a hook: the banner above the graph, the operation panel in the
+inspector, and continuing, continuing without hooks, skipping the commit or aborting it; a checkout cancelled halfway
+and a lock file left by a git command that stopped. The guide describes them in
+[Merge and Stash Conflict Resolution](../../USER_GUIDE.md#merge-and-stash-conflict-resolution),
+[Messages while a rebase, cherry-pick or revert is stopped](../../USER_GUIDE.md#messages-while-a-rebase-cherry-pick-or-revert-is-stopped)
+and the action bar's *Running and Cancel* in [Workbench Overview](../../USER_GUIDE.md#1-workbench-overview).
+Resolving the conflicted files is `conflict.`; a hook that stopped an action with nothing left in progress is
+`hooks.retry-without-hooks`.
+
+### `operation.banner` — Operation in progress banner
+
+The bar above the graph that says an operation is in progress, how far it is and what is left, with the buttons to
+go on or abort.
+
+- **Kind**: View
+- **Function**: `CtrlGitApp::render_operation_banner` (`crates/ctrlgit-ui/src/app/conflicts.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/conflicts.rs`, drawn from `crates/ctrlgit-ui/src/app/graph_tab.rs`.
+- **Entry points**: shown above the graph while git reports an operation or files in conflict.
+- **Offered when**: `RepoState::operation` is set or the working changes have conflicts.
+- **Reads**: nothing of its own: the operation, its detail and the conflicts come from the refresh (`repo.refresh`).
+- **Thread**: *window*, drawing only: no git process and no file read per frame.
+- **After**: the title is **Drop in progress**, **Merge in progress**, **Rebase in progress**, **Patch in progress
+  (am)**, **Revert in progress**, **Cherry-pick in progress**, or **Conflicts in the working tree** (no operation, as
+  after a stash apply); the detail is *<subtitle> · <step> · <status>*, the status *1 conflicted file*, *N conflicted
+  files*, *all conflicts resolved* or *stopped by a hook*. Buttons: **Resolve Conflicts (N)** (opens the next
+  conflicted file), or, with none left, **<finish>…** (*Commit and Merge…*, *Continue Rebase…*, …), which continues
+  with the panel's message (`operation.continue-operation`) or says *Enter a commit summary in the panel to continue*
+  when it is empty; **Undo Stash Apply…** (no operation, `stash.apply`); **Restart Conflicts**; **Abort** (hover *Stop
+  the <kind> and go back to where it started*, for a drop *Stop the drop and put the branch back as it was, the commits
+  you were dropping included*).
+- **Uses**: `operation.panel`, `operation.continue-operation`, `operation.abort`, `conflict.resolve`.
+- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it`,
+  `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`.
+
+Acceptance:
+
+- [ ] A rebase stopped on one conflicted file shows **Rebase in progress** with *1 conflicted file* and **Resolve
+      Conflicts (1)**.
+- [ ] Once the file is marked resolved, the button reads **Continue Rebase…**.
+- [ ] A drop stopped on a conflict reads **Drop in progress**, and **Abort**'s hover speaks of the drop.
+- [ ] With no operation and no conflict, no banner is drawn.
+
+### `operation.panel` — Operation panel
+
+The inspector's view of an operation in progress: what is merged or replayed onto what, the step, the message of the
+commit being made, the conflicted, resolved and unstaged files, and the buttons to continue, skip or abort.
+
+- **Kind**: View
+- **Function**: `crate::inspector::operation_panel::render_operation_panel`
+  (`crates/ctrlgit-ui/src/inspector/operation_panel.rs`); the detail `ctrlgit_core::ops::operation_detail(root, kind)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/inspector/operation_panel.rs`, `crates/ctrlgit-ui/src/app/conflicts.rs`
+  (the actions it returns).
+- **Entry points**: the inspector while an operation is in progress (the WIP row), **Resolve Conflicts (N)** of the
+  banner.
+- **Offered when**: `RepoState::operation` is set.
+- **Reads**: the operation's detail read by the refresh (the sides, the step, the stopped commit and its message from
+  `rebase-merge/message` or `MERGE_MSG`, without git's `# Conflicts:` block); the rerere state
+  (`ctrlgit_core::ops::get_rerere_info`), cached per repository, message, number of conflicts and of staged files.
+- **Thread**: *window*: drawing, plus the rerere read when its key changes.
+- **After**: title **Merge Conflicts**, **Rebase Conflicts**, **Drop Conflicts**, **Patch Conflicts (am)**, **Revert
+  Conflicts**, **Cherry-pick Conflicts** (*… Stopped by a Hook* when a hook stopped it); subtitle *Merging <source>
+  into <target>*, *Rebasing <source> onto <target>*, *Dropping commits from <source>: replaying the ones after them
+  onto <target>*, *Applying patch: <source>*, *Reverting <source> on <target>*, *Picking <source> onto <target>*; step
+  *Commit i of n* / *Patch i of n*; the message boxes under **Message of commit <hash>** (rebase, cherry-pick, revert),
+  **Commit Message** (merge) or **Patch Commit Message**; **Skip commit <hash>** / **Skip this commit** / **Skip this
+  patch** (not for a merge, `operation.skip`); the lists **Conflicted Files** (*Mark all resolved*, *Open in Merge
+  Editor*, *Mark resolved*), **Resolved Files** (*Restart conflicts*), **Unstaged Files** (*Stage all*); the finish
+  button (**Commit and Merge**, **Continue Rebase**, **Continue Drop**, **Continue Patch**, **Continue Revert**,
+  **Continue Cherry-pick**), disabled with *Resolve every conflicted file first* or *Write a commit summary first*;
+  **Continue without hooks** / **Commit merge without hooks**; **Abort <Merge|Rebase|Drop|Revert|Cherry-pick>** or
+  **Abort Patch**; *rerere: active (N cached)* when rerere is on or has records.
+- **Uses**: `operation.continue-operation`, `operation.continue-without-hooks`, `operation.skip`, `operation.abort`,
+  `conflict.resolve`, `conflict.open-in-merge-tool`.
+- **Tested by**: `app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
+  `app/e2e_tests/rewrite.rs::e2e_rebase_stop_lets_the_replayed_commit_message_be_edited`,
+  `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`,
+  `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
+  `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`.
+- **Differs**: the rerere state is read on the window's thread (`crates/ctrlgit-ui/src/inspector/operation_panel.rs:253`):
+  `get_rerere_info` lists `rr-cache` and checks each entry with a `stat`, reads `MERGE_RR` and the configuration,
+  each time the key changes (every resolved or staged file), where the promise is that reads of many files run on a
+  background thread.
+
+Acceptance:
+
+- [ ] A merge of `feature` into `main` stopped on a conflict shows **Merge Conflicts**, *Merging feature into main*,
+      the file under **Conflicted Files**, and **Commit and Merge** disabled with *Resolve every conflicted file
+      first*.
+- [ ] A rebase stopped at a commit shows **Message of commit <hash>** with that commit's message, without the `#
+      Conflicts:` block.
+- [ ] A rebase of three commits stopped at the second shows *Commit 2 of 3*.
+- [ ] A merge shows no Skip link; a rebase shows **Skip commit <hash>**.
+- [ ] A drop stopped on a conflict is titled **Drop Conflicts** with **Continue Drop** and **Abort Drop**.
+
+### `operation.continue-operation` — Continue the operation
+
+Commits the resolved step and lets git go on: the merge commit for a merge, `--continue` for the others, with the
+message typed in the panel.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::continue_operation(root, kind, message) -> AppResult<()>`
+  (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/conflicts.rs` (`continue_operation`),
+  `crates/ctrlgit-ui/src/app/messages.rs` (what is said after), `crates/ctrlgit-ui/src/app/actions.rs` (the palette).
+- **Entry points**: the panel's finish button (**Commit and Merge**, **Continue Rebase**, **Continue Drop**,
+  **Continue Patch**, **Continue Revert**, **Continue Cherry-pick**); the banner's **<finish>…**; the command palette.
+- **Commands**: `PaletteCommand::ContinueOperation` (*Git: Continue Merge / Rebase / Cherry-pick / Revert*; during a
+  merge *Git: Commit and Merge*, otherwise *Git: Continue Rebase*, *Git: Continue Drop*, …).
+- **Offered when**: an operation is in progress and no file is left in conflict; the panel's button also needs a
+  summary for a merge.
+- **Asks**: nothing.
+- **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
+  --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
+  then `git rebase --continue` (`GIT_EDITOR=true`). A cherry-pick or revert with a typed message: `git commit
+  --no-edit --cleanup=whitespace`, then `git cherry-pick --continue` / `git revert --continue` if it is still in
+  progress. A patch: `git am --continue`.
+- **Thread**: *background* (`run_git_action_async`, thread `ctrlgit-git-action`), cancellable from the action bar.
+- **Danger**: None.
+- **Undo**: not by `undo.undo`: the operation's entries are refused, except the end of a drop, which Undo takes back
+  as a drop (`rebase.drop-commits`).
+- **After**: **Commit merge completed** / **Continue rebase completed** / **Continue drop completed** / **Continue
+  cherry-pick completed** / **Continue revert completed** / **Continue patch completed**; a new stop: *Rebase paused
+  at conflicts in the next commit; resolve them and continue* (*Drop paused …*) and the next conflicted file opens; an
+  emptied commit: *Nothing is left to commit once the conflicts were resolved: skip this commit, or abort*; a lock
+  file: *<label> failed: a Git lock file is in the way* with `operation.stale-lock-file`; a hook: its note, with
+  `operation.continue-without-hooks`.
+- **Refuses**: palette: *No merge, rebase, cherry-pick or revert in progress*, *Resolve the conflicts first, then
+  mark them resolved*. Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
+  merge failed: …*).
+- **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (the commit of the stopped step and the rest run without hooks,
+  except a merge).
+- **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
+  `conflict.resolve`.
+- **Tested by**: `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,
+  `app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
+  `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
+  `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`,
+  `tests/test_conflict_ops.rs::test_am_conflict_detection_abort_and_continue`,
+  `app/e2e_tests/rewrite.rs::e2e_rebase_stop_lets_the_replayed_commit_message_be_edited`.
+
+Acceptance:
+
+- [ ] A merge with its conflict resolved and *Merge feature* typed runs `git commit --cleanup=whitespace -F -` and
+      says **Commit merge completed**; the merge commit's message is *Merge feature*.
+- [ ] A rebase stopped at a commit whose message was edited in the panel ends with the edited message on that commit.
+- [ ] A rebase whose next commit conflicts too says *Rebase paused at conflicts in the next commit; resolve them and
+      continue*.
+- [ ] The palette shows *Git: Commit and Merge* during a merge, *Git: Continue Rebase* during a rebase, and is
+      dimmed with *Resolve the conflicts first, then mark them resolved* while a file is in conflict.
+- [ ] A second Continue while the first runs says *A Git operation is already running*.
+
+### `operation.continue-without-hooks` — Continue without hooks
+
+Continues the operation once without the repository's hooks, when a hook (`pre-commit`, `commit-msg`,
+`prepare-commit-msg`, …) stopped it.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::continue_operation_without_hooks(root, kind, message) -> AppResult<()>`
+  (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/hooks.rs` (`continue_without_hooks`),
+  `crates/ctrlgit-ui/src/app/conflicts.rs` (`continue_operation` with `skip_hooks`).
+- **Entry points**: the panel's **Continue without hooks** (a merge: **Commit merge without hooks**); the command
+  palette.
+- **Commands**: `PaletteCommand::ContinueWithoutHooks` (*Git: Continue Without Hooks*; during a merge *Git: Commit and
+  Merge Without Hooks*, otherwise *Git: Continue Rebase Without Hooks*, …).
+- **Offered when**: an operation is in progress, no file is in conflict, and the repository runs hooks.
+- **Plan**: as `operation.continue-operation`, each git command prefixed with `-c core.hooksPath=<an empty folder>`
+  (and the settings that turn hooks off), for this continue only.
+- **Thread**: *background*, cancellable.
+- **Danger**: None: the hooks are skipped once, at the user's request.
+- **Undo**: as `operation.continue-operation`.
+- **After**: as `operation.continue-operation`; the Git Console shows the commands ran without hooks.
+- **Refuses**: palette: *Nothing in progress to continue: Git: Retry Without Hooks runs again what the hook stopped*
+  (a hook stopped an action that left nothing in progress), *No merge, rebase, cherry-pick or revert in progress*,
+  *Resolve the conflicts first, then mark them resolved*, *This repository runs no hooks*. Core: *A <kind> is not
+  continued without hooks.*, *Could not create an empty hooks folder.*
+- **Uses**: `operation.continue-operation`, `hooks.retry-without-hooks`.
+- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`.
+
+Acceptance:
+
+- [ ] A rebase stopped by a `prepare-commit-msg` hook continues with **Continue without hooks**, and the hook does not
+      run for that step.
+- [ ] In a repository with no hooks, the palette command is dimmed with *This repository runs no hooks*.
+- [ ] With nothing in progress after a hook refused a commit, the palette says *Nothing in progress to continue: Git:
+      Retry Without Hooks runs again what the hook stopped*.
+
+### `operation.skip` — Skip the commit the operation stopped at
+
+Drops the commit a rebase, drop, cherry-pick, revert or patch stopped at, with how its conflicts were resolved, and
+goes on with the next one.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::skip_operation(root, kind) -> AppResult<()>`
+  (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Implemented in**: `PromptModal::SkipCommitConfirm` in `crates/ctrlgit-ui/src/app/prompt_modal.rs`, the panel's link
+  in `crates/ctrlgit-ui/src/inspector/operation_panel.rs`, `crates/ctrlgit-ui/src/app/actions.rs` (the palette).
+- **Entry points**: the panel's **Skip commit <hash>** / **Skip this commit** / **Skip this patch** (hover *Drop this
+  commit (and any resolution of its conflicts) and go on with the next one*); the command palette.
+- **Commands**: `PaletteCommand::SkipCommit` (*Git: Skip the Commit the Operation Stopped At…*; during a rebase *Git:
+  Skip the Commit the Rebase Stopped At…*).
+- **Offered when**: a rebase, cherry-pick, revert or `am` is in progress (not a merge).
+- **Asks**: **Skip Commit**: *Skip commit <hash> and go on with the <rebase|drop|cherry-pick|revert|am>? Its changes,
+  and how you resolved its conflicts, are dropped.* (*Skip this commit …* without a hash); **Keep commit** (or `Esc`)
+  and **Skip commit**.
+- **Plan**: `git rebase --skip`, `git cherry-pick --skip`, `git revert --skip` or `git am --skip` (`GIT_EDITOR=true`;
+  a drop keeps `GIT_REFLOG_ACTION=ctrlgit-drop`).
+- **Thread**: *background*, on the repository's serial worker; cancellable.
+- **Danger**: Confirm, because the commit's changes and their resolution are dropped; always asked.
+- **Undo**: none: the skipped commit is left out of the result (it is still reachable from the reflog of the original
+  tip).
+- **After**: **Skipped commit <hash>** (*Skipped this commit*); the next stop, if any, is shown.
+- **Refuses**: palette: *No rebase, cherry-pick or revert stopped at a commit*. Core: *A <kind> has no commit to
+  skip.*; a failure: **Could not skip commit <hash>: <error>**.
+- **Uses**: `operation.panel`.
+- **Tested by**: `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
+  `tests/interrupted_ops.rs::a_cherry_pick_emptied_by_its_resolution_is_skipped_and_the_rest_applied`,
+  `app/e2e_tests/rewrite.rs::e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped`.
+
+Acceptance:
+
+- [ ] A rebase stopped on its second commit, skipped with **Skip commit**, ends without that commit's changes and
+      with the third applied.
+- [ ] **Keep commit** changes nothing.
+- [ ] During a merge the palette command is dimmed with *No rebase, cherry-pick or revert stopped at a commit*, and
+      the core refuses *A merge has no commit to skip.*
+- [ ] A cherry-pick left empty by its resolution is skipped and the rest applied.
+
+### `operation.abort` — Abort the operation
+
+Stops the operation and puts the branch, the index and the files back as they were before it started.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::abort_operation(root, kind) -> AppResult<()>`
+  (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Implemented in**: `PromptModal::AbortOperationConfirm` in `crates/ctrlgit-ui/src/app/prompt_modal.rs`; the banner
+  (`crates/ctrlgit-ui/src/app/conflicts.rs`), the panel, `crates/ctrlgit-ui/src/app/actions.rs` (the palette).
+- **Entry points**: the banner's **Abort**; the panel's **Abort Merge** / **Abort Rebase** / **Abort Drop** / **Abort
+  Revert** / **Abort Cherry-pick** / **Abort Patch** (hover *Stop and return to the state before it started*); the
+  command palette.
+- **Commands**: `PaletteCommand::AbortOperation` (*Git: Abort Merge / Rebase / Cherry-pick / Revert…*; during a rebase
+  *Git: Abort Rebase…*).
+- **Offered when**: an operation is in progress.
+- **Asks**: **Abort Merge** / **Abort Rebase** / **Abort Cherry-pick** / **Abort Revert** / **Abort Patch** / **Abort
+  Drop**: *Abort the in-progress <merge|rebase|cherry-pick|revert|patch>? This will discard its conflict-resolution
+  progress.*, for a drop *Abort the drop? The branch goes back to where it was, the commits you were dropping
+  included, and what you resolved of its conflicts is discarded.*; **Keep operation** and **Abort <name>**.
+- **Plan**: `git merge --abort`, `git rebase --abort`, `git cherry-pick --abort`, `git revert --abort` or `git am
+  --abort`; after a rebase, the untracked files set aside are put back.
+- **Thread**: *background*, on the repository's serial worker; cancellable.
+- **Danger**: Destructive, because the resolutions made so far are discarded: always asked, with no setting.
+- **Undo**: none (the operation's work is gone; the branch is back where it started).
+- **After**: **<name> aborted** (*merge aborted*, *drop aborted*); the merge tool closes; files set aside that cannot
+  be put back: *The rebase was aborted, but …*.
+- **Refuses**: palette: *No merge, rebase, cherry-pick or revert in progress*. Core: *No <kind> in progress to
+  abort.*; a failure: **Could not abort <name>: <error>**.
+- **Uses**: `operation.panel`, `operation.banner`.
+- **Tested by**: `app/e2e_tests/conflicts.rs::e2e_merge_can_be_aborted_from_the_conflicts_panel`,
+  `app/e2e_tests/conflicts.rs::e2e_aborting_closes_the_open_conflict_editor`,
+  `app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`,
+  `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,
+  `tests/test_conflict_ops.rs::merge_can_be_aborted_after_conflicts`.
+
+Acceptance:
+
+- [ ] **Abort** during a merge asks **Abort Merge** first; **Keep operation** changes nothing.
+- [ ] **Abort merge** runs `git merge --abort`, says **merge aborted**, and `MERGE_HEAD` is gone.
+- [ ] Aborting a drop puts the branch back with the commits that were being dropped.
+- [ ] Aborting closes the merge tool open on a conflicted file.
+- [ ] With nothing in progress, the palette command is dimmed with *No merge, rebase, cherry-pick or revert in
+      progress*.
+
+### `operation.stale-lock-file` — Remove a stale Git lock file
+
+When a git command fails because `index.lock` or `HEAD.lock` is in the way and no git of CtrlGit runs there, offers to
+remove the lock file a stopped command left behind.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::stale_lock_file(root) -> Option<(PathBuf, Duration)>` and
+  `ctrlgit_core::ops::remove_stale_lock_file(root) -> AppResult<String>` (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`offer_stale_lock_removal`),
+  `PromptModal::RemoveStaleLock` in `crates/ctrlgit-ui/src/app/prompt_modal.rs`,
+  `crates/ctrlgit-ui/src/app/dialog_runs.rs` (`DialogRun::RemoveLockFile`).
+- **Entry points**: offered by itself after a git command fails with a lock file error (*Unable to create
+  '…/index.lock': File exists*, *Another git process*).
+- **Offered when**: no git command of CtrlGit runs in that repository and the lock file is at least 30 seconds old
+  (`STALE_LOCK_AGE`).
+- **Asks**: **Remove Git Lock File**: *A Git lock file has been in this repository since <N min ago|less than a
+  minute ago>: a Git command stopped midway left it behind (CtrlGit or a terminal closed while it ran), or a Git
+  program outside CtrlGit is still working here. Until it is gone, every change to this repository fails.*, the path,
+  *Remove it only if no other Git program is working on this repository right now.*; **Keep it** and **Remove lock
+  file**.
+- **Reads**: the modification time of `index.lock` and `HEAD.lock` in the Git directory, after the failure only.
+- **Plan**: the file is deleted (no git command).
+- **Thread**: *window*: two file stats after a failure and one delete on the click.
+- **Danger**: Confirm, because removing the lock while another git program works can corrupt its result: asked each
+  time.
+- **Undo**: none (a lock file holds nothing to restore).
+- **After**: *Removed <path>; try again*; the status of the failed command says *<label> failed: a Git lock file is in
+  the way*.
+- **Refuses**: *Could not remove the lock file: No stale Git lock file to remove.* (gone or fresh again) or the error.
+- **Uses**: `app.status-message`.
+- **Tested by**: `tests/interrupted_ops.rs::a_lock_file_is_stale_only_once_old_and_is_removed_on_request`,
+  `app/e2e_tests/jobs.rs::e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed`.
+
+Acceptance:
+
+- [ ] A Continue that fails on an `index.lock` 2 minutes old says *Continue rebase failed: a Git lock file is in the
+      way* and opens **Remove Git Lock File**.
+- [ ] A lock file younger than 30 seconds is not offered for removal.
+- [ ] **Remove lock file** deletes it and says *Removed <path>; try again*; **Keep it** leaves it.
+- [ ] While a git command of CtrlGit runs in the repository, nothing is offered.

@@ -94,5 +94,16 @@ group. A new or changed shortcut
 goes in three places: `CtrlGitApp::handle_shortcuts` in `app/shortcuts.rs`, the `SHORTCUTS` cheat sheet in
 `crates/ctrlgit-ui/src/settings/shortcuts.rs`, and the shortcut table in `README.md`.
 
+The specification (`docs/spec/`) follows too: a visible change updates its card in `docs/spec/features/` (a new
+feature gets a new card, as `docs/spec/feature-contract.md` says), a new palette command goes on its card's
+**Commands** line, a new setting gets its row in `docs/spec/features/settings.md`, and a fixed **Differs** line is
+removed (the card becomes *Documented* in `features/README.md`). Then run:
+
+```bash
+docs/spec/check.sh
+```
+
+It must end with *no problems* (it also rewrites the catalog's index; commit it with the change).
+
 Report what you ran and the result (e.g. "143 passed"), and anything you could not check (real
 window, Windows/macOS).

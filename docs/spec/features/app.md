@@ -1,0 +1,505 @@
+# The window and its tools
+
+What the window offers whatever the repository: the command palette and quick file open, the panel toggles, Show Graph
+and Show Working Changes, the zoom, the Git Console and terminal drawers, the status message, the startup animation,
+the update check, the Material file icons and the window's own state. The guide describes them in
+[§1 Workbench Overview](../../USER_GUIDE.md#1-workbench-overview), [§10](../../USER_GUIDE.md#10-git-console-drawer)
+(the Git Console), [§11](../../USER_GUIDE.md#11-preferences--settings) (Appearance, the terminal paragraph, the window)
+and [§15 Command Palette & Quick File Open](../../USER_GUIDE.md#15-command-palette--quick-file-open); the README has
+the table of shortcuts.
+
+### `app.command-palette` — Command palette
+
+Every action of CtrlGit by name, fuzzy-matched, with only what can run now listed until something is typed, the reason
+beside what cannot run, and a second step for a command that needs a choice.
+
+- **Kind**: View
+- **Function**: `CommandPaletteModal::render(&mut self, ctx) -> Option<PaletteAction>`, with
+  `PaletteCommand::unavailable(&self, &PaletteContext) -> Option<&'static str>`, `PaletteCommand::state`,
+  `CommandPaletteModal::open_pick(kind, title, items)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/modals/command_palette.rs` (the modal, `command_rows`, `choose`);
+  `crates/ctrlgit-ui/src/app/actions.rs` (`palette_context`, `execute_palette_command`, `handle_palette_pick`);
+  `crates/ctrlgit-ui/src/app.rs` (renders it and dispatches `PaletteAction`); opened in `app/shortcuts.rs` and the View
+  menu of `app/top_bar.rs` (**Command Palette…**).
+- **Entry points**: `Ctrl+Shift+P` (`⇧⌘P` on macOS, `Shortcut::CommandPalette`; again closes it), *View →
+  Command Palette…*. The field starts with `> `; deleting the `>` turns it into `app.quick-open`.
+- **Offered when**: always, except under a dialog: `Ctrl+P` and `Ctrl+Shift+P` wait until the dialog is answered.
+- **Reads**: `PaletteContext`, filled each frame the palette is open by `CtrlGitApp::palette_context` from the state the
+  app already holds (no git, no disk). A change of the context lists the commands again.
+- **Thread**: window; fuzzy search runs only when the query or the context changes (`filter_dirty`), never per frame.
+- **After**: a command chosen runs `execute_palette_command`, the same method its button or menu entry calls (see
+  **Differs** of `app.toggle-sidebar`, `app.terminal-drawer` and `repo.open-in-terminal` for the exceptions); the five
+  commands run last (`RECENT_COMMANDS = 5`, in memory for the session) come first with nothing typed, marked
+  *recently used*. A toggle shows *On* / *Off*; a command with a key shows it as the menus write it.
+- **Refuses**: a command that cannot run is left out with nothing typed; a search lists it dimmed after those that can,
+  with its reason (for example "Open a repository first", "This repository has no remote", "Only one repository is
+  open"); choosing it puts the reason in the footer and runs nothing. With no repository open only `File:`, `View:`,
+  `Tabs:`, `Preferences:` and *Help: Check for Updates* run.
+- **Uses**: `app.palette-ranking`, `app.quick-open`; the second step lists branches (`branch.checkout`,
+  `merge.into-current`, `rebase.onto`, `branch.delete`), recent repositories (`repo.open-recent`,
+  `repo.open-in-background-tab`), categories (`repo.move-to-category`) and tabs (`repo.switch-tab`).
+- **Tested by**: `command_palette.rs::every_command_says_when_it_can_run`,
+  `command_palette.rs::every_command_is_listed_once_with_a_category_and_its_own_title`,
+  `command_palette.rs::a_search_finds_what_cannot_run_and_says_why`, `command_palette.rs::a_pick_gives_back_the_value_chosen`,
+  `e2e_tests/tools.rs::e2e_command_palette_and_quick_file_open`,
+  `e2e_tests/palette.rs::e2e_the_palette_offers_only_what_opens_a_repository_without_one`.
+
+Acceptance:
+
+- [ ] `Ctrl+Shift+P` opens the palette with the query `> ` and the hint *Type a command to run...*; `Ctrl+Shift+P` again
+      or `Esc` closes it without running anything.
+- [ ] In a repository with no remote, nothing typed: *Git: Fetch All Remotes* is not listed; typing `fetch all` lists it
+      dimmed after the commands that can run, with "This repository has no remote"; `Enter` on it shows that reason in
+      the footer and runs no git.
+- [ ] With no repository open, every listed command can run, *File: Open Repository…*, *File: Create New Repository…*,
+      *File: Clone Repository…* and *Help: Check for Updates (Latest CtrlGit Release)* are among them, and *Git: Push to
+      Remote* found by a search says "Open a repository first".
+- [ ] After running *View: Toggle Terminal Drawer* from the palette, the next opening lists it first, marked
+      *recently used*; at most 5 commands are marked.
+- [ ] *Tabs: Switch to Repository Tab…* opens a second step titled *Switch to a repository tab* listing every tab but
+      the one shown; typing filters it, `Enter` shows that repository, `Esc` closes it.
+- [ ] *Preferences: Toggle Material File and Folder Icons* shows *On* or *Off* beside it.
+
+### `app.palette-ranking` — Order of the palette's commands
+
+Which commands the palette lists, and in which order, for what is typed.
+
+- **Kind**: Derivation
+- **Function**: `CommandPaletteModal::command_rows(&self, pattern: &str) -> Vec<CommandRow>` (private), with
+  `ctrlgit_core::fuzzy_search` and `PaletteCommand::title_in(&PaletteContext)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/modals/command_palette.rs`.
+- **Tested by**: `command_palette.rs::a_renamed_command_ranks_by_what_is_listed`,
+  `command_palette.rs::a_search_finds_what_cannot_run_and_says_why`,
+  `command_palette.rs::the_commands_that_finish_an_operation_name_it`.
+
+Rules of its result:
+
+- Input: the pattern after `>` (trimmed), the context, the commands used lately (last first, at most 5).
+- Empty pattern: the recent commands, then `PaletteCommand::ALL` in its order without them, keeping only those whose
+  `unavailable` is `None`. Each row says `recent` when the command is among the recent ones.
+- Non-empty pattern: every command is scored by `fuzzy_search` on the title listed in this context (a title that names
+  the operation in progress, such as *Continue Drop*), and also on its general title when the two differ; the better
+  score counts. Rows are sorted by score, then by title; those that can run come first, those that cannot follow,
+  each with its reason.
+- Invariant: a command is never missing from a search that matches it; it is only dimmed.
+
+Acceptance:
+
+- [ ] With nothing typed and a merge in progress, *Continue* is listed; with none, it is not, and a search for
+      `continue` lists it with "No merge, rebase, cherry-pick or revert in progress".
+- [ ] During a drop of commits, typing `continue drop` and typing `rebase` both find the continue command.
+
+### `app.quick-open` — Quick file open
+
+Find a tracked file of the repository by a few letters of its path and open it in the file view.
+
+- **Kind**: View
+- **Function**: `CommandPaletteModal::render` in `PaletteMode::Files`, the files from
+  `ctrlgit_core::ops::get_repo_files(root) -> AppResult<Vec<String>>`, the matches from `search_files` (private).
+- **Implemented in**: `crates/ctrlgit-ui/src/modals/command_palette.rs` (`list_files`, `search_files`);
+  `crates/ctrlgit-core/src/ops/history.rs` (`get_repo_files`); `app.rs` opens the choice with `open_editor_file`.
+- **Entry points**: `Ctrl+P` (`Shortcut::GoToFile`; again closes it), *View → Go to File…*, or the command palette
+  with its `>` deleted.
+- **Offered when**: a repository is open (with none the list is empty); not under a dialog.
+- **Plan**: `git ls-files --stage -t -z`, once per opening of the palette (and when the `>` is first taken away in that
+  opening); files marked skip-worktree (`S`) and submodules (mode `160000`) are left out.
+- **Thread**: background (`ctrlgit-palette-files`), not cancellable; the list of the last opening is searched while the
+  new one arrives. Typing one more letter searches only the files the shorter pattern matched.
+- **After**: `Enter` or a click opens the file in the file view.
+- **Settings**: `ctrlgit.ui.materialFileIcons` (the icons of the rows).
+- **Uses**: `diff.edit-file` (the file view), `app.material-file-icons`.
+- **Tested by**: `e2e_tests/tools.rs::e2e_command_palette_and_quick_file_open`,
+  `e2e_tests/tools.rs::e2e_the_file_palette_lists_files_on_a_thread_at_every_opening`,
+  `e2e_tests/tools.rs::e2e_the_command_palette_without_its_prompt_lists_the_files`,
+  `command_palette.rs::a_longer_pattern_searches_the_last_matches_and_finds_the_same`,
+  `command_palette.rs::the_file_list_arriving_during_a_command_search_is_searched_whole`.
+
+Acceptance:
+
+- [ ] `Ctrl+P` opens the palette in file mode with the hint *Type a file name to open... (type > for commands)*;
+      typing `c.txt` lists `dir/c.txt`; `Enter` opens it in the file view.
+- [ ] The files are listed by `git ls-files --stage -t -z` on a thread; a file added after one opening is found at the
+      next opening.
+- [ ] At most 150 files are shown, the best scores first, then by path.
+- [ ] `Ctrl+Shift+P`, then the `>` deleted and a file name typed, finds the file even if `Ctrl+P` never opened in this
+      repository, and never says *No matching results* while the list is still being read.
+
+### `app.toggle-sidebar` — Show or hide the sidebar
+
+Gives the graph more room by hiding the left panel, or brings it back.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::toggle_sidebar(&mut self)` (private).
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`toggle_sidebar`, `is_sidebar_visible`); the title bar's button
+  and the View menu in `app/top_bar.rs`; the key in `app/shortcuts.rs`.
+- **Entry points**: the sidebar button at the top right (tooltip *Hide Left Sidebar*), *View → Left Sidebar*,
+  `Ctrl+Shift+B` (`Shortcut::ToggleSidebar`), the command palette.
+- **Commands**: `PaletteCommand::ToggleSidebar`
+- **Offered when**: always (the palette offers it with no repository too). In Settings the button is hidden.
+- **Thread**: window; writes `config.json` when the saved choice changes.
+- **Danger**: None.
+- **Undo**: run it again; not a git action, `undo.undo` does not see it.
+- **After**: while the merge tool is open, or a diff or file view that hides the sidebar, only that view's choice
+  changes (`conflict_sidebar_override`, `code_sidebar_override`), not the setting.
+- **Settings**: `ctrlgit.showSidebar`, `ctrlgit.conflicts.hideSidebar`, `ctrlgit.diff.hideSidebar`.
+- **Tested by**: `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`,
+  `e2e_tests/settings.rs::e2e_status_bar_zoom_controls_adjust_and_persist_zoom`.
+- **Differs**: the palette shows no *On* / *Off* beside this toggle, which the `feature-completeness` skill asks of every
+  toggle (`PaletteCommand::state`, `command_palette.rs:1248`, has no arm for it).
+
+Acceptance:
+
+- [ ] `Ctrl+Shift+B` hides the sidebar and saves `ctrlgit.showSidebar: false`; again shows it and saves `true`.
+- [ ] With the merge tool open, `Ctrl+Shift+B` shows or hides the sidebar for that view only: `ctrlgit.showSidebar` is
+      unchanged.
+- [ ] *View → Left Sidebar* and *View: Toggle Sidebar Panel* in the palette do what the key does.
+
+### `app.toggle-inspector` — Show or hide the inspector
+
+Hides the right panel to give the graph its width, or brings it back.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::toggle_inspector(&mut self)` (private).
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`toggle_inspector`); title bar and View menu in
+  `app/top_bar.rs`; the key in `app/shortcuts.rs`.
+- **Entry points**: the inspector button at the top right (tooltip *Hide Inspector Panel*), *View → Inspector Panel*,
+  `Ctrl+B` (`Shortcut::ToggleInspector`), the command palette.
+- **Commands**: `PaletteCommand::ToggleInspector`
+- **Offered when**: always. In Settings the button is hidden.
+- **Thread**: window; writes `config.json` when the saved choice changes.
+- **Danger**: None.
+- **Undo**: run it again.
+- **After**: while the Files tab's file view is open, only that view's choice changes (`files_inspector_override`).
+- **Settings**: `ctrlgit.showInspector`.
+- **Tested by**: `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`.
+- **Differs**: no *On* / *Off* in the palette for this toggle (`command_palette.rs:1248`), as for `app.toggle-sidebar`.
+
+Acceptance:
+
+- [ ] `Ctrl+B` hides the inspector and saves `ctrlgit.showInspector: false`; again shows it.
+- [ ] *View: Toggle Inspector Panel* in the palette does what `Ctrl+B` does.
+
+### `app.show-graph` — Show the graph
+
+Back to the commit graph from Compare, Settings or the bisect view.
+
+- **Kind**: Operation
+- **Function**: the arm `PaletteCommand::ShowGraph` of `CtrlGitApp::execute_palette_command`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/actions.rs`.
+- **Entry points**: the command palette; the *Graph* tab of the top bar does the same.
+- **Commands**: `PaletteCommand::ShowGraph`
+- **Offered when**: a repository is open.
+- **Thread**: window; reads nothing.
+- **Danger**: None.
+- **Undo**: nothing to undo.
+- **After**: the Graph tab is shown and the bisect view closed; the selection is kept.
+- **Refuses**: "Open a repository first".
+- **Uses**: `graph.show`.
+- **Tested by**: `e2e_tests/rewrite.rs::e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`.
+
+Acceptance:
+
+- [ ] From Compare, *View: Show the Graph* shows the Graph tab; with the bisect view open it closes it.
+- [ ] With no repository, a search for it says "Open a repository first".
+
+### `app.show-working-changes` — Show the working changes
+
+Selects the WIP row so the inspector lists the Unstaged, Staged and Conflicts lists and the commit box.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::show_working_changes(&mut self)` (private).
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs`; the palette arm in `app/actions.rs`.
+- **Entry points**: the command palette; a click on the WIP row does the same.
+- **Commands**: `PaletteCommand::ShowWorkingChanges`
+- **Offered when**: a repository is open.
+- **Thread**: window; reads nothing.
+- **Danger**: None (see **Differs**).
+- **Undo**: nothing to undo.
+- **After**: the Graph tab is shown, the bisect view and the file view closed, the WIP row selected alone and scrolled
+  into view, any diff and the merge tool closed.
+- **Refuses**: "Open a repository first".
+- **Uses**: `changes.show`.
+- **Tested by**: *none*.
+- **Differs**: it closes the merge tool without looking at picks not saved yet (`app.rs:2623`), while the back keys
+  refuse to close it then (`app/shortcuts.rs:83`) and leaving the repository asks: the picks are lost without asking.
+
+Acceptance:
+
+- [ ] With a commit selected, *View: Show Working Changes* selects only the WIP row and the inspector shows the working
+      changes.
+- [ ] With the merge tool open and picks not saved, the command keeps the merge tool open and says the picks are not
+      saved (wanted; today it drops them).
+
+### `app.zoom` — Zoom the interface
+
+Makes everything bigger or smaller by 10% steps, or back to 100%, and keeps the choice.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::set_zoom_factor(&mut self, ctx, zoom: f32)` with `normalize_zoom_factor`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/top_bar.rs` (`set_zoom_factor`, View menu),
+  `app/status_bar.rs` (`render_zoom_controls`), `app/shortcuts.rs` (keys), `app/actions.rs` (palette).
+- **Entry points**: the status bar's `− 100% +` left of *Terminal* (a click on the percentage goes back to 100%),
+  `Ctrl++` / `Ctrl+=`, `Ctrl+-`, `Ctrl+0`, *View → Zoom In*, *Zoom Out*, *Actual Size*, the command palette.
+- **Commands**: `PaletteCommand::ZoomIn`, `PaletteCommand::ZoomOut`, `PaletteCommand::ActualSize`
+- **Offered when**: always; the status bar's control is left out of a very narrow window, and its `+` / `−` are
+  disabled at 180% / 70%.
+- **Thread**: window; writes `config.json`.
+- **Danger**: None.
+- **Undo**: the opposite step, or *Actual Size*.
+- **After**: the percentage shows the new zoom; egui's zoom is the factor times `UI_ZOOM_BASE` (100% shows the window
+  at 110%).
+- **Settings**: `ctrlgit.ui.zoomFactor` (0.7 to 1.8, rounded to hundredths; default 1.0).
+- **Tested by**: `e2e_tests/settings.rs::e2e_status_bar_zoom_controls_adjust_and_persist_zoom`,
+  `e2e_tests/layout.rs::fd_status_bar_zoom_percent_fits_its_slot_at_every_font_size`,
+  `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`.
+
+Acceptance:
+
+- [ ] The `+` of the status bar shows *110%* and saves `ctrlgit.ui.zoomFactor: 1.1`; after a restart the window opens at
+      110%.
+- [ ] Two clicks on `−` from 110% show *90%*; a click on the percentage shows *100%*.
+- [ ] `Ctrl++`, `Ctrl+-` and `Ctrl+0` step 10% and reset as the buttons do.
+- [ ] The zoom never goes past 70% or 180%.
+
+### `app.git-console` — Git Console
+
+The drawer that logs every git command CtrlGit ran, with its time, duration, exit code and output, and what the status
+bar said.
+
+- **Kind**: View
+- **Function**: `crate::console::render_console_drawer(ui, &mut ConsoleDrawerState)`; the log from
+  `ctrlgit_core::get_git_command_log() -> Vec<GitCommandLogEntry>`, written by `git/exec.rs` for every git it runs.
+- **Implemented in**: `crates/ctrlgit-ui/src/console.rs`; `crates/ctrlgit-core/src/git/exec.rs` (the log, its
+  `MAX_LOG_ENTRIES`, the secrets hidden); the toggle in `app/status_bar.rs`, `app/shortcuts.rs`, `app/top_bar.rs`.
+- **Entry points**: *Git Console* `>_` in the status bar (with the number of commands and `⚠n` for those needing
+  attention), `Ctrl+J` (`Shortcut::ToggleConsole`) or `` Ctrl+` ``, *View → Git Console*, a click on a failure or
+  warning in the status bar (`app.status-message`), the command palette.
+- **Commands**: `PaletteCommand::ToggleConsole`
+- **Offered when**: always.
+- **Thread**: window; the drawer copies the log (at most 120 entries) each frame it is open.
+- **After**: opening it closes the terminal drawer (one drawer at a time). Tabs *All (n)*, *Errors & Warnings (n)*
+  (failed, or printed a `warning:`; a stop on conflicts is not an error) and *Messages (n)* (the status bar's last 200
+  messages, one said twice in a row kept once). *Filter command or output...* filters; *Clear Log* and *Copy Log* act
+  on the tab shown; each entry has *Copy Command*, *Copy STDOUT*, *Copy STDERR*. The drawer's top edge drags it between
+  140 and 700 points; a double-click there resets it to 250.
+- **Uses**: `app.status-message`.
+- **Tested by**: `exec.rs::a_password_in_a_url_is_not_shown_in_the_console`,
+  `exec.rs::a_token_given_as_the_user_of_a_url_is_not_shown_in_the_console`,
+  `exec.rs::only_warnings_of_commands_that_worked_need_attention`, `exec.rs::a_stop_on_conflicts_is_not_an_error`,
+  `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`,
+  `e2e_tests/tools.rs::e2e_console_resize_handle_stays_reachable_at_minimum_height`.
+- **Differs**: the guide (§10) names the buttons "Copy All" and "Clear" and puts `>_` in the top toolbar; the code labels
+  them *Copy Log* and *Clear Log* (`console.rs:308`, `console.rs:321`) and the button is in the status bar
+  (`app/status_bar.rs:329`), as §1 of the guide says.
+
+Acceptance:
+
+- [ ] `Ctrl+J` and `` Ctrl+` `` open and close the drawer; opening it closes the terminal drawer.
+- [ ] A fetch from `https://me:secret@host/repo.git` is shown as `https://me:***@host/repo.git`; a user name
+      `ghp_…` is shown as `***`.
+- [ ] A command that failed is counted in *Errors & Warnings* and in the `⚠` of the status bar; a merge that stopped on
+      conflicts is not.
+- [ ] After 121 commands the oldest is gone: the log keeps 120. Stdout is kept up to 8 000 bytes, stderr up to 4 000.
+- [ ] *Messages* lists what the status bar said, with its time; "Repository refreshed" said twice in a row is one row.
+
+### `app.terminal-drawer` — Integrated terminal
+
+Shells in the open repository's folder, in a drawer over the bottom of the graph, one set per repository, kept running
+while other repositories are shown.
+
+- **Kind**: View
+- **Function**: `crate::terminal::render_terminal_drawer(ui, &mut TerminalDrawerState, cwd: &str)`;
+  `TerminalSession::spawn` (a `portable_pty` pseudo-terminal parsed by `vt100`, 5 000 lines of scrollback).
+- **Implemented in**: `crates/ctrlgit-ui/src/terminal.rs`; the toggle in `app/status_bar.rs`, `app/top_bar.rs`
+  (*View → Terminal Drawer*) and `app/actions.rs` (palette).
+- **Entry points**: *Terminal* in the status bar, left of *Git Console* (tooltip *Toggle the integrated terminal at the
+  repository root*), *View → Terminal Drawer*, the command palette. No key.
+- **Commands**: `PaletteCommand::ToggleTerminal`
+- **Offered when**: always.
+- **Plan**: the default shell (`$SHELL`, `cmd.exe` on Windows) with `TERM=xterm-256color`, `COLORTERM=truecolor`, in the
+  root of the repository shown (or of the submodule opened).
+- **Thread**: window for the start of a shell (once, when the drawer opens with none); a thread per shell reads its
+  output; killing a shell drops it on a thread of its own.
+- **After**: opening it closes the Git Console. **+** starts another shell, a tab shows one, its ✕ kills it; the bin
+  kills the one in view (with the last one the drawer closes); the arrow hides the drawer with the shells running. Every
+  key goes to the shell while it has the keyboard, `Esc` and `Ctrl+Z` included; `Ctrl+C` copies a selection or
+  interrupts. The shells of every repository end when CtrlGit closes.
+- **Uses**: `repo.open-in-terminal` (the system terminal, not this one).
+- **Tested by**: `e2e_tests/tools.rs::e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph`,
+  `e2e_tests/tools.rs::e2e_terminals_keep_running_across_repositories_until_killed`,
+  `e2e_tests/tools.rs::e2e_closing_ctrlgit_ends_the_terminals_of_every_repository`,
+  `terminal.rs::keys_send_what_xterm_sends`, `terminal.rs::cursor_position_queries_are_answered`.
+- **Differs**: the palette's command does not call what the status bar's button calls: it sets `is_open` directly
+  (`app/actions.rs:1603`) instead of `TerminalDrawerState::toggle` (`app/status_bar.rs:385`), so it does not give the
+  shell the keyboard and does not try again a shell that could not start (`terminal.rs:108`).
+
+Acceptance:
+
+- [ ] *Terminal* in the status bar opens the drawer with a shell whose working folder is the repository's root; the
+      Git Console closes.
+- [ ] Typing `echo hi` and `Enter` in it shows `hi`.
+- [ ] Shown another repository, the drawer shows that repository's shells; back, the first shell is there with its
+      output; both still run.
+- [ ] Closing CtrlGit ends every shell of every repository.
+- [ ] *View: Toggle Terminal Drawer* opens the drawer with the keyboard in the shell, as the button does (wanted).
+
+### `app.status-message` — Status message
+
+The line in the middle of the status bar that says what just happened; a failure stays longer and leads to the Git
+Console.
+
+- **Kind**: View
+- **Function**: `CtrlGitApp::set_status(&mut self, msg)`; its kind from `is_failure_status`, `is_warning_status`,
+  `is_success_status` (private, `app.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`set_status`, the classifiers), `app/status_bar.rs`
+  (`render_status_bar`).
+- **Entry points**: shown by every action; a click on a failure or a warning opens the Git Console.
+- **Thread**: window; the classification looks at the first line only.
+- **After**: an ordinary message shows 5 seconds; a failure (first line starting `Could not `, `Failed `, `Error `,
+  `Error:`, `Cannot `, `Unable `, or containing ` failed:`, ending ` failed`, starting `Push stopped`, …) in red and a
+  warning (a `post-checkout` hook that failed after a checkout) in yellow show 15 seconds, and as long as the pointer is
+  on them. Its tooltip is the whole message, plus *Click to open the Git Console* for a failure or warning. Every
+  message is also kept in the Git Console's *Messages* tab.
+- **Uses**: `app.git-console`.
+- **Tested by**: `e2e_tests/tools.rs::e2e_a_failure_in_the_status_bar_opens_the_git_console`,
+  `e2e_tests/layout.rs::e2e_the_status_bar_shows_whole_what_the_bin_took`,
+  `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`.
+
+Acceptance:
+
+- [ ] "Repository refreshed" disappears after 5 seconds; "Could not open a terminal: …" stays 15 seconds, in red.
+- [ ] Hovering a failure keeps it; a click on it opens the Git Console and closes the terminal drawer.
+- [ ] A message of several lines is shown on one line, joined with ` · `.
+
+### `app.startup-animation` — Startup animation
+
+One of five seals drawn over the window while the repository loads, closing on CtrlGit's logo; any key, click or wheel
+turn skips it.
+
+- **Kind**: View
+- **Function**: `CtrlGitApp::play_startup_animation(&mut self, pace: Pace)`; `crate::splash::Splash::start(pace,
+  variant)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/splash/` (`mod.rs`, `variants.rs`, `emblem.rs`, `paint.rs`),
+  `crates/ctrlgit-ui/src/app.rs`; *Play* on *Settings → Appearance*; *View → Play Startup Animation*.
+- **Entry points**: at startup; *Play* beside the setting; *View → Play Startup Animation*; the command palette.
+- **Commands**: `PaletteCommand::PlayStartupAnimation`
+- **Offered when**: always, with or without a repository.
+- **Thread**: window; paints only, no file written at the start (the next seal is saved with the config on the way out).
+- **After**: the seal after it becomes the next (`ctrlgit.ui.startupAnimationNext`). A key, click or wheel turn makes it
+  fade and reaches nothing under it; `Esc` then does not also leave Settings. A dialog opened while it plays ends it.
+  Asked for with the setting *Off*, it plays at the *Cinematic* pace.
+- **Settings**: `ctrlgit.ui.startupAnimation` (`cinematic` 2.4 s, the default; `quick` 1.3 s; `off`),
+  `ctrlgit.ui.startupAnimationNext`.
+- **Tested by**: `e2e_tests/settings.rs::e2e_the_startup_animation_is_set_in_appearance_and_a_key_only_skips_it`,
+  `e2e_tests/settings.rs::e2e_the_palette_plays_the_startup_animation`.
+
+Acceptance:
+
+- [ ] *View: Play Startup Animation* plays seal 0, and the next run plays seal 1.
+- [ ] With the setting *Off*, *Play* still plays it and the setting stays `off`.
+- [ ] `Esc` during it starts its fade and leaves Settings open.
+- [ ] *Git: Create Branch…* run while it plays ends it, and the dialog with *Branch name* is shown.
+
+### `app.update-check` — Check for a new version
+
+Says in the status bar when a newer CtrlGit is released, with a link to its page; CtrlGit never updates itself.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::update_check::latest_release() -> Result<Release, String>`,
+  `update_check::is_newer(latest, current) -> bool`; `CtrlGitApp::check_for_updates`, `tick_update_check`.
+- **Implemented in**: `crates/ctrlgit-core/src/update_check.rs`; `crates/ctrlgit-ui/src/app/update_check.rs`;
+  *Help → Check for Updates* in `app/top_bar.rs`; the link in `app/status_bar.rs`.
+- **Entry points**: by itself once a day; *Help → Check for Updates*; the command palette; *CtrlGit X.Y.Z* at the right
+  of the status bar opens the release's page.
+- **Commands**: `PaletteCommand::CheckForUpdates`
+- **Offered when**: always, also with the setting off and with no repository.
+- **Plan**: `GET https://api.github.com/repos/MatteoDM/ctrlgit/releases/latest` with `User-Agent: CtrlGit/<version>` and
+  the github.com token CtrlGit already has (the GitHub account of Settings, `GH_TOKEN`, the GitHub CLI); a 401 with a
+  token is asked again without it. No git.
+- **Thread**: background (`ctrlgit-update-check`), 20 s timeout, not cancellable; the frame only compares an `Instant`
+  and looks at a channel.
+- **After**: asked for, the status bar says *Checking for a new version of CtrlGit…*, then "CtrlGit <v> is available
+  (you have <current>): its page is linked in the status bar" or "CtrlGit <current> is the latest version". A failure
+  asked for says "Could not check for a new version: <error>"; one by itself is only logged.
+- **Refuses**: GitHub's answers are said: "GitHub shows no release of MatteoDM/ctrlgit: the repository may be private;
+  add your GitHub account in Settings → Cloud & Forge Integrations", "GitHub refused the request for now (rate limit);
+  try again later", "GitHub answered HTTP <code>".
+- **Settings**: `ctrlgit.updates.check` (on by default: the daily look and the status bar's link),
+  `ctrlgit.updates.lastCheck`, `ctrlgit.updates.latest`.
+- **Tested by**: `e2e_tests/updates.rs::e2e_a_newer_version_is_said_in_the_status_bar_once_a_day`,
+  `e2e_tests/updates.rs::e2e_check_for_updates_says_what_it_found`,
+  `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`,
+  `update_check.rs::a_newer_version_is_told_from_the_same_or_an_older_one`,
+  `update_check.rs::a_private_repository_without_a_token_says_how_to_see_it`.
+
+Acceptance:
+
+- [ ] With a release `99.0.0` newer than this one, the status bar shows *CtrlGit 99.0.0*; its click opens the release's
+      page; `ctrlgit.updates.latest` is saved with it and `ctrlgit.updates.lastCheck` is set.
+- [ ] Restarted the same day, GitHub is not asked again and *CtrlGit 99.0.0* is still shown.
+- [ ] With *Check for new versions* off, nothing is shown and nothing is asked by itself.
+- [ ] *Help: Check for Updates* with the setting off asks at once and says "CtrlGit <current> is the latest version"; with
+      no network it says "Could not check for a new version: …".
+
+### `app.material-file-icons` — Material file and folder icons
+
+Files and folders show the icon of their type in every list and tree of files, or one simple icon when turned off.
+
+- **Kind**: Derivation
+- **Function**: `crate::file_icons::for_file(name) -> Icon`, `for_folder(name, open) -> Icon`, switched with
+  `file_icons::set_material(on)`; the palette arm `PaletteCommand::ToggleMaterialFileIcons`.
+- **Implemented in**: `crates/ctrlgit-ui/src/file_icons/` (`mod.rs`, `table.rs`); *Settings → Appearance*;
+  `app/actions.rs` (palette).
+- **Commands**: `PaletteCommand::ToggleMaterialFileIcons`
+- **Settings**: `ctrlgit.ui.materialFileIcons` (on by default).
+- **Tested by**: `e2e_tests/changes.rs::e2e_files_and_folders_show_the_icon_of_their_type`,
+  `file_icons/mod.rs::a_file_gets_its_icon_from_its_name_then_its_longest_extension`,
+  `file_icons/mod.rs::an_unknown_or_odd_file_name_gets_the_generic_icon`,
+  `file_icons/mod.rs::a_folder_gets_its_icon_by_name_open_and_closed`,
+  `file_icons/mod.rs::light_variants_are_used_on_a_light_theme_only_where_they_exist`.
+
+Rules of its result:
+
+- A file: by its exact name first (`Cargo.lock`, `Dockerfile`, `README.md`, `.gitignore`, case-insensitive), then by its
+  longest extension (`d.ts` before `ts`), else the generic file icon.
+- A folder: by its name (`src`, `tests`, `docs`, `.github`, `node_modules`, `target`), open or closed, else the generic
+  folder.
+- A light theme takes an icon's light variant where it has one.
+- Off: every file has one icon colored by its extension, every folder the same yellow one.
+- The palette command flips the setting, saves `config.json` and says "Files and folders show icons by type" or "Files
+  and folders show the simple icons".
+
+Acceptance:
+
+- [ ] `index.d.ts` gets the `d.ts` icon, `main.ts` the `ts` icon, `Cargo.lock` its own; an unknown `x.zzz` the generic
+      one.
+- [ ] *Preferences: Toggle Material File and Folder Icons* shows *Off* after a run and saves
+      `ctrlgit.ui.materialFileIcons: false`.
+
+### `app.window-state` — Window size, position and panel widths kept
+
+The window opens as it was closed, and the panel widths dragged are kept.
+
+- **Kind**: Operation
+- **Function**: `crate::window_state::WindowState::track(&mut self, ctx)`, `saved(&self) -> Option<Saved>`,
+  `save(&self, storage)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/window_state.rs`; `app/panel_widths.rs` (widths).
+- **Entry points**: closing and reopening the window; dragging a panel's edge.
+- **Thread**: window; no system call (egui's `ViewportInfo`); `window.ron` is written only when it changed.
+- **Danger**: None.
+- **Undo**: not applicable.
+- **After**: the first launch opens maximized; later ones with the last size, position, monitor and maximized state,
+  restored down to the size it had before it was maximized. The size is saved at 100% zoom. A window closed while
+  minimized keeps the geometry it had.
+- **Settings**: `ctrlgit.sidebarWidth`, `ctrlgit.inspectorWidth` (saved when the drag ends); `window.ron` beside
+  `config.json`.
+- **Tested by**: `window_state.rs::an_unchanged_window_is_not_written_again`,
+  `window_state.rs::a_maximized_then_minimized_window_keeps_its_normal_geometry`,
+  `window_state.rs::the_frame_the_zoom_changes_on_is_not_taken`,
+  `window_state.rs::egui_winit_restores_what_is_saved_here`, `e2e_tests/layout.rs::e2e_dragged_sidebar_width_is_saved`.
+
+Acceptance:
+
+- [ ] A window unchanged since the last save writes nothing.
+- [ ] Maximized then minimized and closed, it reopens maximized and restores down to its earlier size and place.
+- [ ] Dragging the sidebar's edge to 300 points and letting go saves `ctrlgit.sidebarWidth: 300`.

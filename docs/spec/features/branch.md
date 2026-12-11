@@ -1,0 +1,645 @@
+# Branches
+
+Checking out, creating, renaming and deleting branches, their upstream and ahead/behind status, fast-forwards, the
+clean-up of merged and gone branches, checkouts with uncommitted changes, and the drop menu of a branch dragged onto
+another. The guide describes them in [§3 Branching, Tracking &
+Fast-Forward](../../USER_GUIDE.md#3-branching-tracking--fast-forward) (except *Previewing Conflicts*, in `merge.`, and
+*Tags*, in `tag.`) and [§19 Cross-Branch Drag and Drop](../../USER_GUIDE.md#19-cross-branch-drag-and-drop-operations).
+A branch dragged to create a pull request is `pr.create`.
+
+### `branch.checkout` — Check out a local branch
+
+Switches the working tree to another local branch from the graph, the sidebar or the palette.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::checkout(root, ref_name) -> AppResult<String>`
+- **Implemented in**: `CtrlGitApp::checkout_branch` / `checkout_branch_in` (`crates/ctrlgit-ui/src/app.rs`), reached
+  from `BranchAction::Checkout`, `SidebarAction::CheckoutBranch`, `GraphAction::CheckoutBranch` and
+  `handle_palette_pick` (`PickKind::SwitchBranch`, `app/actions.rs`); chips in `graph/canvas.rs`, rows in
+  `sidebar/mod.rs`, menu in `branch_menu.rs`.
+- **Entry points**: double-click a branch chip in the graph (a single click selects the commit); double-click a row
+  of LOCAL, or `Enter` on it after a click; **Checkout Branch** in a branch's right-click menu; **Checkout branch
+  '<name>'** in a commit's right-click menu; the palette.
+- **Commands**: `PaletteCommand::SwitchBranch` (*Git: Switch to Branch…*, second step *Switch to branch*: the local
+  branches but the current one, marked *local*, then the remote branches, marked *remote*).
+- **Offered when**: the branch is not the one checked out (a double-click on the current branch's chip does nothing).
+- **Plan**: `git checkout <branch>`; a remote branch goes through `branch.track-remote`, a tag through
+  `tag.checkout`. With `ctrlgit.submodules.updateAfterCheckout`, the submodule update of `submodule.update` follows.
+- **Thread**: background, on the repository's queue of local jobs (`queue_local_job_in`), after the writes queued
+  before it; cancellable (`sync.cancel`).
+- **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through `branch.checkout-with-changes`.
+- **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
+- **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
+- **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
+  in progress first". A git refusal is said as *Checkout failed: <git's message>*. A file git could not replace is
+  `branch.file-in-use`.
+- **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
+- **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_graph_branch_label_checks_out_on_double_click_only`,
+  `branches.rs::e2e_sidebar_checks_out_a_branch_from_its_context_menu`,
+  `branches.rs::e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out`,
+  `e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
+  `crates/ctrlgit-core/src/ops/tests.rs::test_live_checkout_and_fast_forward`.
+- **Differs**: the guide says hovering a branch chip "displays the exact command that will be executed"; the tooltip
+  says *Double-click to checkout branch '<name>'* and how to use the menu and drag, never the command
+  (`graph/canvas.rs:272`).
+
+Acceptance:
+
+- [ ] A double-click on the chip of branch `feature` runs `git checkout feature` and the status says *Checked out
+      'feature'*; a single click only selects its commit.
+- [ ] *Git: Switch to Branch…* lists every local branch but the current one, then the remote
+      branches; picking `feature` checks it out.
+- [ ] With a merge in progress the palette shows *Git: Switch to Branch…* dimmed with "Finish or abort the operation in
+      progress first".
+- [ ] After the checkout, Undo (`Ctrl+Z`) brings back the branch checked out before.
+- [ ] A double-click on the chip of the branch checked out starts no git command.
+
+### `branch.checkout-with-changes` — Check out or create a branch with uncommitted changes
+
+When git refuses to switch because uncommitted changes would be overwritten, CtrlGit stashes them, switches and puts
+them back on the new branch, as other git clients do.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::checkout_with_autostash(root, target, checkout) -> AppResult<(T, Option<String>)>`,
+  with the guard `ops::working_tree_guard::autostash_refusal` and `autostash_push`.
+- **Implemented in**: the jobs of `checkout_branch_in`, `create_branch_job` and `reset_local_to_remote_job`
+  (`crates/ctrlgit-ui/src/app.rs`).
+- **Entry points**: every checkout of `branch.checkout`, `branch.track-remote`, `tag.checkout`, `branch.create` and
+  `branch.reset-local-to-remote`.
+- **Offered when**: `ctrlgit.checkout.autostash` is on and git refused with *would be overwritten by checkout* or *not
+  uptodate. Cannot merge*.
+- **Reads**: the stash tip before and after (`git for-each-ref --format=%(objectname) refs/stash`), so that the stash
+  applied is the one just made, by its commit id, never an older one with the same message.
+- **Plan**: the checkout; on the refusal, a stash of the working changes, untracked files included, with the message
+  *CtrlGit autostash before checking out '<target>'*; the checkout again; the stash applied back by its id, the staged
+  changes staged.
+- **Thread**: background, in the checkout's job; cancellable (`branch.cancelled-checkout`).
+- **Danger**: None: nothing is thrown away. When applying the changes conflicts with the new branch, the files keep
+  conflict markers and the stash is kept.
+- **Undo**: `undo.undo` takes back the checkout; the stash, when kept, is in STASHES.
+- **After**: the checkout's message, then *; your uncommitted changes were stashed and applied again*; or *your
+  uncommitted changes conflict with it: resolve the conflicts (they are also kept in the stash <name>)*; or *your
+  uncommitted changes to tracked files were applied again, but not your untracked files, which are kept in the stash
+  <name>: …*.
+- **Refuses**: the stash is not made and git's refusal stands, followed by why, when it would destroy what it never
+  saves: a broken or bare repository in an untracked folder, a file marked *Assume Unchanged* with local changes. A
+  stash saved but not cleaned is said with *'<target>' was not checked out.*
+- **Settings**: `ctrlgit.checkout.autostash` (on by default; off, the checkout is refused as with git).
+- **Uses**: `branch.checkout`, `stash.save`, `conflict.resolve`.
+- **Tested by**: `e2e_tests/branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
+  `crates/ctrlgit-core/tests/discard_protections.rs::the_autostash_keeps_a_broken_repository_in_an_untracked_folder`,
+  `discard_protections.rs::the_autostash_keeps_a_bare_repository_in_an_untracked_folder`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::reset_local_to_remote_refuses_to_overwrite_changes_unless_autostashed`,
+  `crates/ctrlgit-core/tests/file_in_use.rs::an_autostashed_checkout_with_a_file_in_use_brings_the_changes_back_and_says_so`.
+
+Acceptance:
+
+- [ ] A change to `a.txt`, which `other` changes too, is carried to `other` and the status ends with *your uncommitted
+      changes were stashed and applied again*; the stash list is as before.
+- [ ] A change that conflicts with `other` leaves `a.txt` with conflict markers and the stash *CtrlGit autostash
+      before checking out 'other'* in the list.
+- [ ] With a bare repository in an untracked folder nothing is stashed and the checkout's refusal says why.
+- [ ] With `ctrlgit.checkout.autostash` off the checkout fails with git's *would be overwritten by checkout*.
+
+### `branch.track-remote` — Check out a remote branch as its local branch
+
+A remote branch (`origin/feature-auth`) is checked out as the local branch of its name: created tracking it, or checked
+out and brought up to date when it already tracks it.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::checkout(root, "origin/feat") -> AppResult<String>`, with
+  `ops::checkout_autostashes` deciding the autostash question.
+- **Implemented in**: `CtrlGitApp::checkout_branch_in` and `reset_local_prompt` (`crates/ctrlgit-ui/src/app.rs`);
+  `DropAction::CheckoutRemote` in `run_drop_action` (`app/actions.rs`).
+- **Entry points**: double-click a remote branch chip or its row in REMOTE (`Enter` too); **Checkout as '<b>'
+  (tracking '<origin/b>')** / **Checkout '<b>'** in its menu; a remote branch dropped on the LOCAL header (*Check out
+  '<b>' (tracking '<origin/b>')*); the palette's *Git: Switch to Branch…* on a remote branch (its command is on
+  `branch.checkout`).
+- **Asks**: **Branch Has Diverged** when the local branch tracks it and both have commits of their own: **Reset Local
+  to Here** (`branch.reset-local-to-remote`) or **Checkout Local**, *Cancel (Esc)*. The autostash question
+  (*Autostash Would Delete Files*) when `merge.autoStash` would make the fast-forward stash and delete files.
+- **Reads**: `git rev-list --left-right --count refs/heads/<b>...<remote>`; when behind,
+  `git rev-parse --symbolic-full-name <b>@{upstream}`.
+- **Plan**: no local branch: `git checkout -b <b> --track <origin/b>` (else, remote not configured,
+  `git checkout -b <b> <origin/b>`). A local branch: `git checkout <b>`, then, when it tracks that remote branch and is
+  only behind, `git merge --ff-only <origin/b>`. A remote branch named like a local branch is named
+  `refs/remotes/origin/b`.
+- **Thread**: background; cancellable.
+- **Danger**: None.
+- **Undo**: `undo.undo` takes back the checkout.
+- **After**: *Checked out '<b>' tracking '<origin/b>'*, *Checked out '<b>' and fast-forwarded it to '<origin/b>'*,
+  *Checked out '<b>', <n> commit(s) behind '<origin/b>': it tracks '<other>', so it was not moved*, *Checked out
+  '<b>', which has diverged from '<origin/b>' (<a> ahead, <n> behind): pull to integrate, or reset it to '<origin/b>'*.
+- **Refuses**: *Checkout failed: <git's message>*; a checkout done in part adds *'<b>' was not brought up to date with
+  '<origin/b>'.*
+- **Settings**: `ctrlgit.checkout.autostash`.
+- **Uses**: `branch.reset-local-to-remote`, `branch.checkout-with-changes`, `branch.file-in-use`.
+- **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::checkout_of_a_remote_branch_says_when_the_local_one_has_diverged`,
+  `ops_workflows_e2e.rs::checkout_of_a_remote_branch_fast_forwards_only_the_branch_tracking_it`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::checking_out_a_remote_branch_named_in_full_takes_it_not_a_local_branch_of_its_name`,
+  `branch_ops.rs::checking_out_a_remote_branch_reads_the_local_branch_not_a_tag_of_its_name`,
+  `e2e_tests/remotes.rs::e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here`,
+  `remotes.rs::e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on`.
+
+Acceptance:
+
+- [ ] Double-clicking `origin/feature-auth` with no local `feature-auth` runs `git checkout -b feature-auth --track
+      origin/feature-auth`.
+- [ ] A local `feature-auth` tracking it and 2 commits behind is checked out and fast-forwarded with `git merge
+      --ff-only`; the status says *fast-forwarded it to 'origin/feature-auth'*.
+- [ ] A local `main` tracking `origin/main` is never moved by a double-click on `upstream/main`, and the status says
+      it tracks `origin/main`.
+- [ ] A local branch that has diverged opens **Branch Has Diverged** before any git command runs.
+
+### `branch.reset-local-to-remote` — Reset the local branch to its remote branch
+
+After someone rebased or force-pushed a branch, moves the local branch that tracks it to the remote one, dropping the
+commits only the local branch has.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::reset_branch_to_remote(root, remote_branch) -> AppResult<String>`
+- **Implemented in**: `reset_local_to_remote_job` and `CtrlGitApp::reset_local_prompt` (`crates/ctrlgit-ui/src/app.rs`),
+  `BranchAction::ResetLocalToRemote` (`app/actions.rs`); dialog `PromptModal::ResetLocalToRemote`
+  (`app/prompt_modal.rs`).
+- **Entry points**: **Reset Local '<b>' to Here...** in the menu of a remote branch (its chip, its sidebar row, its
+  commit) when the local branch tracking it points elsewhere; **Reset Local to Here** in **Branch Has Diverged**.
+- **Asks**: **Branch Has Diverged** (both sides have commits) or **Reset Local Branch**: the situation, *Reset Local to
+  Here moves '<b>' to '<origin/b>' and drops the <n> commit(s) only '<b>' has (Undo brings them back). Uncommitted
+  changes are kept.*; buttons **Reset Local to Here**, **Checkout Local**, *Cancel (Esc)*.
+- **Plan**: `git checkout <b>` when it is not checked out, `git rev-list --count <origin/b>..HEAD`,
+  `git reset --keep <origin/b>`. No local branch: as `branch.track-remote`.
+- **Thread**: background; cancellable.
+- **Danger**: Confirm, because the local branch's own commits leave it (the dialog says how many); `--keep`, never
+  `--hard`, so uncommitted changes stay.
+- **Undo**: `undo.undo` puts the dropped commits back (the reset is a `reset:` entry of the reflog).
+- **After**: *Reset '<b>' to '<origin/b>'*, or *Reset '<b>' to '<origin/b>', dropping <n> commit(s) only '<b>' had
+  (Undo brings them back)*.
+- **Refuses**: *No local branch tracking '<origin/b>' points elsewhere: nothing to reset*; *'<x>' is not a remote
+  branch.*; during a merge, rebase, cherry-pick or revert (`undo::refuse_during_operation`); *Reset failed: <git's
+  message>* when changes would be overwritten and autostash is off.
+- **Settings**: `ctrlgit.checkout.autostash`.
+- **Uses**: `branch.checkout-with-changes`, `undo.undo`, `reset.to-commit`.
+- **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::reset_local_to_a_rewritten_remote_branch_keeps_changes_and_can_be_undone`,
+  `ops_workflows_e2e.rs::reset_local_to_remote_refuses_to_overwrite_changes_unless_autostashed`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::resetting_a_branch_to_its_remote_branch_takes_it_not_a_local_branch_of_its_name`,
+  `crates/ctrlgit-core/tests/file_in_use.rs::reset_local_to_remote_stops_after_a_checkout_with_a_file_in_use`,
+  `e2e_tests/remotes.rs::e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here`.
+
+Acceptance:
+
+- [ ] Reset Local to Here on `origin/feat`, rewritten on the remote, runs `git reset --keep origin/feat` and the status
+      names the number of commits dropped.
+- [ ] An uncommitted change survives the reset.
+- [ ] Undo afterwards puts `feat` back on its old commit.
+- [ ] With no local branch pointing elsewhere the status says *nothing to reset* and no git command runs.
+
+### `branch.file-in-use` — A file in use during a checkout
+
+On Windows a file another program holds open cannot be replaced: git asks whether to retry, and CtrlGit shows the
+question; a checkout that went on without the file says so as an error that names it.
+
+- **Kind**: View
+- **Function**: the question of git's retry prompt in `crates/ctrlgit-ui/src/askpass_dialog.rs` (`PromptKind::Retry`);
+  the message of `ctrlgit_core::ops::partial::checkout_step` (`files_git_could_not_update`).
+- **Implemented in**: `askpass_dialog.rs`; the partly-done result handled in `app/messages.rs`
+  (`AppError::PartlyDone`, `note_post_checkout_failure`).
+- **Entry points**: any command started by the user that replaces or deletes files: a checkout, a stash, a reset, a
+  submodule update.
+- **Asks**: **File in Use** with the file's name: **Retry** (`Enter`), **Skip** (`Escape`), **Skip All**. Commands
+  CtrlGit runs in the background never ask.
+- **Thread**: the command waits on its thread; the window keeps drawing; *Cancel* closes the dialog with the command.
+- **After**: a skipped file gives, in place of *Checked out*, *Switched to '<other>', but '<path>' could not be
+  updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version.*
+  The submodules still follow the commit checked out.
+- **Uses**: `changes.discard`, `submodule.update`, `sync.cancel`.
+- **Tested by**: `e2e_tests/remotes.rs::e2e_a_file_in_use_asks_to_retry_and_skip_all_answers_the_rest_of_its_command`,
+  `e2e_tests/branches.rs::e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`,
+  `branches.rs::e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`,
+  `crates/ctrlgit-core/tests/file_in_use.rs::a_checkout_that_cannot_update_a_file_is_an_error_that_names_it`,
+  `file_in_use.rs::a_checkout_names_every_file_it_could_not_create_replace_or_delete`,
+  `file_in_use.rs::a_remote_branch_checked_out_with_a_file_in_use_is_an_error`.
+
+Acceptance:
+
+- [ ] A checkout git cannot finish because `dir/b.txt` is in use shows **File in Use** naming `dir/b.txt`.
+- [ ] **Skip All** answers the other files of that command without asking again.
+- [ ] A checkout that skipped `dir/b.txt` is reported as an error naming it, never as *Checked out*.
+- [ ] A background fetch never opens the dialog.
+
+### `branch.cancelled-checkout` — A checkout cancelled halfway
+
+A checkout stopped while git was writing files leaves HEAD where it was and the files git had written as changes; a
+dialog offers the way back or forward.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::put_back_half_done(root, target, paths) -> AppResult<PutBack>`
+  (`ops/index.rs`), `ops::autostash_id`, `ops::pop_autostash_id`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/half_done.rs` (`render_cancelled_checkout`), dialog
+  `PromptModal::CheckoutCancelled`.
+- **Entry points**: opens by itself after **Cancel** stopped a checkout that had changed files.
+- **Asks**: **Checkout Cancelled**: **Put Back '<branch>'**, **Finish Checking Out '<other>'**, **Leave As Is**
+  (`Esc`).
+- **Plan**: *Put Back*: `git restore --worktree` and `git clean -fd` on the files git wrote that are still the target's
+  version, then the autostash applied again by its id; *Finish*: the same, then the checkout again (with autostash as
+  set).
+- **Thread**: background.
+- **Danger**: None: only files that are the version of the branch being checked out are put back; one saved meanwhile
+  is left and named.
+- **Undo**: not undone; the autostash, when not applied, stays in STASHES under its id.
+- **After**: the status says *Checkout cancelled: git had already changed <n> files, which now show as changes on
+  '<branch>'. Discard them to go back to where you were (your changes listed before are not among them).*
+- **Refuses**: an autostash dropped by hand: *Put Back* and *Finish* say it is gone and apply nothing.
+- **Uses**: `sync.cancel`, `branch.checkout-with-changes`, `stash.apply`.
+- **Tested by**: `e2e_tests/jobs.rs::e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`,
+  `jobs.rs::e2e_put_back_after_a_cancelled_checkout_leaves_only_the_users_change`,
+  `jobs.rs::e2e_finish_after_a_cancelled_autostash_checkout_brings_the_users_changes`,
+  `jobs.rs::e2e_put_back_never_applies_an_older_stash_with_the_autostashs_message`,
+  `crates/ctrlgit-core/tests/cancelled_checkout.rs::put_back_half_done_touches_only_the_files_git_wrote`,
+  `cancelled_checkout.rs::put_back_half_done_keeps_a_change_the_list_did_not_show_before`.
+
+Acceptance:
+
+- [ ] A checkout cancelled after git wrote files opens **Checkout Cancelled** and HEAD is still on the old branch.
+- [ ] **Put Back** leaves only the user's own change as a change.
+- [ ] After an autostash checkout, **Finish Checking Out** ends on the other branch with the user's changes back.
+- [ ] An older stash with the same message is never applied.
+
+### `branch.create` — Create a branch
+
+Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::create_branch(root, name, at, checkout_after) -> AppResult<()>`
+- **Implemented in**: `create_branch_job` (`crates/ctrlgit-ui/src/app.rs`), `DialogRun::CreateBranch`
+  (`app/dialog_runs.rs`); dialog `PromptModal::CreateBranch` (`app/prompt_modal.rs`).
+- **Entry points**: the action bar's **Branch** (at HEAD); **Create Branch Here...** in the menu of a commit, a branch,
+  a remote branch or a tag; the palette.
+- **Commands**: `PaletteCommand::CreateBranch` (*Git: Create New Branch…*, at HEAD).
+- **Asks**: **Create Branch**: *Create new branch starting at <rev>*, **Branch name:** (empty), **Create &
+  Checkout** or *Cancel*. The name's problem is said under the field while it is typed, and the button stays off.
+- **Plan**: `git checkout -b <name> <at>` (the core can also run `git branch <name> <at>`, which the dialog does not
+  use).
+- **Thread**: background; cancellable.
+- **Danger**: None.
+- **Undo**: `undo.undo` checks out the branch of before; the new branch stays.
+- **After**: *Created and checked out '<name>'*; then the submodule update when set.
+- **Refuses**: palette: "The repository has no commit yet". Under the field: *A branch named '<name>' already exists*,
+  *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>' first*,
+  *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules of
+  `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part of a
+  name can end with ".lock"*, …). git's refusal: *Error: <message>*.
+- **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
+- **Uses**: `branch.checkout-with-changes`.
+- **Tested by**: `e2e_tests/branches.rs::e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch`,
+  `branches.rs::e2e_graph_context_menu_creates_a_branch_at_a_commit`,
+  `branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
+  `crates/ctrlgit-core/tests/ref_names.rs::a_branch_beside_a_folder_of_the_same_name_is_refused_as_git_refuses_it`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+
+Acceptance:
+
+- [ ] **Branch**, name `topic`, **Create & Checkout** runs `git checkout -b topic HEAD` and the status says *Created and
+      checked out 'topic'*.
+- [ ] *Create Branch Here...* on commit `abc1234` creates the branch at that commit.
+- [ ] Typing `my branch` shows *A name can't contain spaces: use "-" or "_"* and the button stays off.
+- [ ] With a branch `feature`, typing `feature/x` shows the folder sentence and nothing runs.
+- [ ] Without any commit, *Git: Create New Branch…* is dimmed with "The repository has no commit yet".
+
+### `branch.rename` — Rename a branch
+
+Gives a local branch another name; its upstream and its place in the graph follow.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::rename_branch(root, old_name, new_name) -> AppResult<()>`
+- **Implemented in**: `PromptModal::RenameBranch` (`app/prompt_modal.rs`), `JobFollowUp::RenameBranch` (a hidden
+  branch stays hidden under its new name); `BranchAction::RenamePrompt` (`app/actions.rs`).
+- **Entry points**: **Rename Branch...** in a local branch's menu; **Rename branch '<b>'...** in a commit's menu; the
+  palette for the branch checked out.
+- **Commands**: `PaletteCommand::RenameCurrentBranch` (*Git: Rename Current Branch…*).
+- **Asks**: **Rename Branch**: *Rename branch '<old>'*, **New name:** (the old name, selected), **Rename Branch** or
+  *Cancel*; off while the name is unchanged or has a problem (as `branch.create`).
+- **Plan**: `git branch -m <old> <new>`.
+- **Thread**: background, queued.
+- **Danger**: None.
+- **Undo**: not undone; rename it back.
+- **After**: *Renamed '<old>' to '<new>'*.
+- **Refuses**: palette: "HEAD is not on a branch"; git: *Error: <message>*.
+- **Tested by**: `e2e_tests/branches.rs::e2e_graph_branch_label_menu_renames_the_branch`,
+  `branches.rs::e2e_a_hidden_branch_renamed_stays_hidden`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+
+Acceptance:
+
+- [ ] Renaming `rename-me` to `renamed` runs `git branch -m rename-me renamed` and the status says *Renamed 'rename-me'
+      to 'renamed'*.
+- [ ] A branch hidden in the graph is still hidden after its rename.
+- [ ] On a detached HEAD *Git: Rename Current Branch…* is dimmed with "HEAD is not on a branch".
+
+### `branch.delete` — Delete a local branch
+
+Deletes a branch; a branch with commits found nowhere else is deleted only after a confirmation.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::delete_branch(root, name, force) -> AppResult<()>`
+- **Implemented in**: `CtrlGitApp::delete_local_branch` and `delete_branch_job` (`crates/ctrlgit-ui/src/app.rs`), the
+  follow-up `JobFollowUp::DeleteBranch` (`app/messages.rs`), dialog `PromptModal::DeleteBranchConfirm`.
+- **Entry points**: **Delete Branch** and **Force Delete (-D)...** in a local branch's menu (not the current one);
+  **Delete branch '<b>'** in a commit's menu; the palette.
+- **Commands**: `PaletteCommand::DeleteBranch` (*Git: Delete Branch…*, second step *Delete branch (asks first when it
+  is not merged)*, the local branches but the current one).
+- **Asks**: nothing for a merged branch. When git says *not fully merged*, or from **Force Delete (-D)...**: **Confirm
+  Force Delete Branch**, *Branch '<b>' is not fully merged*, **Force Delete (-D)** or *Cancel (Esc)*.
+- **Plan**: `git branch -d <name>`; after the confirmation `git branch -D <name>`.
+- **Thread**: background, queued.
+- **Danger**: Confirm for an unmerged branch, because its commits then stay only in the reflog; none for a merged one
+  (`-d` keeps any branch whose commits are found nowhere else).
+- **Undo**: not undone; the commits of a deleted branch are found with `reflog.show` or `reflog.lost-commits`.
+- **After**: *Deleted branch '<b>'* or *Force-deleted branch '<b>'*; a soloed branch deleted ends solo.
+- **Refuses**: palette: "The repository has no commit yet", "No branch to delete but the current one". Handler:
+  *Cannot delete current checked-out branch '<b>'. Switch to another branch first.* git: *Failed to delete branch:
+  <message>*, *Failed to force-delete branch: <message>*.
+- **Uses**: `branch.delete-several`, `reflog.lost-commits`.
+- **Tested by**: `e2e_tests/branches.rs::e2e_sidebar_deletes_a_merged_branch_from_its_context_menu`,
+  `branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+
+Acceptance:
+
+- [ ] Deleting a merged branch runs `git branch -d <b>` without a question and says *Deleted branch '<b>'*.
+- [ ] Deleting a branch with commits found nowhere else opens **Confirm Force Delete Branch**; **Force Delete (-D)**
+      runs `git branch -D <b>`.
+- [ ] *Cancel (Esc)* there leaves the branch.
+- [ ] With only one local branch the palette shows "No branch to delete but the current one".
+
+### `branch.delete-several` — Delete several local branches together
+
+Deletes the local branches picked in the sidebar, or every branch on a commit, after one confirmation.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::delete_branch(root, name, force)` for each branch (`run_each`).
+- **Implemented in**: `DestructiveAction::DeleteBranches` (`app/prompt_modal.rs`, through `request_destructive` in
+  `crates/ctrlgit-ui/src/app.rs`), `PromptModal::DeleteAllBranchesConfirm`.
+- **Entry points**: branches picked in LOCAL (`Ctrl`/`Shift`+click), then **Delete <n> branches** in their menu (the
+  current one is left out, its tooltip says so); **Delete all local branches on this commit (<n> branches)...** in a
+  commit's menu.
+- **Asks**: sidebar: *Delete <n> local branches (<names>)? Branches not merged yet are kept: delete those one by one
+  with Force Delete.* Graph: **Delete All Branches on Commit**, the list, *Force delete (-D) unmerged branches*
+  (off), **Delete All (<n> branches)** or *Cancel (Esc)*.
+- **Plan**: `git branch -d <name>` per branch; `-D` when ticked in the graph's dialog.
+- **Thread**: background.
+- **Danger**: Confirm, always (no setting), because several refs go at once.
+- **Undo**: not undone.
+- **After**: *Deleted branches: …* and the ones git kept, with its reason.
+- **Tested by**: `e2e_tests/branches.rs::e2e_deleting_all_branches_on_a_commit_keeps_unmerged_ones_unless_forced`,
+  `branches.rs::e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation`.
+
+Acceptance:
+
+- [ ] Two picked branches are deleted only after the confirmation, which names both.
+- [ ] Deleting all branches on a commit keeps an unmerged one unless *Force delete (-D) unmerged branches* is ticked.
+- [ ] The branch checked out is never among those deleted.
+
+### `branch.delete-remote` — Delete a branch on its remote
+
+Deletes a branch on the remote it belongs to; the local branch of the same name stays.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::delete_remote_branch(root, remote_branch) -> AppResult<()>`
+- **Implemented in**: `DestructiveAction::DeleteRemoteBranches` (sidebar, `app/actions.rs`),
+  `PromptModal::DeleteRemoteBranchConfirm` (graph, `app/graph_tab.rs`, `app/prompt_modal.rs`).
+- **Entry points**: the menu of a remote branch's row (one, or several picked: **Delete <n> … on the remote**) and of
+  its chip in the graph.
+- **Asks**: sidebar: *Delete branch '<origin/b>' on its remote? Everyone who fetches will lose it; local branches are
+  kept.* Graph: **Confirm Delete Remote Branch**, *Delete Remote Branch '<origin/b>'?*, **Delete from Remote** or
+  *Cancel (Esc)*.
+- **Plan**: `git push <remote> --delete refs/heads/<b>` (in full, never a tag of the same name).
+- **Thread**: background.
+- **Danger**: Destructive, because the branch goes for everyone who fetches; always asked.
+- **Undo**: not undone; push the branch again.
+- **After**: *Deleted remote branch '<origin/b>'*; failure *Failed to delete remote branch '<origin/b>': <message>*.
+- **Uses**: `account.credential-prompt`, `ssh.passphrase-prompt`.
+- **Tested by**: `e2e_tests/remotes.rs::e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+- **Differs**: the graph's confirmation says *Are you sure you want to delete branch '<b>' on the remote origin
+  server?* whatever the remote (`app/prompt_modal.rs:4686`): for `upstream/b` it names the wrong remote.
+
+Acceptance:
+
+- [ ] Deleting `origin/remote-delete` runs `git push origin --delete refs/heads/remote-delete` after the confirmation.
+- [ ] A tag `b` on the remote survives the deletion of the branch `b`.
+- [ ] The local branch of the same name is kept.
+
+### `branch.set-upstream` — Set the upstream of a branch without pushing
+
+Makes a local branch track a remote branch, as `git branch --set-upstream-to` does, without pushing anything.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::set_upstream(root, branch, upstream) -> AppResult<()>`
+- **Implemented in**: `set_upstream_prompt`, `upstream_pick_items`, `set_upstream_to`
+  (`crates/ctrlgit-ui/src/app/branch_tools.rs`); `branch_menu::upstream_items`.
+- **Entry points**: **Set Upstream...** in a local branch's menu (when the repository has a remote); the palette for
+  the branch checked out.
+- **Commands**: `PaletteCommand::SetUpstream` (*Git: Set Upstream of Current Branch (no push)…*).
+- **Asks**: the palette's second step *Upstream of '<b>' (nothing is pushed)*: the remote branches, the one with the
+  branch's name first, the current upstream marked *upstream now*, the others *remote*.
+- **Plan**: `git branch --set-upstream-to=<origin/x> <b>` (`refs/remotes/origin/x` when a local branch has that name).
+- **Thread**: background, queued.
+- **Danger**: None.
+- **Undo**: not undone; set it again or `branch.unset-upstream`.
+- **After**: *'<b>' now tracks '<origin/x>'*; the ahead/behind counts follow it.
+- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch", "No remote branch to track yet:
+  push the branch, or fetch". Handler: *This repository has no remote: add one first (Remotes → Add Remote…)*, *No
+  remote branch to track yet: push '<b>' and set its upstream, or fetch*. git: *Could not set the upstream of '<b>':
+  <message>*.
+- **Uses**: `branch.tracking-status`, `remote.add`.
+- **Tested by**: `crates/ctrlgit-core/tests/branch_ops.rs::the_upstream_is_set_and_unset_without_pushing_anything`,
+  `branch_ops.rs::an_upstream_git_refuses_changes_nothing`,
+  `e2e_tests/branches.rs::e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push`.
+
+Acceptance:
+
+- [ ] Picking `origin/main` for `feature` runs `git branch --set-upstream-to=origin/main feature` and nothing is
+      pushed.
+- [ ] The list puts `origin/feature` first and marks the current upstream *upstream now*.
+- [ ] Without remote branches the palette says "No remote branch to track yet: push the branch, or fetch".
+
+### `branch.unset-upstream` — Stop a branch tracking its upstream
+
+Makes a local branch track no remote branch any more; nothing moves.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::unset_upstream(root, branch) -> AppResult<()>`
+- **Implemented in**: `CtrlGitApp::unset_upstream_of` (`app/branch_tools.rs`).
+- **Entry points**: **Unset Upstream** in the menu of a local branch that tracks one; the palette.
+- **Commands**: `PaletteCommand::UnsetUpstream` (*Git: Unset Upstream of Current Branch*).
+- **Plan**: `git branch --unset-upstream <b>`.
+- **Thread**: background, queued.
+- **Danger**: None: both branches stay where they are.
+- **Undo**: not undone; `branch.set-upstream`.
+- **After**: *'<b>' no longer tracks '<origin/b>'*; the row shows `LOCAL`.
+- **Refuses**: palette: "HEAD is not on a branch", "The current branch has no upstream". git: *Could not unset the
+  upstream of '<b>': <message>*.
+- **Tested by**: `crates/ctrlgit-core/tests/branch_ops.rs::the_upstream_is_set_and_unset_without_pushing_anything`,
+  `e2e_tests/branches.rs::e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push`.
+
+Acceptance:
+
+- [ ] *Git: Unset Upstream of Current Branch* runs `git branch --unset-upstream main` and the status names the old
+      upstream.
+- [ ] Without an upstream the command is dimmed with "The current branch has no upstream".
+
+### `branch.fast-forward` — Fast-forward a branch
+
+Moves a branch forward to a commit or another branch it is behind, without a merge commit.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::fast_forward(root, target)` for the branch checked out,
+  `ops::fast_forward_branch(root, branch, to)` for any other.
+- **Implemented in**: `fast_forward_run` and `run_drop_action` (`DropAction::FastForward`) in `app/actions.rs`,
+  `GraphAction::FastForward` (`app/graph_tab.rs`).
+- **Entry points**: **Fast-forward '<current>' to this commit** and **Fast-forward '<current>' to '<origin/b>'** in a
+  commit's menu; **Fast-forward '<current>' to '<b>'** in a branch's menu; *Fast-forward '<b>' to '<to>'* in the drop
+  menu.
+- **Offered when**: the branch is behind the target (an ancestor of it); hidden otherwise.
+- **Asks**: the autostash question when `merge.autoStash` would make git stash and delete files (branch checked out
+  only).
+- **Plan**: checked out: `git merge --ff-only <target>`. Another branch: `git rev-parse --verify <to>^{commit}`,
+  `git rev-parse --verify refs/heads/<b>`, `git merge-base --is-ancestor <old> <new>`,
+  `git fetch --no-write-fetch-head . <new>:refs/heads/<b>`.
+- **Thread**: background.
+- **Danger**: None.
+- **Undo**: not undone (it moved the branch like a merge); `reset.to-commit` moves it back.
+- **After**: *Fast-forwarded to '<target>'*, *Fast-forwarded '<b>' to '<to>'*.
+- **Refuses**: *Cannot fast-forward '<b>' to '<to>': '<b>' has commits that '<to>' does not contain.*; *Fast-forward
+  failed: <message>* (a branch checked out in another worktree is refused by git).
+- **Uses**: `branch.drag-and-drop`.
+- **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::fast_forward_branch_moves_a_branch_that_is_not_checked_out`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::merge_and_fast_forward_take_the_branch_not_a_tag_of_its_name`,
+  `e2e_tests/branches.rs::e2e_branch_menu_fast_forwards_and_rebases_the_current_branch`,
+  `branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`.
+
+Acceptance:
+
+- [ ] The menu of a commit ahead of `main` (checked out) offers *Fast-forward 'main' to this commit*, which runs
+      `git merge --ff-only <sha>`.
+- [ ] A commit not ahead of the branch does not offer it.
+- [ ] A branch not checked out is moved with `git fetch --no-write-fetch-head .` and its files are not touched.
+- [ ] A diverged target is refused with *'<b>' has commits that '<to>' does not contain.*
+
+### `branch.clean-up` — Clean up merged and gone branches
+
+Lists the local branches merged into the one checked out, or whose remote branch is gone, to tick and delete together.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::branch_cleanup(root) -> AppResult<BranchCleanup>` (read),
+  `ops::delete_branches(root, names, force) -> AppResult<DeletedBranches>`.
+- **Implemented in**: `open_branch_cleanup`, `render_branch_cleanup`, `run_branch_cleanup`
+  (`crates/ctrlgit-ui/src/app/branch_tools.rs`).
+- **Entry points**: *Repository → Clean Up Branches…*; **Clean Up Branches...** in the LOCAL title's menu; the
+  palette.
+- **Commands**: `PaletteCommand::CleanUpBranches` (*Git: Clean Up Merged and Gone Branches…*).
+- **Asks**: **Clean Up Branches**: each branch with why (*merged into '<head>'*, *remote branch gone, not merged: only
+  -D deletes it*, *; main line, kept unless ticked*); merged ones ticked, `main`, `master`, `develop`, `trunk` and the
+  branch a remote's HEAD names unticked; *Tick all*, *Tick none*; *Also delete the <n> not merged (git branch -D): their
+  commits stay only in the reflog*; *Kept, checked out in another worktree: …*; **Delete <n> Branches (<f> with -D)**
+  or *Cancel (Esc)*.
+- **Reads**: `git for-each-ref --format=%(refname)%00%(HEAD)%00%(upstream:track)%00%(worktreepath)%00%(symref)
+  refs/heads refs/remotes` and `git for-each-ref --merged=HEAD --format=%(refname) refs/heads`, on a thread.
+- **Plan**: `git branch -d <names…>` and `git branch -D <names…>`, as few commands as fit on a command line.
+- **Thread**: background (read and delete).
+- **Danger**: Confirm, because branches go; `-D` only after its own tick. A branch ahead of its upstream is not
+  offered as merged.
+- **Undo**: not undone; `reflog.lost-commits` finds the commits of a `-D`.
+- **After**: *Deleted <n> branches; kept '<b>': <git's reason>* (three named, then *and <n> more kept*).
+- **Refuses**: palette: "The repository has no commit yet", "No branch to delete but the current one". Handler: *No
+  branch to clean up: none is merged into '<head>' or lost its remote branch*; *Could not read the branches to clean
+  up: <message>*; *No branch was deleted* when git kept them all.
+- **Tested by**: `crates/ctrlgit-core/tests/branch_ops.rs::the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest`,
+  `branch_ops.rs::the_main_line_is_the_one_the_remote_head_names`,
+  `branch_ops.rs::a_branch_ahead_of_its_remote_branch_is_not_offered_as_merged`,
+  `e2e_tests/branches.rs::e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation`.
+
+Acceptance:
+
+- [ ] A merged branch is listed ticked; `develop`, merged too, is listed unticked.
+- [ ] A gone branch with commits of its own can be ticked only after the `-D` checkbox, which ticks it.
+- [ ] The branch checked out is never listed; one checked out in another worktree is named apart.
+- [ ] With nothing to clean up, the status says *No branch to clean up: none is merged into 'main' or lost its remote
+      branch* and no dialog opens.
+
+### `branch.tracking-status` — Ahead and behind of each branch
+
+Shows, for each local branch, whether it tracks a remote branch and how many commits each side has.
+
+- **Kind**: View
+- **Function**: the LOCAL rows of `crates/ctrlgit-ui/src/sidebar/mod.rs`; the Fetch/Pull and Push buttons of the
+  action bar (`crates/ctrlgit-ui/src/app.rs`).
+- **Reads**: `Branch::upstream` (`ahead`, `behind`, `gone`) from the repository's refresh; nothing is read per frame.
+- **Entry points**: the LOCAL section; the action bar.
+- **After**: badges *SYNC*, *↑N*, *↓N*, *↑N ↓N* (diverged, in the warning colour), *GONE* (*Upstream <name> no longer
+  exists. Push to recreate it.*), *LOCAL* (*No upstream is configured. Push will set one using the default remote.*);
+  the tooltip names the upstream and both counts. The action bar says *Push ↑N*, *Publish* for a branch without
+  upstream, and *Pull ↓N* when the Fetch button is set to a pull.
+- **Uses**: `sync.fetch`, `sync.background-fetch`, `ci.status`.
+- **Tested by**: `e2e_tests/remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::first_push_sets_upstream_and_later_shows_ahead_count`,
+  `e2e_tests/branches.rs::e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar`.
+
+Acceptance:
+
+- [ ] A branch 2 ahead and 0 behind its upstream shows *↑2*; aligned, *SYNC*.
+- [ ] A branch whose remote branch was deleted and pruned shows *GONE*.
+- [ ] A branch never pushed shows *LOCAL* and the Push button reads *Publish*.
+
+### `branch.drag-and-drop` — Drag a branch onto another
+
+Dropping a branch (chip or sidebar row) on another opens a menu of the actions that make sense for the two.
+
+- **Kind**: View
+- **Function**: `crate::branch_menu::drop_menu_for(repo, ancestry, source, target, pos) -> BranchDropMenu` and
+  `render_drop_menu` (`crates/ctrlgit-ui/src/branch_menu.rs`).
+- **Implemented in**: `BranchAction::Dropped` and `CtrlGitApp::run_drop_action` (`app/actions.rs`).
+- **Entry points**: a drag from a chip or a row of LOCAL or REMOTE onto a chip, a row, a remote's row or the LOCAL
+  header.
+- **Offered when**: local onto local: *Fast-forward*, *Merge*, *Rebase* (both ways), *Interactive Rebase…*, each only
+  when it would do something; remote onto local: *Rebase*, *Interactive Rebase…*, *Merge*, *Fast-forward*, *Push*
+  back when the local one is ahead, *Compare*, *Create Pull Request…*; local onto remote: *Rebase*, *Interactive
+  Rebase…*, *Merge '<origin/b>' into '<b>'*, *Push '<b>' to '<origin/x>'*, *Push … and set upstream to …*, *Force Push
+  (with lease) '<b>' to '<origin/x>'* (as the two branches' ancestry allows), *Compare*, *Create Pull Request…*; local
+  onto a remote's row: the three pushes and *Compare*; remote onto the LOCAL header: *Check out '<b>' (tracking
+  '<origin/b>')*. Actions on a branch checked out in another worktree are left out and the menu says why. *Create Pull
+  Request…* is left out with `ctrlgit.forge.pullRequests` off.
+- **Plan**: per action: `branch.fast-forward`; a merge or rebase checks the target branch out first
+  (`check_out_first`, the entry's tooltip *Checks out '<b>' first*), then `merge.into-current` / `rebase.onto`;
+  `git push [--set-upstream] [--force-with-lease=<ref>:<sha>] <remote> refs/heads/<b>:refs/heads/<x>`
+  (`ops::push_branch_to`, through `start_push` with the submodule check); `compare.show`; `pr.create`.
+- **Thread**: every action runs in the background.
+- **Danger**: the force push is leased on a tip the branch contained (`lease_on_integrated_tip`): commits the branch
+  never had are refused.
+- **Undo**: as each action's card.
+- **After**: `Esc`, a click elsewhere or *Cancel* closes the menu without running anything; it acts only on the
+  repository it was opened in.
+- **Uses**: `branch.fast-forward`, `merge.into-current`, `rebase.onto`, `rebase.interactive`, `sync.push`,
+  `compare.show`, `pr.create`, `branch.track-remote`, `submodule.push-first`.
+- **Tested by**: `e2e_tests/branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
+  `branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
+  `branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
+  `branches.rs::e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows`,
+  `e2e_tests/remotes.rs::e2e_dragging_local_branch_onto_remote_branch_pushes_changes`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained`.
+- **Differs**: [§7](../../USER_GUIDE.md#7-safe-force-push-with-lease) promises explicit confirmation before any
+  destructive push, but *Force Push (with lease)* of the drop menu pushes at once, with no **Confirm Force Push**
+  (`app/actions.rs:803`).
+
+Acceptance:
+
+- [ ] Dropping `feature` (ahead) on `main` offers *Fast-forward 'main' to 'feature'*, which moves `main` without
+      checking it out.
+- [ ] Dropping a branch on a diverged branch not checked out offers *Merge*, whose tooltip says *Checks out '<b>'
+      first*.
+- [ ] Dropping a local branch on `origin/x` it is ahead of offers *Push '<b>' to 'origin/x'*, which runs
+      `git push origin refs/heads/<b>:refs/heads/x`.
+- [ ] Two branches on the same commit show *'<s>' and '<t>' point at the same commit.* and no merge.
+- [ ] `Esc` closes the menu and nothing runs.

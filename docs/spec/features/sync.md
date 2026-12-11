@@ -1,0 +1,456 @@
+# Fetch, pull and push
+
+Bringing the remotes' commits in (fetch, the background fetch, pull and pull from a branch) and sending commits out
+(push, push to another branch, the refused push and its dialogs, force push with lease, submodules pushed first), and
+**Cancel**, which stops what runs in the repository. The guide describes them in [§1 Workbench
+Overview](../../USER_GUIDE.md#1-workbench-overview) (*Fetch*, *Push*, *Pull From*, *Running and Cancel*) and [§7 Safe
+Force Push with Lease](../../USER_GUIDE.md#7-safe-force-push-with-lease). A credential, a key's passphrase or a new
+host asked during any of them is `account.credential-prompt`, `ssh.passphrase-prompt` and `ssh.known-host-prompt`.
+
+### `sync.fetch` — Fetch all remotes
+
+Brings every remote's branches and tags up to date without touching the local branches.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::fetch(root, prune) -> AppResult<()>`
+- **Implemented in**: `CtrlGitApp::run_toolbar_fetch(ToolbarFetchMode::FetchAll)` (`crates/ctrlgit-ui/src/app.rs`).
+- **Entry points**: the action bar's **Fetch** (when its arrow is set to *Fetch All*); *Repository → Fetch All
+  Remotes*; the palette.
+- **Commands**: `PaletteCommand::Fetch` (*Git: Fetch All Remotes*).
+- **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on), then `git ls-remote --tags
+  <remote>` for each remote, for `tag.remote-tags`.
+- **Thread**: background, as a git action (*Fetch all remotes*); cancellable (`sync.cancel`).
+- **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go.
+- **Undo**: nothing to undo.
+- **After**: *Fetch all remotes completed*; the ahead/behind counts and the remote tags are read again. Failure *Fetch
+  all remotes failed: <message>*.
+- **Refuses**: palette: "Open a repository first", "This repository has no remote". Handler: "A Git operation is
+  already running".
+- **Settings**: `ctrlgit.fetch.autoPrune`.
+- **Uses**: `branch.tracking-status`, `tag.remote-tags`, `account.credential-prompt`, `ssh.passphrase-prompt`,
+  `ssh.known-host-prompt`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`.
+
+Acceptance:
+
+- [ ] *Git: Fetch All Remotes* runs `git fetch --all --prune` with auto-prune on and the status says *Fetch all remotes
+      completed*.
+- [ ] With auto-prune off a branch deleted on the remote keeps its `refs/remotes/origin/<b>`.
+- [ ] No local branch moves.
+- [ ] Without a remote the command is dimmed with "This repository has no remote".
+
+### `sync.background-fetch` — Background fetch
+
+Every few minutes, fetches the remotes of the repository shown, so remote branches and ahead/behind counts stay
+current; it never asks anything.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::fetch_in_background(root, prune) -> AppResult<()>`,
+  `ops::background_fetch_needs_an_answer(error)`.
+- **Implemented in**: `CtrlGitApp::maybe_start_auto_fetch` (`crates/ctrlgit-ui/src/app/refresh.rs`), its result in
+  `app/messages.rs`.
+- **Entry points**: none: a timer.
+- **Offered when**: `ctrlgit.fetch.autoIntervalMinutes` is not 0, the interval has passed, no fetch or git action runs
+  in the repository, and it has a remote. Only the repository shown is fetched.
+- **Reads**: an `Instant` per frame, no git and no file.
+- **Plan**: `git fetch --all --no-write-fetch-head --quiet [--prune]`, with git's prompts off.
+- **Thread**: background, on a thread of its own, after the writes queued in the repository and never beside one;
+  **Cancel** stops it (*Background fetch* in the status bar).
+- **Danger**: None.
+- **Undo**: nothing to undo.
+- **After**: the remote branches and counts are read again; nothing is said when it works. A remote that needs an
+  answer: *Background fetch skipped a remote that needs an answer (a key's passphrase, a new host or a sign-in): Fetch
+  to give it*; another failure: *Background fetch failed: <message>*, said once; then *Background fetch is working
+  again*.
+- **Settings**: `ctrlgit.fetch.autoIntervalMinutes` (5; 0 turns it off; 0–60 in *Settings → General → Remote
+  Updates*), `ctrlgit.fetch.autoPrune`.
+- **Uses**: `sync.fetch`, `branch.tracking-status`.
+- **Tested by**: `crates/ctrlgit-core/tests/refresh_ops.rs::background_fetch_updates_remote_branches_without_writing_fetch_head`,
+  `refresh_ops.rs::a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_after_a_background_fetch`.
+
+Acceptance:
+
+- [ ] After the interval a commit pushed by someone else shows as `origin/main` without a click, and `FETCH_HEAD` is
+      not written.
+- [ ] A remote whose key needs a passphrase is skipped with the *needs an answer* message, never a dialog.
+- [ ] With `ctrlgit.fetch.autoIntervalMinutes` at 0 no background fetch runs.
+- [ ] A force push with lease after a background fetch still refuses the commits the branch never had.
+
+### `sync.fetch-button` — The Fetch button and its arrow
+
+The action bar's first remote button runs a fetch or a pull, as its arrow chose.
+
+- **Kind**: View
+- **Function**: the action bar in `crates/ctrlgit-ui/src/app.rs` (`ToolbarFetchMode`, `run_toolbar_fetch`).
+- **Entry points**: the **Fetch** / **Pull** button and the arrow beside it.
+- **Offered when**: a repository is open.
+- **After**: the arrow's menu, titled *Select a default pull/fetch operation to execute when clicking this button*,
+  offers *Fetch All*, *Pull (as set in Settings)*, *Pull (fast-forward only)*, *Pull (rebase)*; a choice says *The
+  toolbar button now runs: <choice>* and is saved. Set to a pull the button reads *Pull*, *Pull ↓N* with commits to
+  pull; set to *Fetch All* it reads *Fetch*, and its tooltip says *N commit(s) to pull: choose a Pull from the arrow
+  beside this button*.
+- **Settings**: `ctrlgit.toolbar.fetchAction` (`fetchAll`, `pull`, `pullFfOnly`, `pullRebase`).
+- **Uses**: `sync.fetch`, `sync.pull`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_fetch_button_arrow_chooses_the_default_operation`,
+  `remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`.
+
+Acceptance:
+
+- [ ] Choosing *Pull (rebase)* says *The toolbar button now runs: Pull (rebase)*, saves `pullRebase` and relabels the
+      button *Pull*.
+- [ ] Clicking it then runs `git pull --rebase`.
+- [ ] With 2 commits to pull and a pull chosen the button reads *Pull ↓2*.
+
+### `sync.pull` — Pull
+
+Brings the upstream's commits into the branch checked out, by merge, rebase or fast-forward only.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::pull(root, mode, options) -> AppResult<()>` (`PullMode::GitConfig`, `Merge`,
+  `Rebase`, `FastForwardOnly`; `PullOptions { autostash, prune }`).
+- **Implemented in**: `CtrlGitApp::start_pull` (`crates/ctrlgit-ui/src/app/hooks.rs`), with `GitAutostashRun::pull`
+  (`app/git_autostash.rs`); `pull_with`, `configured_pull` (`crates/ctrlgit-ui/src/app.rs`).
+- **Entry points**: the action bar's button set to a pull (`sync.fetch-button`); the *Repository* menu's pull entry;
+  **Pull** in **Push Rejected** and **Replace the Remote Branch**; the palette.
+- **Commands**: `PaletteCommand::Pull` (*Git: Pull (as set in Settings → Pull mode)*), `PaletteCommand::PullMerge`
+  (*Git: Pull (Merge)*), `PaletteCommand::PullRebase` (*Git: Pull (Rebase)*), `PaletteCommand::PullFastForwardOnly`
+  (*Git: Pull (Fast-forward Only)*).
+- **Asks**: **Autostash Would Delete Files** (or **Autostash Can't Run**) when git's autostash would delete files the
+  stash does not save.
+- **Reads**: `git branch --show-current` and `git config --list`, for the branch's `pull.rebase`, `branch.<b>.rebase`
+  and `pull.ff`.
+- **Plan**: `git pull` with, by mode: as set in git (adds `--no-rebase` only when neither `pull.rebase`,
+  `branch.<b>.rebase` nor `pull.ff` is set), `--no-rebase`, `--rebase` (`--rebase=merges` when the configuration says
+  merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`.
+- **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
+  cancellable.
+- **Danger**: None: nothing is thrown away; a conflict stops it as git does.
+- **Undo**: not undone: Undo refuses with *Cannot undo "pull": only a commit, an amend, a reset, a checkout or a drop
+  of commits can be undone. Use Reset on a commit of the graph to move the branch.* (`reset.to-commit`).
+- **After**: *<label> completed*; with files the bin took, *…; '<path>' is in the Trash*; a conflict opens the merge or
+  rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
+  stopped it.
+- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
+  already running".
+- **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
+  `ctrlgit.fetch.autoPrune`.
+- **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
+- **Tested by**: `crates/ctrlgit-core/tests/pull_config.rs::pull_follows_the_git_configuration_unless_a_mode_is_chosen`,
+  `crates/ctrlgit-core/tests/git_autostash.rs::a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_pull_whose_autostash_would_delete_an_ignored_file_asks_first`,
+  `autostash.rs::e2e_a_pull_reads_with_git_only_when_the_list_may_be_old`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+
+Acceptance:
+
+- [ ] *Git: Pull (Rebase)* runs `git pull --rebase --autostash --prune` with both settings on.
+- [ ] With `pull.rebase=true` in git and `ctrlgit.pull.mode` at `gitConfig`, *Git: Pull* runs `git pull` without
+      `--no-rebase`; with nothing set it adds `--no-rebase`.
+- [ ] *Git: Pull (Fast-forward Only)* on a diverged branch fails with *Pull (fast-forward only) failed: …* and changes
+      nothing.
+- [ ] A pull whose autostash would delete an ignored file opens **Autostash Would Delete Files** before git runs.
+- [ ] On a detached HEAD the four commands are dimmed with "HEAD is not on a branch".
+
+### `sync.pull-from` — Pull from another branch
+
+Pulls a branch of a remote that is not the upstream, leaving the upstream as it is.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::pull_from(root, mode, options, remote, branch) -> AppResult<()>`
+- **Implemented in**: `CtrlGitApp::open_pull_from` (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::PullFrom`
+  (`app/prompt_modal.rs`).
+- **Entry points**: *Repository → Pull From…*; the palette.
+- **Commands**: `PaletteCommand::PullFrom` (*Git: Pull From…*).
+- **Asks**: **Pull From**: *<mode> from a branch of a remote; the upstream stays as it is.*, the remote and the branch,
+  **Pull from <remote>/<branch>** or *Cancel*.
+- **Plan**: `git pull <flags of sync.pull> <remote> <branch>`.
+- **Thread**: background; cancellable.
+- **Danger**: None.
+- **Undo**: not undone, as `sync.pull`.
+- **After**: *Pulled <remote>/<branch>*; failure *Pull from <remote>/<branch> failed: <message>*.
+- **Refuses**: palette: "This repository has no remote". Handler: *No remote is configured*. Core: *Choose a remote and
+  a branch to pull from.*, *'<remote> <branch>' is not a remote branch.* (a name starting with `-`).
+- **Settings**: `ctrlgit.pull.mode`, `ctrlgit.pull.autostash`, `ctrlgit.fetch.autoPrune`.
+- **Uses**: `sync.pull`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::pull_from_brings_the_branch_the_user_picks`.
+
+Acceptance:
+
+- [ ] Pulling `origin` `feature` into `main` brings `feature`'s commits and `main` keeps tracking `origin/main`.
+- [ ] An empty branch field keeps the button off; a `-x` branch is refused with *'origin -x' is not a remote branch.*
+- [ ] The status says *Pulled origin/feature*.
+
+### `sync.push` — Push
+
+Pushes the branch checked out to where git pushes it; a branch without upstream is published and gets one.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::push(root, None) -> AppResult<()>` (`push_with`), `ops::push_remote`.
+- **Implemented in**: `CtrlGitApp::push_current` (`crates/ctrlgit-ui/src/app/push_refusal.rs`), `start_push`
+  (`PushRequest::Current`, `app/submodule_push.rs`); the result in `app/messages.rs`.
+- **Entry points**: the action bar's **Push ↑N** / **Publish**; *Repository → Push*; **Push to <upstream>** / **Push
+  and set upstream** in the branch's menu; *Commit and Push*; the palette.
+- **Commands**: `PaletteCommand::Push` (*Git: Push to Remote*).
+- **Offered when**: a branch is checked out. When it was rewritten here and its upstream has the old version, the
+  button reads **Force Push ↑N** and opens **Replace the Remote Branch** instead (`sync.push-refused`).
+- **Reads**: the submodules' recorded commits the remote lacks (`submodule.push-first`).
+- **Plan**: with an upstream `git push`; without, `git push --set-upstream <remote> refs/heads/<b>`, the remote chosen as
+  `branch.<b>.pushRemote`, `remote.pushDefault`, `branch.<b>.remote`, then `origin` or the only remote.
+- **Thread**: background, as a git action (*Push*); cancellable.
+- **Danger**: None: a push that would replace commits is refused by git and opens `sync.push-refused`.
+- **Undo**: not undone: a pushed commit is on the remote; Undo of a pushed commit says so.
+- **After**: *Push completed*; the button's count goes. git refusing for the upstream's name opens **Where to Push?**
+  (`sync.where-to-push`); a rejection opens **Push Rejected** or **Replace the Remote Branch**.
+- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Core: *Cannot push from detached
+  HEAD; check out a local branch first.*, *No remote is configured; add a remote before pushing.*, *This branch has no
+  upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault.* Handler: "A Git
+  operation is already running".
+- **Uses**: `submodule.push-first`, `sync.push-refused`, `sync.where-to-push`, `hooks.retry-without-hooks`,
+  `account.credential-prompt`, `ssh.passphrase-prompt`, `ssh.known-host-prompt`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::first_push_sets_upstream_and_later_shows_ahead_count`,
+  `test_push_ops.rs::push_without_any_remote_returns_clear_error`,
+  `crates/ctrlgit-core/tests/current_branch_named_like_a_tag.rs::the_first_push_of_the_branch_sets_its_upstream`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`,
+  `remotes.rs::e2e_a_rejected_push_offers_pull_before_force`.
+
+Acceptance:
+
+- [ ] The first push of `feature` runs `git push --set-upstream origin refs/heads/feature` and the button then reads
+      *Push ↑N* for later commits.
+- [ ] A branch with an upstream is pushed with a plain `git push` and the status says *Push completed*.
+- [ ] With two remotes, no upstream and nothing set, it fails with *This branch has no upstream and multiple remotes
+      are configured. Set branch.<name>.pushRemote or remote.pushDefault.*
+- [ ] A push without remotes says *No remote is configured; add a remote before pushing.*
+- [ ] A push rejected for a colleague's commit opens **Push Rejected** with **Pull** as the main button.
+
+### `sync.push-to` — Push to another branch
+
+Pushes the branch checked out to a remote and branch the user names, which may have another name.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::push_to(root, remote, remote_branch, set_upstream) -> AppResult<()>`
+- **Implemented in**: `CtrlGitApp::open_push_to(false)` (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::PushTo`,
+  `PushRequest::To` (`app/submodule_push.rs`).
+- **Entry points**: **Push To…** in the Push button's right-click menu and in the *Repository* menu; the palette.
+- **Commands**: `PaletteCommand::PushTo` (*Git: Push To…*).
+- **Asks**: **Push To**: *Push '<b>' to:*, the **Remote** (the upstream's, else `origin`, else the first) and the
+  **Branch** (the upstream's name, else the branch's), *Make it the upstream of '<b>'*, **Push to <remote>/<target>**
+  or *Cancel*.
+- **Plan**: `git push [--set-upstream] <remote> refs/heads/<b>:refs/heads/<target>`.
+- **Thread**: background, as a git action (*Push to <remote>/<target>*); cancellable.
+- **Danger**: None: git refuses what would replace commits.
+- **Undo**: not undone.
+- **After**: *Pushed to <remote>/<target>*; failure *Push to <remote>/<target> failed: <message>*.
+- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: *Check out a branch to
+  push it*. Core: *Choose a remote to push to.*, *'<target>' is not a valid branch name.*
+- **Uses**: `submodule.push-first`, `hooks.retry-without-hooks`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`,
+  `crates/ctrlgit-core/tests/current_branch_named_like_a_tag.rs::a_push_to_a_branch_of_another_name_sends_the_branch_not_heads_slash_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request`.
+
+Acceptance:
+
+- [ ] Pushing `feature` to `origin` `review/feature` runs `git push origin refs/heads/feature:refs/heads/review/feature`.
+- [ ] Ticking *Make it the upstream of 'feature'* adds `--set-upstream`.
+- [ ] The status says *Pushed to origin/review/feature*.
+- [ ] On a detached HEAD *Git: Push To…* is dimmed with "HEAD is not on a branch".
+
+### `sync.where-to-push` — Where to push a branch whose upstream has another name
+
+When git refuses a plain push because the upstream's name is not the branch's (`push.default=simple`), CtrlGit asks
+where to push instead of showing the error.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::is_upstream_name_mismatch(error)`, then `ops::push_to`.
+- **Implemented in**: the push's result in `crates/ctrlgit-ui/src/app/messages.rs`, `CtrlGitApp::open_push_to(true)`
+  (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::PushTo` with the refusal.
+- **Entry points**: opens by itself after `sync.push` failed with *upstream branch of your current branch does not
+  match*.
+- **Asks**: **Where to Push?**: *The upstream of '<b>' is '<remote>/<u>', which has another name, so git does not guess
+  where to push (push.default is 'simple').*; *Push to the upstream, <remote>/<u>* (chosen) or *Push to <remote>/<b> and
+  make it the upstream*; *Cancel*.
+- **Plan**: `git push <remote> refs/heads/<b>:refs/heads/<u>`, or `git push --set-upstream <remote>
+  refs/heads/<b>:refs/heads/<b>`.
+- **Thread**: background.
+- **Danger**: None.
+- **Undo**: not undone.
+- **After**: as `sync.push-to`. Other `push.default` values are left to git.
+- **Uses**: `sync.push-to`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`.
+
+Acceptance:
+
+- [ ] `feature`, created from `origin/main` and tracking it, opens **Where to Push?** on Push, not an error.
+- [ ] The first choice pushes `feature` to `origin/main`; the second to `origin/feature`, which becomes its upstream.
+- [ ] *Cancel* pushes nothing.
+
+### `sync.push-refused` — A refused push: Push Rejected and Replace the Remote Branch
+
+When the remote branch has commits the branch does not, CtrlGit fetches it, reads whose they are and asks what fits,
+never forcing silently.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::explain_push_refusal`, `ops::fetch_push_target`, `ops::push_destination`;
+  `ops::push_replacing(root, …) -> AppResult<()>` for the replacement.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/push_refusal.rs` (`push_current`, `replace_failed`),
+  `PromptModal::PushRejected` and `PromptModal::ReplaceRemote` (`app/prompt_modal.rs`).
+- **Entry points**: a rejected push of `sync.push`; the **Force Push ↑N** button (rewritten here, opens **Replace the
+  Remote Branch** without running git).
+- **Asks**: rewritten here, or commits all with the user's email: **Replace the Remote Branch** (*Leaves '<remote/b>'
+  (N commits):*, *Arrives: …*), **Force Push (with lease)**, **Compare…**, **Pull**, *Cancel (Esc)*; with commits from
+  another computer **Pull** is the main button and the force push asks first. Someone else's commits: **Push
+  Rejected**, naming them with their authors, **Integrate and Replace** (`sync.integrate-and-replace`), **Pull**,
+  **Force Push…** (`sync.force-push`), *Cancel (Esc)*.
+- **Reads**: the push target fetched first, from where the push goes (a `pushurl` when the remote has one); the commits
+  only it has, their authors and whether the branch ever contained them (its reflog).
+- **Plan**: replacement: `git push --force-with-lease=<remote ref>:<tip listed> [--set-upstream] <remote>
+  refs/heads/<b>:<remote ref>`.
+- **Thread**: background (the read and the push).
+- **Danger**: Confirm: the dialog is the confirmation and lists what leaves the remote; the lease replaces only the
+  commit listed.
+- **Undo**: not undone: the old version is on the remote's reflog only.
+- **After**: *Force-pushed '<b>' (--force-with-lease) successfully*. The remote moved since: *Nothing pushed:
+  '<remote/b>' changed since it was last fetched. It is fetched now: push again to see what is new there*. Each button
+  acts only on the branch it is about: *Nothing was pushed: '<b>' is no longer checked out. Check it out and push
+  again.*
+- **Uses**: `sync.pull`, `compare.range-diff`, `sync.integrate-and-replace`, `sync.force-push`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
+  `test_push_ops.rs::a_push_refused_for_a_colleagues_commit_is_explained_as_theirs`,
+  `test_push_ops.rs::replacing_refuses_when_the_remote_moved_since_the_last_fetch_until_it_is_fetched`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch`,
+  `remotes.rs::e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed`,
+  `remotes.rs::e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since`.
+
+Acceptance:
+
+- [ ] After an amend of a pushed commit the button reads *Force Push ↑1* and its click opens **Replace the Remote
+      Branch** before any git command.
+- [ ] **Force Push (with lease)** runs `git push --force-with-lease=refs/heads/<b>:<old sha>` and the remote then has
+      the new commit.
+- [ ] If someone pushed after the last fetch, nothing is replaced and the status says *Nothing pushed: … push again to
+      see what is new there*.
+- [ ] A colleague's commit on the remote opens **Push Rejected** naming its author.
+- [ ] A branch checked out elsewhere since the dialog opened is not pushed, and the status says so.
+
+### `sync.integrate-and-replace` — Integrate a colleague's commits, then replace
+
+After a rewrite here, re-applies the commits someone pushed on the old version onto the new one, then replaces the
+remote branch.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::integrate_and_replace(root, …) -> AppResult<()>`
+- **Implemented in**: `PushRequest::Integrate` (`crates/ctrlgit-ui/src/app/submodule_push.rs`), **Push Rejected**
+  (`app/prompt_modal.rs`), `INTEGRATE_STOPPED` (`app/push_refusal.rs`).
+- **Entry points**: **Integrate and Replace** in **Push Rejected**.
+- **Offered when**: the branch was rewritten here and the others' commits are on its old version; not when it would
+  delete a commit pulled and dropped, nor when one of them is a merge.
+- **Plan**: `git cherry-pick -x <commit>…` oldest first (an empty commit, or one whose change is already here, kept as
+  an empty commit), then the leased push of `sync.push-refused`.
+- **Thread**: background (*Integrating*).
+- **Danger**: Confirm: the dialog says what it does before it runs.
+- **Undo**: not undone; the cherry-picks are commits Undo takes back one by one before the push.
+- **After**: the remote has the new version with their commits on top. A conflict: *Integrating stopped on a
+  conflict*; resolve, continue, push again, and **Replace the Remote Branch** offers the force push.
+- **Uses**: `pick.cherry-pick`, `conflict.resolve`, `operation.continue-operation`, `sync.push-refused`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::integrate_and_replace_reapplies_the_colleagues_commits_on_the_new_version`,
+  `test_push_ops.rs::integrate_and_replace_stops_on_a_conflict_and_the_next_push_offers_to_replace`,
+  `test_push_ops.rs::integrate_is_not_offered_when_it_would_delete_a_commit_pulled_and_dropped`,
+  `test_push_ops.rs::integrate_and_replace_keeps_a_colleagues_empty_commit`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_colleagues_commit_on_the_old_version_is_integrated_before_replacing_it`,
+  `remotes.rs::e2e_integrate_stopped_by_a_conflict_says_to_push_again_and_then_replaces`.
+
+Acceptance:
+
+- [ ] A colleague's commit on the old version ends on top of the rewritten branch, its message with *(cherry picked
+      from commit …)*, and the remote has both.
+- [ ] A colleague's empty commit is kept, never skipped.
+- [ ] A conflict stops it with *Integrating stopped on a conflict* and nothing is pushed.
+- [ ] It is not offered when a commit pulled and then reset away would be deleted.
+
+### `sync.force-push` — Force push with lease
+
+Replaces the remote branch with the branch checked out, after a confirmation; *Force with Lease* refuses to delete
+commits the branch never had.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::push(root, Some("forceWithLease" | "force")) -> AppResult<()>` (`push_with`,
+  `lease_on_integrated_tip`); `ops::push_destination` for the dialog.
+- **Implemented in**: `CtrlGitApp::open_force_push` and `force_push_reason` (`crates/ctrlgit-ui/src/app.rs`),
+  `PromptModal::ForcePushConfirm` (`app/prompt_modal.rs`), `PushRequest::Force` (`app/submodule_push.rs`).
+- **Entry points**: **Force Push…** in the Push button's right-click menu and in the *Repository* menu; **Force Push
+  branch...** in a branch's menu; **Force Push…** in **Push Rejected**; the palette.
+- **Commands**: `PaletteCommand::ForcePush` (*Git: Force Push Current Branch…*).
+- **Asks**: **Confirm Force Push**: *Force Push Confirmation Required*, then where it goes (*Replaces '<origin/b>' with
+  '<b>': the commits only '<origin/b>' has are deleted from it. Force with Lease refuses when one of them was never in
+  '<b>' (someone else's), or when the remote changed since it was last fetched.*), **Force with Lease (Safe)**,
+  **Force (--force)**, *Cancel (Esc)*. No setting turns it off.
+- **Reads**: where the push goes (`push_destination`), on a thread, before the dialog opens.
+- **Plan**: `git push --force-with-lease=<remote ref>:<tip the branch contained>` (with `<remote>
+  refs/heads/<b>:<remote ref>` when a branch is named), never a bare `--force-with-lease`; or `git push --force`.
+- **Thread**: background (*Force pushing*); cancellable.
+- **Danger**: Destructive, because the remote's commits the branch does not have are deleted for everyone; always
+  confirmed.
+- **Undo**: not undone.
+- **After**: *Force-pushed '<b>' (--force-with-lease) successfully* or *(--force)*; failure *Force push failed:
+  <message>*.
+- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: *Nothing was pushed:
+  answer the dialog open first, then force push again*. Lease: *'<origin/b>' has N commit(s) that '<b>' never contained,
+  probably pushed by someone else: a force push would delete them. Pull them first, or use Force (--force) if they must
+  go.*
+- **Uses**: `submodule.push-first`, `sync.push-refused`, `hooks.retry-without-hooks`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`,
+  `test_push_ops.rs::force_with_lease_pushes_a_rewritten_branch_nobody_else_touched`,
+  `test_push_ops.rs::force_with_lease_protects_a_branch_without_an_upstream`,
+  `test_push_ops.rs::a_force_push_of_a_named_branch_pushes_it_where_git_does_and_only_while_checked_out`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it`,
+  `remotes.rs::e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces`.
+
+Acceptance:
+
+- [ ] *Git: Force Push Current Branch…* opens **Confirm Force Push** and nothing is pushed before a button.
+- [ ] With a colleague's commit on the remote, **Force with Lease (Safe)** refuses with *… commit(s) that '<b>' never
+      contained …* and the remote is unchanged.
+- [ ] **Force (--force)** then replaces it and the status says *Force-pushed '<b>' (--force) successfully*.
+- [ ] A branch whose push goes to a fork names the fork's branch in the dialog.
+- [ ] On a detached HEAD the command is dimmed with "HEAD is not on a branch".
+
+### `sync.cancel` — Cancel what runs in the repository
+
+Stops the git command running in the repository shown, with what waits after it, and cleans the lock files only git
+left.
+
+- **Kind**: Operation
+- **Function**: `RepoWork::cancel(root)` (`crates/ctrlgit-ui/src/app/repo_work.rs`), `ctrlgit_core::git::exec::cancellable`,
+  `ctrlgit_core::git::left_locks`.
+- **Implemented in**: `CtrlGitApp::cancel_repo_work` (`crates/ctrlgit-ui/src/app.rs`), `cancelled_message`.
+- **Entry points**: **Cancel** at the end of the status bar while a command runs (tooltip *Stop the Git command running
+  in this repository, and the ones waiting to run after it*).
+- **Offered when**: a fetch, pull, push, queued job or the background fetch runs in the repository shown.
+- **Plan**: git is asked to stop (SIGTERM on Linux and macOS, stopped at once on Windows), with the ssh or Git LFS it
+  started; after 2 seconds it is stopped by force. Then only `index.lock` and `HEAD.lock` git left are removed: not one
+  there before the command, not one another program holds, not one found after a forced stop on Unix; a submodule's
+  only after a command that updates submodules.
+- **Thread**: background; the window keeps drawing.
+- **Danger**: None. A checkout stopped while writing is `branch.cancelled-checkout`.
+- **Undo**: nothing to undo.
+- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*. A lock left is offered for
+  removal 30 seconds later.
+- **Uses**: `branch.cancelled-checkout`, `operation.*`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/jobs.rs::e2e_cancel_stops_the_git_action_running`,
+  `jobs.rs::e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed`,
+  `crates/ctrlgit-core/tests/cancelled_checkout.rs::a_cancelled_checkout_leaves_head_and_no_lock_and_says_it_stopped_while_writing`,
+  `cancelled_checkout.rs::a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone`.
+- **Differs**: **Cancel** has no palette command, while the feature-completeness skill wants every action of the
+  status bar reachable there (`crates/ctrlgit-ui/src/modals/command_palette.rs`, no `PaletteCommand` for it).
+
+Acceptance:
+
+- [ ] **Cancel** during a slow fetch ends it and the status says *Fetch all remotes cancelled*.
+- [ ] A job queued after the cancelled command does not run.
+- [ ] An `index.lock` that existed before the command is still there afterwards.
+- [ ] A cancelled checkout leaves HEAD on the old branch and no `index.lock`.

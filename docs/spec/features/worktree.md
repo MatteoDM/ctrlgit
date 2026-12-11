@@ -1,0 +1,310 @@
+# Worktrees
+
+Linked worktrees: the WORKTREES section of the sidebar, adding a worktree from a branch, a tag or a commit, opening,
+locking, removing and pruning one, the badge of the graph on a commit checked out in another worktree, and what the
+branch actions leave out for a branch held by another worktree. The guide describes them in
+[USER_GUIDE §8](../../USER_GUIDE.md#8-worktrees--multi-directory-development).
+
+### `worktree.list` — Worktrees in the sidebar
+
+Each worktree of the repository, with the branch or commit it has checked out, its folder, and whether it is the main
+one, the one open, locked, in the middle of an operation or gone.
+
+- **Kind**: View
+- **Function**: `ctrlgit_core::git::parse` parses `git worktree list --porcelain` (read by the refresh,
+  `crates/ctrlgit-core/src/repo.rs:1800`); drawn by the WORKTREES section of `crates/ctrlgit-ui/src/sidebar/mod.rs`
+  and its menu `worktree_menu`.
+- **Implemented in**: `crates/ctrlgit-ui/src/sidebar/mod.rs` (WORKTREES section, `worktree_menu`),
+  `crates/ctrlgit-core/src/repo.rs`.
+- **Entry points**: the sidebar's **Refs** tab, section **WORKTREES** with its count and its **+** (*Add
+  worktree...*, `worktree.add`); a click, or `Space`, on a row selects its commit in the graph; a double click or
+  `Enter` opens it (`worktree.open`); its `⋮` button or right click opens its menu: **Prune Worktrees** (a worktree
+  whose folder is gone), **Open This Worktree**, **Open Worktree in New Tab**, **Open in Background Tab**, **Remove This
+  Worktree…**, **Remove Worktree and Delete '<branch>'…**, **Remove Worktree and Delete '<branch>' (Local & Remote)…**,
+  **Lock This Worktree…** / **Unlock This Worktree**, **Select Commit in Graph**, and the folder's actions.
+- **Reads**: `git worktree list --porcelain` once per refresh (tried twice before it is said unreadable); the
+  uncommitted changes of other worktrees are never read.
+- **Thread**: background (the refresh).
+- **After**: a house marks the main worktree and a tree a linked one, green for the one open; the branch (or *detached
+  at* its commit) and, dimmed, the folder; badges for an operation in progress there, `missing` (folder gone),
+  `locked` and `current`.
+- **Refuses**: when `git worktree list` fails, the section shows *Can't read the worktree list* without a count, and
+  hovering it gives git's error; with no linked worktree, *(No worktrees)*.
+- **Uses**: `graph.select-commit`, `repo.refresh`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`.
+
+Acceptance:
+
+- [ ] A repository with one linked worktree lists two rows: the main one with a house, the linked one with a tree.
+- [ ] A click on the linked worktree's row selects its commit in the graph and opens nothing.
+- [ ] A linked worktree whose folder was deleted shows `missing` and its menu offers only **Prune Worktrees** and the
+      folder's actions.
+- [ ] With an unreadable `.git/worktrees/<name>/locked`, the section says *Can't read the worktree list* and its
+      tooltip starts with *`git worktree list` failed:*.
+- [ ] The main worktree and the one open have no **Remove** entry in their menu.
+
+### `worktree.add` — Add a worktree
+
+Checks a branch, a remote branch, a tag or a commit out in a new folder, as a linked worktree, optionally on a new
+branch, with the files git leaves out brought over and the submodules cloned.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::worktree_add(root, path, reference, new_branch: Option<&str>) -> AppResult<()>`,
+  then `ops::worktree_bring_files(main_root, path, copy_files, link_folders) -> Result<String, String>` and, when
+  ticked, `ops::worktree_update_submodules(path) -> AppResult<bool>`; the folder from
+  `ops::default_worktree_path(main_root, template, name)`.
+- **Implemented in**: `CtrlGitApp::open_add_worktree` (`crates/ctrlgit-ui/src/app.rs:4858`), the dialog
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs`, its job in `PromptModal::AddWorktree`
+  (`crates/ctrlgit-ui/src/app/prompt_modal.rs`).
+- **Entry points**: the **+** of the WORKTREES section (*Add worktree...*); **Create Worktree...** in the menu of a local
+  or remote branch; the command palette.
+- **Commands**: `PaletteCommand::AddWorktree`
+- **Offered when**: the repository has a commit (palette: *The repository has no commit yet*).
+- **Asks**: *Add Worktree*: **Check out** (with **Pick…**: *Local branches*, *Remote branches*, *Tags*), **New branch**
+  (a remote branch proposes a local branch of its name, which tracks it), **Folder** (empty: from
+  `ctrlgit.worktrees.folder`, following the branch) with **Browse…**, **Initialize and update submodules (recursive)**
+  (ticked when the repository has submodules), what is brought *From the main worktree, also …*; **Cancel (Esc)** /
+  **Create Worktree**.
+- **Reads**: the branches and worktrees the refresh already read (which branch is checked out or held where).
+- **Plan**: `git worktree add [-b <new branch>] <folder> <reference>`; the paths of `ctrlgit.worktrees.copyFiles`
+  copied and those of `ctrlgit.worktrees.linkFolders` linked from the main worktree; then, when ticked, `git submodule
+  update --init --recursive` in the new worktree.
+- **Thread**: background (the repository's job queue).
+- **Danger**: None.
+- **Undo**: not by Undo; `worktree.remove` takes it away.
+- **After**: *Created worktree at '<folder>'*, *Created worktree at '<folder>' with its submodules*, followed by *;
+  copied …* or *; linked …*; the new worktree is listed but not opened.
+- **Refuses**: in the dialog, with **Create Worktree** off: *Choose the branch, tag or commit to check out*; *A branch
+  named '<b>' already exists: choose it as the reference, or another name*; *'<reference>' is already checked out in
+  '<folder>': name a new branch to create from it*; *'<reference>' is being rebased in '<folder>': name a new branch to
+  create from it* (or bisected). From the job: *Could not create the worktree: <error>*; *Created the worktree at
+  '<folder>', but could not bring <entry>: <error>*; *Submodules failed in the new worktree at '<folder>': <error>*.
+- **Settings**: `ctrlgit.worktrees.folder` (default `${repo}.worktrees`, next to the repository),
+  `ctrlgit.worktrees.copyFiles`, `ctrlgit.worktrees.linkFolders`.
+- **Uses**: `worktree.branch-held`, `submodule.update`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_worktree_ops.rs::a_worktree_checks_out_a_branch_a_new_branch_or_a_detached_tag`,
+  `test_worktree_ops.rs::a_new_branch_from_a_remote_branch_tracks_it`,
+  `test_worktree_ops.rs::a_new_worktree_gets_the_files_and_folders_named_in_settings`,
+  `crates/ctrlgit-core/tests/worktree_submodules.rs::the_submodules_of_a_new_worktree_are_cloned`,
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs::a_branch_checked_out_elsewhere_or_a_taken_name_is_said_before_git_refuses`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_is_added_next_to_the_repository_from_a_branch`.
+
+Acceptance:
+
+- [ ] *Git: Add Worktree…* opens *Add Worktree*; choosing branch `feature` with the folder empty fills a folder in
+      `<repo>.worktrees` named after the branch.
+- [ ] **Create Worktree** runs `git worktree add <folder> feature` and the status bar says *Created worktree at
+      '<folder>'*.
+- [ ] Choosing the branch checked out here shows *'main' is already checked out in '<folder>': name a new branch to
+      create from it* and **Create Worktree** stays off.
+- [ ] Picking remote branch `origin/topic` fills **New branch** with `topic`, and the new branch tracks `origin/topic`.
+- [ ] With `.env` in `ctrlgit.worktrees.copyFiles`, the new worktree has a copy of `.env`.
+- [ ] A folder name with `:` or `?` gets `-` in their place.
+
+### `worktree.open` — Open a worktree
+
+Opens another worktree of the repository in CtrlGit, in this tab, in a new tab, or in a tab behind.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::open_repository_here`, the next repository to open (`SidebarAction::OpenWorktree`), and
+  `CtrlGitApp::open_repository_in_background`, as `repo.open`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/actions.rs` (`SidebarAction::OpenWorktree`, `OpenWorktreeHere`,
+  `OpenWorktreeInBackground`).
+- **Entry points**: a worktree row's double click or `Enter` (new tab); its menu **Open This Worktree**, **Open
+  Worktree in New Tab**, **Open in Background Tab**.
+- **Offered when**: the worktree is not the one open and its folder exists.
+- **Plan**: none (as `repo.open`).
+- **Thread**: as `repo.open`.
+- **Danger**: None.
+- **Undo**: not needed.
+- **Uses**: `repo.open`, `repo.trust`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_a_nested_worktree_with_settings_of_its_own_asks_before_it_opens`.
+- **Differs**: no `PaletteCommand` opens a worktree, though the palette has a second step for the worktree list
+  (`open_worktree_pick`, used only by *Remove Worktree…*; `crates/ctrlgit-ui/src/app/submodules.rs:629`): the
+  `feature-completeness` skill wants one.
+
+Acceptance:
+
+- [ ] A double click on a linked worktree's row opens it in a new tab.
+- [ ] **Open This Worktree** replaces the repository of the current tab.
+- [ ] **Open in Background Tab** adds a tab and keeps the current one in front.
+- [ ] The row of the worktree open has no open entry in its menu.
+
+### `worktree.remove` — Remove a worktree
+
+Deletes a linked worktree's folder and forgets it, optionally with its branch and the branch's upstream on the remote.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::remove_worktree_and_branch(root, path, force, branch: Option<&str>, upstream:
+  Option<(&str, &str)>) -> AppResult<String>`
+- **Implemented in**: `CtrlGitApp::open_remove_worktree`, `CtrlGitApp::open_worktree_pick`, `render_remove_worktree`
+  (`crates/ctrlgit-ui/src/app/submodules.rs`).
+- **Entry points**: a worktree row's menu **Remove This Worktree…**, **Remove Worktree and Delete '<branch>'…**,
+  **Remove Worktree and Delete '<branch>' (Local & Remote)…** (only when the branch has an upstream); the command
+  palette (asks which worktree).
+- **Commands**: `PaletteCommand::RemoveWorktree`
+- **Offered when**: a linked worktree exists that is not the one open and whose folder is there (palette: *Can't read
+  the worktree list: see the WORKTREES section of the sidebar*, *No linked worktree other than the one open*).
+- **Asks**: *Remove Worktree*: *Remove the worktree at <folder>? Its folder is deleted.*; when locked, *It is locked:
+  git refuses to remove it until it is unlocked (its menu, Unlock This Worktree).*; when files set aside for a rebase
+  there wait, where; **Remove it even with uncommitted or untracked files (--force): they are lost**, **Also delete
+  branch '<b>' (only if merged, as git branch -d)**, **Also delete '<upstream>' on the remote, for everyone who fetches
+  it**; **Cancel** / **Remove Worktree** (**Remove Worktree and Branch**, **Remove Worktree and Branches**).
+- **Reads**: whether files set aside for a rebase wait in that worktree (once, when the dialog opens); before the
+  remote deletion, whether the branch's commits or the remote branch's are on another branch or tag.
+- **Plan**: `git worktree remove [--force] <folder>`; then `git branch -d <branch>`; then `git push
+  --force-with-lease=refs/heads/<remote branch>:<last fetched tip> <remote> :refs/heads/<remote branch>`.
+- **Thread**: background (the repository's job queue).
+- **Danger**: Destructive, because the folder is deleted, with its uncommitted and untracked files when *--force* is
+  ticked, and the remote branch goes for everyone: the dialog says so and asks.
+- **Undo**: not by Undo; the branch goes only when merged (`git branch -d`), and the remote branch only when its
+  commits are on another branch, so no commit is lost except the files *--force* deletes.
+- **After**: *Removed worktree '<folder>'*, *Removed worktree '<folder>' and deleted branch '<b>'*, *Removed worktree
+  '<folder>' and deleted branch '<b>' and '<remote>/<b>'*.
+- **Refuses**: *The main worktree can't be removed*; *This worktree is the one open: open another one to remove it*;
+  git's refusal of a worktree with changes without *--force*, or of a locked one, as *Could not remove worktree
+  '<folder>': <error>*; *Could not delete branch '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete
+  '<remote>/<b>' on the remote: its commits are on no other branch, and deleting it would lose them (worktree
+  '<folder>' and branch '<b>' were removed)*; a lease refused: *… it changed on the server since it was last fetched
+  here (commits pushed since it was last fetched, or the branch deleted there): fetch, and look at it first*.
+- **Uses**: `branch.delete`, `worktree.lock`.
+- **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged`,
+  `submodule_management.rs::a_remote_branch_with_commits_of_its_own_is_never_deleted_with_the_worktree`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_force_removing_a_worktree_asks_first`,
+  `branches.rs::e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it`,
+  `branches.rs::e2e_removing_a_worktree_says_first_that_files_set_aside_there_wait`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_worktree_is_removed_with_its_branch_from_its_menu_button`,
+  `crates/ctrlgit-core/tests/fsmonitor_missed_change.rs::a_worktree_with_a_change_the_monitor_missed_is_not_removed`.
+
+Acceptance:
+
+- [ ] **Remove This Worktree…** asks *Remove the worktree at <folder>? Its folder is deleted.* and **Cancel** changes
+      nothing.
+- [ ] A worktree with a changed file is not removed without *--force*; with it ticked, `git worktree remove --force
+      <folder>` runs.
+- [ ] A locked worktree is refused by git and stays listed.
+- [ ] **Remove Worktree and Delete 'topic'…** with `topic` merged nowhere removes the worktree and keeps `topic`, and
+      the status bar says why.
+- [ ] A remote branch with commits on no other branch is never deleted, and the status bar says *Could not delete
+      'origin/topic' on the remote: its commits are on no other branch*.
+- [ ] *Git: Remove Worktree…* lists neither the main worktree nor the one open.
+
+### `worktree.lock` — Lock or unlock a worktree
+
+Marks a linked worktree as locked, with an optional reason, so that `git worktree prune` and `git worktree remove`
+leave it, as on a removable drive; or unlocks it.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::worktree_lock(root, path, reason: Option<&str>) -> AppResult<()>`,
+  `ctrlgit_core::ops::worktree_unlock(root, path) -> AppResult<()>`
+- **Implemented in**: `PromptModal::LockWorktree` (`crates/ctrlgit-ui/src/app/prompt_modal.rs`),
+  `SidebarAction::UnlockWorktree` (`crates/ctrlgit-ui/src/app/actions.rs:485`).
+- **Entry points**: a linked worktree row's menu **Lock This Worktree…** / **Unlock This Worktree**.
+- **Offered when**: the worktree is linked and its folder is there.
+- **Asks**: lock only: *Lock Worktree*, *Lock worktree '<folder>'*, **Reason (optional):**; **Cancel** / **Lock
+  Worktree**.
+- **Plan**: `git worktree lock [--reason <reason>] <folder>`; `git worktree unlock <folder>`.
+- **Thread**: background (the repository's job queue).
+- **Danger**: None.
+- **Undo**: not by Undo; each is the other's reverse.
+- **After**: *Locked worktree '<folder>'*, *Unlocked worktree '<folder>'*; the row gets or loses `locked`.
+- **Refuses**: *Error: <error>*, *Error unlocking worktree: <error>*.
+- **Uses**: `worktree.list`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`.
+- **Differs**: no `PaletteCommand` locks or unlocks a worktree (`crates/ctrlgit-ui/src/modals/command_palette.rs:340-342`
+  has only Add, Remove and Prune): the `feature-completeness` skill wants one.
+
+Acceptance:
+
+- [ ] **Lock This Worktree…** with reason `usb` runs `git worktree lock --reason usb <folder>` and the row shows
+      `locked`.
+- [ ] An empty reason runs `git worktree lock <folder>`.
+- [ ] **Unlock This Worktree** runs `git worktree unlock <folder>` and says *Unlocked worktree '<folder>'*.
+- [ ] The main worktree's menu has neither entry.
+
+### `worktree.prune` — Prune worktrees
+
+Forgets the linked worktrees whose folder was deleted outside git.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::worktree_prune(root) -> AppResult<()>`
+- **Implemented in**: the palette arm (`crates/ctrlgit-ui/src/app/actions.rs:1776`) and `SidebarAction::PruneWorktrees`
+  (`actions.rs:468`).
+- **Entry points**: the command palette; **Prune Worktrees** in the menu of a worktree whose folder is gone.
+- **Commands**: `PaletteCommand::PruneWorktrees`
+- **Offered when**: a repository is open (no other rule).
+- **Plan**: `git worktree prune`.
+- **Thread**: background (the repository's job queue).
+- **Danger**: None: only git's records of worktrees whose folder is gone go; a locked one is kept.
+- **Undo**: not by Undo.
+- **After**: from the palette *Pruned stale worktrees*; from the menu *Pruned the worktrees whose folder is gone*.
+- **Refuses**: *Error pruning worktrees: <error>* (palette), *Prune failed: <error>* (menu).
+- **Uses**: `worktree.list`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted`.
+- **Differs**: the palette and the menu run two copies of the job, with different messages (*Pruned stale worktrees*
+  against *Pruned the worktrees whose folder is gone*), where the guide promises that every command runs what its
+  button runs (`crates/ctrlgit-ui/src/app/actions.rs:468-474`, `actions.rs:1776-1781`).
+
+Acceptance:
+
+- [ ] After the folder of a linked worktree is deleted, *Git: Prune Worktrees* runs `git worktree prune` and the row
+      leaves the list.
+- [ ] A locked worktree whose folder is gone stays listed after the prune.
+- [ ] With nothing to prune, the command runs and changes nothing.
+
+### `worktree.graph-badge` — Worktree badge on a commit
+
+Marks in the graph the commit each linked worktree has checked out.
+
+- **Kind**: View
+- **Function**: the ref labels of `crates/ctrlgit-ui/src/graph/canvas.rs` (`RefLabel::Worktree`).
+- **Implemented in**: `crates/ctrlgit-ui/src/graph/canvas.rs`.
+- **Entry points**: the commit's row in the graph.
+- **Reads**: the worktree list the refresh read; nothing per frame.
+- **Thread**: window (drawing only).
+- **After**: a badge `wt: <branch>` in the info colour; its click selects the commit.
+- **Uses**: `graph.show`, `graph.select-commit`, `worktree.list`.
+- **Tested by**: none.
+- **Differs**: the guide says a click on the badge switches the repository open to that worktree ("Click to switch
+  active repository context"); the code only selects the commit (`crates/ctrlgit-ui/src/graph/canvas.rs:579-582`).
+
+Acceptance:
+
+- [ ] A commit checked out in a linked worktree on branch `topic` shows `wt: topic` in its row.
+- [ ] A click on the badge selects that commit.
+- [ ] The main worktree's commit has no `wt:` badge.
+
+### `worktree.branch-held` — A branch held by another worktree
+
+Which branch actions are left out, or refused before git runs, for a branch another worktree has checked out or is
+rebasing or bisecting.
+
+- **Kind**: Derivation
+- **Function**: `crate::branch_menu::checked_out_elsewhere(repo, branch)` (`crates/ctrlgit-ui/src/branch_menu.rs:840`),
+  from the worktree list and `HeldBranch` (`crates/ctrlgit-core/src/types.rs:218`).
+- **Implemented in**: `crates/ctrlgit-ui/src/branch_menu.rs`, `crates/ctrlgit-ui/src/modals/add_worktree.rs`, the
+  branch cleanup.
+- **Rules**:
+  - a branch is held when a worktree other than the one open has it checked out, or has a rebase or a bisect in
+    progress on it (git's `worktree list` does not say the latter: it is read from each worktree's git folder);
+  - the drop menu of a branch dragged onto another leaves out the actions that would move a held branch (merge into
+    it, rebase it, fast-forward it) and says why in a plain row: *'<branch>' is checked out in the worktree at
+    '<folder>': <said> there.*, for instance *… : merge into it or rebase it there.*; the interactive rebase refuses
+    a held branch the same way (*… : rebase it there.*);
+  - *Add Worktree* refuses a held branch as the reference without a new branch name;
+  - the branch cleanup keeps it: *Kept, checked out in another worktree: …*.
+- **Uses**: `merge.into-current`, `rebase.onto`, `rebase.interactive`, `branch.fast-forward`, `worktree.add`.
+- **Tested by**: `crates/ctrlgit-ui/src/branch_menu.rs::a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`,
+  `branch_menu.rs::a_branch_being_rebased_or_bisected_in_another_worktree_is_left_out_as_checked_out_there`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows`,
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs::a_branch_checked_out_elsewhere_or_a_taken_name_is_said_before_git_refuses`.
+
+Acceptance:
+
+- [ ] Dropping a branch onto `other`, checked out in another worktree, shows *'other' is checked out in the worktree
+      at '<folder>': merge into it or rebase it there.* and no entry that moves `other`.
+- [ ] A branch being rebased in another worktree is left out as checked out there.
+- [ ] *Add Worktree* with that branch as the reference and no new branch keeps **Create Worktree** off.
+- [ ] The branch cleanup keeps a held branch and says *Kept, checked out in another worktree:*.

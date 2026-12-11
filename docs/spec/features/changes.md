@@ -1,0 +1,646 @@
+# Working changes
+
+The working changes of the repository shown: the Unstaged, Staged, Locally Ignored and Conflicts lists of the
+inspector, staging and unstaging files, folders and selected lines, discarding them (to the system's bin by default),
+bringing a file back as a commit or a branch has it, files marked assume-unchanged or skip-worktree, `.gitignore`, and
+the repair of git's own view of the working tree. The guide describes them in
+[the workbench](../../USER_GUIDE.md#1-workbench-overview),
+[Selecting Lines to Stage](../../USER_GUIDE.md#selecting-lines-to-stage),
+[Partial Staging and Discarding](../../USER_GUIDE.md#partial-staging-and-discarding),
+[Discarding Whole Files](../../USER_GUIDE.md#discarding-whole-files),
+[Restoring a File as a Commit or a Branch Has It](../../USER_GUIDE.md#restoring-a-file-as-a-commit-or-a-branch-has-it),
+[Whole Folders](../../USER_GUIDE.md#whole-folders) and
+[Making git faster on a large repository](../../USER_GUIDE.md#making-git-faster-on-a-large-repository) (*Git's view of
+the working tree*). Resolving the files of the Conflicts list is `conflict.`; the commit box under the lists is
+`commit.`.
+
+### `changes.show` — Working changes lists
+
+The inspector's view of the working changes when the WIP row is selected: what is unstaged, staged, marked locally
+ignored or in conflict, each list with its own buttons, so the user sees what the next commit will hold.
+
+- **Kind**: View
+- **Function**: `crate::inspector::render_inspector` (the working-changes branch,
+  `crates/ctrlgit-ui/src/inspector/mod.rs`), with `inspector/file_tree.rs` for the tree layout; it returns
+  `InspectorAction`s.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (the `InspectorAction` dispatch),
+  `crates/ctrlgit-ui/src/app/working_changes.rs` (`select_working_file`, `stage_selection_and_move_on`,
+  `move_working_files`), `crates/ctrlgit-ui/src/app/shortcuts.rs` (`Space`, `↑` / `↓`).
+- **Entry points**: the **WIP** row of the graph, or *Changes*; the lists **Unstaged (N)**, **Staged (N)**,
+  **Locally Ignored Files (N)** and **Conflicts (N)**, each opened and closed by its arrow or title; **Tree View** /
+  flat list in the lists' header; per row ↺ and + in Unstaged, − in Staged, ✕ in Locally Ignored Files; a row's
+  right-click menu (*Discard Changes...*, *Local Ignore (update-index)*, *Add to .gitignore*, *Take File from Branch…*);
+  a folder's right-click menu in the tree (*Stage Folder*, *Unstage Folder*, *Discard Changes in Folder...*);
+  `Space` stages or unstages the file shown and moves on; `↑` / `↓` step through the files; a double click stages.
+- **Offered when**: a repository is open; the header buttons only when their list has files; the selection's buttons
+  (*Stage (N)*, *Discard (N)*, *Unstage (N)*) when more than one row is selected; Locally Ignored Files only when files
+  are marked.
+- **Reads**: nothing of its own: the lists are `RepoState::working` (`WorkingState`: `unstaged`, `staged`,
+  `conflicts`, `assume_unchanged`, `skip_worktree`), read by the refresh (`repo.refresh`) on its thread.
+- **Thread**: *window*, drawing only: rows are virtualized (`panel_kit::rows_in_view`), the header's buttons are the
+  widest set that fits (`HeaderButtons::first_fitting`); no git call and no filesystem probe per frame. The files
+  under a folder are collected only while its menu is open.
+- **After**: selecting a file opens its diff against the index (Unstaged) or of the index against `HEAD` (Staged);
+  one list holds the selection at a time.
+- **Uses**: `changes.stage`, `changes.unstage`, `changes.discard`, `changes.stage-lines`, `changes.restore-file`,
+  `changes.mark-locally-ignored`, `changes.add-to-gitignore`, `diff.show`, `conflict.resolve`, `commit.create`.
+- **Tested by**: `app/e2e_tests/changes.rs::e2e_thousands_of_changed_files_draw_only_the_rows_in_view`,
+  `app/e2e_tests/sections.rs::e2e_the_changes_sections_open_and_close_from_their_arrow_and_title`,
+  `app/e2e_tests/changes.rs::e2e_changes_selection_belongs_to_one_section`,
+  `app/e2e_tests/changes.rs::e2e_space_stages_the_file_shown_and_moves_on`,
+  `app/e2e_tests/changes.rs::e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view`,
+  `app/e2e_tests/changes.rs::e2e_the_buttons_of_a_changed_files_row_are_named`.
+
+Acceptance:
+
+- [ ] With 3 unstaged and 2 staged files, the inspector shows **Unstaged (3)** with *Stage all* and *Discard all*, and
+      **Staged (2)** with *Unstage all*.
+- [ ] With thousands of changed files, only the rows in view are drawn.
+- [ ] Selecting a staged file clears the selection of the unstaged list, and the other way round.
+- [ ] `Space` on the file shown in Unstaged stages it and shows the next file of the list; `Space` in the commit
+      message types a space.
+- [ ] A list closed by its title stays closed until `↑` / `↓` or `Space` steps to one of its files.
+- [ ] With files marked assume-unchanged, **Locally Ignored Files (N)** lists them with the badge *assumed* and a ✕
+      per row; skip-worktree files carry *skipped*.
+
+### `changes.stage` — Stage files, folders or everything
+
+Puts changes into the index so the next commit holds them: one file, the selected files, a folder of the tree, or
+every change of the Unstaged list.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::stage_files_keeping(root, paths, kept) -> AppResult<Vec<String>>` and
+  `ctrlgit_core::ops::stage_all_keeping(root, kept) -> AppResult<Vec<String>>` (`crates/ctrlgit-core/src/ops/index.rs`);
+  `ops::stage_with_nested_repositories` after the nested-repository question.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/working_changes.rs`: `stage_paths`, `stage_all_changes`,
+  `ask_stage_nested`, `stage_nested`, `move_working_files`.
+- **Entry points**: + at the end of an Unstaged row; a double click on it; **Stage (N)** for a selection; **Stage all**
+  (*All* with its icon in a narrow panel) in the Unstaged header; **Stage Folder** in a folder's menu (tree view);
+  `Space` on the file shown; the diff header's whole-file button; the command palette.
+- **Commands**: `PaletteCommand::StageAll` (*Git: Stage All Changes*).
+- **Offered when**: the Unstaged list has files.
+- **Asks**: only when the paths cover a folder that is a Git repository of its own (`?? nested/`):
+  `PromptModal::StageNestedRepositories`, leave them out or embed them as git does (one with no commit is never
+  offered for embedding).
+- **Reads**: the list in memory: a submodule listed only for the work inside it is left out (git would stage
+  nothing), the submodules `ignore = all` hides are kept out (`WorkingState::hidden_submodules`).
+- **Plan**: `git add -- :(literal)<path>…` (split over several commands past about 24,000 characters of paths);
+  Stage All `git add -A`; with paths to keep out, one command with `:(exclude,literal)<path>` pathspecs
+  (`--pathspec-from-file=- --pathspec-file-nul` when they do not fit). A nested repository with no commit that git
+  refuses is left out and the `add` runs again.
+- **Thread**: *background*, the repository's job queue (`queue_local_job`), behind any staging still running.
+- **Danger**: None.
+- **Undo**: not by `undo.undo` (no `HEAD` move); `changes.unstage` takes it back.
+- **After**: the status bar says *Staged N file(s)* or *Staged all changes*; the list read after it is compared with
+  what should have moved (`action_check`), and a file still listed is named in red: *Not staged: git reported no
+  error, but 'b.txt' still has unstaged changes (another program may have changed it again)*. `Space` and + select the
+  file after the ones staged.
+- **Refuses**: palette *"Every change is staged"*; a submodule with only work inside: *"Nothing staged: '<path>' has
+  its changes inside the submodule: commit them there (Open Submodule), then stage its new commit here"*; a name that
+  is not UTF-8: *"'<path>' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. Rename the file,
+  or use Stage All."*; git's own error as *Stage failed: …* / *Stage all failed: …*.
+- **Uses**: `changes.show`, `submodule.update`.
+- **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_stage_all_then_unstage_all`,
+  `app/e2e_tests/changes.rs::e2e_a_folder_stages_unstages_and_discards_everything_under_it`,
+  `app/e2e_tests/changes.rs::e2e_a_double_click_on_a_changed_file_stages_it`,
+  `tests/ops_workflows_e2e.rs::stage_and_unstage_take_paths_literally`,
+  `app/action_check.rs::what_went_says_nothing_and_what_stayed_is_named`,
+  `app/e2e_tests/submodules.rs::e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do`.
+
+Acceptance:
+
+- [ ] Staging `[id].tsx` runs `git add -- ":(literal)[id].tsx"` and stages that file alone.
+- [ ] *Git: Stage All Changes* runs `git add -A` and says *Staged all changes*; with nothing unstaged it is dimmed with
+      *Every change is staged*.
+- [ ] **Stage Folder** on `src/` stages every change under `src/`, subfolders and untracked files included, in one
+      `git add` for up to thousands of paths.
+- [ ] Staging a folder that holds an untracked Git repository asks before anything runs.
+- [ ] A file another program changes again right after the stage is named: *Not staged: git reported no error, but
+      'b.txt' still has unstaged changes (another program may have changed it again)*.
+
+### `changes.unstage` — Unstage files, folders or everything
+
+Takes changes out of the index, leaving the files as they are.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::unstage_files(root, paths) -> AppResult<()>`,
+  `ctrlgit_core::ops::unstage_all(root) -> AppResult<()>` (`ops/index.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/working_changes.rs`: `unstage_paths` (a staged rename with its old
+  name, `with_renamed_from`), `unstage_all_changes`.
+- **Entry points**: − at the end of a Staged row; **Unstage (N)** for a selection; **Unstage all** in the Staged header;
+  **Unstage Folder** in a folder's menu; `Space` on a staged file shown; the command palette.
+- **Commands**: `PaletteCommand::UnstageAll` (*Git: Unstage All Changes*).
+- **Offered when**: the Staged list has files.
+- **Plan**: `git reset HEAD -- :(literal)<path>…` (batched like `changes.stage`); Unstage All `git reset` (without
+  `HEAD`, which fails before the first commit).
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: None.
+- **Undo**: not by `undo.undo`: the `reset: moving to HEAD` entry it leaves is passed over; `changes.stage` takes it
+  back.
+- **After**: *Unstaged N file(s)* / *Unstaged all changes*; a file still staged afterwards is named: *Not unstaged:
+  git reported no error, but 'a.txt' is still staged*.
+- **Refuses**: palette *"Nothing is staged"*; git's error as *Unstage failed: …* / *Unstage all failed: …*.
+- **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_stage_all_then_unstage_all`,
+  `app/e2e_tests/changes.rs::e2e_unstaging_a_rename_unstages_both_names`,
+  `tests/ops_workflows_e2e.rs::a_staged_rename_is_unstaged_and_discarded_with_both_names`,
+  `tests/ops_workflows_e2e.rs::undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was`.
+
+Acceptance:
+
+- [ ] Unstaging a staged rename `old.txt → new.txt` runs `git reset HEAD -- :(literal)new.txt :(literal)old.txt`
+      and both names leave the Staged list.
+- [ ] *Git: Unstage All Changes* runs `git reset`, also before the first commit.
+- [ ] With nothing staged the command is dimmed with *Nothing is staged*.
+- [ ] After Unstage All, `Ctrl+Z` does not undo it and undoes the commit before it, if any.
+
+### `changes.discard` — Discard unstaged changes of files, folders or the whole list
+
+Throws away what is not staged: a tracked file goes back to its staged version, an untracked file is deleted; what is
+staged stays staged.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::discard_unstaged_files_asked(root, paths, shown) -> AppResult<Discarded>` (a row, a
+  selection, a folder) and `ctrlgit_core::ops::discard_unstaged_changes_asked(root, unstaged, shown) ->
+  AppResult<Discarded>` (*Discard all* of the list); `discard_unstaged_files` / `discard_unstaged_changes` when the
+  confirmation is off (`ops/index.rs`, through `ops/working_tree_guard.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs`: `request_destructive`, `confirm_destructive`, `ask_destructive`,
+  `queue_destructive_in`; `crates/ctrlgit-ui/src/app/prompt_modal.rs`: `destructive_question_counting`,
+  `run_destructive` (`DestructiveAction::DiscardFiles`, `DestructiveAction::DiscardUnstaged`).
+- **Entry points**: ↺ at the end of an Unstaged row; *Discard Changes...* in its right-click menu; **Discard (N)** for
+  a selection; **Discard all** in the Unstaged header (*Discard*, or *All* with its icon, when narrower); **Discard
+  Changes in Folder...** in a folder's menu; the diff header's whole-file discard.
+- **Offered when**: the Unstaged list has files.
+- **Asks**: `PromptModal::DestructiveConfirm`, *Discard Changes* / *Discard All Unstaged Changes*: *"Discard the
+  unstaged changes in N file(s)? Their staged changes are kept; untracked files among them will be deleted. The files
+  as they are now go to the Recycle Bin, where you can restore them."* (the first 5 paths, then *… and N more*), or
+  *"Discard all the unstaged changes (N file(s))? What is staged is kept; untracked files will be deleted. …"*.
+  It opens at once, reads the working tree on a thread (`ops::working_tree_preview`) with *Checking what else the
+  discard reaches…*, and turns its button (*Discard changes* / *Discard unstaged changes*) on only once read.
+- **Reads**: the guard's preview: what goes to the bin, repositories kept (nested, broken, bare), files marked
+  Assume Unchanged or Skip Worktree, what stands in git's way, submodules put back or kept.
+- **Plan**: files: `git restore --no-recurse-submodules --worktree -- :(literal)<path>…`, then `git clean -fd --
+  <untracked>…`; *Discard all*: `git rm --cached -q -- <files added with -N>`, `git restore --no-recurse-submodules
+  --worktree --ignore-unmerged -- .`, `git clean -fd` only when the list shows untracked files, `git clean -f` of the
+  `-N` files; then `git submodule update --checkout -- <paths>` for submodules at another commit. With the bin on, the
+  files git throws away are moved to the system's bin first, in one operation.
+- **Thread**: *background*, the repository's job queue; the preview on a read thread. Once the bin has taken files,
+  *Cancel* lets the discard finish.
+- **Danger**: Destructive, because changes not staged are lost; asked unless turned off
+  (`ctrlgit.confirm.discardFiles` for files and folders, `ctrlgit.confirm.discardAll` for the whole list); the bin
+  keeps the files with `ctrlgit.discard.moveToTrash`.
+- **Undo**: none (`Ctrl+Z` does not undo a discard); the files are taken back from the Recycle Bin / Trash.
+- **After**: *Discarded N file(s)* or *Discarded the unstaged changes of N file(s)*, with *(in the Trash)* only when
+  the bin took something; a file still listed is named in red (*Not discarded: git reported no error, but …*); the diff
+  shown closes.
+- **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
+  since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
+  *"… CtrlGit does not delete repositories, so this discard will be refused…"*); a file in conflict or a name not valid
+  UTF-8 stops it before any file is touched; a bin that refuses stops git from running; a list holding only
+  submodules with work inside: *"Nothing was discarded: the changes listed are inside submodules. Discard Submodule
+  Changes (a submodule's row, or its menu in the sidebar) shows and discards them"*.
+- **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
+- **Uses**: `changes.show`, `submodule.update`, `worktree.remove`.
+- **Tested by**: `tests/ops_workflows_e2e.rs::discard_unstaged_keeps_the_staged_part`,
+  `tests/ops_workflows_e2e.rs::discard_all_of_the_unstaged_list_keeps_what_is_staged`,
+  `tests/discard_to_trash.rs::discarded_files_go_to_the_bin_and_git_restores_the_tracked_ones`,
+  `app/e2e_tests/changes.rs::e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show`,
+  `app/e2e_tests/changes.rs::e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`,
+  `tests/working_tree_preview.rs::a_discard_stops_when_it_would_lose_what_the_question_did_not_name`.
+
+Acceptance:
+
+- [ ] A file staged, edited again and discarded from Unstaged keeps its staged version; `git diff --cached` is
+      unchanged.
+- [ ] *Discard all* deletes the untracked files listed and runs `git clean -fd` only when the list shows untracked
+      files (none with `status.showUntrackedFiles=no`).
+- [ ] With the bin on, the confirmation says the files go to the Recycle Bin (Trash on macOS and Linux), and the
+      status says *Discarded 1 file(s) (in the Trash)*; with it off it says *This cannot be undone.*
+- [ ] The discard button stays off while *Checking what else the discard reaches…* is shown; `Esc` cancels at once.
+- [ ] A file saved after the question in a folder being deleted stops the discard with *Nothing was discarded: the
+      working tree changed since the question*, nothing moved to the bin.
+- [ ] Discarding `nested/`, a repository of its own, is refused before git runs, also with the confirmation off.
+- [ ] With `ctrlgit.confirm.discardFiles` off, ↺ discards at once.
+
+### `changes.discard-all` — Discard all changes back to the last commit
+
+Takes the whole working tree and the index back to `HEAD`: staged and unstaged changes are thrown away, untracked
+files deleted. During a merge, cherry-pick or revert it also ends that operation.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::discard_all_asked(root, shown) -> AppResult<Discarded>` (`discard_all` with the
+  confirmation off), `ops/index.rs` through `working_tree_guard::plan_changes_in`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs`: `discard_all_action`, `request_destructive`,
+  `confirm_destructive`; `app/prompt_modal.rs`: `run_destructive` (`DestructiveAction::DiscardAll`).
+- **Entry points**: *Discard all changes...* in the WIP row's right-click menu of the graph; the command palette.
+- **Commands**: `PaletteCommand::DiscardAll` (*Git: Discard All Changes…*).
+- **Offered when**: something is staged or unstaged.
+- **Asks**: *Discard All Changes*: *"Discard all uncommitted changes? Staged and unstaged edits will be reverted, and
+  untracked files will be deleted. …"*, button *Discard all changes*; during a merge, cherry-pick or revert *"Discard
+  all uncommitted changes and end the merge in progress? …"* with *Discard all and end the merge* (always asked); during
+  a rebase or drop it says the operation stays in progress. The guard's read turns the button on.
+- **Plan**: `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`,
+  `git clean -fd` (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first
+  commit `git read-tree --empty`. With the bin on, what is thrown away goes there first.
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: Destructive, because staged and unstaged work is lost; `ctrlgit.confirm.discardAll`, except that ending
+  a merge, cherry-pick or revert is always asked; the bin with `ctrlgit.discard.moveToTrash`.
+- **Undo**: none; the bin keeps the files.
+- **After**: *Discarded all working tree changes*, with *(in the Trash)* when the bin took something.
+- **Refuses**: palette *"The working tree is clean"*; changes only inside submodules: *"Nothing was discarded: the
+  changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason.
+- **Settings**: `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
+- **Uses**: `changes.discard`, `operation.abort`.
+- **Tested by**: `tests/discard_to_trash.rs::discard_all_bins_every_change_and_a_deleted_file_is_just_restored`,
+  `app/e2e_tests/conflicts.rs::e2e_discard_all_during_a_merge_says_it_ends_the_merge`,
+  `app/e2e_tests/changes.rs::e2e_discard_all_is_cancelled_by_default_and_keeps_changes`,
+  `app/e2e_tests/changes.rs::e2e_discard_all_deletes_untracked_files_after_confirmation`,
+  `tests/working_tree_preview.rs::the_question_of_discard_all_says_the_staged_change_of_an_assume_unchanged_file_goes`.
+
+Acceptance:
+
+- [ ] After *Discard all changes...* and the confirmation, `git status --porcelain` is empty except for ignored files
+      and repositories kept.
+- [ ] During a merge the question names it and the button reads *Discard all and end the merge*; afterwards
+      `MERGE_HEAD` is gone.
+- [ ] With `ctrlgit.confirm.discardAll` off, the question is still asked during a cherry-pick.
+- [ ] With a clean working tree the palette command is dimmed with *The working tree is clean*.
+
+### `changes.stage-lines` — Stage or unstage selected lines and hunks
+
+Stages (from an unstaged diff) or unstages (from a staged diff) only the lines selected, or one hunk, leaving the
+rest where it is.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::stage_selected_patch(root, patch)`, `unstage_selected_patch(root, patch)`,
+  `stage_hunk(root, patch)`, `unstage_hunk(root, patch)` (`crates/ctrlgit-core/src/ops/patch.rs`), each `->
+  AppResult<()>`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (`DiffAction::StageSelectedLines`,
+  `UnstageSelectedLines`, `StageHunk`, `UnstageHunk`); the selection in `inspector/diff_view.rs`
+  (`DiffSelectionState`, `selection_menu`).
+- **Entry points**: in the diff of an uncommitted file, select lines (drag, `Shift` + arrows, line numbers,
+  `Ctrl + Click` for single lines); the diff header's **Stage (N)** / **Unstage (N)**; the selection's right-click
+  menu **Stage Selected Lines (N)** / **Unstage Selected Lines (N)**; a hunk's stage and unstage buttons.
+- **Offered when**: a working-tree diff is shown and lines are selected (N, the added and removed lines selected, is
+  above 0).
+- **Plan**: `git apply --cached --recount -` (stage) or `git apply --cached --reverse --recount -` (unstage), the
+  patch of `changes.selected-patch` on standard input.
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: None.
+- **Undo**: not by `undo.undo`; the opposite action takes it back.
+- **After**: *Staged selected changes in <path>* / *Unstaged selected changes in <path>* (*Staged hunk in <path>*);
+  the same diff is read again without those lines and closes when nothing is left.
+- **Refuses**: *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected failed: …*.
+- **Uses**: `changes.selected-patch`, `diff.show`.
+- **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
+  `tests/ops_workflows_e2e.rs::some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded`,
+  `tests/ops_workflows_e2e.rs::stage_and_unstage_individual_hunk_workflow`,
+  `app/e2e_tests/diffs.rs::e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines`,
+  `app/e2e_tests/diffs.rs::e2e_diff_banner_stage_and_unstage_hunk_buttons`,
+  `src/ops/tests.rs::test_live_selected_patch_operations_crlf`.
+- **Differs**: the guide's *Partial Staging and Discarding* names the header buttons **Stage Selected (N)** and
+  **Unstage Selected (N)**; the header draws **Stage (N)** and **Unstage (N)** (`app/graph_tab.rs:791`,
+  `app/graph_tab.rs:781`), and the menu says *Stage Selected Lines (N)* (`inspector/diff_view.rs:2672`).
+
+Acceptance:
+
+- [ ] Selecting the first of two modified lines and staging gives an index with the new first line followed by the
+      old second one.
+- [ ] Staging one line of a new untracked file stages the file with that line only.
+- [ ] A CRLF file keeps `\r\n` and trailing whitespace on the lines staged.
+- [ ] Unstaging selected lines from a staged diff runs `git apply --cached --reverse --recount -`.
+- [ ] With no change line selected, the menu entries are disabled.
+
+### `changes.discard-lines` — Discard selected lines or a hunk
+
+Throws away only the selected lines (or one hunk) of the working-tree file.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::discard_selected_patch(root, patch) -> AppResult<()>`,
+  `ctrlgit_core::ops::discard_hunk(root, patch) -> AppResult<()>` (`ops/patch.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (`DiffAction::DiscardSelectedLines`, `DiscardHunk`),
+  `app.rs` `request_destructive`, `app/prompt_modal.rs` `run_destructive`
+  (`DestructiveAction::DiscardSelectedPatch`, `DiscardHunkPatch`).
+- **Entry points**: the diff header's **Discard (N)**; the selection's menu **Discard Selected Lines (N)...**; a hunk's
+  discard button.
+- **Offered when**: an unstaged diff is shown with lines selected.
+- **Asks**: *Discard Selected Lines*: *"Discard the selected lines in <path>? These changes will be lost. This cannot
+  be undone."*, button *Discard selected lines*; *Discard Hunk*: *"Discard this change block in <path>? …"*.
+- **Plan**: `git apply --reverse --recount -`.
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: Destructive, because the lines are lost and not moved to the bin; `ctrlgit.confirm.discardSelectedLines`.
+- **Undo**: none.
+- **After**: *Discarded selected changes in <path>* / *Discarded hunk in <path>*; the diff is read again.
+- **Refuses**: *"No valid changes selected to discard"*; a submodule's or embedded repository's commit line:
+  *"Nothing was discarded: '<path>' is a repository recorded at a commit (a submodule, or an embedded repository), and
+  its change is the commit it is at, not lines. …"*; git's error as *Discard selected failed: …*.
+- **Settings**: `ctrlgit.confirm.discardSelectedLines`.
+- **Uses**: `changes.selected-patch`.
+- **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
+  `tests/ops_workflows_e2e.rs::lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others`,
+  `src/ops/tests.rs::test_build_selected_patch_discard_partial`,
+  `src/ops/tests.rs::test_live_selected_patch_operations`.
+- **Differs**: the guide names the header button **Discard Selected (N)**; the code draws **Discard (N)**
+  (`app/graph_tab.rs:786`).
+
+Acceptance:
+
+- [ ] Discarding one added line of three removes that line from the file and leaves the two others.
+- [ ] The question says *This cannot be undone.* whatever `ctrlgit.discard.moveToTrash` says.
+- [ ] With `ctrlgit.confirm.discardSelectedLines` off, the lines go at once.
+- [ ] A discard of a gitlink's `Subproject commit` lines is refused with *Nothing was discarded: '<path>' is a
+      repository recorded at a commit*.
+
+### `changes.selected-patch` — Patch of selected lines
+
+The patch `git apply` takes to stage, unstage or discard exactly the lines selected in a diff.
+
+- **Kind**: Derivation
+- **Function**: `ctrlgit_core::ops::build_selected_patch(diff_text, file_path, selected_lines, mode) ->
+  Option<String>` and `ctrlgit_core::ops::build_hunk_patch(diff_text, file_path, hunk_index, mode) -> Option<String>`
+  (`crates/ctrlgit-core/src/ops/patch.rs`). (`ops/partial.rs` is not part of it: it reads what a git command left done
+  in part.)
+- **Implemented in**: `CtrlGitApp::build_diff_selection_patch`, `CtrlGitApp::build_hunk_patch` (`app/graph_tab.rs`
+  callers).
+- **Tested by**: `src/ops/tests.rs::test_build_selected_patch_stage_partial`,
+  `src/ops/tests.rs::test_build_selected_patch_crlf_preserves_line_endings`,
+  `src/ops/tests.rs::test_build_selected_patch_empty_or_context_only`,
+  `src/ops/tests.rs::test_build_selected_patch_new_file`,
+  `src/ops/tests.rs::paths_git_would_quote_are_quoted_in_patch_headers`,
+  `tests/ops_workflows_e2e.rs::lines_of_a_file_with_a_tab_in_its_name_are_staged`.
+
+Rules of the result:
+
+- Inputs: the diff of one file as git writes it, the selected lines as `(hunk index, line index)` pairs (a `\ No
+  newline at end of file` line takes no index), and the mode `Stage`, `Unstage` or `Discard`.
+- No selection, or a selection of context lines only, gives `None`.
+- A run of removed lines and the added lines after it pair up row by row: the k-th removed line with the k-th added
+  one, and the patch keeps that order, so what moves lands where its row is.
+- An unselected removed line stays as context when staging (it stays in the index) and is dropped otherwise; an
+  unselected added line stays as context when unstaging or discarding (it stays in the file) and is dropped when
+  staging.
+- A new file stays a creation (`--- /dev/null`) only when staging, or when every added line is selected; a deleted
+  file stays a deletion only when every removed line is staged; otherwise the patch changes the file.
+- Hunk headers are recounted: each hunk's new start is its old start plus the lines added minus removed by the hunks
+  before it; hunks with no selected change are left out.
+- Lines keep their bytes: a `\r` before `\n` and trailing whitespace stay. Paths with a tab, newline, control
+  character, `"` or `\` are written C-quoted (`"a/a\tb.txt"`).
+
+Examples:
+
+- Hunk `@@ -1,2 +1,2 @@` with `-old1`, `-old2`, `+new1`, `+new2`; `-old1` and `+new1` selected (the first row of the
+  side-by-side view), Stage → `@@ -1,2 +1,2 @@`, `-old1`, `+new1`, ` old2`: the index gets `new1` then `old2`.
+- Same hunk, only `+new1` selected, Stage → `@@ -1,2 +1,3 @@`, ` old1`, `+new1`, ` old2`.
+- Same hunk, `-old1` and `+new1` selected, Discard → `@@ -1,2 +1,2 @@`, `-old1`, `+new1`, ` new2`, applied with
+  `--reverse`: the file becomes `old1`, `new2`.
+- Nothing but context selected → `None`, and the status says *No valid changes selected to stage*.
+
+Acceptance:
+
+- [ ] For the diff `@@ -1,2 +1,2 @@ / -a / -b / +A / +B`, selecting `+A` and `-a` in Stage mode gives
+      `@@ -1,2 +1,2 @@ / -a / +A /  b`.
+- [ ] Selecting only context lines returns `None`.
+- [ ] A selected line ending in `\r` keeps it in the patch.
+- [ ] A file named `a\tb.txt` gets `--- "a/a\tb.txt"` and `+++ "b/a\tb.txt"`.
+
+### `changes.restore-file` — Restore a file as a commit or a branch has it
+
+Brings one file back as a commit, its parent, a branch or a tag has it, staged and ready to commit, as
+`git checkout <rev> -- <file>` does; the rest of the working tree is not touched.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::restore_file_reporting(root, rev, path, remove_if_absent) ->
+  AppResult<FileRestored>` (`restore_file_from`), with `ops::uncommitted_paths` and `ops::marked_paths` for the
+  question (`crates/ctrlgit-core/src/ops/restore.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/restore_file.rs`: `restore_file_version`, `restore_commit_file`,
+  `take_file_from_branch`, `take_file_pick_items`, `shown_file_version`, `shown_file_path`; the pick answered in
+  `handle_palette_pick` (`PickKind::TakeFileFrom`); `app/prompt_modal.rs` `run_destructive`
+  (`DestructiveAction::RestoreFile`).
+- **Entry points**: a commit's file: **Restore This Version**, **Restore Version Before This Commit** (*Remove File, as
+  Before This Commit* for a file it added); a commit of a file's History: **Restore This Version** (*Restore This
+  Version as 'old.txt'* before a rename); a file of Changes or of the Files explorer: **Take File from Branch…**; the
+  command palette. (Compare's *Restore as in '<side>'* and *Restore Folder as in '<side>' (N files)* use
+  `ops::restore_files_from`, always asked: `compare.show`.)
+- **Commands**: `PaletteCommand::TakeFileFromBranch` (*File: Take File Shown from Branch…*),
+  `PaletteCommand::RestoreShownVersion` (*File: Restore Version Shown…*).
+- **Offered when**: Take File: a file is shown and another branch or tag exists; Restore Version Shown: a file of a
+  commit (not of a stash, not deleted by it) or a commit of a file's history is shown.
+- **Asks**: Take File: the branch or tag, a second step of the palette (*Take '<path>' from*: local and remote branches
+  but the one checked out, then tags). Then *Restore File*, only when the file has work no commit holds (changed,
+  staged, untracked or ignored, or a folder or file in its way) or is marked Skip Worktree / Assume Unchanged:
+  *"Bring '<path>' back as <rev> has it? Its uncommitted changes, staged and unstaged, are replaced. …"*, button
+  *Restore file*.
+- **Reads**: on a thread, before deciding: `uncommitted_paths` (git is asked at the click) and `marked_paths`; then
+  `git ls-tree` for the path at `rev` and the guard's plan.
+- **Plan**: `git restore --no-recurse-submodules --source=<rev> --staged --worktree -- :(literal)<path>`; with the bin
+  on, what it replaces goes to the bin first.
+- **Thread**: *background*: the read through `read_then`, the restore on the repository's job queue.
+- **Danger**: Confirm, because uncommitted work of that file is replaced; `ctrlgit.confirm.discardFiles`; a file
+  without such work is restored at once (what it was is in the history).
+- **Undo**: none by `undo.undo`; the replaced version is in the bin with `ctrlgit.discard.moveToTrash`.
+- **After**: *Restored '<path>' as <short> has it* (*Removed '<path>', as <short> has no such file*), with *(what was
+  replaced is in the Recycle Bin)* when the bin took it; the file is staged.
+- **Refuses**: palette *"Open a file first"*, *"No other branch or tag"*, *"Open a file of a commit, or a commit of a
+  file's history, first"*; *"There is no other branch or tag to take the file from"*; *"'<path>' is in conflict:
+  resolve it, or abort the operation in progress, before restoring it."*; *"'<path>' is a folder in '<rev>', not a
+  file."*; *"'<path>' is a submodule in '<rev>': update the submodule instead."*; *"'<rev>' has no file '<path>'."*;
+  a Skip Worktree file git would leave, and a folder holding a repository where the file goes, refused before anything
+  is touched (*Nothing was restored…*); *Restore of '<path>' failed: …*.
+- **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.discard.moveToTrash`.
+- **Uses**: `history.file-history`, `compare.show`, `app.command-palette`.
+- **Tested by**: `tests/restore_file.rs::a_restored_file_is_staged_and_written_as_git_checkout_leaves_it`,
+  `tests/restore_file.rs::a_path_the_revision_lacks_is_refused_unless_removing_it_is_asked`,
+  `tests/restore_file.rs::a_file_in_conflict_is_refused_and_left_as_it_is`,
+  `app/e2e_tests/restore.rs::e2e_a_file_of_changes_is_taken_from_another_branch`,
+  `app/e2e_tests/restore.rs::e2e_restoring_a_file_with_uncommitted_changes_asks_first`,
+  `app/e2e_tests/restore.rs::e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`.
+
+Acceptance:
+
+- [ ] *Restore This Version* of a clean `a.txt` at `1a2b3c4` runs `git restore --no-recurse-submodules
+      --source=1a2b3c4… --staged --worktree -- :(literal)a.txt` without a question and leaves `a.txt` staged.
+- [ ] Restoring a file with unstaged changes asks first; Cancel leaves it as it was.
+- [ ] *Take File from Branch…* lists every branch but the one checked out, then the tags; a branch without the file
+      is refused with *'feature' has no file 'a.txt'.*
+- [ ] *Remove File, as Before This Commit* on a file the commit added removes it and says *Removed 'a.txt', as
+      <short> has no such file*.
+- [ ] A file in conflict is refused with *'a.txt' is in conflict: resolve it, or abort the operation in progress,
+      before restoring it.*
+- [ ] With nothing shown, *File: Take File Shown from Branch…* is dimmed with *Open a file first*.
+
+### `changes.mark-locally-ignored` — Mark a file assume-unchanged or skip-worktree
+
+Tells git to leave a tracked file's local changes alone on this machine, or to look at them again.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::set_assume_unchanged(root, paths, assume) -> AppResult<()>`,
+  `ctrlgit_core::ops::set_skip_worktree(root, paths, skip) -> AppResult<()>` (`ops/index.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/inspector/mod.rs` `render_local_ignore_menu`;
+  `crates/ctrlgit-ui/src/app/graph_tab.rs` (`InspectorAction::SetAssumeUnchanged`, `SetSkipWorktree`); ✕ on a row of
+  Locally Ignored Files (*Restore normal tracking*).
+- **Entry points**: a file's right-click menu, *Local Ignore (update-index)* → *Assume Unchanged (--assume-unchanged)*,
+  *Stop Assuming Unchanged (--no-assume-unchanged)*, *Skip Worktree (--skip-worktree)*, *Stop Skipping Worktree
+  (--no-skip-worktree)*; ✕ in **Locally Ignored Files**.
+- **Offered when**: the entry matching the file's current mark.
+- **Plan**: `git update-index --assume-unchanged -- <path>` (`--no-assume-unchanged`, `--skip-worktree`,
+  `--no-skip-worktree`).
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: None: no content changes.
+- **Undo**: the opposite entry.
+- **After**: *Assumed unchanged N file(s)*, *Skipped worktree on N file(s)*, *Restored tracking for N file(s)*;
+  *Failed to update index: …* on an error.
+- **Uses**: `changes.show`, `changes.manage-locally-ignored`.
+- **Tested by**: `tests/discard_invariants.rs::the_apps_list_of_files_marked_assume_unchanged_is_gits`,
+  `tests/sparse_locally_ignored.rs::a_sparse_checkout_s_files_are_not_locally_ignored`,
+  `app/e2e_tests/changes.rs::e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view`.
+
+Acceptance:
+
+- [ ] *Assume Unchanged (--assume-unchanged)* on `config.json` runs `git update-index --assume-unchanged --
+      config.json`, and the file leaves Unstaged and appears in **Locally Ignored Files** with *assumed*.
+- [ ] ✕ on that row runs `git update-index --no-assume-unchanged -- config.json`.
+- [ ] A file marked skip-worktree shows *skipped*.
+
+### `changes.manage-locally-ignored` — Locally Ignored Files dialog
+
+Lists every file marked assume-unchanged or skip-worktree, with a filter and a way to track each one again.
+
+- **Kind**: View
+- **Function**: `PromptModal::LocallyIgnoredFiles` (`crates/ctrlgit-ui/src/app/prompt_modal.rs`), filled by
+  `ctrlgit_core::ops::list_locally_ignored_files(root) -> AppResult<Vec<LocalIgnoredFile>>`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/actions.rs` (`PaletteCommand::ManageLocallyIgnored`, `read_then`).
+- **Entry points**: the command palette.
+- **Commands**: `PaletteCommand::ManageLocallyIgnored` (*Git: Manage Locally Ignored Files (Assume-Unchanged /
+  Skip-Worktree)…*).
+- **Offered when**: a repository is open.
+- **Reads**: the index in process, or `git ls-files -v -z` (`h` assume-unchanged, `S` skip-worktree, `s` both); in a
+  sparse checkout the skip-worktree files git manages are left out.
+- **Thread**: *background* read (`read_then`); the dialog opens when it arrives.
+- **Danger**: None.
+- **Undo**: not applicable.
+- **After**: rows with *[ASSUMED]* or *[SKIPPED]* and **Track File**; **Restore All Files** clears both kinds (as
+  `changes.clear-locally-ignored`); *"No files are currently marked as assume-unchanged or skip-worktree."* when empty.
+- **Uses**: `changes.mark-locally-ignored`, `changes.clear-locally-ignored`.
+- **Tested by**: `app/e2e_tests/branches.rs::e2e_locally_ignored_files_stay_inside_the_inspector`,
+  `app/e2e_tests/layout.rs::e2e_the_sidebar_and_the_ignored_files_dialog_keep_their_buttons_clear_of_the_scroll_bar`.
+
+Acceptance:
+
+- [ ] With `a.txt` assumed and `b.txt` skipped, the dialog lists `[ASSUMED] a.txt` and `[SKIPPED] b.txt`.
+- [ ] Typing `b` in *Filter* leaves only `b.txt`.
+- [ ] **Track File** on `a.txt` runs `git update-index --no-assume-unchanged -- a.txt` and closes the dialog.
+- [ ] With nothing marked the dialog says *No files are currently marked as assume-unchanged or skip-worktree.*
+
+### `changes.clear-locally-ignored` — Clear every assume-unchanged or skip-worktree mark
+
+Takes the mark off every file at once, so git looks at their local changes again.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::clear_all_assume_unchanged(root) -> AppResult<usize>`,
+  `ctrlgit_core::ops::clear_all_skip_worktree(root) -> AppResult<usize>` (`ops/index.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/actions.rs` (`PaletteCommand::ClearAssumeUnchanged`,
+  `ClearSkipWorktree`); `app/graph_tab.rs` (`InspectorAction::ClearAllLocallyIgnored`); the dialog's **Restore All
+  Files**.
+- **Entry points**: **Restore all** in the Locally Ignored Files header (both kinds); **Restore All Files** in the
+  dialog; the command palette (one kind each).
+- **Commands**: `PaletteCommand::ClearAssumeUnchanged` (*Git: Clear All Assume-Unchanged Files*),
+  `PaletteCommand::ClearSkipWorktree` (*Git: Clear All Skip-Worktree Files*).
+- **Offered when**: a repository is open.
+- **Reads**: `list_locally_ignored_files`, as `changes.manage-locally-ignored`.
+- **Plan**: `git update-index --no-assume-unchanged -- <path>…` / `git update-index --no-skip-worktree -- <path>…`,
+  batched; nothing when no file is marked.
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: None: no content changes.
+- **Undo**: none; each file can be marked again.
+- **After**: *Cleared N assume-unchanged file(s)*, *Cleared N skip-worktree file(s)*, or *Restored tracking for N
+  assume-unchanged and M skip-worktree file(s)*; *Failed to clear assume-unchanged files: …*.
+- **Uses**: `changes.manage-locally-ignored`, `large-repo.sparse-folders`.
+- **Tested by**: *none* for the palette commands;
+  `tests/sparse_locally_ignored.rs::a_sparse_checkout_s_files_are_not_locally_ignored` covers the list they read.
+- **Differs**: the two palette commands have no `unavailable` rule (`PaletteCommand::unavailable`,
+  `modals/command_palette.rs:923`, has no arm for them, and `PaletteContext` holds no count of marked files): with no
+  file marked they are listed as runnable and run a job that says *Cleared 0 assume-unchanged file(s)*
+  (feature-completeness, section 1).
+
+Acceptance:
+
+- [ ] With 2 files assumed, *Git: Clear All Assume-Unchanged Files* says *Cleared 2 assume-unchanged file(s)* and
+      both are back in Unstaged if changed.
+- [ ] **Restore all** clears both kinds and says *Restored tracking for 2 assume-unchanged and 1 skip-worktree
+      file(s)*.
+- [ ] In a sparse checkout the skip-worktree entries git set for the folders left out are not cleared.
+
+### `changes.add-to-gitignore` — Add a file, extension or folder to .gitignore
+
+Keeps a file, every file of its extension, or a folder out of the repository's changes by appending a pattern to the
+`.gitignore` at the top of the working tree.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::add_to_gitignore(root, pattern) -> AppResult<()>`,
+  `ctrlgit_core::ops::add_patterns_to_gitignore(root, patterns) -> AppResult<()>`, patterns from
+  `GitignoreOptions::for_path` and `gitignore_path_pattern` (`crates/ctrlgit-core/src/ops/gitignore.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/inspector/mod.rs` `render_gitignore_menu`, `inspector/file_tree.rs` (a
+  folder), `app/graph_tab.rs` (`InspectorAction::AddToGitignore`, `AddToGitignoreMultiple`), `app/nested_repos.rs`.
+- **Entry points**: a file's right-click menu, *Add to .gitignore* → *File '/src/a.log'*, *All '*.log' Files*,
+  *Directory '/src/'*, *Top Directory '/target/'*; *Add N Selected Files* for a selection; a folder's menu in the tree;
+  a nested repository's row.
+- **Plan**: no git: reads `.gitignore`, appends each pattern not already on a line, writes it back (created if
+  missing; CRLF kept when the file uses it).
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: None.
+- **Undo**: none; edit `.gitignore`.
+- **After**: *Added '<pattern>' to .gitignore* / *Added N pattern(s) to .gitignore*; the refresh drops the matching
+  untracked files from Unstaged; *Failed to update .gitignore: …*.
+- **Tested by**: `app/e2e_tests/changes.rs::e2e_add_untracked_file_to_gitignore_from_context_menu`,
+  `app/e2e_tests/changes.rs::e2e_add_extension_and_directory_to_gitignore`,
+  `src/ops/tests.rs::gitignore_patterns_name_one_file_literally`,
+  `src/ops/tests.rs::test_add_to_gitignore_creates_and_appends`,
+  `src/ops/tests.rs::test_gitignore_options_for_various_paths`.
+
+Acceptance:
+
+- [ ] *File* on `pages/[id].tsx` appends `/pages/\[id\].tsx`, which matches that file only.
+- [ ] Adding a pattern already present leaves `.gitignore` unchanged.
+- [ ] A `.gitignore` with CRLF line endings gets the new line with `\r\n`.
+- [ ] *All '*.log' Files* hides every untracked `.log` file from Unstaged after the refresh.
+
+### `changes.refresh-git-view` — Refresh Git's view of the working tree
+
+Rewrites the index from the files, without git's untracked cache and file system monitor, when `git status` lists
+files that are gone or misses new ones; for CtrlGit and for git in a terminal.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::refresh_git_view(root) -> AppResult<String>`
+  (`crates/ctrlgit-core/src/ops/git_view.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/git_view.rs`: `refresh_git_view`, `render_git_view_note`; the
+  *Repository* menu (`app/top_bar.rs`).
+- **Entry points**: the note above the graph **Git's view of the working tree is out of date** with **Refresh Git's
+  View** and **Dismiss**; **Refresh Git's View** in the *Repository* menu; the command palette.
+- **Commands**: `PaletteCommand::RefreshGitView` (*Git: Refresh Git's View of the Working Tree (git status without its
+  caches)*).
+- **Offered when**: always with a repository open; the note when the refresh found `git status` out of date
+  (`WorkingState::git_view_out_of_date`, with a sparse index).
+- **Plan**: `git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain` with
+  `GIT_OPTIONAL_LOCKS=1`, so the index is written; then, with in-process reads on, the status read in process, by git
+  and in process again to judge.
+- **Thread**: *background*, the repository's job queue.
+- **Danger**: None; the configuration is not changed.
+- **Undo**: not applicable.
+- **After**: *Git's view of the working tree is up to date: git status sees the files as they are*; the note goes.
+- **Refuses**: *"Could not refresh Git's View of the working tree: git status still disagrees with the files: another
+  git may be writing the index (.git/index.lock). Try again once it is done."*
+- **Uses**: `repo.refresh`, `large-repo.performance-report`.
+- **Tested by**: `tests/refresh_git_view.rs::refresh_git_view_repairs_a_stale_untracked_cache`,
+  `tests/refresh_git_view.rs::refresh_git_view_repairs_a_change_the_monitor_missed_for_git_in_a_terminal`,
+  `tests/refresh_git_view.rs::refresh_git_view_clears_the_verdict_on_gits_view`,
+  `app/e2e_tests/palette.rs::e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal`,
+  `app/e2e_tests/changes.rs::e2e_repository_health_refreshes_gits_view`,
+  `app/e2e_tests/palette.rs::e2e_the_palette_turns_on_neither_the_untracked_cache_nor_the_monitor`.
+
+Acceptance:
+
+- [ ] After a folder's mtime is put back over a deleted untracked file, *Git: Refresh Git's View…* makes `git status
+      --porcelain` stop listing it.
+- [ ] It runs `git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain` and leaves
+      `core.untrackedCache` and `core.fsmonitor` as they were.
+- [ ] The status says *Git's view of the working tree is up to date: git status sees the files as they are*.
+- [ ] **Dismiss** hides the note until the refresh finds git out of date again.
