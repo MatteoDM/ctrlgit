@@ -24,8 +24,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   it was measured in (CtrlGit, git, system, processor, antivirus, repository, settings) in a block of its
   own, how it was measured and the notes. The text copied to the clipboard is plain text with the same
   columns aligned. The measures are unchanged.
+- **Dragging a branch onto another offers what moves which branch, both ways**: the branch behind is
+  fast-forwarded whichever of the two you drag, so `main` dropped on `origin/main` after a fetch offers
+  *Fast-forward 'main' to 'origin/main'* (it offered a rebase, a merge and a force push), and `main` dropped on
+  a local branch ahead of it is fast-forwarded too. The menu leaves out what would do nothing (a merge or a
+  rebase that is the same fast-forward, *Push … and set upstream* to the branch already tracked, a pull request
+  with no commits) and the plain push of diverged branches git would refuse, saying to merge or rebase first. A
+  branch dropped on a remote's row acts as on the remote branch of its name, and is published there when there
+  is none.
+- **A force push from the drop menu asks first**: *Force Push (with lease)* opens **Confirm Force Push**, which
+  says which remote branch it replaces, as every other force push does.
 
 ### Fixed
+- **Dropping a remote branch on a local branch ahead of it offers to push the local one there**: the push was
+  offered when the local branch was behind, where it had nothing to send.
+- **A local branch named `LOCAL`, or like a remote, is a branch when another is dropped on it**: it was taken for
+  the LOCAL header or the remote's row.
 - **The Performance Report never writes a value over its limit as the limit**: 100.4 ms against 100 ms
   was written "100 ms" with *FAIL*; it is now "100.4 ms".
 - **The Performance Report names no folder of a linked worktree**: an error about a linked worktree's

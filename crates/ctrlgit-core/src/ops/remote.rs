@@ -1136,12 +1136,15 @@ fn lease_on_integrated_tip(
             .unwrap_or_else(|_| "some".to_string());
         return Err(AppError::GitError(format!(
             "'{remote_branch}' has {unseen} commit(s) that '{branch}' never contained, probably \
-             pushed by someone else: a force push would delete them. Pull them first, or use \
-             Force (--force) if they must go."
+             pushed by someone else: a force push would delete them.{UNLEASED_FORCE_HINT}"
         )));
     }
     Ok(format!("--force-with-lease={remote_ref}:{tip}"))
 }
+
+/// What a lease refused for commits the branch never had suggests: where no plain `--force` is
+/// offered (the drop menu's force push), the caller says something else instead.
+pub const UNLEASED_FORCE_HINT: &str = " Pull them first, or use Force (--force) if they must go.";
 
 /// How many of the commits only the remote has [`explain_push_refusal`] lists.
 pub const REFUSAL_LIST: usize = 200;

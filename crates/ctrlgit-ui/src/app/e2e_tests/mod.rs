@@ -2221,6 +2221,7 @@ impl egui::DroppedFile for DroppedPath {
 mod autostash;
 mod autostash_config;
 mod bench;
+mod branch_drag_and_drop;
 mod branches;
 mod changes;
 mod ci;

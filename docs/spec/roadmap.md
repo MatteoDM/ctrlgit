@@ -28,13 +28,13 @@ code is right), with the tests of its acceptance lines; then set the card *Docum
 
 - [x] The `verify` skill runs `docs/spec/check.sh` (the options of R2.6 and R8.6), and it says *no problems*.
 - [x] `AGENTS.md` says that a visible change updates its card, the user guide and the CHANGELOG in the same commit.
-- [ ] Matteo has read the [open questions](decisions.md#open-questions) Q11–Q13, which M1 needs.
+- [ ] Matteo has read the [open questions](decisions.md#open-questions) Q11–Q12, which M1 needs (Q13 is D25).
 
 ## M1 — Nothing lost without asking
 
 **Goal**: no action loses work, or acts on another remote than the one it names, without saying so first; Undo does
 exactly what it says.
-**Depends on**: [M0](#m0--the-workshop); Q12 and Q13 answered.
+**Depends on**: [M0](#m0--the-workshop); Q12 answered (Q13 is D25).
 **Status**: planned
 
 ### Features
@@ -55,7 +55,7 @@ exactly what it says.
 ### Beyond the cards
 
 - **Risks**: RS1, RS2, RS9.
-- **Decisions**: settles Q12 (cherry-pick) and Q13 (force push from the drop menu), each with a new decision.
+- **Decisions**: settles Q12 (cherry-pick) with a new decision; Q13 (force push from the drop menu) is D25.
 
 ### Exit criteria
 

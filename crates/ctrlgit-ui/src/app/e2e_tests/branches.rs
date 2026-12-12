@@ -555,7 +555,8 @@ fn e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward() {
                 (menu.source.as_str(), menu.target.as_str()),
                 ("topic", "main")
             );
-            assert!(d.has("\u{E280} Merge 'topic' into 'main'"));
+            // The merge would be the same fast-forward: not offered.
+            assert!(!d.has("\u{E280} Merge 'topic' into 'main'"));
             d.click_label("\u{E6A6} Fast-forward 'main' to 'topic'");
             d.run_until("main to be fast-forwarded", |app| {
                 app.branch_drop_menu.is_none()

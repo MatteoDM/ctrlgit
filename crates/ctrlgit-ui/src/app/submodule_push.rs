@@ -481,7 +481,13 @@ impl CtrlGitApp {
                             set_upstream,
                             force,
                         )
-                        .map_err(|e| e.to_string())
+                        // The drop menu's dialog has no plain `--force` to point to.
+                        .map_err(|e| {
+                            e.to_string().replace(
+                                ctrlgit_core::ops::UNLEASED_FORCE_HINT,
+                                " Merge or rebase them first: nothing was pushed.",
+                            )
+                        })
                     })
                     .map(|message| with_first(first_pushed, message))
                     .map_err(|e| format!("Push of '{local}' to {remote}/{target} failed: {e}"))

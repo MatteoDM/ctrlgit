@@ -32,7 +32,7 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 | :--- | :--- | :--- | :--- |
 | 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | fatta: la ricerca dei non tracciati su più thread (`git::untracked_walk`); nodo Windows da 1,64–1,71 × a 1,04–1,16 ×, Linux da 1,03–1,12 × a 0,88–0,91 × ([`MISURA_FASE1_0.32.md`](MISURA_FASE1_0.32.md)); resta in roadmap la misura del PC di lavoro |
 | 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | fatta: la finestra è una tabella (misura, valore, soglia, esito *pass*/*near*/*FAIL* nei colori del tema) con il contesto in un blocco suo; il testo copiato ha le colonne allineate; entrano i minori 15, 16, 25 e 26 della revisione della 0.31; i `#[allow(non_snake_case)]` sono per file o modulo di test |
-| 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | da fare |
+| 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | fatta: ricerca con le fonti in [`RICERCA_TRASCINAMENTO_0.32.md`](RICERCA_TRASCINAMENTO_0.32.md); il ramo indietro si porta avanti in tutti e due i versi (`main` su `origin/main` offre *Fast-forward 'main' to 'origin/main'*), il menu non offre ciò che non fa niente né i push che git rifiuta, il *Push* di un remoto su un locale avanti (era offerto quando il locale era indietro), la riga di un remoto come il ramo remoto del suo nome; Q13 → D25, il *Force Push* del menu apre **Confirm Force Push**; entra la voce del ramo chiamato `LOCAL`; restano in roadmap il ramo su un commit o un tag e `merge.ff=false` |
 | 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | da fare |
 | 5 | Il conflitto e il rebase fermo: la vista che si apre da sola e lo scorrimento dell'*Output* | M | da fare |
 | 6 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
@@ -195,5 +195,14 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
 - 12/12/2026, fase 2: l'area della tabella ha un'altezza fissa (lo schermo meno il resto della finestra):
   con un'area ristretta al contenuto egui lasciava la finestra più bassa del contenuto e *Close* finiva
   fuori. Una finestra riaperta riparte dalla cima della tabella.
+- 12/12/2026, Matteo (fase 3): approvata la tabella di
+  [`RICERCA_TRASCINAMENTO_0.32.md`](RICERCA_TRASCINAMENTO_0.32.md): ogni voce dice il ramo che cambia, il
+  ramo indietro si porta avanti qualunque dei due si trascini, niente voci che non fanno niente né push che
+  git rifiuta; **Q13**: il *Force Push (with lease)* del menu apre **Confirm Force Push** (D25); il ramo su
+  un commit o un tag resta in roadmap.
+- 12/12/2026, fase 3, dalla contro-revisione: il *Force Push* non c'è quando il ramo locale è solo
+  indietro rispetto al remoto (il lease lo rifiuterebbe sempre: il ramo non ha mai avuto quei commit);
+  il rifiuto del lease dal menu dice di fare merge o rebase, non di usare il `--force` che il dialogo
+  lì non offre.
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
   nodo Linux; si guarda nella fase 7.

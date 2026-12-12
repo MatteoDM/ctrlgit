@@ -23,7 +23,7 @@ Milestone [M0](roadmap.md#m0--the-workshop) is in progress.
 | [code-rules.md](code-rules.md) | The numbered rules of the code, each with its source and whether a tool enforces it. |
 | [platform.md](platform.md) | What is asked of Windows, Linux and macOS, and how. |
 | [testing.md](testing.md) | The kinds of tests, throwaway repositories, what a change runs before it is committed, what no test reaches. |
-| [decisions.md](decisions.md) | The decisions (D1–D24), reconstructed from the history, and the open questions (Q1–Q13). |
+| [decisions.md](decisions.md) | The decisions (D1–D25), reconstructed from the history, and the open questions (Q1–Q12). |
 | [security.md](security.md) | The threat model: boundaries, threats, mitigations, secrets, what is not defended. |
 | [data.md](data.md) | What CtrlGit keeps between runs, where, in which format, and what happens to a damaged or newer file. |
 | [quality.md](quality.md) | The qualities that matter most and their scenarios (QA1–QA65), each with its test or "no test". |

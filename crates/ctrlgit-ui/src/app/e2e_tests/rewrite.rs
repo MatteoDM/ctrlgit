@@ -584,10 +584,12 @@ fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
                 ("feature", "origin/main")
             );
 
-            // Both rebase, merge, push and compare are offered
+            // They have diverged: rebase, merge and the force push are offered, not the plain
+            // push git would refuse.
             assert!(d.has("\u{E026} Rebase 'feature' onto 'origin/main'"));
             assert!(d.has("\u{E280} Merge 'origin/main' into 'feature'"));
-            assert!(d.has("\u{E4C0} Push 'feature' to 'origin/main'"));
+            assert!(d.has("\u{E4E0} Force Push (with lease) 'feature' to 'origin/main'"));
+            assert!(!d.has("\u{E4C0} Push 'feature' to 'origin/main'"));
 
             // Click Rebase
             d.click_label("\u{E026} Rebase 'feature' onto 'origin/main'");

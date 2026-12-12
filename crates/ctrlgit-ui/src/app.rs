@@ -2562,6 +2562,7 @@ impl CtrlGitApp {
                         reason: force_push_reason(&branch, destination),
                         branch,
                         replace: None,
+                        dropped: None,
                     },
                 );
             },
@@ -6900,6 +6901,7 @@ mod tests {
             branch: "feature".into(),
             reason: "Remote contains additional commits".into(),
             replace: None,
+            dropped: None,
         });
 
         for (tab, width) in [

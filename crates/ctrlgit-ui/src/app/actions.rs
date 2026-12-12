@@ -800,6 +800,40 @@ impl CtrlGitApp {
             DropAction::InteractiveRebase { branch, onto } => {
                 self.open_onto_rebase_editor(branch, onto);
             }
+            // A force push replaces commits on the remote: asked in *Confirm Force Push* first,
+            // as from every other entry (guide §7; decision of Q13).
+            DropAction::Push {
+                local,
+                remote,
+                remote_branch,
+                set_upstream,
+                force: true,
+            } => {
+                let replaced = format!("{remote}/{remote_branch}");
+                let reason = format!(
+                    "Replaces '{replaced}' with '{local}': the commits only '{replaced}' has are deleted from it. Force with Lease refuses when one of them was never in '{local}' (someone else's), or when the remote changed since it was last fetched."
+                );
+                let root = self.repo_root.clone();
+                self.open_dialog(
+                    root.clone(),
+                    PromptModal::ForcePushConfirm {
+                        branch: local.clone(),
+                        reason,
+                        replace: None,
+                        dropped: Some(DroppedForcePush {
+                            root,
+                            request: PushRequest::Branch {
+                                label,
+                                local,
+                                remote,
+                                target: remote_branch,
+                                set_upstream,
+                                force: true,
+                            },
+                        }),
+                    },
+                );
+            }
             DropAction::Push {
                 local,
                 remote,

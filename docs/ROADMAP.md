@@ -147,17 +147,6 @@ Tra parentesi, i client che ce l'hanno.
   lettura, sul nodo Windows; il comportamento rispetta la skill `git-semantics` (un `git status`
   da terminale fa lo stesso). **S–M.**
 
-- [ ] **Il trascinamento dei rami: quale ramo va su quale** (chiesto da Matteo il 12/12/2026; piano della
-  0.32, fase 3). Oggi, con `main` indietro, il *Fast-forward* si ottiene trascinando `origin/main` su `main`;
-  a Matteo veniva naturale il contrario (portare `main` "avanti" verso `origin/main`). Nei client di
-  riferimento (Client A, Client D) il ramo su cui si lascia è il bersaglio che cambia, quindi il verso di
-  oggi è quello di un merge; trascinare `main` su `origin/main`, però, oggi non offre il *Fast-forward*.
-  **Fatto quando** una ricerca sui client di riferimento (documentazione e prova, con i pseudonimi) dice per
-  ogni coppia (locale/locale, remoto/locale, locale/remoto, riga di un remoto, intestazione LOCAL, un
-  commit come bersaglio) che cosa offrono e in che verso; ogni combinazione di CtrlGit è rivista con
-  quella tabella e le voci del menu dicono sempre chi cambia (*Fast-forward 'main' to 'origin/main'*), in
-  tutti e due i versi dove ha senso; la domanda Q13 di `docs/spec/decisions.md` (*Force Push* del menu senza
-  conferma) ha la risposta di Matteo; scheda `branch.drag-and-drop` e guida aggiornate.
 - [ ] **Un conflitto o un rebase fermo non porta alla vista dei conflitti** (chiesto da Matteo il
   12/12/2026, con un video di un rebase di 312 commit fermo su un `.po` con 111 conflitti; piano della
   0.32, fase 5). Quando un merge, un rebase (anche interattivo), un cherry-pick o un revert si ferma, la
@@ -812,6 +801,25 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **Un ramo trascinato su un commit o su un tag** (dalla ricerca della fase 3 della 0.32,
+  [`reviews/RICERCA_TRASCINAMENTO_0.32.md`](reviews/RICERCA_TRASCINAMENTO_0.32.md)). Oggi un ramo si lascia
+  solo su un altro ramo, sulla riga di un remoto o sull'intestazione LOCAL; Client A offre *Reset X to
+  this commit* e *Rebase X onto this commit*, Client E *update-ref* o *reset* (il ramo trascinato si
+  sposta). È una funzione nuova, con la sua conferma per un reset che perde commit. **Fatto quando** un
+  ramo lasciato sul pallino di un commit o sull'etichetta di un tag offre lo spostamento del ramo
+  (fast-forward quando lo è, altrimenti un reset con conferma) e il rebase su quel commit, con e2e. **M.**
+- [ ] **Confirm Force Push con un lease su un commit mostrato offre ancora *Force (--force)***
+  (contro-revisione della fase 3 della 0.32, letto e non provato; c'era già prima): con `replace`
+  (*Replace the Remote Branch* per commit che il ramo non ha mai avuto) il pulsante *Force (--force)*
+  manda `PushRequest::Force` con `root: None`, cioè il ramo del repository mostrato in quel momento,
+  non per forza quello della domanda. **Fatto quando** quel pulsante agisce solo nel repository della
+  domanda (come *Force with Lease*), con un e2e che cambia scheda prima del clic. **S.**
+- [ ] **Il trascinamento con `merge.ff=false`** (fase 3 della 0.32): quando il bersaglio è indietro il
+  menu offre solo il *Fast-forward*, perché `git merge` farebbe lo stesso; con `merge.ff=false` (o
+  `branch.<b>.mergeOptions=--no-ff`) quel merge farebbe invece un commit di merge, che dal
+  trascinamento non si ottiene più (resta *Merge … into current* nel menu del ramo). **Fatto quando**
+  il menu legge quella config fuori dal frame e offre anche *Merge* in quel caso, con un test. **S.**
+
 - [ ] **Righe di comando che crescono con la lista, rimaste** (fase 4 della 0.31: la ricerca dopo la
   correzione del rebase con 800 e più commit, che ha messo su `--stdin` o a lotti piano del rebase,
   *Interactive Cherry-Pick*, revert, stash di molti file, ricerca, rami nascosti del grafo e
@@ -1061,11 +1069,6 @@ Pull request e CI (dallo stesso piano):
   (stessa revisione, minore 25; riprodotto due volte): quello che si scrive diventa una ricerca di
   file (`abc>`). **Fatto quando** `open()` porta il cursore in fondo e un e2e lo prova dopo
   *Interactive Rebase Current Branch onto…*. **S.**
-
-- [ ] **Un ramo locale chiamato `LOCAL` o come un remoto, come bersaglio del trascinamento**
-  (contro-revisione del 05/12/2026, c'era già prima): `drop_menu_offers` lo prende per l'intestazione
-  LOCAL o per il gruppo del remoto (`origin`), perché il bersaglio non distingue una sezione da un
-  ramo.
 
 - [ ] **Fiducia oltre il controllo all'apertura** (tolto il 30/11/2026 dal piano
   [`PIANO_RISTRUTTURAZIONE_PASSI_2_4.md`](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md), che nella sezione
