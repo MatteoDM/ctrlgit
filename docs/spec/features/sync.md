@@ -385,7 +385,8 @@ commits the branch never had.
 - **Implemented in**: `CtrlGitApp::open_force_push` and `force_push_reason` (`crates/ctrlgit-ui/src/app.rs`),
   `PromptModal::ForcePushConfirm` (`app/prompt_modal.rs`), `PushRequest::Force` (`app/submodule_push.rs`).
 - **Entry points**: **Force Push…** in the Push button's right-click menu and in the *Repository* menu; **Force Push
-  branch...** in a branch's menu; **Force Push…** in **Push Rejected**; the palette.
+  branch...** in a branch's menu; **Force Push…** in **Push Rejected**; *Force Push (with lease)* of the drop menu
+  (`branch.drag-and-drop`), which asks about the remote branch dropped on and has no plain `--force`; the palette.
 - **Commands**: `PaletteCommand::ForcePush` (*Git: Force Push Current Branch…*).
 - **Asks**: **Confirm Force Push**: *Force Push Confirmation Required*, then where it goes (*Replaces '<origin/b>' with
   '<b>': the commits only '<origin/b>' has are deleted from it. Force with Lease refuses when one of them was never in

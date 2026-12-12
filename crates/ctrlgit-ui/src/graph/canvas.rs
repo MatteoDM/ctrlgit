@@ -517,6 +517,7 @@ fn ref_label_chip(
                     target: crate::branch_menu::BranchDragPayload {
                         name: branch.name.clone(),
                         remote: false,
+                        section: false,
                     },
                 }));
             } else if resp.double_clicked() {
@@ -534,6 +535,7 @@ fn ref_label_chip(
                     target: crate::branch_menu::BranchDragPayload {
                         name: rb.name.clone(),
                         remote: true,
+                        section: false,
                     },
                 }));
             }

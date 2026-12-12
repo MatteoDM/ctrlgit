@@ -118,7 +118,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`branch.fast-forward`](branch.md#branchfast-forward--fast-forward-a-branch) | Fast-forward a branch | Operation | — | Documented |
 | [`branch.clean-up`](branch.md#branchclean-up--clean-up-merged-and-gone-branches) | Clean up merged and gone branches | Operation | — | Documented |
 | [`branch.tracking-status`](branch.md#branchtracking-status--ahead-and-behind-of-each-branch) | Ahead and behind of each branch | View | — | Documented |
-| [`branch.drag-and-drop`](branch.md#branchdrag-and-drop--drag-a-branch-onto-another) | Drag a branch onto another | View | M1 | Differs |
+| [`branch.drag-and-drop`](branch.md#branchdrag-and-drop--drag-a-branch-onto-another) | Drag a branch onto another | View | M1 | Documented |
 
 ## Working changes
 

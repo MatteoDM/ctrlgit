@@ -522,6 +522,9 @@ pub enum PromptModal {
         /// branch never had): *Force with Lease* then pushes with `ops::push_replacing`, in that
         /// repository only.
         replace: Option<ForceReplace>,
+        /// The drop menu's force push of a local branch onto a remote branch: *Force with Lease*
+        /// runs it, and there is no plain `--force` for it.
+        dropped: Option<DroppedForcePush>,
     },
     /// A push stopped before git ran because the commits it sends record submodule commits no
     /// remote of the submodule has: push them first, push anyway, or cancel.
@@ -735,6 +738,14 @@ pub struct ForceReplace {
     pub root: String,
     pub remote_branch: String,
     pub tip: String,
+}
+
+/// The drop menu's *Force Push (with lease)* of a local branch onto a remote branch, in the
+/// repository it was dropped in: leased on a tip the branch contained (`ops::push_branch_to`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedForcePush {
+    pub root: String,
+    pub request: PushRequest,
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -4079,6 +4090,7 @@ Commits on your local branches will not be affected."
                                             _ => "The remote has commits your branch doesn't have. A force push deletes them from the remote.".to_string(),
                                         },
                                         replace: None,
+                                        dropped: None,
                                     });
                                 }
                             });
@@ -4178,6 +4190,7 @@ Commits on your local branches will not be affected."
                                             remote_branch: remote_branch.clone(),
                                             tip: refusal.tip.clone(),
                                         }),
+                                        dropped: None,
                                     });
                                 } else if force_clicked {
                                     let request = PushRequest::Replace {
@@ -4414,7 +4427,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::ForcePushConfirm { branch, reason, replace } => {
+                    PromptModal::ForcePushConfirm { branch, reason, replace, dropped } => {
                         ui.set_min_width(400.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
@@ -4462,12 +4475,19 @@ Commits on your local branches will not be affected."
                                 let btn_safe = solid_button("Force with Lease (Safe)", Tone::Warning);
 
                                 let safe_hover = match replace {
+                                    _ if dropped.is_some() => "Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't fetched (--force-with-lease)".to_string(),
                                     Some(target) => format!("Overwrite '{}' only while it is still at {}, the commit listed: refuses if anyone pushed since it was last fetched (--force-with-lease)", target.remote_branch, &target.tip[..target.tip.len().min(7)]),
                                     None => "Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't pulled, even after a background fetch (--force-with-lease)".to_string(),
                                 };
                                 if ui.add(btn_safe).on_hover_text(safe_hover).clicked() {
-                                    *run = Some(match replace {
-                                        Some(target) => DialogRun::Push {
+                                    *run = Some(match (dropped.as_ref(), replace.as_ref()) {
+                                        (Some(dropped), _) => DialogRun::Push {
+                                            root: Some(dropped.root.clone()),
+                                            request: dropped.request.clone(),
+                                            first: SubmodulesFirst::Check,
+                                            on_branch: None,
+                                        },
+                                        (None, Some(target)) => DialogRun::Push {
                                             root: Some(target.root.clone()),
                                             request: PushRequest::Replace {
                                                 branch: branch.clone(),
@@ -4477,7 +4497,7 @@ Commits on your local branches will not be affected."
                                             first: SubmodulesFirst::Check,
                                             on_branch: None,
                                         },
-                                        None => DialogRun::Push {
+                                        (None, None) => DialogRun::Push {
                                             root: None,
                                             request: PushRequest::Force { branch: branch.clone(), flag: "--force-with-lease".to_string() },
                                             first: SubmodulesFirst::Check,
@@ -4496,7 +4516,9 @@ Commits on your local branches will not be affected."
                                 )
                                 .fill(egui::Color32::TRANSPARENT);
 
-                                if ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
+                                // The drop menu's push is leased only: `--force` there would
+                                // push the branch checked out, not the one dropped.
+                                if dropped.is_none() && ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
                                     let request = PushRequest::Force { branch: branch.clone(), flag: "--force".to_string() };
                                     *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check, on_branch: None });
                                     close = true;

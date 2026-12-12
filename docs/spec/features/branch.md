@@ -603,51 +603,86 @@ Acceptance:
 
 ### `branch.drag-and-drop` — Drag a branch onto another
 
-Dropping a branch (chip or sidebar row) on another opens a menu of the actions that make sense for the two.
+Dropping a branch (chip or sidebar row) on another opens a menu of the actions that make sense for the two. Each entry
+names the branch it changes; the branch behind is fast-forwarded whichever of the two was dragged.
 
 - **Kind**: View
 - **Function**: `crate::branch_menu::drop_menu_for(repo, ancestry, source, target, pos) -> BranchDropMenu` and
   `render_drop_menu` (`crates/ctrlgit-ui/src/branch_menu.rs`).
 - **Implemented in**: `BranchAction::Dropped` and `CtrlGitApp::run_drop_action` (`app/actions.rs`).
 - **Entry points**: a drag from a chip or a row of LOCAL or REMOTE onto a chip, a row, a remote's row or the LOCAL
-  header.
-- **Offered when**: local onto local: *Fast-forward*, *Merge*, *Rebase* (both ways), *Interactive Rebase…*, each only
-  when it would do something; remote onto local: *Rebase*, *Interactive Rebase…*, *Merge*, *Fast-forward*, *Push*
-  back when the local one is ahead, *Compare*, *Create Pull Request…*; local onto remote: *Rebase*, *Interactive
-  Rebase…*, *Merge '<origin/b>' into '<b>'*, *Push '<b>' to '<origin/x>'*, *Push … and set upstream to …*, *Force Push
-  (with lease) '<b>' to '<origin/x>'* (as the two branches' ancestry allows), *Compare*, *Create Pull Request…*; local
-  onto a remote's row: the three pushes and *Compare*; remote onto the LOCAL header: *Check out '<b>' (tracking
-  '<origin/b>')*. Actions on a branch checked out in another worktree are left out and the menu says why. *Create Pull
-  Request…* is left out with `ctrlgit.forge.pullRequests` off.
+  header. The target says whether it is a section or a branch, so a local branch named `LOCAL` or like a remote is a
+  branch.
+- **Offered when**: as the two branches stand in the loaded history; what would do nothing (a merge or a rebase that
+  is the same fast-forward, a push with nothing to send, an empty pull request) and what git refuses (a plain push of
+  diverged branches) is not offered:
+  - local onto local: the one behind gets *Fast-forward '<behind>' to '<ahead>'*, whichever was dragged, and the
+    other's own commits *Interactive Rebase…*; diverged ones get *Merge '<s>' into '<t>'*, *Rebase* and *Interactive
+    Rebase…* both ways;
+  - local `b` onto remote `origin/x`: `b` behind gets *Fast-forward 'b' to 'origin/x'* and *Compare* (no force push:
+    its lease would refuse the commits `b` never had); `b` ahead gets *Push 'b' to 'origin/x'*, *Push … and set upstream to …* (unless `b` tracks it
+    already), *Interactive Rebase…*, *Compare*, *Create Pull Request…*; diverged ones get *Merge 'origin/x' into 'b'*,
+    *Rebase*, *Interactive Rebase…*, *Force Push (with lease)*, *Compare*, *Create Pull Request…* and the note *'b' and
+    'origin/x' have diverged: merge or rebase first, or force push.*;
+  - remote `origin/x` onto local `b`: `b` behind gets *Fast-forward 'b' to 'origin/x'* and *Compare*; `b` ahead gets
+    *Push 'b' to 'origin/x'* (and *… and set upstream* unless `b` tracks it, as on the same commit), *Interactive Rebase…*, *Compare*,
+    *Create Pull Request…*; diverged ones get *Merge*, *Rebase*, *Interactive Rebase…*, *Compare*, *Create Pull
+    Request…*;
+  - remote onto remote: *Compare* and *Create Pull Request…* (no pull request when the target contains the source,
+    which the note says);
+  - two branches on one commit: the note *'<s>' and '<t>' point at the same commit.*, and *Push … and set upstream*
+    for a local branch that does not track that remote branch;
+  - local `b` onto a remote's row: as onto `origin/b` when the remote has it, else *Push* and *Push … and set
+    upstream* to publish it;
+  - remote onto the LOCAL header: *Check out '<b>' (tracking '<origin/b>')*;
+  - history not loaded: every action of the pair, both fast-forwards included; git refuses what cannot run.
+
+  Actions on a branch checked out in another worktree are left out and the menu says why. *Create Pull Request…* is
+  left out with `ctrlgit.forge.pullRequests` off.
 - **Plan**: per action: `branch.fast-forward`; a merge or rebase checks the target branch out first
   (`check_out_first`, the entry's tooltip *Checks out '<b>' first*), then `merge.into-current` / `rebase.onto`;
-  `git push [--set-upstream] [--force-with-lease=<ref>:<sha>] <remote> refs/heads/<b>:refs/heads/<x>`
-  (`ops::push_branch_to`, through `start_push` with the submodule check); `compare.show`; `pr.create`.
+  `git push [--set-upstream] <remote> refs/heads/<b>:refs/heads/<x>` (`ops::push_branch_to`, through `start_push` with
+  the submodule check); *Force Push (with lease)* opens **Confirm Force Push**, whose *Force with Lease* runs the
+  same push with `--force-with-lease=<ref>:<sha>` (refused for commits the branch never had, saying to merge or rebase
+  them first); `compare.show`; `pr.create`.
 - **Thread**: every action runs in the background.
-- **Danger**: the force push is leased on a tip the branch contained (`lease_on_integrated_tip`): commits the branch
-  never had are refused.
+- **Danger**: the force push asks first (decision D25) and is leased on a tip the branch contained
+  (`lease_on_integrated_tip`): commits the branch never had are refused. The dialog has no plain `--force` for it.
 - **Undo**: as each action's card.
 - **After**: `Esc`, a click elsewhere or *Cancel* closes the menu without running anything; it acts only on the
   repository it was opened in.
 - **Uses**: `branch.fast-forward`, `merge.into-current`, `rebase.onto`, `rebase.interactive`, `sync.push`,
-  `compare.show`, `pr.create`, `branch.track-remote`, `submodule.push-first`.
-- **Tested by**: `e2e_tests/branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
+  `sync.force-push`, `compare.show`, `pr.create`, `branch.track-remote`, `submodule.push-first`.
+- **Tested by**: `e2e_tests/branch_drag_and_drop.rs::branch_drag_and_drop__main_behind_dropped_on_origin_main_is_fast_forwarded`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__origin_main_dropped_on_main_behind_offers_only_the_fast_forward`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__origin_main_dropped_on_main_ahead_pushes_main_there`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__the_local_branch_dragged_behind_is_fast_forwarded`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_force_push_from_the_menu_asks_first`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_force_push_says_to_merge_or_rebase_first`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_branch_dropped_on_a_remote_row_acts_as_on_its_remote_branch`,
+  `crates/ctrlgit-ui/src/branch_menu.rs::branch_drag_and_drop__two_branches_on_one_commit_offer_only_the_note`,
+  `branch_menu.rs::branch_drag_and_drop__a_branch_ahead_of_its_upstream_is_pushed_without_set_upstream`,
+  `branch_menu.rs::branch_drag_and_drop__a_branch_named_like_a_section_is_a_branch`,
+  `branch_menu.rs::branch_drag_and_drop__a_remote_branch_contained_in_the_target_offers_no_pull_request`,
+  `branch_menu.rs::branch_drag_and_drop__an_unknown_history_offers_both_fast_forwards_and_the_merge`,
+  `e2e_tests/branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
   `branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
   `branches.rs::e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows`,
   `e2e_tests/remotes.rs::e2e_dragging_local_branch_onto_remote_branch_pushes_changes`,
   `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained`.
-- **Differs**: [§7](../../USER_GUIDE.md#7-safe-force-push-with-lease) promises explicit confirmation before any
-  destructive push, but *Force Push (with lease)* of the drop menu pushes at once, with no **Confirm Force Push**
-  (`app/actions.rs:803`).
 
 Acceptance:
 
 - [ ] Dropping `feature` (ahead) on `main` offers *Fast-forward 'main' to 'feature'*, which moves `main` without
-      checking it out.
+      checking it out, and no *Merge* that would be the same fast-forward.
+- [ ] Dropping `main`, behind `origin/main`, on `origin/main` offers *Fast-forward 'main' to 'origin/main'* first,
+      and neither *Rebase* nor *Merge*.
+- [ ] Dropping `origin/main` on `main` ahead of it offers *Push 'main' to 'origin/main'*.
 - [ ] Dropping a branch on a diverged branch not checked out offers *Merge*, whose tooltip says *Checks out '<b>'
       first*.
 - [ ] Dropping a local branch on `origin/x` it is ahead of offers *Push '<b>' to 'origin/x'*, which runs
-      `git push origin refs/heads/<b>:refs/heads/x`.
+      `git push origin refs/heads/<b>:refs/heads/x`; on a diverged `origin/x` it offers no plain push.
+- [ ] *Force Push (with lease)* opens **Confirm Force Push** and pushes nothing until *Force with Lease* is clicked.
 - [ ] Two branches on the same commit show *'<s>' and '<t>' point at the same commit.* and no merge.
 - [ ] `Esc` closes the menu and nothing runs.

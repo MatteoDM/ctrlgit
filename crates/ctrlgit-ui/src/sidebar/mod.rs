@@ -2307,6 +2307,7 @@ pub fn render_sidebar(
                     target: crate::branch_menu::BranchDragPayload {
                         name: "LOCAL".to_string(),
                         remote: false,
+                        section: true,
                     },
                 }));
             }
@@ -2349,6 +2350,7 @@ pub fn render_sidebar(
                         target: crate::branch_menu::BranchDragPayload {
                             name: branch_name.clone(),
                             remote: false,
+                            section: false,
                         },
                     }));
                 }
@@ -2659,7 +2661,8 @@ Push:  {push}"));
                                     source: (*payload).clone(),
                                     target: crate::branch_menu::BranchDragPayload {
                                         name: r_name_clone.clone(),
-                                        remote: false,
+                                        remote: true,
+                                        section: true,
                                     },
                                 }));
                             }
@@ -2810,6 +2813,7 @@ Push:  {push}"));
                                             target: crate::branch_menu::BranchDragPayload {
                                                 name: rb_name.clone(),
                                                 remote: true,
+                                                section: false,
                                             },
                                         }));
                                     }

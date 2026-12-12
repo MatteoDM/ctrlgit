@@ -404,6 +404,22 @@ covers the libraries but not the binary.
 *Reconstructed from the workspace `Cargo.toml`, the `performance` skill and criterion 6 of
 `docs/reviews/PROPOSTA_CRITERI_1_0.md`.*
 
+## D25 — A force push from the drop menu asks first
+
+*Force Push (with lease)* of the drop menu (`branch.drag-and-drop`) opens **Confirm Force Push**, which says which
+remote branch it replaces; *Force with Lease* there runs the push leased on a tip the branch contained, and the plain
+`--force` of that dialog is not offered for it.
+
+Why: §7 of the guide promises an explicit confirmation before any destructive push, and every other entry asks; a
+menu entry picked after a drag is easy to pick by mistake.
+
+Rejected: the menu entry as the confirmation (no reference client documents a confirmation for a force push from a
+drag; Client D keeps force as an option of its push dialog).
+
+Cost: one more click for a force push started by a drag.
+
+*Matteo, 12/12/2026 (0.32, phase 3; was Q13).*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays
@@ -440,6 +456,3 @@ covers the libraries but not the binary.
   is a rebase for git and for the window (`pick.cherry-pick`). Is that the wanted behavior (one engine for picks,
   autostash, `--update-refs`), with the banner and the guide saying so, or should it run `git cherry-pick` as a user
   would (D15)?
-- **Q13** — The drop menu's *Force Push (with lease)* pushes at once (`branch.drag-and-drop`). Is choosing it in the
-  menu the explicit confirmation §7 of the guide promises, or should it open **Confirm Force Push** as the other
-  entries do?

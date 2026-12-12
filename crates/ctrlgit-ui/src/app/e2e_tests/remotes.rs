@@ -1402,9 +1402,9 @@ fn e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on() {
             );
             let menu = d.app.branch_drop_menu.take().expect("the drop menu");
             assert!(
-                menu.actions.contains(&DropAction::Merge {
-                    source: "refs/remotes/origin/feature".to_string(),
-                    into: "origin/feature".to_string(),
+                menu.actions.contains(&DropAction::FastForward {
+                    branch: "origin/feature".to_string(),
+                    to: "refs/remotes/origin/feature".to_string(),
                 }),
                 "{:?}",
                 menu.actions
