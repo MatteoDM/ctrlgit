@@ -165,6 +165,25 @@ Tra parentesi, i client che ce l'hanno.
   quella tabella e le voci del menu dicono sempre chi cambia (*Fast-forward 'main' to 'origin/main'*), in
   tutti e due i versi dove ha senso; la domanda Q13 di `docs/spec/decisions.md` (*Force Push* del menu senza
   conferma) ha la risposta di Matteo; scheda `branch.drag-and-drop` e guida aggiornate.
+- [ ] **Un conflitto o un rebase fermo non porta alla vista dei conflitti** (chiesto da Matteo il
+  12/12/2026, con un video di un rebase di 312 commit fermo su un `.po` con 111 conflitti; piano della
+  0.32, fase 5). Quando un merge, un rebase (anche interattivo), un cherry-pick o un revert si ferma, la
+  finestra resta dov'era: la barra dice *Rebase in progress* con *Resolve Conflicts (n)*, la barra di stato
+  "Stopped on n conflicted files: resolve them (Resolve Conflicts)…", e per arrivare ai file in conflitto
+  e a *Continue Rebase* bisogna cliccare *Changes* o *Resolve Conflicts*. Va chiarito, con una ricerca
+  sui client di riferimento (Client A, Client B, Client D, Client K), che cosa si mostra da solo e quando:
+  la vista dei *Changes* con i conflitti a destra, il primo file in conflitto aperto o no, e che cosa
+  succede quando l'azione è partita da un'altra scheda o da un altro repository, o il rebase interattivo
+  si ferma su un *edit* senza conflitti. **Fatto quando** la regola, approvata da Matteo, vale per ogni
+  operazione che si ferma, con un test e2e per merge, rebase, rebase interattivo e cherry-pick.
+- [ ] **La vista dei conflitti: lo scorrimento orizzontale del pannello *Output*** (video di Matteo del
+  12/12/2026; piano della 0.32, fase 5). Scorrendo a destra e a sinistra, nel pannello in basso (*Output*,
+  il risultato) lo sfondo colorato del blocco in conflitto non arriva al bordo destro (resta una fascia
+  scura), i numeri di riga scorrono via con il testo invece di restare fermi, e la posizione a volte
+  torna a zero mentre i pannelli A e B restano scorsi. **Fatto quando** nei tre pannelli i numeri di riga
+  restano fermi, lo sfondo copre tutta la larghezza a ogni scorrimento e l'*Output* tiene la sua
+  posizione (o segue A e B, come decide la fase), provato nella finestra vera con righe più larghe del
+  pannello e con un test e2e sulla posizione.
 - [ ] **Revisione dell'interfaccia: menu, palette e impostazioni con gli occhi di un utente nuovo**
   (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
   revisioni hanno guardato se CtrlGit fa ciò che fa git, non se l'interfaccia ha senso per chi la apre la

@@ -34,9 +34,10 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 | 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | da fare |
 | 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | da fare |
 | 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | da fare |
-| 5 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
-| 6 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
-| 7 | La revisione mirata `v0.31.0..main`, poi `/release` lanciata da Matteo | M | da fare |
+| 5 | Il conflitto e il rebase fermo: la vista che si apre da sola e lo scorrimento dell'*Output* | M | da fare |
+| 6 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
+| 7 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
+| 8 | La revisione mirata `v0.31.0..main`, poi `/release` lanciata da Matteo | M | da fare |
 
 ### Fase 1: la rilettura dello stato su Windows
 
@@ -96,7 +97,18 @@ repository. Niente letture del filesystem per frame per sapere che cosa aprire.
 
 **Fatto quando** è vero il *Fatto quando* del punto.
 
-### Fase 5: la passata profonda sulla specifica
+### Fase 5: il conflitto e il rebase fermo
+
+Sono due voci di *Media priorità* nate da un video di Matteo del 12/12/2026: "Un conflitto o un rebase
+fermo non porta alla vista dei conflitti" e "La vista dei conflitti: lo scorrimento orizzontale del
+pannello *Output*". Per la prima, prima la ricerca sui client di riferimento e la regola proposta a Matteo
+**prima** di cambiare il codice (skill `git-semantics`, `feature-completeness`); per la seconda, riprodurre
+il difetto nella finestra vera (skill `run-app`) con un rebase fermo su un file con righe lunghe. Le vie
+della vista dei conflitti non devono leggere git o il disco per frame (skill `performance`).
+
+**Fatto quando** sono veri i *Fatto quando* delle due voci.
+
+### Fase 6: la passata profonda sulla specifica
 
 La specifica in `docs/spec/` (da Riccardo, in `main` dall'11/12/2026) si controlla tutta, con la skill
 `project-spec`. Lo scopo è sapere se la documentazione è completa per lo standard di quella skill, e
@@ -125,7 +137,7 @@ e le correzioni ai documenti in inglese.
 - `docs/ROADMAP.md` ha le voci delle milestone e nessun difetto sta in due posti;
 - Q11 e Q12 hanno una risposta di Matteo, o sono ancora aperte perché lui ha scelto così.
 
-### Fase 6: le git di Debian 12 e Ubuntu 24.04
+### Fase 7: le git di Debian 12 e Ubuntu 24.04
 
 È la prima fase della candidata alla 1.0 (decisione di Matteo dell'08/12/2026): i punti della voce di
 *Media priorità* "Le git più vecchie della 2.45" che toccano la 2.39 (Debian 12) e la 2.43 (Ubuntu 24.04);
@@ -141,13 +153,17 @@ il minimo provato scende a 2.39, sempre un avviso e mai un blocco.
 - `RECOMMENDED_GIT`, l'avviso, la guida e la scheda dicono 2.39;
 - la voce di roadmap si riduce a ciò che resta sotto la 2.39, o esce.
 
-### Fase 7: la revisione mirata e la release
+### Fase 8: la revisione mirata e la release
 
 La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
-`targeted-review-before-release`), le correzioni che Matteo sceglie (una fase 7b se servono), poi
+`targeted-review-before-release`), le correzioni che Matteo sceglie (una fase 8b se servono), poi
 `/release` lanciata da Matteo.
 
 ## Decisioni prese
+
+- 12/12/2026, Matteo (durante la fase 2): entra nella 0.32 la **fase 5**, il conflitto e il rebase fermo (la
+  vista che si apre da sola e lo scorrimento dell'*Output*), dal suo video; la passata sulla specifica
+  diventa la fase 6, le git vecchie la 7, la release l'8.
 
 - 12/12/2026, Matteo (con la fase 1 già partita): entrano nella 0.32 il *Performance Report* leggibile, il
   verso del trascinamento dei rami con la revisione di tutte le combinazioni, e lo stato aperto/chiuso
@@ -158,10 +174,10 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
 - 12/12/2026, Matteo: **R11.1 resta** (`area_azione__cosa`); il lint `non_snake_case`, che i nomi con
   `__` fanno scattare sotto clippy `-D warnings`, si spegne **una volta per file o modulo di test**
   (`#![allow(non_snake_case)]` in testa a un file di `tests/`, `#[allow(non_snake_case)]` su un `mod tests`),
-  mai nel codice che non è di test; i quattro `#[allow]` test per test di oggi si spostano lì. Lo fa la fase 2.
+  mai nel codice che non è di test; i quattro `#[allow]` test per test di oggi si spostano lì. Lo fa la fase 6 (la passata sulla specifica).
 - 12/12/2026, Matteo: **le decisioni si prendono solo da `docs/ROADMAP.md`**, che ha una voce per ogni
   milestone della specifica con il link a `docs/spec/roadmap.md`; **ogni difetto sta in un posto solo**;
-  il lavoro di togliere i doppioni si fa nella passata sulla specifica (fase 5).
+  il lavoro di togliere i doppioni si fa nella passata sulla specifica (fase 6).
 - 12/12/2026, Matteo (decisione che vale da prima della 0.32): **la suite completa del nodo Windows gira in
   ogni fase**, non solo prima della release (in *Come si lavora*).
 - 12/12/2026, fase 1: la strada è **la ricerca dei file non tracciati di gitoxide su un thread per
@@ -171,4 +187,4 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
   finestra ferma 5,9–14 ms invece di 4,9–9,8 ms durante il refresh di 100 000 file su Windows, è in
   `docs/ROADMAP.md` (*Media priorità*); la priorità normale è confermata da Matteo il 12/12/2026.
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
-  nodo Linux; si guarda nella fase 6.
+  nodo Linux; si guarda nella fase 7.
