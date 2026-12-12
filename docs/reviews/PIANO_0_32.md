@@ -5,6 +5,8 @@ Stato: in corso (approvato da Matteo il 12/12/2026, da `main` a `141d499d`, il m
 La 0.32 è il terzo passo del percorso verso la 1.0 in
 [`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md). Copre:
 - il criterio 3: la rilettura dello stato su Windows, l'ultima voce di *Alta priorità*;
+- tre richieste di Matteo del 12/12/2026 sull'interfaccia: il *Performance Report* leggibile, il verso del
+  trascinamento dei rami, lo stato aperto/chiuso degli alberi;
 - la passata profonda sulla specifica in `docs/spec/` (skill `project-spec`), con le due roadmap ridotte a
   una sola lista di decisioni;
 - la prima fase della candidata alla 1.0, le git di Debian 12 e Ubuntu 24.04 (criterio 2);
@@ -28,10 +30,13 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
-| 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | da fare |
-| 2 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
-| 3 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
-| 4 | La revisione mirata `v0.31.0..main`, poi `/release` lanciata da Matteo | M | da fare |
+| 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | in corso (sessione avviata il 12/12/2026) |
+| 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | da fare |
+| 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | da fare |
+| 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | da fare |
+| 5 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
+| 6 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
+| 7 | La revisione mirata `v0.31.0..main`, poi `/release` lanciata da Matteo | M | da fare |
 
 ### Fase 1: la rilettura dello stato su Windows
 
@@ -59,7 +64,39 @@ Windows": sul nodo Windows, con Defender spento, 225–230 ms in processo contro
 - il report del PC di lavoro "prima" è nel commit, e il "dopo" anche, oppure la voce resta aperta solo per lui;
 - la voce esce dalla roadmap (o si riduce a ciò che manca) ed entra nel `CHANGELOG.md`.
 
-### Fase 2: la passata profonda sulla specifica
+### Fase 2: il *Performance Report* come un rapporto
+
+È la voce di *Media priorità* "Il *Performance Report* si legge male". La finestra diventa un rapporto
+ordinato: sezioni nell'ordine delle misure, una tabella allineata (misura, valore, soglia, esito), colori
+sobri per l'esito presi dal tema (chiaro e scuro), niente di vistoso. Il testo copiato negli appunti
+resta testo semplice con le colonne allineate, perché Matteo lo incolla nelle sessioni. Entrano anche i
+minori della voce "Il *Performance Report*: ciò che la revisione mirata della 0.31 ha lasciato" che
+toccano il testo mostrato, se sono S.
+
+**Fatto quando** è vero il *Fatto quando* della voce, con le schermate della finestra vera nei due temi
+date a Matteo prima del commit.
+
+### Fase 3: il trascinamento dei rami
+
+È la voce di *Media priorità* "Il trascinamento dei rami: quale ramo va su quale". Prima la ricerca (che
+cosa fanno i client di riferimento per ogni coppia, documentazione e prove, nomi con i pseudonimi nei
+documenti), con la tabella proposta a Matteo **prima** di cambiare il codice; poi ogni combinazione del menu
+di CtrlGit rivista con quella tabella. Qui si risponde anche a Q13 (*Force Push* del menu senza conferma),
+che serve a M1 della specifica. Skill `git-semantics` e `feature-completeness`.
+
+**Fatto quando** è vero il *Fatto quando* della voce.
+
+### Fase 4: lo stato aperto/chiuso degli alberi e delle sezioni
+
+È il punto "lo stato aperto/chiuso degli alberi e delle sezioni" della voce "Revisione dell'interfaccia".
+Prima la ricerca sulle app di riferimento (gli explorer degli editor e i client git), con la regola
+proposta a Matteo **prima** di cambiare il codice; poi CtrlGit la segue in ogni albero e sezione: *Files*,
+*Git refs*, la sidebar, il pannello dei *Changes*, al primo ingresso, al cambio di scheda e al cambio di
+repository. Niente letture del filesystem per frame per sapere che cosa aprire.
+
+**Fatto quando** è vero il *Fatto quando* del punto.
+
+### Fase 5: la passata profonda sulla specifica
 
 La specifica in `docs/spec/` (da Riccardo, in `main` dall'11/12/2026) si controlla tutta, con la skill
 `project-spec`. Lo scopo è sapere se la documentazione è completa per lo standard di quella skill, e
@@ -76,7 +113,7 @@ e le correzioni ai documenti in inglese.
 - **Una sola lista di decisioni** (decisione di Matteo del 12/12/2026, qui sotto): `docs/ROADMAP.md` ha una
   voce per ogni milestone M0–M6 che rimanda a `docs/spec/roadmap.md`; un difetto che è sia una voce della
   roadmap sia una riga *Differs* (o un rischio di `risks.md`) resta in un posto solo, e l'altro rimanda.
-- **Le domande aperte Q11–Q13** di `docs/spec/decisions.md` (Q12 e Q13 servono a M1): la fase le porta a
+- **Le domande aperte Q11–Q12** di `docs/spec/decisions.md` (Q12 serve a M1; Q13 la chiude la fase 3): la fase le porta a
   Matteo, e la risposta diventa una decisione.
 
 È una fase di documenti: niente suite, salvo che tocchi i nomi dei test (allora `verify` per intero).
@@ -86,9 +123,9 @@ e le correzioni ai documenti in inglese.
   cambiato e che cosa resta, con il verdetto sulla completezza;
 - ogni scheda *Differs* rimasta è vera, ogni funzionalità ha la sua scheda, `check.sh` dice *no problems*;
 - `docs/ROADMAP.md` ha le voci delle milestone e nessun difetto sta in due posti;
-- Q11–Q13 hanno una risposta di Matteo, o sono ancora aperte perché lui ha scelto così.
+- Q11 e Q12 hanno una risposta di Matteo, o sono ancora aperte perché lui ha scelto così.
 
-### Fase 3: le git di Debian 12 e Ubuntu 24.04
+### Fase 6: le git di Debian 12 e Ubuntu 24.04
 
 È la prima fase della candidata alla 1.0 (decisione di Matteo dell'08/12/2026): i punti della voce di
 *Media priorità* "Le git più vecchie della 2.45" che toccano la 2.39 (Debian 12) e la 2.43 (Ubuntu 24.04);
@@ -104,13 +141,18 @@ il minimo provato scende a 2.39, sempre un avviso e mai un blocco.
 - `RECOMMENDED_GIT`, l'avviso, la guida e la scheda dicono 2.39;
 - la voce di roadmap si riduce a ciò che resta sotto la 2.39, o esce.
 
-### Fase 4: la revisione mirata e la release
+### Fase 7: la revisione mirata e la release
 
 La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
-`targeted-review-before-release`), le correzioni che Matteo sceglie (una fase 4b se servono), poi
+`targeted-review-before-release`), le correzioni che Matteo sceglie (una fase 7b se servono), poi
 `/release` lanciata da Matteo.
 
 ## Decisioni prese
+
+- 12/12/2026, Matteo (con la fase 1 già partita): entrano nella 0.32 il *Performance Report* leggibile, il
+  verso del trascinamento dei rami con la revisione di tutte le combinazioni, e lo stato aperto/chiuso
+  degli alberi secondo le app di riferimento; le fasi 2–4, prima della passata sulla specifica, così la
+  passata controlla le schede già cambiate. Le voci sono in roadmap.
 
 - 12/12/2026, Matteo: piano approvato in quest'ordine.
 - 12/12/2026, Matteo: **R11.1 resta** (`area_azione__cosa`); il lint `non_snake_case`, che i nomi con
@@ -119,8 +161,8 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
   mai nel codice che non è di test; i quattro `#[allow]` test per test di oggi si spostano lì. Lo fa la fase 2.
 - 12/12/2026, Matteo: **le decisioni si prendono solo da `docs/ROADMAP.md`**, che ha una voce per ogni
   milestone della specifica con il link a `docs/spec/roadmap.md`; **ogni difetto sta in un posto solo**;
-  il lavoro di togliere i doppioni si fa nella passata sulla specifica (fase 2).
+  il lavoro di togliere i doppioni si fa nella passata sulla specifica (fase 5).
 - 12/12/2026, Matteo (decisione che vale da prima della 0.32): **la suite completa del nodo Windows gira in
   ogni fase**, non solo prima della release (in *Come si lavora*).
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
-  nodo Linux; si guarda nella fase 3.
+  nodo Linux; si guarda nella fase 6.

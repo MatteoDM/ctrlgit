@@ -139,6 +139,24 @@ Tra parentesi, i client che ce l'hanno.
   lettura, sul nodo Windows; il comportamento rispetta la skill `git-semantics` (un `git status`
   da terminale fa lo stesso). **S–M.**
 
+- [ ] **Il *Performance Report* si legge male** (chiesto da Matteo il 12/12/2026; piano della 0.32, fase 2).
+  La finestra mostra i risultati come testo di seguito: va presentata come un rapporto professionale,
+  con sezioni in ordine, ogni misura in una riga di tabella allineata (misura, valore, soglia, esito) e
+  colori sobri per l'esito (passa, al limite, non passa) presi dal tema, chiaro e scuro. Il testo copiato
+  negli appunti resta leggibile come testo semplice, con le colonne allineate. **Fatto quando** la finestra
+  ha la tabella, i colori del tema e il testo copiato allineato, provati nella finestra vera nei due temi,
+  con un test e2e che legge le righe della tabella.
+- [ ] **Il trascinamento dei rami: quale ramo va su quale** (chiesto da Matteo il 12/12/2026; piano della
+  0.32, fase 3). Oggi, con `main` indietro, il *Fast-forward* si ottiene trascinando `origin/main` su `main`;
+  a Matteo veniva naturale il contrario (portare `main` "avanti" verso `origin/main`). Nei client di
+  riferimento (Client A, Client D) il ramo su cui si lascia è il bersaglio che cambia, quindi il verso di
+  oggi è quello di un merge; trascinare `main` su `origin/main`, però, oggi non offre il *Fast-forward*.
+  **Fatto quando** una ricerca sui client di riferimento (documentazione e prova, con i pseudonimi) dice per
+  ogni coppia (locale/locale, remoto/locale, locale/remoto, riga di un remoto, intestazione LOCAL, un
+  commit come bersaglio) che cosa offrono e in che verso; ogni combinazione di CtrlGit è rivista con
+  quella tabella e le voci del menu dicono sempre chi cambia (*Fast-forward 'main' to 'origin/main'*), in
+  tutti e due i versi dove ha senso; la domanda Q13 di `docs/spec/decisions.md` (*Force Push* del menu senza
+  conferma) ha la risposta di Matteo; scheda `branch.drag-and-drop` e guida aggiornate.
 - [ ] **Revisione dell'interfaccia: menu, palette e impostazioni con gli occhi di un utente nuovo**
   (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
   revisioni hanno guardato se CtrlGit fa ciò che fa git, non se l'interfaccia ha senso per chi la apre la
@@ -159,6 +177,13 @@ Tra parentesi, i client che ce l'hanno.
     quello di un file con un percorso di 150 caratteri non superano circa 420 punti, con il testo
     tagliato e intero al passaggio del mouse).
 
+  - **lo stato aperto/chiuso degli alberi e delle sezioni** (chiesto da Matteo il 12/12/2026; piano della
+    0.32, fase 4): al primo ingresso in *Files* l'albero è mezzo aperto; passando da un repository a un
+    altro, o da *Files* a *Git refs* e ritorno, lo stato a volte cambia; non è chiaro se il pannello dei
+    *Changes* a destra debba partire aperto. **Fatto quando** una ricerca sulle app di riferimento (gli
+    explorer degli editor, Client A, Client B, Client K) dà la regola per ogni albero e sezione (di
+    partenza aperto o chiuso, ricordato per repository e per scheda o no, che cosa succede al ritorno),
+    CtrlGit la segue ovunque, con un test e2e per il ritorno da un'altra scheda e da un altro repository.
   (I due errori di *File* trovati dalla regia, *New Repository Tab…* doppione di *Open Repository…* e
   *Check for Updates* fuori da *Help*, li ha corretti la fase 2b della 0.31.)
 
