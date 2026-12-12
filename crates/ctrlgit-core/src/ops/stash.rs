@@ -1200,6 +1200,7 @@ pub fn stash_clear(root: &str) -> AppResult<()> {
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     use super::*;
 
@@ -1208,7 +1209,6 @@ mod tests {
     /// start; elsewhere 1 500 files of a folder fit, and 26 000 files of a deep one (2.2 MB) do
     /// not.
     #[test]
-    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
     fn stash_save_files__fits_each_systems_command_line() {
         let of = |count: usize, length: usize| -> Vec<String> {
             let paths: Vec<String> = (0..count)

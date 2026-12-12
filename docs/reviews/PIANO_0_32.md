@@ -31,7 +31,7 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
 | 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | fatta: la ricerca dei non tracciati su più thread (`git::untracked_walk`); nodo Windows da 1,64–1,71 × a 1,04–1,16 ×, Linux da 1,03–1,12 × a 0,88–0,91 × ([`MISURA_FASE1_0.32.md`](MISURA_FASE1_0.32.md)); resta in roadmap la misura del PC di lavoro |
-| 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | da fare |
+| 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | fatta: la finestra è una tabella (misura, valore, soglia, esito *pass*/*near*/*FAIL* nei colori del tema) con il contesto in un blocco suo; il testo copiato ha le colonne allineate; entrano i minori 15, 16, 25 e 26 della revisione della 0.31; i `#[allow(non_snake_case)]` sono per file o modulo di test |
 | 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | da fare |
 | 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | da fare |
 | 5 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
@@ -170,5 +170,14 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
   ferma più di prima, ma la rilettura va a 1,10–1,23 × (un report oltre la soglia). Il prezzo, la
   finestra ferma 5,9–14 ms invece di 4,9–9,8 ms durante il refresh di 100 000 file su Windows, è in
   `docs/ROADMAP.md` (*Media priorità*); la priorità normale è confermata da Matteo il 12/12/2026.
+- 12/12/2026, Matteo (fase 2): la struttura del *Performance Report* è quella proposta: il titolo e la
+  portata, la tabella (Measure, Value, Limit, Result) nell'ordine delle misure, con le parti (graph, lists;
+  stage, discard, diff, refresh) rientrate sotto la loro misura e i dettagli sotto la riga, poi *Context*,
+  *How it was measured*, *Notes*. Il contesto va **dopo** le misure. L'esito ha tre livelli: *pass*, *near*
+  (passa, ma dal 90 % della soglia in su), *FAIL*; nella finestra solo la parola è colorata (`success`,
+  `warning`, `danger` del tema).
+- 12/12/2026, fase 2: l'area della tabella ha un'altezza fissa (lo schermo meno il resto della finestra):
+  con un'area ristretta al contenuto egui lasciava la finestra più bassa del contenuto e *Close* finiva
+  fuori. Una finestra riaperta riparte dalla cima della tabella.
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
   nodo Linux; si guarda nella fase 6.

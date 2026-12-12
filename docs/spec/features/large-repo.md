@@ -417,19 +417,29 @@ and copies a short report to the clipboard, changing nothing in the repository.
 - **Danger**: None.
 - **Undo**: not needed (nothing changes).
 - **After**: *Performance Report: measuring…* in a small window with **Cancel**; then the report in a window, already
-  on the clipboard, with **Copy** and **Close**; each measure with its threshold (open 3 s, status 1.2 × `git status`,
-  no frame over 50 ms, a click at most 100 ms, for 100 000 tracked files) and *pass* or *FAIL*; no file, folder or
-  repository named.
+  on the clipboard, with **Copy** and **Close**: a table in the order of the measures, one line each with its value,
+  its limit (open 3 s, status 1.2 × `git status`, no frame over 50 ms, a click at most 100 ms, for 100 000 tracked
+  files) and its result, *pass*, *near* (90 % of the limit or more) or *FAIL* in the theme's `success`, `warning`
+  and `danger` colours; then the context (CtrlGit, git, system, processor, antivirus, repository, settings, status
+  reader), how it was measured and the notes. The clipboard gets the same as plain text with the columns aligned
+  (`Shown::text`); no file, folder or repository named.
 - **Refuses**: *Open a repository first: the Performance Report measures it*; *Performance Report: <reason>*; a
-  cancel: *Performance Report cancelled*; a switch of repository stops it.
+  cancel: *Performance Report cancelled*; a switch of repository, or its tab closed, stops it: *Performance Report
+  stopped: its repository is no longer shown*.
 - **Uses**: `diff.show`, `changes.stage`, `changes.discard`, `repo.refresh`, `app.status-message`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/perf_report.rs::e2e_the_performance_report_measures_and_changes_nothing_in_the_repository`,
   `perf_report.rs::e2e_the_performance_report_can_be_cancelled_and_says_when_it_cannot_start`,
   `perf_report.rs::e2e_a_switch_stops_the_performance_report_and_gives_the_view_back`,
   `perf_report.rs::e2e_the_performance_report_times_a_diff_too_large_to_show_without_waiting`,
   `perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`,
-  `crates/ctrlgit-core/src/perf_report.rs::the_report_gives_each_threshold_its_verdict`,
-  `crates/ctrlgit-core/src/perf_report.rs::a_root_is_scrubbed_whichever_slashes_git_prints`.
+  `perf_report.rs::large_repo_performance_report__the_window_shows_each_measure_as_a_table_row`,
+  `crates/ctrlgit-core/src/perf_report.rs::large_repo_performance_report__each_measure_is_a_row_with_its_limit_and_verdict`,
+  `perf_report.rs::large_repo_performance_report__the_copied_text_has_its_columns_aligned`,
+  `perf_report.rs::large_repo_performance_report__a_measure_close_to_its_limit_is_near`,
+  `perf_report.rs::large_repo_performance_report__no_value_over_its_limit_is_written_as_the_limit`,
+  `perf_report.rs::large_repo_performance_report__with_a_sparse_index_the_status_verdict_says_what_it_compares`,
+  `crates/ctrlgit-core/src/perf_report.rs::a_root_is_scrubbed_whichever_slashes_git_prints`,
+  `crates/ctrlgit-core/tests/large_repos.rs::large_repo_performance_report__a_linked_worktrees_git_folder_is_not_named`.
 
 Acceptance:
 
@@ -440,5 +450,10 @@ Acceptance:
 - [ ] **Cancel** stops it and says *Performance Report cancelled*.
 - [ ] A background fetch that falls due while it measures waits: the remote branches are unchanged when the report
       ends, and the fetch runs after it.
-- [ ] A status read of 1.3 × `git status` gets *FAIL*; 1.1 × gets *pass*.
-- [ ] The report names no path of the repository: an error's paths become `<repository>` and `~`.
+- [ ] A status read of 1.3 × `git status` gets *FAIL*; 1.1 × gets *near*; 1.0 × gets *pass*.
+- [ ] The window shows a table (Measure, Value, Limit, Result) with one line per measure, and the context in a block
+      of its own; nothing is cut at the edge of its column, in the smallest window too.
+- [ ] The copied text has the same table with its columns aligned in a fixed-width font.
+- [ ] A click that stops the window 100.4 ms is written *100.4 ms* with *FAIL*, never *100 ms*.
+- [ ] The report names no path of the repository: an error's paths become `<repository>`, `<repository's git folder>`
+      (a linked worktree's, in the main working tree), `<main working tree>` and `~`.

@@ -271,7 +271,9 @@ impl CtrlGitApp {
                             Sense::click(),
                         );
                         // A warning came from a command too (the hook's whole output is there).
-                        let opens_console = failure || is_warning_status(msg);
+                        let opens_console = failure
+                            || (is_warning_status(msg)
+                                && !msg.starts_with(crate::app::PERF_REPORT_STOPPED));
                         let tip = if opens_console {
                             format!("{msg}\n\nClick to open the Git Console")
                         } else {

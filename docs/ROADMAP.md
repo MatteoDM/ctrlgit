@@ -147,13 +147,6 @@ Tra parentesi, i client che ce l'hanno.
   lettura, sul nodo Windows; il comportamento rispetta la skill `git-semantics` (un `git status`
   da terminale fa lo stesso). **S–M.**
 
-- [ ] **Il *Performance Report* si legge male** (chiesto da Matteo il 12/12/2026; piano della 0.32, fase 2).
-  La finestra mostra i risultati come testo di seguito: va presentata come un rapporto professionale,
-  con sezioni in ordine, ogni misura in una riga di tabella allineata (misura, valore, soglia, esito) e
-  colori sobri per l'esito (passa, al limite, non passa) presi dal tema, chiaro e scuro. Il testo copiato
-  negli appunti resta leggibile come testo semplice, con le colonne allineate. **Fatto quando** la finestra
-  ha la tabella, i colori del tema e il testo copiato allineato, provati nella finestra vera nei due temi,
-  con un test e2e che legge le righe della tabella.
 - [ ] **Il trascinamento dei rami: quale ramo va su quale** (chiesto da Matteo il 12/12/2026; piano della
   0.32, fase 3). Oggi, con `main` indietro, il *Fast-forward* si ottiene trascinando `origin/main` su `main`;
   a Matteo veniva naturale il contrario (portare `main` "avanti" verso `origin/main`). Nei client di
@@ -868,33 +861,6 @@ Pull request e CI (dallo stesso piano):
   [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 6) non ne chiede nessuna: le
   soglie che passano sui nodi passano con margine (apertura 0,3 s su 3, frame 28 ms su 50, clic 13
   ms su 100), quella che non passa (lo stato su Windows) non dipende da loro; resta il PC di lavoro.
-
-- [ ] **Il *Performance Report*: ciò che la revisione mirata della 0.31 ha lasciato** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md); nessuno è
-  una regressione), **S** ciascuno:
-  - **minore 15, negli errori resta il percorso del repository principale di un worktree collegato**:
-    `crates/ctrlgit-core/src/perf_report.rs:193` (`scrub`) sostituisce la radice aperta, `HOME` e
-    `USERPROFILE`; in un worktree collegato con l'indice illeggibile git (`fatal:
-    /…/client-acme-main/.git/worktrees/wt/index: index file open failed`) e gix nominano la cartella
-    del principale, che finisce due volte nel testo (su Windows il caso realistico è un indice tenuto
-    aperto dall'antivirus). **Fatto quando** anche la cartella git e quella comune passano da `scrub`,
-    dette `<repository's git folder>`, e un test core con il worktree collegato passa: nessun nome
-    della cartella principale nel testo;
-  - **minore 16, con l'indice sparso il verdetto dello stato confronta un lettore che il refresh forse
-    non usa**: `perf_report.rs:155-165` scrive "status read by: the faster of the two, timed here
-    (sparse index)", ma il verdetto (`:609`) è sempre in processo contro `git status`: con gix più
-    lento dice *FAIL* anche se il refresh usa il più veloce (solo lettura). **Fatto quando** un test
-    unitario di `Report::text` con lo stato sparso e il lettore in processo più lento dà *pass*, o una
-    nota accanto al verdetto spiega il confronto;
-  - **minore 25, il report scrive "stage 100 ms … limit 100 ms: FAIL"**: `perf_report.rs:504-511`
-    (`ms`, da 10 ms in su senza decimali) e `:690` (`worst <= CLICK_LIMIT`): 100,4 ms si scrive "100
-    ms" ed è *FAIL*, 99,6 ms si scrive "100 ms" ed è *pass*. **Fatto quando** nessun valore oltre il
-    limite si scrive uguale al limite (test unitario con 100,4 e 99,6 ms);
-  - **minore 26, il messaggio del report fermato da un cambio di scheda dice "unanswered" ed è
-    tagliato**: `crates/ctrlgit-ui/src/app/repo_windows.rs:132` e `:167`, "Closed the Performance
-    Report unanswered: about small", nella barra di stato "Closed the Performance Report u…" anche
-    con 400 punti liberi accanto (il report si ferma bene e la vista torna com'era). **Fatto quando**
-    il report fermato ha una frase sua ("Performance Report stopped: another repository was shown") e
-    la si legge intera.
 
 - [ ] **L'heap dopo l'uscita da Compare e il diff unificato sopra i riferimenti della skill
   `performance`** (fase 3 della 0.31, [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md)
