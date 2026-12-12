@@ -1,0 +1,701 @@
+# Settings
+
+Where CtrlGit's settings come from, how they are written back, the Settings page and what it does besides the settings
+of each feature, and the table of every setting. The settings are one JSON file, `config.json`, in the platform's
+configuration folder (`~/.config/ctrlgit/` on Linux, `~/Library/Application Support/ctrlgit/` on macOS,
+`%APPDATA%\ctrlgit\` on Windows), or in the folder named by `CTRLGIT_CONFIG_DIR` when it is set and not empty. Every
+key is optional and starts with `ctrlgit.`; the declaration is the `AppConfig` struct of
+`crates/ctrlgit-core/src/config.rs`. Secrets (forge tokens, the AI key, SSH passphrases) are never in it: they are in
+the system's keychain. Some state is kept per repository inside the same file (hidden refs, first-parent view, trust,
+AI instructions). See [product.md](../product.md#settings) for the naming and [stored data](../data.md) for the files,
+their versions and what may be lost. The guide describes the page in
+[§11 Preferences & Settings](../../USER_GUIDE.md#11-preferences--settings).
+
+### `settings.read` — Read the settings
+
+Reads `config.json` when CtrlGit starts, keeping every value it can and saying what it could not keep.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::config::load_config_checked() -> (AppConfig, Option<ConfigProblem>)`, with
+  `load_config_checked_without_waiting()` for the window's first load and `load_config() -> AppConfig` elsewhere;
+  inside them `read_config_file(path, bytes)`, `migrate_config_object(file)`, `parse_config_checked(content)` and
+  `AppConfig::sanitize()` (`crates/ctrlgit-core/src/config.rs`).
+- **Implemented in**: `CtrlGitApp::new` (`crates/ctrlgit-ui/src/app.rs`), which shows `config_problem_message`;
+  `CtrlGitApp::fill_pending_secrets` once the keychain answered; the forge reads (`forge.rs`, `forge/create_pr.rs`)
+  call `load_config` on their own threads.
+- **Entry points**: starting CtrlGit.
+- **Reads**, in order:
+  1. the path: `$CTRLGIT_CONFIG_DIR/config.json`, else `<config folder>/ctrlgit/config.json` (`get_config_path`);
+  2. no file: every default, saved at once with the secrets the keychain holds;
+  3. bytes that are not UTF-8 become `�`, the rest is read;
+  4. the migrations, on the JSON object before it is read: `ctrlgit.theme`, `ctrlgit.zoomFactor`,
+     `ctrlgit.customTheme` and `ctrlgit.ui.customTheme1` renamed to their `ctrlgit.ui.` keys, a
+     `ctrlgit.ui.customThemeSlots` array split into the three slots, `custom-1` becoming `custom`; below version 3, a
+     file on the old defaults (zoom 1.2, fonts 13 and 12) takes the new ones, any other zoom is divided by 1.1;
+  5. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
+     and is named;
+  6. `sanitize`: numbers clamped to their bounds (the table below), an unknown value of a choice set to its default,
+     Windows `\\?\` repository paths written plainly, recent repositories without a category put in *Repositories*,
+     `ctrlgit.configVersion` raised to 3 (a newer number kept);
+  7. keys this version does not know are kept to be written back (`unknown_settings`);
+  8. the secrets from the keychain; the window's first load does not wait for it (`secrets_pending`), and the tokens
+     and the AI key come a moment later; secrets an older version wrote in the file move to the keychain and are
+     removed from `config.json` and every `config.*.json.bak`.
+- **Thread**: *window*, once, in `CtrlGitApp::new` before the first frame; the keychain on its own thread.
+- **After**: when a value was lost, repaired or the file was not UTF-8, the file as it was is copied to
+  `config.json.bak` (byte for byte when not UTF-8); when only the version is older, to `config.v<N>.json.bak`. A loss
+  is said in the status message, as a failure (15 seconds): *Could not read config.json: the settings are back to their
+  defaults.*, *Could not read some settings in config.json (<keys>): they are back to their defaults.* or *Could not
+  read all of config.json: characters not in UTF-8 were replaced.*, each followed by *The file as it was is in
+  <path>.* when the backup was written. A clamped value writes the backup but says nothing.
+- **Refuses**: nothing: a damaged file never stops CtrlGit from opening.
+- **Settings**: `ctrlgit.configVersion`, `ctrlgit.appVersion`, and every key of the table below.
+- **Uses**: `settings.save`, `app.status-message`.
+- **Tested by**: `crates/ctrlgit-core/src/config.rs::one_unreadable_value_keeps_the_other_settings`,
+  `config.rs::a_file_cut_short_is_kept_and_said_to_be_unreadable`, `config.rs::a_setting_of_the_wrong_type_is_named`,
+  `config.rs::a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte`,
+  `config.rs::version_2_files_on_the_old_sizes_take_the_new_defaults`,
+  `config.rs::version_hardening_clamps_bounds_migrates_legacy_keys_and_preserves_future_keys`,
+  `crates/ctrlgit-ui/src/app.rs::a_config_file_not_read_in_full_is_said_as_a_failure_with_its_backup`,
+  `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`.
+- **Differs**:
+  - A file that is there but cannot be read (permissions, a lock, Windows reading it while another process renames its
+    save into place) gives every default, **no backup**, and *Could not read config.json: the settings are back to their
+    defaults.*; the next save, at the latest on exit (`app.rs:6119`), writes the defaults over the user's file
+    (`config.rs:2038-2049`). The user's preferences, recent repositories, trust and hidden refs are lost without a copy
+    ([Q5](../decisions.md#open-questions)).
+  - There is one `config.json.bak`, written in place (`fs::write`, `config.rs:2083`): a second repair overwrites the
+    only copy of what the first one lost.
+  - A file of a newer version: a known key whose type that version changed is reset and, at the next save, written
+    back as the default; a key whose meaning changed is written back with this version's meaning (`data.md`, Versions).
+
+Acceptance:
+
+- [ ] A `config.json` whose `ctrlgit.diff.style` is `{"mode": "unified"}` keeps its recent repositories, reads
+      `ctrlgit.diff.style` as `unified`, writes `config.json.bak`, and says *Could not read some settings in config.json
+      (ctrlgit.diff.style): they are back to their defaults. The file as it was is in …config.json.bak.*
+- [ ] A file cut in half gives every default, its text in `config.json.bak`, and a message that starts *Could not read
+      config.json: the settings are back to their defaults.*
+- [ ] A byte `0xE9` in a repository path reads that path with `�` in its place, every other setting kept, and the
+      backup holds the original bytes.
+- [ ] A version-2 file with zoom `1.2`, fonts `13` and `12` reads zoom `1.0`, fonts `16` and `14`; with zoom `1.32` it
+      reads `1.2`.
+- [ ] `"ctrlgit.editor.tabSize": 99` reads `8`, `"ctrlgit.diff.style": "diagonal"` reads `unified`, and a key
+      `ctrlgit.futureVersion.experimentalFlag` is written back by the next save.
+- [ ] With no `config.json`, the file is written at once with the defaults, `ctrlgit.graph.timeFormat` `24h`; a file
+      without that key reads `none`.
+- [ ] With `CTRLGIT_CONFIG_DIR=/tmp/x`, the file read is `/tmp/x/config.json`.
+
+### `settings.save` — Save the settings
+
+Writes the whole configuration back to `config.json` each time it changes, and once more on exit.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::config::save_config(config: &AppConfig) -> AppResult<()>`, through
+  `export_config_to_string(config) -> AppResult<String>` and `write_atomic_json(path, json)`
+  (`crates/ctrlgit-core/src/config.rs`); the secrets through `ctrlgit_core::secrets::save(config)`.
+- **Implemented in**: `render_settings_content` (`crates/ctrlgit-ui/src/settings/mod.rs:1414`, once a frame in which a
+  row changed) and `SettingsState::saved`; every handler that changes `self.config` outside Settings (a panel toggle,
+  the end of a splitter drag, the Fetch button's mode, a column width once the mouse button is up, the passphrase
+  dialog's choice, …); `CtrlGitApp::on_exit` (`crates/ctrlgit-ui/src/app.rs:6118`).
+- **Entry points**: none of its own: any change of a setting.
+- **Plan**: no git. A sanitized copy of the configuration, pretty-printed JSON, with `ctrlgit.configVersion` the
+  larger of the file's and 3, `ctrlgit.appVersion` the running version, the unknown keys kept, the empty
+  `ctrlgit.graph.hiddenRefs`, `ctrlgit.graph.firstParent` and `ctrlgit.ai.repositoryInstructions` left out, and no
+  token or API key; written to `config.json.tmp`, then renamed over `config.json`, under the `CONFIG_FILE` lock.
+- **Thread**: *window* (a small file); the keychain is written on the `ctrlgit-secrets` thread, 400 ms after the last
+  change, and flushed for at most 2 seconds on exit.
+- **Danger**: None.
+- **Undo**: not applicable: the file before the save is not kept.
+- **After**: in Settings, **Saved** beside **Exit Settings (Esc)** for 3 seconds; when the write fails, **Settings not
+  saved** in red, kept until a save works, whose tooltip says *The settings file could not be written, so these
+  changes last only until CtrlGit closes.* and the path with the error.
+- **Settings**: `ctrlgit.configVersion`, `ctrlgit.appVersion`.
+- **Uses**: `settings.read`.
+- **Tested by**: `crates/ctrlgit-core/src/config.rs::a_file_of_a_newer_version_keeps_its_version_when_saved`,
+  `config.rs::hidden_refs_are_kept_per_repository_and_written_only_when_there_are_some`,
+  `config.rs::instructions_of_a_repository_are_written_only_when_there_are_some`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/layout.rs::e2e_dragged_sidebar_width_is_saved`,
+  `app/e2e_tests/settings.rs::e2e_settings_pick_a_theme_and_customize_its_colors`,
+  `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`.
+- **Differs**:
+  - Several CtrlGit processes: nothing coordinates them, each writes its whole configuration, and the last to save
+    wins: a repository opened, trusted or hidden in one window is forgotten when another saves
+    ([Q4](../decisions.md#open-questions)).
+  - When the rename fails (on Windows, the file held open), the file is written in place, which is not atomic
+    (`config.rs:2113-2114`).
+  - A slider of the Settings page (zoom, font sizes, scroll speed, widths, intervals) writes `config.json` in every
+    frame its value changes while it is dragged, on the window's thread
+    (`settings/widgets.rs:186`, `228`; `settings/mod.rs:1414`), where the panel splitters save once, on release
+    (`app.rs:5671`).
+  - Outside Settings the result of a save is dropped (`let _ = save_config(…)`, for example `app.rs:3099`, `3950`,
+    `5352`): a change that could not be written is gone at the next start and nothing says so.
+
+Acceptance:
+
+- [ ] Flipping a switch in Settings writes `config.json` in that frame and shows **Saved**.
+- [ ] With `config.json` read-only, flipping a switch shows **Settings not saved**, whose tooltip names the file.
+- [ ] A saved file has `"ctrlgit.configVersion": 3`, the running `ctrlgit.appVersion`, and no `token` or `api_key`.
+- [ ] A file read with `"ctrlgit.configVersion": 99` and a key `ctrlgit.future.thing` is saved with `99` and that key.
+- [ ] Dragging the sidebar's edge writes `config.json` once, when the button is released.
+- [ ] No `config.json.tmp` is left after a save.
+
+### `settings.open` — The Settings page
+
+The page of preferences, which takes the place of the workbench: its categories, a search across all of them, and
+the commands that open a given category.
+
+- **Kind**: View
+- **Function**: `render_settings_sidebar(ui, state, config)` and
+  `render_settings_content(ui, config, state, repo_state, repo_root) -> bool` (`crates/ctrlgit-ui/src/settings/mod.rs`),
+  with `SettingsCategory` and `SettingsState`.
+- **Implemented in**: `AppTab::Settings`; `CtrlGitApp::open_settings_page(category)` (`app/actions.rs:1030`), which also
+  clears the search; `open_large_repo_settings` (`app/large_repo.rs:221`); `Ctrl+,` in `app/shortcuts.rs`; the gear
+  and the *File* menu in `app/top_bar.rs`.
+- **Entry points**: `Ctrl+,` (`⌘,` on macOS), in and out again; the gear at the right of the top bar (*Settings
+  (Ctrl+,)*, inside Settings *Exit Settings (Ctrl+,)*); *File → Settings*; the command palette; the buttons of other
+  features that send to a category (the commit box's **Set Name and Email…**, **Choose a Signing Key…** and **Commit
+  Template Settings…**, the PULL REQUESTS section, which opens Cloud & Forge Integrations with the search `pull`, the
+  speed-up note, which opens Git & Identity at its Large Repositories section).
+- **Commands**: `PaletteCommand::OpenSettings` (*Preferences: Open Settings*, Ctrl+, in and out again),
+  `PaletteCommand::OpenIdentitySettings` (*Preferences: Git Identity, Commit Signing and Template*),
+  `PaletteCommand::OpenAccountsSettings` (*Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)*),
+  `PaletteCommand::OpenSshSettings` (*Preferences: SSH Keys and Connections*),
+  `PaletteCommand::OpenConfirmationsSettings` (*Preferences: Confirmations (Discard to the Recycle Bin)*),
+  `PaletteCommand::OpenSubmodulesSettings` (*Preferences: Submodules & Worktrees (Submodule Status)*),
+  `PaletteCommand::OpenThemeSettings` (*Preferences: Color Theme and Appearance (Zoom, Scroll Speed)*),
+  `PaletteCommand::OpenAiSettings` (*Preferences: AI Assistant*),
+  `PaletteCommand::OpenExternalToolsSettings` (*Preferences: External Tools (Editor, Diff Tool, Merge Tool)*),
+  `PaletteCommand::OpenDiffSettings` (*Preferences: Diff, Blame and Markdown Preview*),
+  `PaletteCommand::OpenLargeRepoSettings` (*Preferences: Large Repositories (Speed-Ups, Sparse Checkout)*),
+  `PaletteCommand::LfsOpenSettings` (*Git LFS: Open Git LFS Settings…*).
+- **Offered when**: always, with or without a repository (none of these commands has an unavailable reason);
+  `Ctrl+,` does nothing while a dialog, the palette or a menu is open.
+- **What it shows**: on the left *Settings*, *Preferences & Options*, the field *Filter settings...*, the fourteen
+  categories in this order: **General**, **Appearance**, **Git & Identity** (ending with its Large Repositories
+  section), **Cloud & Forge Integrations**, **SSH**, **Graph View**, **Submodules & Worktrees**, **Git LFS**, **Diff &
+  Blame**, **Editor & Line Endings**, **External Tools**, **Confirmations**, **AI Assistant**, **Shortcuts (Cheat
+  Sheet)**; under them a button that opens the configuration folder (*Open the configuration folder in the file
+  manager*), *CtrlGit v<version> · Schema v3*, **Export…**, **Import…** and **Reset Defaults**. On the right
+  **Exit Settings (Esc)**, *Settings › <category>* with the category's description, then its cards. Each category
+  opens at its top.
+- **Search**: the words typed filter every category at once (*Showing search results for '<words>'*): a card shows
+  when its keywords match, or when the title or description of one of its rows does, and a card found by its rows alone
+  shows only those rows; the first search draws every page once, invisibly, to learn their rows. Nothing found: *No
+  setting matches*, *Try a word of its name, such as "font", "fetch" or "confirm".* and **Clear Search**.
+- **Leaving**: `Esc` (a dialog open over Settings closes first), `Ctrl+,`, the gear, **Exit Settings (Esc)**, *File →
+  Exit Settings*, the mouse's back button or `Alt+←`; leaving closes the question of **Reset Defaults**.
+- **Thread**: *window*, drawing from the configuration in memory; the external tools are looked up off the window's
+  thread and the Git LFS state on a thread of its own.
+- **Uses**: `settings.read`, `settings.save`, `settings.shortcuts`, `settings.export`, `settings.import`,
+  `settings.reset`, `settings.clear-recent`, `settings.theme`, `settings.identity`, `settings.autocrlf`,
+  `large-repo.settings`, `account.connect`, `ssh.connection-mode`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_tabs_menu_and_settings_round_trip`,
+  `settings.rs::e2e_a_settings_page_opens_at_its_top`, `settings.rs::e2e_a_settings_search_without_results_says_so`,
+  `settings.rs::e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them`,
+  `settings.rs::e2e_every_settings_page_fits_the_narrowest_window`,
+  `app/e2e_tests/large_repos.rs::e2e_large_repository_settings_name_the_keys_and_apply_them`,
+  `crates/ctrlgit-ui/src/settings/tests.rs::test_settings_categories_coverage`.
+- **Differs**: drawing Settings runs git on the window's thread. The first time the Git & Identity, Submodules &
+  Worktrees and Editor & Line Endings pages are drawn for a repository, or at the first search, which draws them
+  invisibly (`settings/mod.rs:1266`), each card reads its git setting at both levels with `git config --get`:
+  `rebase.updateRefs`, `push.recurseSubmodules` and `core.autocrlf`, six git processes in one frame
+  (`settings/git.rs:130-132`, `225-227`, `704-706`).
+
+Acceptance:
+
+- [ ] `Ctrl+,` shows Settings with one **Exit Settings (Esc)** button; `Esc` goes back to the graph; `Ctrl+,` again
+      shows Settings.
+- [ ] The gear stays where it was clicked when Settings opens, and clicking it again leaves Settings.
+- [ ] *Preferences: Git Identity, Commit Signing and Template* opens Git & Identity with the search empty, with or
+      without a repository open.
+- [ ] Scrolled down in Appearance, choosing General then Appearance again shows Appearance's first card, *Theme*.
+- [ ] Typing `file views` shows *Hide Left Sidebar in File Views* but not *Show Left Sidebar*; typing `sidebar` shows
+      both.
+- [ ] Typing `zzqqxx` shows *No setting matches*; **Clear Search** empties the field.
+- [ ] *Preferences: Large Repositories (Speed-Ups, Sparse Checkout)* opens Git & Identity scrolled to *Large
+      Repositories*.
+
+### `settings.shortcuts` — Keyboard shortcuts cheat sheet
+
+The list of every shortcut of the window and of the gestures, with where each works and what it does.
+
+- **Kind**: View
+- **Function**: `render_shortcuts_section(ui, filter)` over `SHORTCUTS: &[ShortcutDef]`
+  (`crates/ctrlgit-ui/src/settings/shortcuts.rs`).
+- **Implemented in**: `SettingsCategory::Shortcuts`; the `PaletteCommand::OpenShortcuts` arm
+  (`app/actions.rs`), *Help → Keyboard Shortcuts* and *View → Keyboard Shortcuts* (`app/top_bar.rs`).
+- **Entry points**: the category **Shortcuts (Cheat Sheet)**; *Help → Keyboard Shortcuts*; *View → Keyboard
+  Shortcuts*; the command palette.
+- **Commands**: `PaletteCommand::OpenShortcuts` (*Preferences: Keyboard Shortcuts*).
+- **Offered when**: always.
+- **What it shows**: one card, *Keyboard & Navigation Shortcuts*, with 44 entries: the keys as chips, as `keys.rs`
+  names them for the platform (`Ctrl+,`, `⌘,`), the context (*Global*, *Splitters*, *Startup*, …), the action and what
+  it does. The Settings search filters the entries; with none matching, the card is not drawn.
+- **Thread**: *window*, from constants.
+- **Uses**: `settings.open`.
+- **Tested by**: `crates/ctrlgit-ui/src/settings/tests.rs::every_shortcut_of_the_window_is_on_the_shortcuts_page`,
+  `settings/tests.rs::test_shortcuts_definitions`, `crates/ctrlgit-ui/src/keys.rs::shortcuts_are_named_for_each_platform`,
+  `keys.rs::no_two_shortcuts_share_keys`, `app/e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`.
+
+Acceptance:
+
+- [ ] Every `Shortcut` of `keys.rs` is on the page, and no entry writes one of them by hand.
+- [ ] The first entry is *Open / Exit Settings* with `Ctrl+,` (`⌘,` on macOS).
+- [ ] *View → Keyboard Shortcuts* shows Settings on **Shortcuts (Cheat Sheet)**.
+- [ ] A search that no shortcut matches draws no *Keyboard & Navigation Shortcuts* card.
+
+### `settings.export` — Export the settings to a file
+
+Saves every setting, the three custom themes included, to a JSON file of the user's choice.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::config::export_config_to_path(config, path) -> AppResult<()>`
+  (`crates/ctrlgit-core/src/config.rs`).
+- **Implemented in**: `SettingsState::export_settings_to_path` (`settings/mod.rs`); the picker opened in
+  `crates/ctrlgit-ui/src/app.rs` (`request_export_settings_picker`) and its answer in `app/messages.rs`.
+- **Entry points**: **Export…** under the categories (*Export all settings and custom themes to a versioned JSON
+  file*); **Export Settings to File…** on General → *Settings Backup & Portability*.
+- **Asks**: the system's save dialog, *Export CtrlGit Settings*, named `ctrlgit-settings.json`, starting in the
+  configuration folder.
+- **Plan**: no git; the same text as `settings.save` (sanitized, version-stamped, no secret), written to
+  `<name>.json.tmp` and renamed.
+- **Thread**: *window*; the dialog in another process.
+- **Danger**: None.
+- **Undo**: not applicable.
+- **After**: *Exported settings to <path>* in the Settings header and the status message; *Failed to export settings:
+  <error>* when it cannot be written. The file holds the repository paths, categories, trusted repositories and the
+  forge accounts' names and servers, not their tokens.
+- **Refuses**: nothing.
+- **Settings**: every key.
+- **Uses**: `settings.save`.
+- **Tested by**: `crates/ctrlgit-core/src/config.rs::disk_export_and_import_round_trip_with_file_paths`,
+  `config.rs::version_hardening_clamps_bounds_migrates_legacy_keys_and_preserves_future_keys`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`.
+- **Differs**: no palette command exports the settings, which the `feature-completeness` skill wants for an action
+  run by name (`modals/command_palette.rs`).
+
+Acceptance:
+
+- [ ] **Export…** opens the system's save dialog once.
+- [ ] Exporting with the theme `custom-3` named *Solar Custom* and `ctrlgit.pull.mode` `rebase` writes a file that
+      imports back with both, and `ctrlgit.configVersion` 3.
+- [ ] The file has no `token` and no `api_key`.
+- [ ] An unknown key read from `config.json` is in the exported file.
+
+### `settings.import` — Import the settings from a file
+
+Replaces the settings with those of a JSON file exported before or shared by someone.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::config::import_config_from_path(path, current: Option<&AppConfig>) ->
+  AppResult<ConfigImportReport>` and `import_config_from_str` (`crates/ctrlgit-core/src/config.rs`).
+- **Implemented in**: `SettingsState::import_settings_from_path` (`settings/mod.rs`), which applies the zoom, theme,
+  fonts and tab size and saves; the picker in `crates/ctrlgit-ui/src/app.rs` and its answer in `app/messages.rs`,
+  which rebuilds the sidebar's open sections.
+- **Entry points**: **Import…** under the categories (*Import settings and custom themes from a JSON file*); **Import
+  Settings from File…** on General → *Settings Backup & Portability*.
+- **Asks**: the system's open dialog, *Import CtrlGit Settings*, starting in the configuration folder.
+- **Reads**: the file; it goes through the same migrations, key-by-key reading and bounds as `settings.read`. When the
+  file has no recent repositories, categories, last repository or open tabs, the current ones are kept.
+- **Plan**: no git; `settings.save`.
+- **Thread**: *window*; the dialog in another process.
+- **Danger**: Destructive, because every setting is replaced at once without a question, the per-repository state of
+  the file included.
+- **Undo**: none; an export made before is the only way back.
+- **After**: in the Settings header *Imported settings from <file> (schema v<N>)*, or *Imported settings (schema v<N>,
+  invalid values repaired)*; in the status message *Imported settings from <path>*.
+- **Refuses**: a file that is not a JSON object: *Failed to import settings: Error: The selected file is not a valid
+  CtrlGit JSON settings object*; a file that cannot be read: *Failed to import settings: I/O error: …*.
+- **Settings**: every key.
+- **Uses**: `settings.read`, `settings.save`, `settings.theme`.
+- **Tested by**: `crates/ctrlgit-core/src/config.rs::export_and_import_preserve_local_repos_when_profile_omits_them`,
+  `config.rs::disk_export_and_import_round_trip_with_file_paths`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`.
+- **Differs**:
+  - The import asks nothing and replaces what *Reset Defaults* takes care to keep: the trusted repositories
+    (`ctrlgit.security.trustedRepositories`), what each repository hides, its first-parent view and its AI
+    instructions (the user's text), and the forge accounts and self-hosted servers
+    (`settings/mod.rs:732`, compare `config::preferences_reset`).
+  - A self-hosted server that the file does not have loses its token from the keychain at the save that follows:
+    `secrets::save` rebuilds the `forge:` entries from the accounts of the configuration only
+    (`crates/ctrlgit-core/src/secrets.rs:252-263`).
+  - No palette command imports the settings (`feature-completeness` skill).
+
+Acceptance:
+
+- [ ] Importing `{"ctrlgit.configVersion": 2, "ctrlgit.ui.theme": "custom-2", "ctrlgit.ui.customTheme2": {"name":
+      "Cyberpunk", "accent": "#ff007f"}}` selects *Cyberpunk* and keeps the recent repositories and the last
+      repository.
+- [ ] Importing `not json` or `[1, 2, 3]` changes nothing and says *Failed to import settings: …*.
+- [ ] After *Reset preferences*, importing a file exported before brings back the theme `custom-2`, its name and its
+      accent.
+- [ ] A file with `"ctrlgit.editor.tabSize": 99` imports with `8` and says *(schema v…, invalid values repaired)*.
+
+### `settings.reset` — Reset preferences
+
+Puts every preference back to its default, keeping what belongs to the repositories and the accounts.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::config::preferences_reset(current: &AppConfig) -> AppConfig`
+  (`crates/ctrlgit-core/src/config.rs`).
+- **Implemented in**: `render_settings_footer` (`crates/ctrlgit-ui/src/settings/mod.rs`), which applies the zoom,
+  theme and font size and saves; `app.rs` closes the question when Settings is left.
+- **Entry points**: **Reset Defaults** under the categories (*Reset all application settings to factory defaults*).
+- **Asks**: in place, *Reset every preference to its default? Repositories, categories, trusted repositories and forge
+  accounts are kept.*, with **Cancel** and **Reset preferences**.
+- **Plan**: no git; every key to its default except `ctrlgit.recentRepos`, `ctrlgit.repoGroups`,
+  `ctrlgit.lastOpenedRepo`, `ctrlgit.openRepoTabs`, `ctrlgit.updates.lastCheck`, `ctrlgit.updates.latest`,
+  `ctrlgit.security.trustedRepositories`, `ctrlgit.repo.speedupNoteDismissed`, `ctrlgit.graph.hiddenRefs`,
+  `ctrlgit.graph.firstParent`, `ctrlgit.ai.repositoryInstructions` and `ctrlgit.integrations`; the default AI
+  provider's key is taken from the keychain again; then `settings.save`.
+- **Thread**: *window*.
+- **Danger**: Confirm, because the preferences, the three custom themes among them, cannot be brought back.
+- **Undo**: none; an export made before can be imported (`settings.import`).
+- **After**: *Reset the preferences to their defaults* in the Settings header; the theme, zoom and font size change at
+  once.
+- **Uses**: `settings.save`, `settings.import`.
+- **Tested by**: `crates/ctrlgit-core/src/config.rs::a_reset_to_defaults_keeps_what_belongs_to_the_repositories`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_leaving_settings_closes_the_question_of_reset_defaults`,
+  `settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`.
+- **Differs**: no palette command resets the preferences (`feature-completeness` skill).
+
+Acceptance:
+
+- [ ] **Reset Defaults** then **Cancel** changes nothing.
+- [ ] **Reset Defaults** then **Reset preferences** sets the theme to `dark-plus`, empties `ctrlgit.ui.customTheme2`,
+      and keeps the recent repositories, the category *Work* and the trusted repository.
+- [ ] **Reset Defaults**, then `Esc` and `Ctrl+,`: the question is gone and nothing was reset.
+- [ ] The forge accounts and their tokens are still there after a reset.
+
+### `settings.clear-recent` — Clear the recent repositories
+
+Takes one repository, or all of them, off the list of recent repositories kept in the settings.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitConfig::remove_repo(path)` for one; for all, `ctrlgit.recentRepos` and `ctrlgit.repoGroups`
+  emptied (`crates/ctrlgit-ui/src/settings/general.rs`, `render_general_section`).
+- **Implemented in**: General → *Recent Repositories* (`settings/general.rs`).
+- **Entry points**: the ✕ of a path (*Remove from recent list*); **Clear All Recent Repositories**.
+- **Offered when**: the list is not empty (*No recent repositories recorded.* otherwise).
+- **Asks**: for **Clear All Recent Repositories** only, in place: *Remove every repository from CtrlGit's list? The
+  folders stay on disk.*, or with categories *Remove every repository from CtrlGit's list, and its <N> categories? The
+  folders stay on disk.*, with **Cancel** and **Clear the list**. The ✕ asks nothing.
+- **Plan**: no git; `settings.save`.
+- **Thread**: *window*.
+- **Danger**: Confirm, because the categories are lost with the list; nothing on disk is touched.
+- **Undo**: none; a repository comes back when opened again (`repo.open`), its category does not.
+- **After**: the list and the Repositories view are empty; the repository tabs open stay open. The ✕ also takes the
+  path out of its category, the open tabs list and `ctrlgit.lastOpenedRepo`, without closing its tab, where
+  `repo.remove-from-list` closes it.
+- **Settings**: `ctrlgit.recentRepos`, `ctrlgit.repoGroups`, `ctrlgit.openRepoTabs`, `ctrlgit.lastOpenedRepo`.
+- **Uses**: `repo.repositories-view`, `repo.remove-from-list`.
+- **Tested by**: `crates/ctrlgit-core/src/config.rs::older_config_files_reopen_their_tabs_and_a_removed_repository_leaves_them`.
+- **Differs**: no palette command clears the recent repositories (`feature-completeness` skill).
+
+Acceptance:
+
+- [ ] With two recent repositories in one category, **Clear All Recent Repositories** asks *Remove every repository from
+      CtrlGit's list, and its 1 categories? The folders stay on disk.*
+- [ ] **Clear the list** empties `ctrlgit.recentRepos` and `ctrlgit.repoGroups` and leaves both folders on disk.
+- [ ] **Cancel** keeps the list.
+- [ ] The ✕ of a path removes it from the list and from its category at once, without a question.
+
+### `settings.theme` — Color theme
+
+Chooses the colors of the whole window among the presets, or makes up to three themes of one's own.
+
+- **Kind**: Operation
+- **Function**: `crate::theme_picker::render_theme_picker(ui, config) -> bool` and `custom_theme_editor`
+  (`crates/ctrlgit-ui/src/theme_picker.rs`); `crate::theme::resolve_theme(theme_id, custom) -> ThemeColors`,
+  `resolve_config_theme`, `apply_theme`, `PRESETS`, `update_custom_slot_colors` (`crates/ctrlgit-ui/src/theme.rs`).
+- **Implemented in**: Appearance → *Theme* (`settings/appearance.rs`); applied in `app/messages.rs` when the resolved
+  colors differ from those applied.
+- **Entry points**: Appearance → *Theme*: a preview card per preset and per custom slot; under it, for a preset,
+  *Want to tweak a color?* **Customize <preset>** and **Save to Custom 2**, **Save to Custom 3** (or the slots' names);
+  for a custom slot, the editor: *Slot:* **Custom 1** / **Custom 2** / **Custom 3**, *Slot name:*, **Copy → <other
+  slot>**, *Start from* *Choose a preset…*, the colors in the groups *Surfaces*, *Text* and *Accents* (*Click a color to
+  pick it, or type its #rrggbb.*) and the set of graph lane colors.
+- **Commands**: none of its own; *Preferences: Color Theme and Appearance* opens the page, as settings.open says.
+- **Offered when**: always.
+- **What there is**: 13 presets, *Dark+* (`dark-plus`, the default), *GitHub Dark*, *One Dark*, *Dracula*, *Monokai*,
+  *Nord*, *Gruvbox Dark*, *Catppuccin Mocha*, *Tokyo Night*, *Solarized Dark*, *Matrix*, *Minghie* and *GitHub Light*;
+  three custom slots `custom`, `custom-2`, `custom-3`, each a map of `#rrggbb` by color key (`background`, `accent`, …)
+  with an optional `name` and `lanes`; a key it lacks takes Dark+'s color. An unknown theme id shows Dark+. CtrlGit
+  keeps the theme whatever the system's light or dark mode.
+- **Thread**: *window*; the colors are applied in the next frame and saved (`settings.save`).
+- **Danger**: None for choosing a theme; **Customize <preset>**, **Save to <slot>**, **Copy → <slot>** and *Start from*
+  replace the colors of a custom slot (its name is kept).
+- **Undo**: choosing another theme keeps the custom colors for later; a slot's colors replaced are not kept.
+- **After**: the window takes the colors at once; a custom slot chosen empty starts from the theme in use.
+- **Settings**: `ctrlgit.ui.theme`, `ctrlgit.ui.customTheme`, `ctrlgit.ui.customTheme2`, `ctrlgit.ui.customTheme3`.
+- **Uses**: `settings.save`, `app.material-file-icons`, `graph.lanes`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_settings_pick_a_theme_and_customize_its_colors`,
+  `settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`,
+  `settings.rs::e2e_custom_theme_hex_fields_show_their_whole_value`,
+  `crates/ctrlgit-core/src/config.rs::three_custom_theme_slots_round_trip_and_resolve_by_id`,
+  `config.rs::corrupt_single_theme_slot_or_non_finite_numbers_recover_without_losing_other_slots`.
+- **Differs**: **Customize <preset>**, **Save to <slot>**, **Copy → <slot>** and *Start from* write over the colors of a
+  custom slot the user may have made, without asking and with no way back (`theme_picker.rs:55`, `70`, `353`, `442`);
+  the product's promise is that what is lost is said and asked first.
+
+Acceptance:
+
+- [ ] Clicking *Dracula* sets `ctrlgit.ui.theme` to `dracula`, the window's background to Dracula's, and saves it.
+- [ ] **Customize Dracula** selects `custom` with Dracula's colors; typing `#ff8800` in *Accent hex* changes the accent
+      only.
+- [ ] Choosing *Dark+* afterwards shows Dark+'s accent and keeps `ctrlgit.ui.customTheme` `accent` `#ff8800`.
+- [ ] *Nord*, **Save to Custom 2**, the slot name *Aurora Nord*: the card reads *Aurora Nord* and
+      `ctrlgit.ui.customTheme2.name` is `Aurora Nord`; **Copy → Custom 3** copies its accent to `custom-3`.
+- [ ] A file with `"ctrlgit.theme": "custom-1"` reads `ctrlgit.ui.theme` `custom`.
+
+### `settings.interface-text` — Interface font size and scroll speed
+
+Two sliders of Appearance that change the whole window: the size of the interface's text, apart from the code's, and
+how far the wheel and the trackpad scroll.
+
+- **Kind**: Operation
+- **Function**: the rows *Interface Font Size* (`setting_slider_row`) and *Scroll Speed* (`render_scroll_speed_row`)
+  of `render_appearance_section` (`crates/ctrlgit-ui/src/settings/appearance.rs`); `crate::theme::set_ui_font_size`;
+  the scroll speed applied in `app.rs` to every scroll area.
+- **Implemented in**: Appearance → *Panel Sizing & Dimensions* and *Scrolling*.
+- **Entry points**: the two sliders; `PaletteCommand::OpenThemeSettings` opens the page (`settings.open`).
+- **What it does**: *Interface Font Size*, 10 to 22 px in half pixels, default 16, sizes the text of toolbars, lists,
+  panels and menus (rows, columns, badges and icons grow with it), the code keeping Editor → *Font size* (9 to 24 px,
+  default 14). *Scroll Speed*, 50 % to 300 % in steps of 10 %, default 100 % (a wheel notch scrolls 100 points, as a
+  browser), whatever the interface zoom.
+- **Thread**: *window*; saved (`settings.save`).
+- **Danger**: None.
+- **Undo**: move the slider back; **Reset Defaults**.
+- **Settings**: `ctrlgit.ui.fontSize`, `ctrlgit.ui.scrollSpeed`, `ctrlgit.editor.fontSize`.
+- **Uses**: `settings.save`, `app.zoom`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_the_interface_font_size_is_set_apart_from_the_code`,
+  `app/e2e_tests/scrolling.rs::e2e_the_scroll_speed_is_set_in_appearance_and_saved`,
+  `crates/ctrlgit-core/src/config.rs::a_scroll_speed_edited_by_hand_is_held_to_the_slider`,
+  `config.rs::older_config_files_get_the_default_sizes`.
+
+Acceptance:
+
+- [ ] A new installation has `ctrlgit.ui.fontSize` 16, `ctrlgit.editor.fontSize` 14 and `ctrlgit.ui.scrollSpeed` 1.0.
+- [ ] Setting *Interface Font Size* to 19 leaves the code at 14.
+- [ ] *Scroll Speed* moves in steps of 10 % and is saved.
+- [ ] `"ctrlgit.ui.scrollSpeed": 9` in the file reads 3.0; `"ctrlgit.ui.fontSize": 40` reads 22.
+
+### `settings.identity` — Set the git identity
+
+Writes the name and email git puts in commits, for the repository open or for every repository.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::apply_identity(scope: IdentityScope)` (`crates/ctrlgit-ui/src/app.rs`), which runs
+  `git_exec(dir, ["config", …])` in a queued job.
+- **Implemented in**: Git & Identity → *Repository Git Author Identity* (`settings/git.rs`,
+  `render_git_identity_section`); `SettingsState::identity_applied` (`settings/mod.rs`).
+- **Entry points**: *Author Name:* and *Author Email:*, filled from the identity of the repository open (as git reads
+  it); **Apply to Current Repository** (with a repository open); **Apply Globally (--global)**. The commit box's
+  **Set Name and Email…** and `PaletteCommand::OpenIdentitySettings` open the page (`settings.open`).
+- **Offered when**: **Apply to Current Repository** with a repository shown; **Apply Globally (--global)** always.
+- **Plan**: `git config user.name <name>`, then `git config user.email <email>`; with **Apply Globally (--global)**,
+  `git config --global user.name <name>`, then `git config --global user.email <email>`, run in the temporary folder
+  when no repository is open.
+- **Thread**: *background*, the repository's job queue (*Setting the repository's git identity*, *Setting the global
+  git identity*).
+- **Danger**: None (the values before are replaced, as `git config` does).
+- **Undo**: none; the value before is not kept.
+- **After**: *Updated the repository's git identity* or *Updated the global git identity* in the Settings header.
+- **Refuses**: an empty name or email: *Could not set the git identity: type a name and an email*; git's refusal:
+  *Could not set the git identity: <error>*; a job that cannot start: *Could not start <label>*.
+- **Uses**: `commit.setup-note`, `commit.create`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_the_identity_applied_from_settings_says_when_git_refuses_it`,
+  `app/e2e_tests/palette.rs::e2e_the_commit_box_asks_for_a_name_before_git_refuses_the_commit`.
+
+Acceptance:
+
+- [ ] With *Author Name:* `Someone Else`, **Apply to Current Repository** runs `git config user.name "Someone Else"`
+      and says *Updated the repository's git identity*.
+- [ ] With `.git/config.lock` present, it says a message starting *Could not set the git identity* and `user.name` is
+      unchanged.
+- [ ] An empty email says *Could not set the git identity: type a name and an email* and runs no git.
+- [ ] With no repository open, **Apply to Current Repository** is not shown and **Apply Globally (--global)** runs
+      `git config --global user.email <email>`.
+
+### `settings.autocrlf` — Git's line ending conversion
+
+Sets git's `core.autocrlf` for the repository open or for every repository.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::set_autocrlf(root, global, value: Option<&str>) -> AppResult<()>` after
+  `ops::get_autocrlf(root, global) -> Option<String>` (`crates/ctrlgit-core/src/ops/conflict.rs`).
+- **Implemented in**: Editor & Line Endings → *Git Line Ending Conversion (core.autocrlf)* (`settings/git.rs`,
+  `render_editor_section`).
+- **Entry points**: the rows *This repository:* (with a repository open) and *All repositories (--global):*, each with
+  *Not set*, *true*, *input* and *false*.
+- **Reads**: `git config --local --get core.autocrlf` and `git config --global --get core.autocrlf`, when the card is
+  first drawn for a repository and after each change.
+- **Plan**: `git config --local core.autocrlf <value>` or `git config --global core.autocrlf <value>`; *Not set*:
+  `git config --local --unset core.autocrlf` (or `--global`), only when it is set.
+- **Thread**: *window*.
+- **Danger**: None: files already checked out are not rewritten; checkouts and commits from then on are converted.
+- **Undo**: choose the value before (shown until the change).
+- **After**: in the Settings header *core.autocrlf in this repository set to <value>*, *core.autocrlf globally set to
+  <value>*, or *… removed*.
+- **Refuses**: *Could not change core.autocrlf: <error>*; a value other than `true`, `input` or `false`: *Invalid
+  core.autocrlf value: <value>* (not reachable from the page).
+- **Uses**: `diff.edit-file`, `conflict.save`.
+- **Tested by**: `crates/ctrlgit-core/src/ops/tests.rs::autocrlf_is_set_and_removed_in_the_repository_config`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_editor_sets_autocrlf_for_the_repository`.
+- **Differs**: the reads and the write run git on the window's thread, in the frame that draws the card or that the
+  radio button is clicked in (`settings/git.rs:704-706`, `748`), where the `feature-completeness` and `performance`
+  skills want a write through `queue_local_job` and a read through `read_then`.
+
+Acceptance:
+
+- [ ] Choosing *input* under *This repository:* writes `core.autocrlf=input` in the repository's config and says
+      *core.autocrlf in this repository set to input*.
+- [ ] Choosing *Not set* then removes it, and choosing *Not set* again runs no `--unset`.
+- [ ] With no repository open, only *All repositories (--global):* is shown.
+- [ ] `set_autocrlf(root, false, Some("yes"))` fails with *Invalid core.autocrlf value: yes*.
+
+## Every setting
+
+Bounds are those `AppConfig::sanitize` holds a value to; the Settings page may offer less. *Not shown* means the app
+keeps the value itself (a size dragged, a choice made elsewhere, state). Cards in the last column that are not written
+yet, or that do not name the key yet, are the ones that should.
+
+| Setting | Default | Section | What it does | Cards |
+| --- | --- | --- | --- | --- |
+| `ctrlgit.ai` | the first installed of Claude, Gemini, OpenAI (Codex), Copilot, else Ollama, with its model and endpoint; Conventional Commits, 300 tokens, temperature 0.2; on, commit messages and conflicts on, ask before sending | AI Assistant | The AI assistant: provider, models, endpoint, limits, what it may do and the confirmation before sending; its key is in the keychain (`ai:<provider>`) | `ai.toggle`, `ai.provider`, `ai.commit-message`, `ai.confirm-send`, `ai.test-connection`, `conflict.resolve-with-ai` |
+| `ctrlgit.ai.repositoryInstructions` | `{}`, left out when empty | AI Assistant | What the AI keeps in mind on the conflicts of a repository, by its path | `conflict.resolve-with-ai` |
+| `ctrlgit.appVersion` | the running version | *not shown* (the footer shows the running one) | The CtrlGit that last saved or exported the file | `settings.read`, `settings.save`, `settings.export` |
+| `ctrlgit.avatars.download` | `true` | Graph View | Download the authors' pictures (Gravatar, GitHub); off, initials and no email leaves the computer | `graph.avatars`, `forge.avatars` |
+| `ctrlgit.blame.enabled` | `true` | Diff & Blame | Show the blame toggle in the diff and file views | `history.blame` |
+| `ctrlgit.blame.ignoreWhitespaceAndMoves` | `false` | Diff & Blame | Blame with `-w -M` | `history.blame` |
+| `ctrlgit.branches.openIn` | `checkout` | *not shown* | Read into `RepoState::open_branches` (`types.rs:751`) and used nowhere | `settings.read` |
+| `ctrlgit.checkout.autostash` | `true` | General | A checkout git refuses over uncommitted changes stashes them, checks out and applies them back; off, it fails as with git | `branch.checkout`, `branch.checkout-with-changes`, `branch.create`, `branch.track-remote`, `branch.reset-local-to-remote`, `reflog.checkout`, `reset.checkout-commit`, `tag.checkout` |
+| `ctrlgit.cherryPick.promptConfirmation` | `true` | General | Review the commits in the cherry-pick editor before they are applied | `pick.cherry-pick` |
+| `ctrlgit.clone.defaultFolder` | empty | General | The folder the Clone dialog proposes, and where *Open* starts with no repository | `repo.clone`, `repo.open` |
+| `ctrlgit.clone.recurseSubmodules` | `true` | General | Clone the submodules with the repository | `repo.clone`, `submodule.recurse-on-clone` |
+| `ctrlgit.commit.pushAfterCommit` | `false` | *not shown* (chosen beside the commit button) | Push after each commit | `commit.commit-and-push` |
+| `ctrlgit.configVersion` | `3` | *not shown* (the footer shows *Schema v3*) | The file's schema version: older ones are migrated when read, a newer one is kept | `settings.read`, `settings.save` |
+| `ctrlgit.confirm.clearStashes` | `true` | Confirmations | Ask before clearing every stash | `stash.clear` |
+| `ctrlgit.confirm.discardAll` | `true` | Confirmations | Ask before discarding all the working changes | `changes.discard-all`, `changes.discard` |
+| `ctrlgit.confirm.discardFiles` | `true` | Confirmations | Ask before discarding files | `changes.discard`, `changes.restore-file` |
+| `ctrlgit.confirm.discardSelectedLines` | `true` | Confirmations | Ask before discarding selected lines | `changes.discard-lines` |
+| `ctrlgit.confirm.dropStash` | `true` | Confirmations | Ask before dropping a stash | `stash.drop` |
+| `ctrlgit.confirm.hardReset` | `true` | Confirmations | Ask before a hard reset; off, a reset that would lose uncommitted work is refused | `reset.hard`, `reflog.reset` |
+| `ctrlgit.conflicts.autoResolve` | `false` | Diff & Blame | The merge tool picks a side when both sides agree or only one changed | `conflict.resolve` |
+| `ctrlgit.conflicts.hideSidebar` | `true` | Appearance, Diff & Blame | Hide the sidebar while the merge tool is open | `conflict.resolve`, `app.toggle-sidebar` |
+| `ctrlgit.conflicts.panesShare` | `0.5` (0.1–0.9) | *not shown* (the merge tool's splitter) | The share of the merge tool's height for its panes | `conflict.resolve` |
+| `ctrlgit.diff.hideSidebar` | `true` | Appearance, Diff & Blame | Hide the sidebar while a diff, a file, its history or Compare fills the centre | `diff.show`, `app.toggle-sidebar` |
+| `ctrlgit.diff.ignoreTrimWhitespace` | `false` | Diff & Blame (*Show leading/trailing whitespace differences*, the other way round) | Hide changes that are only whitespace at the start or end of lines | `diff.show`, `compare.show`, `history.file-history` |
+| `ctrlgit.diff.style` | `unified` | Diff & Blame | `unified` or `side-by-side` | `diff.show`, `compare.show` |
+| `ctrlgit.diff.wordWrap` | `false` | Diff & Blame | Wrap long lines in the diff and file views and in Compare | `diff.word-wrap`, `diff.file-view`, `diff.edit-file`, `compare.show`, `history.file-history` |
+| `ctrlgit.diffTool.command` | empty: git's `diff.tool`, else the first preset installed | External Tools | The diff tool, with `$LOCAL` and `$REMOTE` | `diff.open-in-diff-tool`, `diff.open-folders-in-diff-tool` |
+| `ctrlgit.discard.moveToTrash` | `true` | Confirmations | Discarded files go to the Recycle Bin / Trash first | `changes.discard`, `changes.discard-all`, `changes.discard-lines`, `changes.restore-file`, `conflict.use-side`, `conflict.keep-base`, `conflict.restart`, `reset.hard`, `stash.save`, `stash.undo-apply`, `submodule.discard`, `submodule.deinit`, `submodule.delete` |
+| `ctrlgit.editor.autoOpen` | `false` | External Tools | Open the external editor when a repository opens | `repo.open`, `repo.open-in-editor` |
+| `ctrlgit.editor.command` | `code` | External Tools | The external editor | `repo.open-in-editor`, `diff.open-in-editor`, `repo.open` |
+| `ctrlgit.editor.fontSize` | `14` (9–24) | Editor & Line Endings | Size of code in the diff viewer, blame and merge tool | `diff.show`, `diff.file-view`, `diff.edit-file`, `settings.interface-text` |
+| `ctrlgit.editor.lineEnding` | `auto` | Editor & Line Endings | Line endings of the files CtrlGit writes: `auto`, `lf` or `crlf` | `conflict.save`, `diff.edit-file` |
+| `ctrlgit.editor.tabSize` | `4` (1–8) | Editor & Line Endings | Columns a tab advances to | `diff.show`, `diff.file-view`, `diff.edit-file` |
+| `ctrlgit.fetch.autoIntervalMinutes` | `5` (0 off, at most 1440; Settings 0–60) | General | Minutes between background fetches | `sync.background-fetch` |
+| `ctrlgit.fetch.autoPrune` | `true` | General | Every fetch and pull passes `--prune`; off, git's `fetch.prune` decides | `sync.fetch`, `sync.background-fetch`, `sync.pull`, `sync.pull-from`, `remote.fetch` |
+| `ctrlgit.fileBlame.age.enabled` | `true` | Diff & Blame | The blame's age heat-map | `history.blame-age` |
+| `ctrlgit.fileBlame.age.oldAfterDays` | `730` (1–36,500; Settings 30–3650) | Diff & Blame | Days after which a line counts as old | `history.blame-age` |
+| `ctrlgit.fileBlame.age.oldColor` | `#316dca` | *not shown* (the file only) | Color of the oldest lines | `history.blame-age` |
+| `ctrlgit.fileBlame.age.recentColor` | `#e5534b` | *not shown* (the file only) | Color of the newest lines | `history.blame-age` |
+| `ctrlgit.files.treeView` | `true` | Diff & Blame (*Default File List*) | Lists of changed files as a tree of folders, else one path per file | `compare.show`, `changes.show` |
+| `ctrlgit.flowDiff.collapseUnchanged` | `true` | Diff & Blame | Collapse the unchanged regions of a diff | `diff.show`, `diff.read-file-diff`, `compare.show` |
+| `ctrlgit.forge.autolinks` | `[]` | Cloud & Forge Integrations | Link rules for commit messages: a prefix and an address with `<num>` | `forge.message-links` |
+| `ctrlgit.forge.ciStatus` | `true` | Cloud & Forge Integrations | Show the CI status of commits, branches and pull requests | `ci.status`, `ci.marks`, `ci.toggle` |
+| `ctrlgit.forge.pullRequests` | `true` | Cloud & Forge Integrations | The pull requests: list, create, check out; off, no request is sent for them | `pr.list`, `pr.toggle`, `pr.create`, `branch.drag-and-drop` |
+| `ctrlgit.forge.pullRequestsAutoLoad` | `true` | Cloud & Forge Integrations | Read the pull requests when a repository opens and refreshes; off, only when asked | `pr.auto-load` |
+| `ctrlgit.git.executablePath` | empty | General | The `git` run when `ctrlgit.git.useCustomExecutable` is on | `repo.git-check` |
+| `ctrlgit.git.inProcessReads` | `true` | General (*Read backend*) | Read history, status, details and diffs in-process (gitoxide); `CTRLGIT_NO_INPROC=1` overrides it | `repo.refresh`, `diff.read-file-diff`, `compare.read-diffs` |
+| `ctrlgit.git.saveCredentials` | `true` | Git & Identity (*Credentials*) | Save the HTTPS credentials a remote accepted in the keychain; off, kept for the session | `account.saved-credentials`, `account.credential-prompt`, `account.token-for-git` |
+| `ctrlgit.git.skipHooksWhenReplaying` | `false` | Git & Identity (*Git Hooks*) | Rebase, cherry-pick and revert without the repository's hooks | `hooks.stop-note`, `rebase.onto`, `rebase.interactive`, `rebase.drop-commits`, `rebase.squash-commits`, `pick.cherry-pick`, `pick.revert`, `operation.continue-operation` |
+| `ctrlgit.git.useCustomExecutable` | `false` | General | Run the `git` of `ctrlgit.git.executablePath` instead of the one on `PATH` | `repo.git-check` |
+| `ctrlgit.graph.authorWidth` | `130` (80–300) | Graph View | Width of the Author column | `graph.columns` |
+| `ctrlgit.graph.avatars` | `true` | Graph View | Draw each commit as its author's avatar | `graph.avatars`, `forge.avatars` |
+| `ctrlgit.graph.branchLabelColors` | `true` | Graph View (*Dynamic Branch Label Colors*) | A branch chip takes its lane's color | `graph.ref-labels` |
+| `ctrlgit.graph.dateFormat` | `yyyy-mm-dd` | Graph View | Day order of the Date column: `yyyy-mm-dd`, `dd/mm/yyyy` or `mm/dd/yyyy` | `graph.columns` |
+| `ctrlgit.graph.dateWidth` | `85` (60–220) | Graph View | Width of the Date column | `graph.columns` |
+| `ctrlgit.graph.firstParent` | `[]` by repository, left out when empty | *not shown* | The repositories whose graph follows first parents only | `graph.first-parent` |
+| `ctrlgit.graph.graphWidth` | none: fitted (40–1200) | *not shown* (the graph column's splitter) | Width of the lanes column | `graph.columns` |
+| `ctrlgit.graph.hiddenRefs` | `{}` by repository, left out when empty | *not shown* | What each repository's graph hides | `graph.hide-ref`, `graph.show-all-hidden` |
+| `ctrlgit.graph.initialLoadCommits` | `1000` (50–50,000) | Graph View | Commits loaded when a repository opens | `graph.load-more`, `repo.refresh` |
+| `ctrlgit.graph.refsWidth` | `170` (30–600) | Graph View | Width of the Branch / Tag column | `graph.ref-labels`, `graph.columns` |
+| `ctrlgit.graph.shaWidth` | `68` (50–160) | Graph View | Width of the SHA column | `graph.columns` |
+| `ctrlgit.graph.showAuthor` | `true` | Graph View | Show the Author column | `graph.columns` |
+| `ctrlgit.graph.showDate` | `true` | Graph View | Show the Date column | `graph.columns` |
+| `ctrlgit.graph.showRefs` | `true` | Graph View | Show the Branch / Tag column; off, the chips go before the message | `graph.ref-labels`, `graph.columns` |
+| `ctrlgit.graph.showSha` | `true` | Graph View | Show the SHA column | `graph.columns` |
+| `ctrlgit.graph.timeFormat` | `24h` for a new installation; `none` for a file without the key | Graph View (*Time*) | The time after the day: `none`, `24h` or `12h` | `graph.columns` |
+| `ctrlgit.inspector.commitMessageHeight` | `140` (60–600) | *not shown* (dragged in the inspector) | Most height the selected commit's message takes before it scrolls | `app.window-state` |
+| `ctrlgit.inspectorWidth` | `340` (200–750) | Appearance | Width of the inspector | `app.window-state`, `compare.show` |
+| `ctrlgit.integrations` | the four cloud accounts (`github.com`, `gitlab.com`, `dev.azure.com`, `bitbucket.org`), no server of one's own; pull requests `open`, 25, drafts included | Cloud & Forge Integrations | Hosting accounts and self-hosted servers (their tokens in the keychain) and the pull request list's filter | `account.connect`, `account.self-hosted-server`, `account.token-for-git`, `forge.service-of-remote`, `ci.status`, `pr.create` |
+| `ctrlgit.lastOpenedRepo` | none | *not shown* | The repository shown when the window last switched, opened at startup | `repo.open`, `repo.reopen-tabs`, `repo.remove-from-list` |
+| `ctrlgit.lfs.autoPrune` | `false` | Git LFS | Prune the LFS cache after a fetch | `lfs.auto-prune` |
+| `ctrlgit.lfs.pruneOlderThanDays` | `30` (1–3650; Settings 1–180) | Git LFS | Age of the LFS objects a prune removes | `lfs.prune`, `lfs.auto-prune` |
+| `ctrlgit.markdown.mermaidDiagrams` | `true` | Diff & Blame (*Markdown Preview*) | Draw Mermaid blocks as diagrams | `diff.markdown-preview`, `diff.mermaid-diagrams` |
+| `ctrlgit.mergeTool.command` | empty: the first preset installed | External Tools | The external merge tool, with `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED` | `conflict.open-in-merge-tool` |
+| `ctrlgit.openRepoTabs` | `[]` | *not shown* | The repository tabs open, in order | `repo.reopen-tabs`, `repo.open`, `repo.open-in-background-tab`, `repo.close-tab`, `repo.remove-from-list` |
+| `ctrlgit.pull.autostash` | `true` | General | Pull with `--autostash` | `sync.pull`, `sync.pull-from` |
+| `ctrlgit.pull.mode` | `gitConfig` | General (*Pull mode*) | `gitConfig`, `merge`, `rebase` or `ffOnly` | `sync.pull`, `sync.pull-from` |
+| `ctrlgit.recentRepos` | `[]` | General (*Recent Repositories*) | The repositories opened before | `repo.open-recent`, `repo.repositories-view`, `repo.remove-from-list`, `repo.open`, `settings.clear-recent` |
+| `ctrlgit.repoGroups` | `[]`; recent repositories without one go in *Repositories* | General (cleared with *Recent Repositories*) | The categories of the Repositories view | `repo.repositories-view`, `repo.categories`, `repo.move-to-category`, `repo.remove-from-list`, `repo.open`, `settings.clear-recent` |
+| `ctrlgit.repo.speedupNoteDismissed` | `[]` | *not shown* | The repositories whose *Git can be faster here* note was dismissed | `large-repo.speedup-note` |
+| `ctrlgit.repository.refreshIntervalSeconds` | `5` (1–3600; Settings 1–60) | General | Seconds between refreshes of the repository | `repo.auto-refresh` |
+| `ctrlgit.scm.stashButtons` | `true` | Appearance (*Git Action Bar*) | The Stash button of the action bar | `stash.save` |
+| `ctrlgit.security.trustedRepositories` | `[]` | Git & Identity (*Trusted Repositories*) | The repositories trusted to run commands of their own | `repo.trust` |
+| `ctrlgit.showInspector` | `true` | Appearance | Show the inspector | `app.toggle-inspector` |
+| `ctrlgit.showSidebar` | `true` | Appearance | Show the sidebar | `app.toggle-sidebar` |
+| `ctrlgit.sidebar.openSections` | `{}`: each section's default | *not shown* | Which sections of the sidebar are expanded | `app.window-state` |
+| `ctrlgit.sidebarWidth` | `240` (140–600) | Appearance | Width of the sidebar | `app.window-state` |
+| `ctrlgit.ssh.mode` | `system` | SSH (*Connect with*) | `system`, `localAgent` or `ctrlgitKey` | `ssh.connection-mode`, `ssh.generate-key` |
+| `ctrlgit.ssh.passphraseStorage` | `ask` | SSH | What becomes of the key's passphrase: `ask`, `session` or `keychain` | `ssh.passphrase-prompt`, `ssh.remember-passphrase` |
+| `ctrlgit.ssh.privateKeyPath` | empty | SSH | The private key of `ctrlgitKey` | `ssh.key`, `ssh.connection-mode`, `ssh.generate-key` |
+| `ctrlgit.ssh.publicKeyPath` | empty | SSH, Git & Identity (**Use CtrlGit's SSH Key**) | Its public key, shown, copied and given to the services | `ssh.key`, `ssh.connection-mode`, `ssh.generate-key`, `commit.sign` |
+| `ctrlgit.ssh.strictHostKeyChecking` | `ask` | SSH | An unknown host: `ask`, `acceptNew` or `yes` | `ssh.connection-mode`, `ssh.known-host-prompt` |
+| `ctrlgit.startup.reopenTabs` | `true` | General (*Startup & Updates*) | Reopen the last session's tabs at startup | `repo.reopen-tabs` |
+| `ctrlgit.submodules.recurse` | `true` | Submodules & Worktrees | Update submodules recursively | `submodule.update`, `submodule.update-from-remote` |
+| `ctrlgit.submodules.showStatusBadges` | `true` | Submodules & Worktrees (*Show submodule status*) | The submodules' status in the sidebar | `submodule.status`, `submodule.url-drift` |
+| `ctrlgit.submodules.statusIntervalSeconds` | `5` (5–3600) | Submodules & Worktrees | Seconds between reads of the submodules' changes | `submodule.status` |
+| `ctrlgit.submodules.updateAfterCheckout` | `false` | Submodules & Worktrees | `git submodule update` after a checkout, initialised submodules only | `branch.checkout`, `branch.create`, `submodule.update` |
+| `ctrlgit.toolbar.fetchAction` | `fetchAll` | *not shown* (the arrow of the Fetch button) | What the Fetch button runs: `fetchAll`, `pull`, `pullFfOnly` or `pullRebase` | `sync.fetch-button` |
+| `ctrlgit.ui.customTheme` | `{}` | Appearance (*Theme*) | Colors of the custom slot `custom` (*Custom 1*), its name and lanes | `settings.theme` |
+| `ctrlgit.ui.customTheme2` | `{}` | Appearance (*Theme*) | Colors of the slot `custom-2` | `settings.theme` |
+| `ctrlgit.ui.customTheme3` | `{}` | Appearance (*Theme*) | Colors of the slot `custom-3` | `settings.theme` |
+| `ctrlgit.ui.fontSize` | `16` (10–22) | Appearance (*Interface Font Size*) | Size of the interface's text, apart from the code's | `settings.interface-text` |
+| `ctrlgit.ui.materialFileIcons` | `true` | Appearance (*Theme*) | File and folder icons by type | `app.material-file-icons`, `app.quick-open` |
+| `ctrlgit.ui.scrollSpeed` | `1.0` (0.5–3.0) | Appearance (*Scrolling*) | How far the wheel and the trackpad scroll | `settings.interface-text` |
+| `ctrlgit.ui.startupAnimation` | `cinematic` | Appearance (*Startup*) | `cinematic`, `quick` or `off` | `app.startup-animation` |
+| `ctrlgit.ui.startupAnimationNext` | `0` | *not shown* | Which seal the next start shows | `app.startup-animation` |
+| `ctrlgit.ui.theme` | `dark-plus` | Appearance (*Theme*) | A preset's id or a custom slot's (`custom`, `custom-2`, `custom-3`) | `settings.theme` |
+| `ctrlgit.ui.zoomFactor` | `1.0` (0.7–1.8) | Appearance (*Interface Zoom*) | Scale of the window, from 1.1 | `app.zoom` |
+| `ctrlgit.updates.check` | `true` | General (*Startup & Updates*) | Look for a newer release once a day | `app.update-check` |
+| `ctrlgit.updates.lastCheck` | `0` | *not shown* | When the latest release was last asked for | `app.update-check` |
+| `ctrlgit.updates.latest` | none | *not shown* | The latest release found | `app.update-check` |
+| `ctrlgit.worktrees.copyFiles` | `[]` | Submodules & Worktrees | Untracked files or folders copied into a new worktree (`.env`) | `worktree.add` |
+| `ctrlgit.worktrees.folder` | `${repo}.worktrees` | Submodules & Worktrees | Where new worktrees go | `worktree.add` |
+| `ctrlgit.worktrees.linkFolders` | `[]` | Submodules & Worktrees | Folders of the main worktree linked into a new worktree (`node_modules`) | `worktree.add` |
+
+Keys that have no place: `ctrlgit.branches.openIn` is read and used by nothing. Keys older versions wrote are read once
+and renamed or moved (`settings.read`): `ctrlgit.theme`, `ctrlgit.zoomFactor`, `ctrlgit.customTheme`,
+`ctrlgit.ui.customTheme1`, `ctrlgit.ui.customThemeSlots`, and the secrets `ctrlgit.integrations.<account>.token`,
+`custom_hosts[].token` and `ctrlgit.ai.api_key`, which go to the keychain.
+
+**Settings kept in git's own configuration.** Settings writes these with `git config`, in the repository open or with
+`--global`; they are not in `config.json`.
+
+| Git setting | Section | Cards |
+| --- | --- | --- |
+| git: `user.name`, `user.email` | Git & Identity (*Repository Git Author Identity*) | `settings.identity`, `commit.setup-note` |
+| git: `gpg.format`, `user.signingKey`, `commit.gpgSign` | Git & Identity (*Commit Signing*) | `commit.sign`, `commit.setup-note` |
+| git: `commit.template` | Git & Identity (*Commit Template*) | `commit.template` |
+| git: `rebase.updateRefs` | Git & Identity (*Stacked Branches on Rebase*) | `rebase.update-refs` |
+| git: `core.fsmonitor` | Git & Identity → *Large Repositories* | `large-repo.fsmonitor`, `large-repo.settings` |
+| git: `core.untrackedCache` | Git & Identity → *Large Repositories* | `large-repo.untracked-cache`, `large-repo.settings` |
+| git: `maintenance.repo` (`git maintenance start`, `unregister`), `maintenance.auto`, `maintenance.strategy` | Git & Identity → *Large Repositories* (*Background Maintenance*) | `large-repo.maintenance`, `large-repo.settings` |
+| git: `push.recurseSubmodules` | Submodules & Worktrees (*Submodules on Push*) | `submodule.push-first` |
+| git: `core.autocrlf` | Editor & Line Endings (*Git Line Ending Conversion*) | `settings.autocrlf` |
+| git: `filter.lfs.*` (`git lfs install --local`) | Git LFS | `lfs.install` |
+| git: `rerere.enabled` | not in Settings: the command palette only | `conflict.rerere-toggle` |

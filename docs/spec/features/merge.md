@@ -1,0 +1,136 @@
+# Merge
+
+Merging a branch or a commit into the branch checked out, from a branch's menu, the graph, a drag or the command
+palette, and previewing what a merge or a rebase with a branch would leave in conflict before running it. The guide
+describes them in [Local Branch Actions](../../USER_GUIDE.md#local-branch-actions),
+[Pull, Merge, Rebase and Drop with git's Autostash](../../USER_GUIDE.md#pull-merge-rebase-and-drop-with-gits-autostash),
+[Previewing Conflicts Before a Merge or a Rebase](../../USER_GUIDE.md#previewing-conflicts-before-a-merge-or-a-rebase)
+and [Cross-Branch Drag and Drop Operations](../../USER_GUIDE.md#19-cross-branch-drag-and-drop-operations). A merge
+that stops on conflicts becomes an operation (`operation.`), resolved with `conflict.`; a fast-forward alone is
+`branch.fast-forward`.
+
+### `merge.into-current` — Merge a branch into the current one
+
+Brings the commits of another branch (local or remote) or of a commit of the graph into the branch checked out, as
+`git merge` does: a fast-forward when it can, a merge commit otherwise.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::merge(root, ref_name) -> AppResult<()>` (`crates/ctrlgit-core/src/ops/replay.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/actions.rs` (`merge_into_current`, the branch menu's
+  `BranchAction`s and `DropAction::Merge`), `crates/ctrlgit-ui/src/app/graph_tab.rs` (`GraphAction::Merge`),
+  `crates/ctrlgit-ui/src/app/git_autostash.rs` (`queue_asking_git_autostash`, `Autostashes::Merge`), the menus of
+  `crates/ctrlgit-ui/src/branch_menu.rs`.
+- **Entry points**: a local or remote branch's right-click menu (sidebar or chip) **Merge '<name>' into
+  '<current>'**; a commit's right-click menu in the graph **Merge into '<current>'**; dragging a branch onto another
+  branch, then **Merge '<source>' into '<into>'** in the drop menu; **Merge '<branch>'** in the Conflict Preview
+  dialog (`merge.preview-conflicts`); the command palette, then the branch picked in *Merge into '<current>'*.
+- **Commands**: `PaletteCommand::MergeIntoCurrent` (*Git: Merge Branch into Current…*).
+- **Offered when**: a branch is checked out and the repository has a commit. The branch menu offers the entry only
+  when the current branch does not already contain the other one; otherwise it shows **'<current>' already contains
+  '<name>'** instead. The drop menu offers it only when it would do something; for a target checked out in another
+  worktree it is left out and the menu says *'a' is checked out in the worktree at '…': merge into it or rebase it
+  there.*
+- **Asks**: nothing, unless git's autostash would run (`merge.autoStash`, or `--autostash` in
+  `branch.<name>.mergeOptions`) and would delete something: then **Autostash Would Delete Files** names it, with
+  **Stash Anyway** and **Cancel** (or **Autostash Can't Run** when a repository is in the way).
+- **Reads**: whether git's autostash runs for this merge (`ops::merge_autostashes`), on a thread and only when the
+  configuration turns it on; the list of changes the window already has.
+- **Plan**: `git merge <branch>`; a branch that shares its name with a tag is named `refs/heads/<branch>` (local) or
+  `refs/remotes/<remote>/<branch>` so the branch, not the tag, is merged. A drop onto a branch not checked out runs
+  the checkout of `<into>` first (`branch.checkout`), then the merge.
+- **Thread**: *background*, on the repository's serial worker (`queue_local_job`); it can be cancelled from the
+  action bar's **Cancel**.
+- **Danger**: None: nothing is thrown away; git refuses when uncommitted changes would be overwritten.
+- **Undo**: not by `undo.undo`: Undo refuses a merge with *Cannot undo "merge <name>": only a commit, an amend, a
+  reset, a checkout or a drop of commits can be undone. Use Reset on a commit of the graph to move the branch.*
+  `reset.to-commit` moves the branch back.
+- **After**: **Merged '<name>'** (from the graph **Merged commit <short hash>**, from a drop **Merged '<source>' into
+  '<into>'**). On conflicts the merge is left in progress, the first conflicted file opens in the merge tool and the
+  status message says *Stopped on 1 conflicted file: resolve them (Resolve Conflicts), then continue, or abort*; the
+  operation banner and panel take over (`operation.panel`).
+- **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
+  *Finish or abort the operation in progress first*. Handler: **Merge failed: <error>** (drop: **Merge into '<into>'
+  failed: <error>**; a failed checkout first: **Could not check out '<into>': <error>**); when git refuses because
+  files are still in conflict, the status message says *Files are still in conflict: resolve them and continue, or
+  abort, before starting another merge, rebase or pull*.
+- **Settings**: none of CtrlGit's; git's `merge.autoStash` and `branch.<name>.mergeOptions`.
+- **Uses**: `branch.checkout`, `merge.preview-conflicts`, `operation.panel`, `conflict.resolve`,
+  `hooks.retry-without-hooks`, `app.status-message`.
+- **Tested by**: `app/e2e_tests/branches.rs::e2e_sidebar_merges_a_branch_into_the_current_one`,
+  `app/e2e_tests/branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
+  `app/e2e_tests/branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
+  `app/e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
+  `app/e2e_tests/autostash_config.rs::e2e_merge_into_current_with_merge_autostash_asks_first`,
+  `app/e2e_tests/conflicts.rs::e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console`.
+
+Acceptance:
+
+- [ ] **Merge 'feature' into 'main'** from the sidebar runs `git merge feature` and the status message says
+      **Merged 'feature'**.
+- [ ] With a tag `feature` beside the branch `feature`, the merge runs `git merge refs/heads/feature`.
+- [ ] Dropping `feature` on `main` while `other` is checked out checks out `main`, then merges, and says **Merged
+      'feature' into 'main'**.
+- [ ] A merge that conflicts on one file leaves `MERGE_HEAD`, opens that file, and says *Stopped on 1 conflicted
+      file: resolve them (Resolve Conflicts), then continue, or abort*, with no error in the Git Console.
+- [ ] Without `merge.autoStash`, starting a merge starts no git process before `git merge`; with it, and a file
+      that the autostash would delete, **Autostash Would Delete Files** is asked first and **Cancel** runs nothing.
+- [ ] The palette command is dimmed with *HEAD is not on a branch* on a detached HEAD and *Finish or abort the
+      operation in progress first* during a rebase.
+- [ ] `Ctrl+Z` after the merge says the merge cannot be undone and leaves the branch where it is.
+
+### `merge.preview-conflicts` — Preview the conflicts of a merge or a rebase
+
+Shows, before anything runs, which files a merge of a branch into the current one, and a rebase of the current one
+onto it, would leave in conflict, and at which commit the rebase would stop.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::ops::preview_merge(root, ours, theirs)` and
+  `ctrlgit_core::ops::preview_rebase(root, onto, branch)` (`crates/ctrlgit-core/src/ops/preview.rs`);
+  `conflict_preview_unavailable` for the git version.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/conflict_preview.rs` (`open_conflict_preview`, the **Conflict
+  Preview** dialog), `crates/ctrlgit-ui/src/branch_menu.rs` (`preview_conflicts_item`).
+- **Entry points**: a local or remote branch's right-click menu **Preview Merge and Rebase Conflicts...** (hover:
+  *What a merge or a rebase would leave in conflict (git merge-tree), without touching your files*); the command
+  palette, then the branch picked in *Conflicts of a merge or a rebase of '<current>' with*.
+- **Commands**: `PaletteCommand::PreviewConflicts` (*Git: Preview Merge and Rebase Conflicts with Branch…*).
+- **Offered when**: a branch is checked out, the repository has a commit, another branch exists and git is 2.38 or
+  newer; the menu entry is greyed out with the version reason otherwise.
+- **Reads**: the merge: `git merge-tree --write-tree --name-only --no-messages -z <current> <branch>`. The rebase:
+  `git rev-list --reverse --cherry-pick --right-only --no-merges --format=%H%x00%s <branch>...<current>`, then for
+  each commit to replay, at most 20 (`REBASE_PREVIEW_COMMITS`), `git merge-tree --write-tree --name-only
+  --no-messages -z --merge-base=<commit>^ <tree so far> <commit>` (Git 2.44 or newer), until the first that conflicts.
+  The git version comes from the window's git check: no process.
+- **Thread**: *background* (`read_then`); the dialog opens with its result. Nothing is written to the repository,
+  the index or the working tree.
+- **After**: the dialog **Conflict Preview** shows **Merge '<branch>' into '<current>'** and **Rebase '<current>' onto
+  '<branch>'**, each with *No conflicts* or *N file(s) in conflict:* and the files; for the rebase *Stops at commit i
+  of n, <short hash> "<subject>", on N files:*, *N commits replay without conflicts* (*1 commit replays without
+  conflicts*), *The first 20 of N commits replay without conflicts (later ones are not checked)*, *'<current>' has no
+  commit to replay*, or with Git older than 2.44 *N commit(s) to replay. This Git is older than 2.44 and can't replay
+  them one by one here: the merge above is a guide*. A footnote says *Computed from the commits with git merge-tree:
+  uncommitted changes are not counted, and nothing was changed.* Buttons: **Close (Esc)**, **Merge '<branch>'**
+  (`merge.into-current`) and **Rebase onto '<branch>'** (`rebase.onto`), shortened to **Merge** / **Rebase** when
+  narrow, disabled with *Finish or abort the <operation> in progress first* during an operation.
+- **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
+  *Previewing conflicts needs Git 2.38 or newer (git merge-tree --write-tree); this is <major>.<minor>*, *No other
+  branch*. Handler: *Check out a branch to preview a merge or a rebase into it*; a failed read shows *Could not
+  preview the merge: <error>* in the dialog.
+- **Uses**: `repo.git-check`, `merge.into-current`, `rebase.onto`.
+- **Tested by**: `tests/conflict_preview.rs::a_merge_preview_lists_the_conflicts_and_touches_nothing`,
+  `tests/conflict_preview.rs::a_merge_preview_reads_the_branch_not_a_tag_of_its_name`,
+  `tests/conflict_preview.rs::a_rebase_preview_says_which_commit_stops_on_which_files`,
+  `tests/conflict_preview.rs::an_old_git_is_said_before_the_preview_runs`,
+  `app/e2e_tests/branches.rs::e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there`,
+  `app/e2e_tests/palette.rs::e2e_the_newer_commands_run_from_the_palette_or_say_why_not`.
+
+Acceptance:
+
+- [ ] Previewing `feature` (which changes `a.txt` as `main` does) from `main` shows *1 file in conflict:* `a.txt`
+      under the merge, and *Stops at commit 1 of 1* under the rebase.
+- [ ] After the preview, `git status` is unchanged, `HEAD` and every ref are where they were, and no file changed.
+- [ ] With a tag named like the branch, the preview merges the branch, not the tag.
+- [ ] With Git 2.37, the menu entry is greyed out and the palette command dimmed with *Previewing conflicts needs Git
+      2.38 or newer (git merge-tree --write-tree); this is 2.37*, and no git process runs.
+- [ ] With 25 commits to replay and none conflicting, the dialog says *The first 20 of 25 commits replay without
+      conflicts (later ones are not checked)*.
+- [ ] **Merge 'feature'** in the dialog runs `git merge feature`, as the branch menu does.

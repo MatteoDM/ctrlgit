@@ -1,0 +1,675 @@
+# Commit graph
+
+The commit graph in the middle of the window: how its lanes are routed, what each row and chip shows, how commits are
+selected, its columns and splitters, the authors' avatars, loading more history, finding commits, and what the graph
+shows (a path, first parents, one branch, the branches, tags and stashes not hidden). The actions the graph's menus
+start (checkout, cherry-pick, reset, rebase, stash, …) are cards of their own areas, named here by identifier. The
+guide describes it in [§2 Commit Graph & Navigation](../../USER_GUIDE.md#2-commit-graph--navigation) and
+[§18 Reference Solo, Hide & Eye Toggles](../../USER_GUIDE.md#18-reference-solo-hide--eye-toggles); downloading the
+avatars and a commit on its hosting service are in [forge.md](forge.md).
+
+### `graph.show` — The commit graph
+
+The list of commits drawn with lanes, newest first, with the WIP row on top, so the user sees the history of every
+branch at once and picks a commit to look at.
+
+- **Kind**: View
+- **Function**: `crate::graph::canvas::render_graph_canvas(ui, state: &mut GraphCanvasState, repo: &RepoState,
+  selected_hashes, _branch_label_colors, keyboard: bool, wip_message) -> Option<GraphAction>`
+  (`crates/ctrlgit-ui/src/graph/canvas.rs`); the history is read by `ctrlgit_core::repo::assemble_repo_state`
+  (`crates/ctrlgit-core/src/repo.rs`), in-process by `graph_walk_inproc` / `LogWalk::start_with`
+  (`git/inproc_state.rs`).
+- **Implemented in**: `CtrlGitApp::render_graph_center` (`crates/ctrlgit-ui/src/app/graph_tab.rs`), which draws the
+  banners, the canvas, and answers each `GraphAction`; the solo and hidden-refs banners in `app.rs`.
+- **Entry points**: the **Graph** tab of the top bar; the palette's *View: Show the Graph* (`PaletteCommand::ShowGraph`,
+  an `app.` command).
+- **Offered when**: a repository is open.
+- **Reads**: the refs and the first page of history (`graph.load-more`), on every refresh (`repo.refresh`).
+- **Plan**: in-process (gix) walk from `refs/heads/*`, `refs/remotes/*`, `refs/tags/*`, `HEAD` and the stashes, in
+  git's default order (committer date, newest first), then children put before their parents. When gix cannot answer
+  (a path or message filter), git:
+  `git log -z --max-count=<n> --format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b --branches --remotes --tags
+  --ignore-missing HEAD --stdin` with the stash hashes on standard input (`GIT_OPTIONAL_LOCKS=0`).
+- **Thread**: *background*: the read, the lane layout and the row index run on the refresh thread
+  (`ctrlgit-bg-refresh`, `app/refresh.rs`); an answer of an older refresh is dropped; it cannot be cancelled. The
+  canvas draws only the rows in view; signature checks and avatars are asked only for the rows drawn and answered on
+  threads. No git and no file read per frame.
+- **After**: rows:
+  - the **WIP row** (only with working changes): a dashed hollow circle, a green `+N` badge and
+    *// WIP: Uncommitted changes (1 file modified)* (or the title typed in the commit box); a click opens
+    `changes.show`;
+  - a **commit row**: the chips (`graph.ref-labels`), the node (`graph.avatars`), the signature lock (*Verified*,
+    *Signed*, *Unverified*), the subject with the description after it in a dimmer colour, Author, Date and the
+    7-character SHA (`graph.columns`).
+  Above the graph, in this order: solo (`graph.solo`), hidden refs (`graph.hide-ref`), then the git check, the
+  operation, hooks and bisect banners, the path filter (`graph.path-filter`) and first-parent (`graph.first-parent`)
+  banners.
+- **Refuses**: with nothing to list: *No commits to show* and *A new repository gets its first commit once files are
+  added to its folder. A search, a path filter or hidden branches can also leave nothing to list.*
+- **Uses**: `graph.lanes`, `graph.ref-labels`, `graph.select-commit`, `graph.columns`, `graph.avatars`,
+  `graph.load-more`, `graph.commit-menu`, `ci.status`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_an_empty_graph_says_why`,
+  `e2e_tests/graph.rs::e2e_graph_selects_a_commit_row`,
+  `e2e_tests/graph.rs::e2e_signed_commit_displays_verified_badge_in_graph_and_details`,
+  `crates/ctrlgit-ui/src/graph/canvas.rs::wip_summary_tests::the_wip_row_tells_files_from_submodules_with_work_inside`,
+  `e2e_tests/changes.rs::e2e_lists_show_the_title_and_the_rest_of_the_message_after_it`,
+  `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`.
+
+Acceptance:
+
+- [ ] With 1 modified file the WIP row reads *// WIP: Uncommitted changes (1 file modified)*; with 2 files and 2
+      submodules with work inside, *2 files modified, 2 submodules with changes inside*.
+- [ ] A repository without changes has no WIP row; the first row is `HEAD`'s commit.
+- [ ] A repository whose refs all lead to nothing to list shows *No commits to show*.
+- [ ] A commit signed with a trusted key shows the lock with *Verified*.
+- [ ] Opening a repository runs no `git log` when in-process reads are on and no filter is set.
+- [ ] The rows of the graph are the same whether read in-process or with `git log` (same hashes, same order).
+
+### `graph.lanes` — Lane routing
+
+Gives each loaded commit a lane (column), a colour and the lines that join it to its parents, from the rows alone, so
+that the graph can be drawn and extended page by page.
+
+- **Kind**: Derivation
+- **Function**: `crate::graph::lanes::GraphLayout::next(&mut self, hash: &str, parents: &[String], is_stash: bool)
+  -> GraphRowLayout`, `GraphLayout::next_working_tree(&mut self, parents)`, and
+  `GraphLanes::lay_out_with_options(rows, head, has_wip, stash_hashes, LaneOptions)` / `GraphLanes::extend`
+  (`crates/ctrlgit-ui/src/graph/lanes.rs`); compact storage in `graph/lane_store.rs`; layouts made off the window's
+  thread in `graph/full_layout.rs`.
+- **Implemented in**: `GraphCanvasState::update_cache` (`graph/canvas.rs`); `read_ahead` and `lay_out_page`
+  (`app/refresh.rs`).
+- **Thread**: a full read is laid out on the refresh thread, a page of more history on the history thread; the canvas
+  takes a layout only when its inputs are exactly its own (`LayoutInputs`, `PageLayout::continues`), else lays out
+  on the window's thread.
+- **Uses**: `graph.show`, `graph.load-more`, `graph.first-parent`, `graph.path-filter`, `graph.filter-search`.
+- **Tested by**: `crates/ctrlgit-ui/src/graph/lanes.rs::test_merge_and_convergence`,
+  `graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`,
+  `graph/lanes.rs::the_commits_a_search_found_are_dots_in_one_lane_without_lines`,
+  `graph/lanes.rs::the_working_tree_line_is_dashed_down_to_head_in_its_lane_colour`,
+  `graph/lanes.rs::rows_appended_in_pages_get_the_layouts_of_laying_out_all_at_once`,
+  `graph/lane_store.rs::every_row_is_rebuilt_as_laid_out_whatever_the_history_and_options`.
+
+Rules of its result:
+
+- **Input**: the rows in display order (children before parents), each with its parents (first parent first); `HEAD`;
+  whether there is a WIP row; the stashes drawn (hidden ones left out); `LaneOptions { path_filtered, first_parent,
+  search_results }`.
+- **Output**: per row, `GraphRowLayout { col, color, is_merge, top, bottom }`; each line is
+  `GraphLine { from, to, color, is_dashed, is_stash }`.
+- **Open lanes**: each open lane waits for one hash. A commit takes the leftmost lane waiting for it; every other lane
+  waiting for it converges into it (a top line from that lane to the commit's) and is freed; every other open lane
+  passes straight through.
+- **New tip**: a commit no lane waits for takes the first free lane (a hole left by a freed lane), else a new lane on
+  the right. Trailing empty lanes are trimmed after each row; there is no other compaction and no maximum.
+- **Parents**: the first parent continues in the same lane, with the same colour. Each other parent of a merge reuses
+  a lane already waiting for it, or takes a new one, with a bottom line from the commit to that lane.
+- **Colour**: given when a lane is taken (a counter), kept along the first-parent chain; the theme draws lane colour
+  `n` as `LANES[n % 16]`. Colour follows the lane, not the branch.
+- **Merge**: `is_merge = parents.len() > 1 && !is_stash`, in every mode.
+- **Stash**: only its first parent is linked; its lines are dashed and drawn purple.
+- **WIP row**: laid out as `WORKTREE` with parent `HEAD`; its lines are dashed in its colour down to `HEAD`, which
+  keeps that colour. When `HEAD` is not loaded, the WIP row has no line; once a later page brings `HEAD`, everything
+  is laid out again.
+- **Path filter**: every line is dashed.
+- **First-parent**: parents after the first are never linked; a merge is still a merge, with no line to what it merged.
+- **Search results** (the funnel): no parent is linked; every row is lane 0, colour 0, without lines, the WIP row too.
+- **Pages**: parents not loaded keep their lane open down to the last row; appending a page continues from the saved
+  state and gives exactly the layouts of laying out all rows at once.
+- **Storage**: each row is kept as its difference from a prediction, with a checkpoint every 128 rows; the rows in view
+  are rebuilt with 24 rows of margin; a row that would not come back identical is stored whole.
+
+Worked examples:
+
+| Rows (hash[parents]) | Options | Result |
+| --- | --- | --- |
+| m1[c2,f1], c2[c1], f1[c1], c1[] | none | m1 col 0, merge, 2 bottom lines, the second from 0 to 1; c2 col 0; f1 col 1; c1 col 0 with a top line from 1 to 0 |
+| m[b,f1], b[a], a[] | first-parent | every col 0; m is a merge with 1 bottom line; 1 lane |
+| m[b,f1], b[a], a[] | none | 2 lanes |
+| p2[x2], p1[x1], m[x3,x4], c2[c1], c1[] | search results | every row (col 0, colour 0), no lines; m still a merge; 1 lane (more than 3 without the option) |
+| t1[c1], c2[c1], c1[], HEAD = c2, WIP | none | the WIP line is dashed, passes t1 dashed, enters c2 in the WIP colour; c2's own bottom line is solid |
+
+Acceptance:
+
+- [ ] A merge `m1[c2,f1]` over `c2[c1]`, `f1[c1]` puts `f1` in lane 1 and joins it back into lane 0 at `c1`.
+- [ ] Laying out a history in pages of any size gives the same layouts as laying it out at once.
+- [ ] With first-parent on, `m[b,f1]`, `b[a]`, `a[]` needs 1 lane; without, 2.
+- [ ] With search results, every row is in lane 0 with no line.
+- [ ] Under a path filter every line is dashed.
+- [ ] A stash's lines are dashed and link only its first parent.
+
+### `graph.ref-labels` — Branch / Tag column and its chips
+
+Shows a commit's branches and tags as one chip and a `+N` counter in the Branch / Tag column, joined by a line in the
+lane's colour to the commit, so that many names do not push the message away.
+
+- **Kind**: View
+- **Function**: `commit_ref_labels`, `fit_ref_cell`, `ref_label_chip`, `ref_counter_chip`, `paint_ref_cell`,
+  `expanded_ref_labels` (`crates/ctrlgit-ui/src/graph/canvas.rs`).
+- **Implemented in**: `render_graph_canvas` (`graph/canvas.rs`); the chips' menus are `local_branch_menu`,
+  `remote_branch_menu`, `tag_menu`, `remote_tag_menu`, `head_menu`.
+- **Entry points**: the chips of a row; the pointer on a commit's chips opens the list of all of them; right-click the
+  column headers, **Branch / Tag**; *Settings → Graph View → Show Branch / Tag Column*; double-click the column's edge.
+- **After**: one chip per commit, in this order: the checked-out branch or a detached `HEAD` (check mark), the other
+  local branches, remote branches, tags, tags only on a remote (dashed border), other worktrees (*wt: name*). A local
+  branch whose upstream is on the same commit shows a cloud in its chip instead of a second chip. `+N` says how many
+  more. Narrowed, the name is shortened with "…" (the counter keeps its room), then only its icon, then only the count.
+  On a chip: click selects the commit (`graph.select-commit`); double-click checks out a local branch, a remote branch
+  or a tag (`branch.checkout`, `tag.` area); right-click opens the branch, tag or HEAD menu (*Create Branch Here...*,
+  *Create Tag Here...* on a detached `HEAD`); dragging a branch chip onto another branch offers merge, rebase, push or
+  compare (`branch.` drag and drop); a click on a tag only on a remote brings it back (`tag.` area).
+- **Settings**: `ctrlgit.graph.showRefs` (default on; off, the chips go before the message, in up to 40 % of its
+  room); `ctrlgit.graph.refsWidth` (default 170, 30 to 600; double-click on the edge toggles 30 and 170).
+- **Uses**: `graph.columns`, `graph.hide-ref` (a hidden branch has no chip, except the one checked out),
+  `graph.solo` (only the soloed refs have chips).
+- **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::a_narrowing_cell_shortens_the_label_then_shows_its_icon_then_the_count`,
+  `graph/canvas.rs::a_commit_lists_the_checked_out_branch_first_and_folds_its_upstream_into_it`,
+  `graph/canvas.rs::a_detached_head_commit_shows_head_label_first`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover`,
+  `e2e_tests/branches.rs::e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels`,
+  `e2e_tests/branches.rs::e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message`.
+- **Differs**: the guide lists stashes last in the order of labels and says every label in the hover list works as
+  on its own; the code never makes a stash a chip (`canvas.rs:299-302`, a stash has its own row), the list opens
+  only when the cell is shortened or has more than one label (`canvas.rs:3999`), a worktree chip only selects
+  (`canvas.rs:574-578`) and the `HEAD` chip has no double-click.
+
+Acceptance:
+
+- [ ] `main` (checked out), `topic` and a tag on one commit show the chip of `main` and *2 more labels*; the pointer
+      on it lists `topic` too.
+- [ ] `main` with `origin/main` on the same commit shows one chip with a cloud, no `origin/main` chip.
+- [ ] A detached `HEAD` shows a `HEAD` chip first; its right-click menu has *Create Branch Here...* and *Create Tag
+      Here...*.
+- [ ] Narrowed to 22 px, a commit with three labels shows only its count; with one label, its icon.
+- [ ] Unticking *Branch / Tag* in the headers' menu sets `ctrlgit.graph.showRefs` to false, removes the header
+      *BRANCH / TAG* and draws the chip left of the subject.
+- [ ] A stash on a commit gives no `stash@{0}` chip.
+
+### `graph.select-commit` — Select commits
+
+Selects one commit to see it in the inspector, several to see what they bring together, or two to compare them.
+
+- **Kind**: View
+- **Function**: `history_range(rows, anchor, end)` and `oldest_first(rows, hashes)` (`graph/canvas.rs`); the keys in
+  `render_graph_canvas`.
+- **Implemented in**: `CtrlGitApp::select_commit_in_graph` / `select_commit_internal` and
+  `update_commit_selection_details` (`crates/ctrlgit-ui/src/app.rs`); the `GraphAction::SelectCommit`,
+  `ToggleSelectCommit`, `SelectRange` and `OpenCommitDiff` arms (`app/graph_tab.rs`); `replacements`
+  (`app/refresh.rs`) for a selection whose row went away.
+- **Entry points**: click a row or its node; `Ctrl+Click` (`⌘`-click on macOS) adds or removes a commit; `Shift+Click`
+  selects a range from the last commit clicked; `↑`/`↓` one row, `PageUp`/`PageDown` one view, `Home`/`End` the first
+  and last loaded rows, `Shift+↑`/`Shift+↓` a range, `Enter` opens the selected commit's first file; double-click
+  opens the commit's first file.
+- **Offered when**: the keys work when no dialog is on top, no text field has the keys, no popup is open and no other
+  modifier is held.
+- **Reads**: the commit's details on a thread (`diff.show`); with two or more, the files between them
+  (`get_compare_files`) on a thread.
+- **Thread**: *window* for the selection itself (no git); the reads it starts are *background*.
+- **After**: one commit: its message, files and diff in the inspector. Two: *Comparing 2 Commits*, from the older row
+  to the newer (`git diff older newer`). More: *N Commits Selected*, from the first parent of the oldest to the
+  newest. A range keeps only the commits in the history of the newer of the two; when the older is not in it, only
+  the two. Row 0 with a WIP row opens the working changes. When the selected row goes away: a reworded, amended or
+  rebased commit stays selected in its new version (same date, author and email); a dropped commit or stash gives
+  the selection to the row now in its place; otherwise nothing is selected. The graph does not scroll.
+- **Uses**: `diff.show`, `compare.two-commits`, `graph.load-more` (a commit not loaded yet), `graph.lane-scroll`.
+- **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::a_shift_click_range_keeps_only_the_history_of_the_newer_commit`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits`,
+  `e2e_tests/graph.rs::e2e_shift_arrows_select_a_range_and_enter_opens_the_commit`,
+  `e2e_tests/graph.rs::e2e_end_selects_the_last_row_loaded`,
+  `e2e_tests/graph.rs::e2e_a_reworded_commit_stays_selected_in_its_new_version`,
+  `crates/ctrlgit-ui/src/app/refresh.rs::tests::a_vanished_selection_goes_to_the_new_version_or_to_the_row_in_its_place`.
+
+Acceptance:
+
+- [ ] In rows `m2, f2, m1, f1, base` (merges `m2`, `m1` of `f2`, `f1`), `Shift+Click` from `m2` to `base` selects
+      `m2, m1, base`; from `f2` to `base`, `f2, f1, base`; from `m2` to `f1`, only `m2, f1`.
+- [ ] `Ctrl+Click` on two commits of different branches shows *Comparing 2 Commits* from the lower row to the upper.
+- [ ] With 2 500 commits loaded, `End` selects the last loaded row.
+- [ ] `Shift+↓` twice from a commit selects three; `Enter` with one commit selected opens its first file.
+- [ ] Rewording the selected commit leaves its new version selected; dropping the selected stash selects the row now
+      in its place, without scrolling.
+
+### `graph.columns` — Columns and splitters
+
+Lets the user size, hide and show the Branch / Tag, Graph, Author, Date and SHA columns of the graph, and keeps the
+widths.
+
+- **Kind**: View
+- **Function**: `calculate_graph_columns` and the header and splitter drawing in `render_graph_canvas`
+  (`graph/canvas.rs`).
+- **Implemented in**: `graph/canvas.rs`; the widths are copied to the settings and saved once no pointer button is
+  down (`app.rs`).
+- **Entry points**: drag the edge between two headers; double-click an edge; right-click the headers: *Columns* with
+  **Branch / Tag**, **Author**, **Date**, **Commit Hash**, then *Reset Column Widths*; *Settings → Graph View → Graph
+  Table Columns*.
+- **After**: the headers read *BRANCH / TAG*, *GRAPH*, *COMMIT MESSAGE*, *AUTHOR*, *DATE*, *COMMIT*. Double-click on the
+  Author, Date or SHA edge hides the column (width 0) or brings back its default; on the Graph edge, collapses it or
+  brings back its automatic width. Dragging a column under 8 px hides it; a hidden column comes back only from the
+  menu or Settings. A narrow window hides Author, then Date, then the SHA; the lanes keep up to 25 % of the width.
+  *Reset Column Widths* gives back the automatic graph width, 170 / 130 / 85 / 68 px, every column, and the first
+  lane (`graph.lane-scroll`).
+- **Settings**: `ctrlgit.graph.graphWidth` (automatic; 40 to 1200), `ctrlgit.graph.refsWidth` (170; 30 to 600),
+  `ctrlgit.graph.showRefs`, `ctrlgit.graph.authorWidth` (130; 80 to 300), `ctrlgit.graph.dateWidth` (85; 60 to 220),
+  `ctrlgit.graph.shaWidth` (68; 50 to 160), `ctrlgit.graph.showAuthor`, `ctrlgit.graph.showDate`,
+  `ctrlgit.graph.showSha` (on).
+- **Uses**: `graph.ref-labels`, `graph.lane-scroll`, `settings.save`.
+- **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::responsive_graph_columns_fit_the_available_width`,
+  `graph/canvas.rs::responsive_graph_columns_hide_author_before_date_and_sha`,
+  `graph/canvas.rs::responsive_graph_columns_restore_user_columns_when_width_grows`,
+  `graph/canvas.rs::the_lanes_keep_their_width_before_author_date_and_hash`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/layout.rs::e2e_the_graph_keeps_its_room_beside_both_panels_in_a_narrow_window`,
+  `e2e_tests/settings.rs::e2e_a_narrow_date_column_drops_the_year_of_this_years_commits`.
+- **Differs**: the guide names the headers **Commit Graph** and **SHA**; the window paints *GRAPH*, *COMMIT MESSAGE* and
+  *COMMIT*, and the menu says *Commit Hash* (`graph/canvas.rs:2470`, `2498-2660`).
+
+Acceptance:
+
+- [ ] Narrowing the window hides the Author column before the Date column, and the Date column before the SHA.
+- [ ] Unticking *Author* in the headers' menu sets `ctrlgit.graph.showAuthor` to false.
+- [ ] Double-clicking the SHA edge hides the column; ticking *Commit Hash* brings it back at 68 px.
+- [ ] *Reset Column Widths* sets the Branch / Tag column to 170, Author 130, Date 85, SHA 68, and shows every column.
+- [ ] A width dragged and released is in `config.json` (`ctrlgit.graph.authorWidth`) after a restart.
+
+### `graph.lane-scroll` — Scroll the lanes sideways
+
+When the rows in view have more lanes than the Graph column is wide for, the lanes scroll sideways inside the column.
+
+- **Kind**: View
+- **Function**: `lane_scroll_bar` and `max_scroll_x_of` (`graph/canvas.rs`).
+- **Implemented in**: `render_graph_canvas` (`graph/canvas.rs`); the position per repository tab in `RepoView`
+  (`app/repo_view.rs`).
+- **Entry points**: `Shift` and the wheel over the list; a trackpad's sideways swipe; the bar at the bottom of the
+  Graph column (drag its handle, or press the track to centre the handle there).
+- **Offered when**: the widest row in view has more lanes than the column shows and the column is at least 24 px wide;
+  the bar shows while the pointer is on the list.
+- **Thread**: *window*, no git.
+- **After**: the scroll never goes past the widest row in view. A commit selected with the arrow keys or jumped to
+  (a search, a branch's tip) brings its lane into view with one lane of margin; a click on a row does not move it.
+  Each repository tab keeps its own position for the session; *Reset Column Widths* goes back to the first lane.
+- **Uses**: `graph.columns`, `graph.select-commit`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_lanes_past_the_column_scroll_sideways`,
+  `e2e_tests/graph.rs::e2e_graph_rows_paint_only_the_lanes_inside_the_graph_column`.
+
+Acceptance:
+
+- [ ] With 300 open lanes, `Shift` and the wheel scroll the lanes and leave the vertical position as it was.
+- [ ] Dragging the handle to the end shows the last lanes; every node moves left by the offset.
+- [ ] A press at the start of the track brings the offset under a quarter of its maximum.
+- [ ] `↓` to a commit whose lane is out of view brings its node inside the column; a click on a row does not scroll.
+
+### `graph.avatars` — Author avatars in the graph
+
+Draws each commit as its author's round picture, or initials, in a ring of its lane's colour, so that who wrote what
+can be seen down the graph.
+
+- **Kind**: View
+- **Function**: `crate::avatars::paint_avatar(painter, center, radius, name, email)`, `initials`, `avatar_color`
+  (`crates/ctrlgit-ui/src/avatars.rs`).
+- **Implemented in**: the node drawing of `render_graph_canvas` (`graph/canvas.rs`); `avatars::sync`, once a frame
+  (`app/messages.rs`).
+- **Entry points**: always on while *Avatars in the graph* is on.
+- **Thread**: a draw is a lookup; the first sight of an email asks the `ctrlgit-avatars` thread, which serves the disk
+  cache first and downloads (`forge.` area); only the authors of rows drawn are asked; at most 512 pictures are kept
+  as textures.
+- **After**: a commit is a 9 px avatar in a 2 px ring of its lane's colour; merge commits and stashes stay small
+  hollow dots; without a picture, the initials of the first and last names on a colour chosen by the email, the same
+  everywhere. Off, plain dots and narrower lanes (16 px instead of 24).
+- **Settings**: `ctrlgit.graph.avatars` (on); `ctrlgit.avatars.download` (on; off, initials only).
+- **Uses**: `forge.` (downloading the pictures), `graph.lanes`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_commits_show_their_author_avatar_and_settings_turn_it_off`,
+  `crates/ctrlgit-ui/src/avatars.rs::initials_take_first_and_last_names`,
+  `avatars.rs::pictures_arrive_as_textures_and_offline_authors_keep_their_initials`.
+
+Acceptance:
+
+- [ ] Offline, a commit of the end-to-end tests' author shows the initials *CE* on its colour.
+- [ ] A picture served for the author's email replaces the initials.
+- [ ] Turning *Avatars in the graph* off draws plain dots; turning *Download profile pictures* off asks no picture.
+- [ ] A merge commit is a hollow dot, not an avatar.
+
+### `graph.load-more` — Load more history
+
+The graph opens with the newest commits and reads the next ones in pages as the user scrolls, so that a history of
+hundreds of thousands of commits opens at once.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::repo::load_more_history(root: &str, cursor: HistoryCursor, count: usize) ->
+  HistoryPage` (`crates/ctrlgit-core/src/repo.rs`).
+- **Implemented in**: `CtrlGitApp::load_more_commits` and `apply_more_commits` (`app/refresh.rs`); the
+  `GraphAction::LoadMore` arm (`app/graph_tab.rs`); `select_commit_internal` (`app.rs`) for a commit not loaded yet.
+- **Entry points**: scrolling within 12 rows of the end; the last row *Load more commits...*; selecting a commit not
+  loaded yet (a search, a branch's tip, *Show in Graph* elsewhere).
+- **Offered when**: the history has more commits than loaded (`has_more`).
+- **Plan**: in-process, the walk continues where it stopped; with git, the same `git log` as `graph.show` with
+  `--skip=<rows walked>`. A commit not loaded: `git rev-list --count --all ^<hash>`, then pages up to it plus 150.
+- **Thread**: *background* (`ctrlgit-bg-history`), the page's lanes laid out there too; an older answer is dropped; it
+  cannot be cancelled. The history is read again whole with the larger limit when there is no cursor (the funnel
+  search, the end reached, a refresh running) or the history moved meanwhile.
+- **After**: 500 more rows appended (`MORE_COMMITS_PAGE`), the same as a full read with the larger limit.
+- **Settings**: `ctrlgit.graph.initialLoadCommits` (1 000; 50 to 50 000).
+- **Uses**: `graph.lanes`, `graph.show`.
+- **Tested by**: `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`,
+  `history_pages.rs::a_page_read_in_process_starts_no_git_and_one_read_by_git_skips_what_is_shown`,
+  `history_pages.rs::a_page_of_a_history_that_moved_reads_it_again`,
+  `history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again`,
+  `e2e_tests/graph.rs::e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it`.
+- **Differs**: selecting a commit not loaded yet runs `git rev-list --count --all ^<hash>` on the window's thread
+  (`crates/ctrlgit-ui/src/app.rs:5189-5192`), a walk of the history that blocks the window on a large repository.
+
+Acceptance:
+
+- [ ] With `ctrlgit.graph.initialLoadCommits` at 50, scrolling to the end appends pages without reading the history
+      again and without laying out lanes on the window's thread.
+- [ ] A page read in-process starts no git; one read by git passes `--skip` with the rows already shown.
+- [ ] Selecting `main~701` with 50 loaded appends pages up to it; the rows equal a full read with the new limit.
+- [ ] A page asked after the history moved reads it again whole.
+- [ ] The setting is clamped to 50 to 50 000.
+
+### `graph.find` — Find commits in the graph
+
+Highlights the loaded commits whose subject, author or hash match what the user types, dims the others and steps
+through them.
+
+- **Kind**: View
+- **Function**: `search_rows(query: &str, rows: &[Row]) -> Vec<String>` (`crates/ctrlgit-ui/src/app/graph_search.rs`),
+  with `ctrlgit_core::repo::CommitSearchQuery::parse` and `matches`.
+- **Implemented in**: `render_graph_search`, `update_graph_search`, `step_graph_search`, `close_graph_search`
+  (`app/graph_search.rs`).
+- **Entry points**: the action bar's **Search**; `Ctrl+F` (`Shortcut::Find`) when no diff or file is open; *View →
+  Find in Graph*; the palette.
+- **Commands**: `PaletteCommand::FindInGraph` (*View: Find in Graph*).
+- **Offered when**: a repository is open.
+- **Thread**: *window*, no git; the matches are kept per query and per history read, a page appended searches only its
+  rows, and a full read finds them on the refresh thread.
+- **After**: the first match (the newest) is selected; the counter reads *1 of 2*, *? of 2* when the selected commit
+  is not a match; `Enter`/`↓` the next (*Next Result (Enter, Down)*), `Shift+Enter`/`↑` the previous, wrapping around;
+  `Esc` closes. Several words must all match; `author:`, `since:`, `until:`, `regex:` and `/…/` are read as filters.
+  `path:<p>` or `-- <p>` and `Enter` sets the path filter (`graph.path-filter`).
+- **Refuses**: the palette: *Open a repository first*. No match: *No results*.
+- **Uses**: `graph.filter-search`, `graph.select-commit`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_search_highlights_matching_commits_and_steps_through_them`,
+  `e2e_tests/graph.rs::e2e_graph_search_follows_a_rewritten_history`,
+  `e2e_tests/graph.rs::e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_searching_all_finds`,
+  `e2e_tests/repos.rs::e2e_each_repository_keeps_its_own_searches_drafts_and_comparison`,
+  `crates/ctrlgit-core/tests/test_repo.rs::test_commit_search_query_quoted_and_rerere_and_gpgsign_config`.
+- **Differs**: the guide says the message is searched and the query is plain text; the highlight matches only the
+  subject (`app/graph_search.rs:416`) and reads `author:`, `since:`, `regex:` and `/…/` as filters
+  (`crates/ctrlgit-core/src/repo.rs:2185-2228`).
+
+Acceptance:
+
+- [ ] `Ctrl+F` and `s` in a history with two subjects containing `s` select the newest and show *1 of 2*.
+- [ ] *Next Result (Enter, Down)* shows *2 of 2*; once more, *1 of 2*.
+- [ ] A query nothing matches shows *No results*.
+- [ ] `Esc` closes the search and no row stays dimmed.
+- [ ] Each repository tab keeps its own query.
+
+### `graph.filter-search` — Show only the matching commits
+
+The funnel of the search box asks git for the commits that match over the whole history and shows only them, as dots
+in one column.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::repo::search_commits_universal(root, query, limit, parsed_refs, stashes, scope) ->
+  Vec<Commit>` (`crates/ctrlgit-core/src/repo.rs`), reached through `refresh_repo_state` with `Filter::Message`.
+- **Implemented in**: the funnel toggle in `render_graph_search` and `history_filter` (`app/graph_search.rs`);
+  `start_refresh` (`app/refresh.rs`).
+- **Entry points**: the funnel in the graph's search box (*Show only matching commits (searches the whole history)*);
+  each change of the query then reads again.
+- **Offered when**: the search box is open.
+- **Plan**, in order: the tips of branches, tags and stashes whose name (or a stash's message) contains the query; for
+  a hex query of 3 characters or more, `git rev-parse --disambiguate=<q>` and
+  `git rev-parse --verify --quiet <q>^{commit}`; `git log -z --no-walk --stdin` on those;
+  `git log -z -i --fixed-strings --grep=<q> --max-count=<cap+50>` and
+  `git log -z -i --fixed-strings --author=<q> --max-count=<cap+50>`, each with
+  `--branches --remotes --tags --ignore-missing HEAD` (or the refs of solo or of the refs not hidden) and the stashes
+  on standard input; merged newest first. With filters (`author:`, `since:`, …): one
+  `git log -z -i --max-count=<cap+50> [--fixed-strings --author=<a>] [--since=@<ts>] [--until=@<ts>]`, filtered after.
+- **Thread**: *background* (the refresh thread); requests while one runs are folded into one; it cannot be cancelled.
+  At most `max(initial commits, 2 000)` rows; no pages.
+- **After**: the counter shows the number of rows (*N+* when there are more); the first row is selected; first-parent
+  is not applied; closing the search reads the whole graph again.
+- **Refuses**: nothing found: the counter shows *0* and the graph *No commits to show*. With a path filter set, the
+  path filter is read instead.
+- **Uses**: `graph.lanes` (dots in one column), `graph.find`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::searching_commits_matches_the_text_not_a_pattern`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_search_highlights_matching_commits_and_steps_through_them`,
+  `crates/ctrlgit-ui/src/graph/lanes.rs::the_commits_a_search_found_are_dots_in_one_lane_without_lines`,
+  `crates/ctrlgit-core/tests/history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
+  `history_pages.rs::a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input`.
+- **Differs**: the guide says the query is plain text (`git log --fixed-strings`); a query with `author:`, `since:`,
+  `until:` or `regex:` is read as filters instead (`crates/ctrlgit-core/src/repo.rs:2302-2350`).
+
+Acceptance:
+
+- [ ] `[WIP]` with the funnel on lists the commit *[WIP] draft* only; `[fix` lists *[fix later*.
+- [ ] With the funnel on, every row is in lane 0 with no line, and `base` (not matching) is gone.
+- [ ] `Esc` brings every commit back.
+- [ ] The read runs `git log` with `-i --fixed-strings --grep=<query>`.
+- [ ] A thousand refs in scope go on git's standard input, not the command line.
+
+### `graph.path-filter` — Filter the graph by a path
+
+Shows only the commits that changed a file or a folder, with a banner naming the path.
+
+- **Kind**: View
+- **Function**: `Filter::Path` read by `ctrlgit_core::repo::refresh_repo_state` (`crates/ctrlgit-core/src/repo.rs`).
+- **Implemented in**: `CtrlGitApp::set_graph_path_filter(&mut self, path: Option<String>)` and
+  `render_path_filter_banner` (`app/graph_search.rs`).
+- **Entry points**: *Filter Graph by '<path>'* in the menu of a file (the working changes, a commit's files, **Files**,
+  Compare); *Filter Graph by Folder '<path>'* on a folder; *Filter Graph by this File* in the diff header, Compare and
+  the file view; `path:<p>` in the search box; to clear it: the banner's ×, `Esc` with the search closed, the palette.
+- **Commands**: `PaletteCommand::ClearPathFilter` (*View: Clear Path Filter from Graph*).
+- **Plan**: always git: `git log -z --max-count=<n> --format=… [--first-parent] --parents
+  --branches --remotes --tags --ignore-missing HEAD --stdin -- <path>` (no `--follow`), in pages.
+- **Thread**: *background* (the refresh thread), paged as `graph.load-more`.
+- **After**: the selection is cleared; the banner reads *Path Filter:* and the path; lines are dashed; the WIP row
+  shows only with changes under the path. Status *Filtering commit graph by path: '<p>'*, *Cleared path filter*. Kept
+  per repository tab for the session, not saved.
+- **Refuses**: the palette: *The graph is not filtered by a path*.
+- **Uses**: `graph.lanes`, `graph.first-parent`, `graph.load-more`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines`,
+  `e2e_tests/graph.rs::e2e_context_menu_filter_graph_by_file`,
+  `e2e_tests/repos.rs::e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back`,
+  `crates/ctrlgit-ui/src/graph/lanes.rs::test_path_filter_dashed_bezier_lines`.
+
+Acceptance:
+
+- [ ] *Filter Graph by 'dir/b.txt'* on a working change shows the banner *Path Filter:* `dir/b.txt` and only the
+      commits that changed it; `Esc` clears it.
+- [ ] Filtering by the folder `dir/` lists the 3 commits that changed something in it.
+- [ ] With the filter and first-parent on, the read passes `--first-parent`.
+- [ ] *View: Clear Path Filter from Graph* without a filter says *The graph is not filtered by a path*.
+- [ ] A repository tab left filtered is read filtered when shown again.
+
+### `graph.first-parent` — First-parent history
+
+Shows only each branch's own line and its merges, as `git log --first-parent`, so that a main branch fed by pull
+requests reads as one merge per pull request.
+
+- **Kind**: Operation
+- **Function**: the `first_parent` flag of `ctrlgit_core::repo::assemble_repo_state` (`--first-parent`, or a
+  one-parent in-process walk).
+- **Implemented in**: `CtrlGitApp::first_parent_history` and `set_first_parent_history(on)`,
+  `render_first_parent_banner` (`app/graph_search.rs`).
+- **Entry points**: *View → First-Parent History* (a check box); the banner's × (*Show the whole history*); the
+  palette.
+- **Commands**: `PaletteCommand::ToggleFirstParent` (*View: Toggle First-Parent History (git log --first-parent)*, with
+  its On / Off state).
+- **Offered when**: a repository is open; the palette also needs a commit.
+- **Plan**: in-process walk following first parents, or `git log … --first-parent …`; applies to the path filter, not
+  to the funnel search.
+- **Thread**: *background* (the refresh thread); the setting is saved at once.
+- **Danger**: None, it changes only what the graph shows.
+- **Undo**: turn it off again; `undo.undo` does not count it.
+- **After**: banner *First-parent history:* *each branch's line and its merges*; status *The graph shows the
+  first-parent history: each branch's line and its merges*, off *The graph shows the whole history*. Merges are
+  drawn as merges with no line to what they merged.
+- **Refuses**: the palette: *The repository has no commit yet*.
+- **Settings**: `ctrlgit.graph.firstParent`, the set of repository folders that show it (empty by default; kept by a
+  settings reset).
+- **Uses**: `graph.lanes`, `settings.save`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette`,
+  `crates/ctrlgit-core/tests/history_pages.rs::a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_reads`,
+  `crates/ctrlgit-ui/src/graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`.
+
+Acceptance:
+
+- [ ] *View → First-Parent History* shows the banner *First-parent history:* and adds the repository's folder to
+      `ctrlgit.graph.firstParent`.
+- [ ] The palette's command turns it off; the banner goes and the folder leaves the setting.
+- [ ] Read by git, the history passes `--first-parent` and its pages give the rows of a full read.
+- [ ] A merge's second parent's commits are not listed; the merge still shows as a merge.
+- [ ] In a repository without commits the command says *The repository has no commit yet*.
+
+### `graph.solo` — Solo a branch
+
+Shows in the graph only the commits of one branch and its counterpart, labelled with just those two, to read a
+branch's history without the others.
+
+- **Kind**: View
+- **Function**: `crate::branch_menu::solo_refs(repo, solo_ref)` (`crates/ctrlgit-ui/src/branch_menu.rs`); `Scope::Refs`
+  in `ctrlgit_core::repo::refresh_repo_state`.
+- **Implemented in**: `CtrlGitApp::set_solo(Option<String>)` (`app/refresh.rs`); the `BranchAction::Solo`,
+  `SoloRemote` and `ExitSolo` arms (`app/actions.rs`); the banner in `app.rs`.
+- **Entry points**: *Solo this Branch in Graph* in a local or remote branch's menu (sidebar and graph chip); on the
+  soloed branch, *Show All Branches (exit solo)*; the banner's **Show All Branches**.
+- **Plan**: the walk starts only from the soloed refs (in-process, or `git log … --stdin` with the refs on standard
+  input): a local branch and its upstream; a remote branch and the local branches that track it. Stashes made on a
+  commit of the first page are added and the walk done again.
+- **Thread**: *background* (the refresh thread).
+- **After**: banner *Solo Mode*, *Showing only the history of 'topic' and 'origin/topic'*; only those branches have
+  chips (tags and worktrees of them keep theirs); the hidden-refs banner is not shown. When the soloed branch no
+  longer exists: status *'<name>' no longer exists; showing every branch*. Kept per repository tab for the session,
+  not saved.
+- **Uses**: `graph.ref-labels`, `graph.hide-ref` (ignored while solo is on).
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_solo_mode_has_a_visible_exit_button`,
+  `e2e_tests/branches.rs::e2e_solo_mode_lays_out_only_the_branch`,
+  `e2e_tests/branches.rs::e2e_solo_mode_shows_the_upstream_and_hides_other_branches`,
+  `e2e_tests/branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
+  `e2e_tests/remotes.rs::e2e_solo_mode_on_a_remote_branch_shows_its_history`,
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`.
+- **Differs**: no palette command solos the branch checked out or leaves solo, though both have a target without the
+  mouse (`feature-completeness` skill; `modals/command_palette.rs` has none). §18 of the guide says the other branches
+  are dimmed; the code does not walk them at all (`graph/canvas.rs:2181-2200`).
+
+Acceptance:
+
+- [ ] Solo on `topic` draws the chips `topic` and `origin/topic`, not `main` nor `origin/main`.
+- [ ] Solo on `main` with a side branch lays out one lane.
+- [ ] **Show All Branches** in the banner leaves solo and every branch is drawn again.
+- [ ] Deleting the soloed branch leaves solo with *'topic' no longer exists; showing every branch*.
+- [ ] A stash made on a commit of the soloed branch is drawn.
+
+### `graph.hide-ref` — Hide a branch, tag or stash
+
+Leaves a branch, tag or stash out of the graph with its eye in the sidebar, to remove clutter; each repository keeps
+what it hides.
+
+- **Kind**: Operation
+- **Function**: `Scope::Muted` in `ctrlgit_core::repo::refresh_repo_state` (`crates/ctrlgit-core/src/repo.rs`): the
+  walk starts from the refs shown now.
+- **Implemented in**: the `SidebarAction::ToggleMuteBranch`, `ToggleMuteAllLocalBranches`,
+  `ToggleMuteAllRemoteBranches`, `ToggleMuteBranchFolder`, `ToggleMuteRemoteGroup`, `ToggleMuteTag`, `ToggleMuteStash`,
+  `ToggleHideTags`, `ToggleHideStashes` arms and `BranchAction::ToggleMute` (`app/actions.rs`); `toggle_mute_tag`,
+  `toggle_mute_stash`, `remember_hidden_refs`, `restore_hidden_refs`, `forget_vanished_mutes` (`app/refresh.rs`);
+  the eyes in `crates/ctrlgit-ui/src/sidebar/mod.rs`.
+- **Entry points**: the eye of a local branch, remote branch, tag, remote-only tag or stash row (shown on hover); the
+  section eyes of LOCAL, REMOTE, each remote, each branch folder, TAGS and STASHES; *Hide Branch in Graph* / *Show
+  Branch in Graph* in a branch's menu, the same for a tag or a stash; *Hide Stash '<ref>' in Graph* on a stash row of
+  the graph.
+- **Plan**: the history is read again from the refs not hidden (on standard input), `--tags` or the tags shown one by
+  one, `HEAD`, and the stashes shown; no `--exclude`.
+- **Thread**: *background* (the refresh thread).
+- **Danger**: None, nothing in the repository changes.
+- **Undo**: the same eye shows it again; `graph.show-all-hidden` shows everything; `undo.undo` does not count it.
+- **After**: the eye turns amber; the banner reads *Elements hidden in graph: 1 branch, all tags but 1, 2 stashes*
+  with **Show All**. The checked-out branch keeps its chip while hidden. A section eye hides all of it unless all
+  are hidden, then shows all; after hiding all tags or stashes, the eye of one shows it again, and tags or stashes
+  made later are hidden too. A branch renamed in CtrlGit (or a remote renamed) stays hidden; a hidden ref that no
+  longer exists is forgotten. Status *Hiding branch '<b>' in graph*, *Showing branch '<b>' in graph* (and the like for
+  tags, stashes and sections).
+- **Settings**: `ctrlgit.graph.hiddenRefs`, by repository folder: `branches`, `tags`, `stashes` (commit hashes),
+  `all_tags`, `all_stashes`; the entry is removed when nothing is hidden.
+- **Uses**: `graph.show`, `graph.ref-labels`, `settings.save`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/repos.rs::e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart`,
+  `e2e_tests/branches.rs::e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph`,
+  `e2e_tests/branches.rs::e2e_a_hidden_branch_renamed_stays_hidden`,
+  `e2e_tests/branches.rs::e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole`,
+  `e2e_tests/stash.rs::e2e_single_tags_and_stashes_show_again_after_hide_all`,
+  `crates/ctrlgit-core/tests/history_pages.rs::a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on`.
+
+Acceptance:
+
+- [ ] The eye of `hidden` writes `{"branches":["hidden"]}` under the repository's folder in `ctrlgit.graph.hiddenRefs`;
+      `hidden` stays hidden in another tab and after a restart.
+- [ ] A hidden branch checked out keeps its chip.
+- [ ] A hidden branch renamed in CtrlGit stays hidden under its new name.
+- [ ] After hiding all tags, the eye of one tag shows it and the banner reads *all tags but 1*.
+- [ ] Deleting a branch while another is hidden leaves every other commit in the graph.
+
+### `graph.show-all-hidden` — Show all hidden branches, tags and stashes
+
+Shows again everything the eyes hid in the repository, in one step.
+
+- **Kind**: Operation
+- **Function**: none in the core: it empties the hidden refs and reads the repository again.
+- **Implemented in**: the `PaletteCommand::UnmuteAllBranches` arm of `execute_palette_command` (`app/actions.rs`); the
+  banner's button (`app.rs`); `remember_hidden_refs` (`app/refresh.rs`) saves the empty set.
+- **Entry points**: the hidden-refs banner's **Show All**; the palette.
+- **Commands**: `PaletteCommand::UnmuteAllBranches` (*View: Show All Hidden Branches, Tags and Stashes*).
+- **Offered when**: something is hidden; the banner is not shown while solo is on.
+- **Thread**: *background* (the refresh thread).
+- **Danger**: None.
+- **Undo**: none; the eyes hide them again.
+- **After**: every branch, tag and stash is drawn; the repository's entry leaves `ctrlgit.graph.hiddenRefs`; solo, if
+  on, stays. From the palette, status *Unmuted all branches, tags, and stashes in graph*; the banner's button says
+  nothing.
+- **Refuses**: the palette: *Nothing is hidden in the graph*.
+- **Settings**: `ctrlgit.graph.hiddenRefs`.
+- **Uses**: `graph.hide-ref`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/repos.rs::e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart`,
+  `e2e_tests/branches.rs::e2e_muted_branches_and_rerere_info`.
+
+Acceptance:
+
+- [ ] **Show All** in the banner removes the repository's key from `ctrlgit.graph.hiddenRefs` and draws the hidden
+      branch again.
+- [ ] The palette's command with a hidden tag and a hidden stash draws both again.
+- [ ] With nothing hidden the command says *Nothing is hidden in the graph*.
+
+### `graph.commit-menu` — A commit's right-click menu
+
+The menu of a commit's row: the actions of the other areas on that commit, or on the commits selected.
+
+- **Kind**: View
+- **Function**: the commit menu of `render_graph_canvas` (`graph/canvas.rs`), returning a `GraphAction`.
+- **Implemented in**: the `GraphAction` arms of `render_graph_center` (`app/graph_tab.rs`).
+- **Entry points**: right-click a commit row (a stash row adds its stash entries first); `Delete` on selected commits
+  drops them (`rebase.drop-commits`).
+- **After**: the entries, by area: checkout, delete and rename of the branches and tags on the commit
+  (`branch.checkout`, `branch.delete`, `branch.rename`, `tag.delete`); *Fast-forward '<current>' to this commit*
+  (`branch.fast-forward`); *View Diff in Stage* (`diff.show`); *Open Commit in Diff Tool*
+  (`diff.open-in-diff-tool`); *Checkout Commit (detached HEAD)* (`reset.` area); *Edit commit message...*
+  (`commit.reword`); *Interactive rebase from here...* (`rebase.interactive`); *Drop Commit...*
+  (`rebase.drop-commits`); fixup, squash and autosquash (`rebase.` area); *Create Branch Here...* (`branch.create`);
+  *Create Tag Here...* (`tag.create`); *Merge into '<current>'* (`merge.into-current`); *Rebase '<current>' onto this*
+  (`rebase.onto`); *Reset current branch to this...* (`reset.to-commit`); *Cherry-Pick N commit(s)...*
+  (`pick.cherry-pick`); *Revert N commit(s)* (`pick.revert`); *Compare these two commits*, *Compare with HEAD*,
+  *Compare with Working Tree* (`compare.two-commits`); *Git Bisect* (`bisect.start`); *Stashes...* (`stash.` area);
+  *Export Commit* (`patch.export`, `patch.export-archive`); *Search Code at This Commit…* (`history.search-code`);
+  *Copy Commit Hash (SHA)*, *Copy Commit Message*; *Open Commit on <service>*, *Copy Commit Link*
+  (`forge.open-commit`). An entry that cannot run is greyed with its reason, such as *A merge commit can't be dropped:
+  revert it instead*.
+- **Thread**: whether a commit is on the current branch is answered from the loaded rows, else asked once on a thread
+  (*Finding out whether this commit is on the current branch…* meanwhile) and kept for 64 commits.
+- **Uses**: the cards named above.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`,
+  `crates/ctrlgit-ui/src/graph/canvas.rs::two_compared_commits_go_from_the_older_to_the_newer`.
+
+Acceptance:
+
+- [ ] With two commits selected, the menu offers *Compare these two commits*.
+- [ ] On a merge commit, *Drop Commit...* is greyed with *A merge commit can't be dropped: revert it instead*.
+- [ ] *Search Code at This Commit…* opens Search Code on that commit.
+- [ ] On a stash row, the menu starts with *Stash: stash@{0}* and its stash entries.

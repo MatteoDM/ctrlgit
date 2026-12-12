@@ -1,0 +1,248 @@
+# Tags
+
+Creating lightweight, annotated and signed tags, deleting them here and on the remote, pushing them, checking one out,
+reading its details, and the remote tags: tags a remote has and this repository does not. The guide describes them in
+[§3 Tags and Remote Tags](../../USER_GUIDE.md#tags-and-remote-tags). Every push or deletion on a remote goes to the
+remote `git push` uses for the branch checked out (`ops::tag_remote`).
+
+### `tag.create` — Create a tag
+
+Creates a lightweight tag, an annotated one when a message is typed, or a signed one, at HEAD or at a commit.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::create_tag(root, name, at, message, sign) -> AppResult<()>`
+- **Implemented in**: `PromptModal::CreateTag` (`crates/ctrlgit-ui/src/app/prompt_modal.rs`), opened by
+  `SidebarAction::CreateTagPrompt` (`app/actions.rs`) and the graph's commit menu (`graph/canvas.rs`).
+- **Entry points**: **Create Tag Here...** in a commit's menu (also on a detached HEAD chip, whose tooltip says
+  *Right-click to create a branch or a tag here*); the **+** of the TAGS title in the sidebar (at the branch checked
+  out); the palette.
+- **Commands**: `PaletteCommand::CreateTag` (*Git: Create New Tag…*, at HEAD).
+- **Asks**: **Create Tag**: **Tag name:**, **Message (optional, creates an annotated tag):**, *Sign tag with GPG / SSH
+  key (-s)*; the button reads **Create Tag**, **Create Annotated Tag** or **Create Signed Tag**; *Cancel*. The name's
+  problem is said under the field (*A tag named '<name>' already exists*, the rules of `ops::ref_name_problem`) and the
+  button stays off.
+- **Plan**: `git tag <name> <at>`; with a message `git tag -a -m <message> <name> <at>`; signed `git tag -s -m
+  <message> <name> <at>` (an empty message when none is typed).
+- **Thread**: background, queued (*Creating <kind> tag '<name>'*).
+- **Danger**: None.
+- **Undo**: not undone; `tag.delete`.
+- **After**: *Created lightweight tag '<name>'*, *Created annotated tag '<name>'*, *Created signed tag '<name>'*; the
+  badge shows on the commit.
+- **Refuses**: palette: "Open a repository first", "The repository has no commit yet". git's refusal (no signing key,
+  say): *Error: <message>*.
+- **Uses**: `tag.push`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_graph_creates_a_tag_at_a_commit`,
+  `branches.rs::e2e_annotated_and_signed_tag_creation_and_details`,
+  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+
+Acceptance:
+
+- [ ] *Create Tag Here...* on commit `abc1234`, name `v1`, no message, runs `git tag v1 abc1234` and the status says
+      *Created lightweight tag 'v1'*.
+- [ ] A message `Release 1` turns the button into **Create Annotated Tag** and creates a tag object (`git cat-file -t
+      v1` says `tag`).
+- [ ] Ticking *Sign tag with GPG / SSH key (-s)* turns the button into **Create Signed Tag** and runs `git tag -s`.
+- [ ] Typing the name of an existing tag shows *A tag named 'v1' already exists* and the button stays off.
+- [ ] Without any commit *Git: Create New Tag…* is dimmed with "The repository has no commit yet".
+
+### `tag.delete` — Delete a tag here
+
+Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from this repository only.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::delete_tag(root, name) -> AppResult<()>`
+- **Implemented in**: `DestructiveAction::DeleteTags` (`crates/ctrlgit-ui/src/app/prompt_modal.rs`, through
+  `request_destructive`), `PromptModal::DeleteAllTagsConfirm`; `SidebarAction::DeleteTag` / `DeleteTags`
+  (`app/actions.rs`), `GraphAction::DeleteTag` (`app/graph_tab.rs`).
+- **Entry points**: **Delete Tag** in a tag's sidebar menu; **Delete tag '<t>' (local)** in its graph menu; **Delete
+  <n> tags** for the tags picked in TAGS; **Delete all tags on this commit (<n> tags)...** in a commit's menu.
+- **Asks**: *Delete tag '<t>' from this repository? Undo can't bring it back; a copy already pushed stays on the
+  remote.*; for a commit: **Delete All Tags on Commit**, **Delete All (<n> tags)** or *Cancel (Esc)*.
+- **Plan**: `git tag -d <name>`, one per tag.
+- **Thread**: background, queued.
+- **Danger**: Confirm, always: Undo cannot bring a tag back.
+- **Undo**: not undone (the question says so); a tag still on the remote shows as a remote tag and comes back with
+  `tag.restore`.
+- **After**: *Deleted tag '<t>'*, or *Deleted tags: …*; failure *Failed to delete tag '<t>': <message>*.
+- **Uses**: `tag.remote-tags`, `tag.restore`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_deleting_all_tags_on_a_commit_asks_first`,
+  `branches.rs::e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation`,
+  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`.
+- **Differs**: no palette command deletes a tag, while the feature-completeness skill wants one for an action of the
+  menus (`crates/ctrlgit-ui/src/modals/command_palette.rs`, no `PaletteCommand` for it).
+
+Acceptance:
+
+- [ ] *Delete Tag* on `v1` asks first; confirming runs `git tag -d v1` and the status says *Deleted tag 'v1'*.
+- [ ] *Cancel* in the question leaves `v1`.
+- [ ] Deleting all tags on a commit with `a` and `b` asks once, naming 2 tags, and deletes both.
+- [ ] A tag deleted here that the remote has is then listed as a remote tag.
+
+### `tag.delete-remote` — Delete a tag on the remote
+
+Deletes a tag on the remote tags go to; the local tag stays.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::delete_remote_tag(root, remote, tag) -> AppResult<()>`, the remote from
+  `ops::tag_remote`.
+- **Implemented in**: `CtrlGitApp::confirm_delete_remote_tag` (`crates/ctrlgit-ui/src/app.rs`),
+  `PromptModal::DeleteRemoteTagConfirm` (`app/prompt_modal.rs`).
+- **Entry points**: **Delete Tag from Remote...** in a tag's sidebar menu; **Delete tag '<t>' from remote...** in its
+  graph menu; the same on a remote tag; **Delete <n> tags on the remote** for remote tags picked.
+- **Offered when**: always for a local tag; for a remote tag only when one of its remotes is named `origin`.
+- **Asks**: **Confirm Delete Remote Tag**: *Are you sure you want to delete tag '<t>' from the remote '<remote>'?*,
+  **Delete Tag from Remote** or *Cancel (Esc)*.
+- **Plan**: `git push <remote> --delete refs/tags/<t>` (in full: a branch of the same name stays).
+- **Thread**: background.
+- **Danger**: Destructive, for everyone who fetches; always asked. The local tag stays.
+- **Undo**: not undone; push the tag again (`tag.push`).
+- **After**: *Deleted remote tag '<t>' from <remote>*.
+- **Refuses**: *Cannot delete remote tag '<t>': <reason>* when no remote can be chosen: *No remote is configured; add a
+  remote first.*, *There are several remotes (<a>, <b>) and none is set for this branch: set remote.pushDefault.*
+- **Uses**: `account.credential-prompt`, `ssh.passphrase-prompt`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`,
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::tags_go_to_the_remote_the_branch_pushes_to`.
+- **Differs**: the guide says a remote tag's menu "can also" delete it from the remote, and that a repository without
+  `origin` gets its tags on the push remote; the entry is shown only when the tag is on a remote named `origin`
+  (`crates/ctrlgit-ui/src/sidebar/mod.rs:3809`, `crates/ctrlgit-ui/src/graph/canvas.rs:1066`), and then deletes from
+  `tag_remote`, which may be another remote.
+
+Acceptance:
+
+- [ ] **Delete Tag from Remote** on `v1` runs `git push origin --delete refs/tags/v1` and the local `v1` stays.
+- [ ] *Cancel (Esc)* leaves `refs/tags/v1` on the remote.
+- [ ] A branch `v1` on the remote survives the deletion of the tag `v1`.
+- [ ] With two remotes and no `remote.pushDefault` the status says *Cannot delete remote tag 'v1': …* and no dialog
+      opens.
+
+### `tag.push` — Push tags
+
+Pushes one tag, or the tags picked in the sidebar, to the remote the branch checked out pushes to.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::push_tag(root, name) -> AppResult<String>` (returns the remote).
+- **Implemented in**: `CtrlGitApp::push_tags` (`crates/ctrlgit-ui/src/app/hooks.rs`).
+- **Entry points**: **Push Tag to Remote** in a tag's sidebar menu; **Push tag '<t>'** in its graph menu; **Push <n>
+  tags** for the tags picked in TAGS.
+- **Plan**: `git push <remote> refs/tags/<name>`, one per tag, the remote chosen as `branch.<b>.pushRemote`,
+  `remote.pushDefault`, `branch.<b>.remote`, then `origin` or the only remote. After a `pre-push` refusal it can run
+  again without hooks, Git LFS objects uploaded first.
+- **Thread**: background, queued (*Pushing tag '<t>'*, *Pushing <n> tags*); cancellable.
+- **Danger**: None: a tag the remote already has with another commit is refused by git.
+- **Undo**: not undone; `tag.delete-remote`.
+- **After**: *Pushed tag '<t>' to <remote>*; several: *Pushed tags: …* naming the ones that failed; the CI of their
+  commits is read again.
+- **Refuses**: *Failed to push tag '<t>': <message>*; the remote choice's *There are several remotes (<a>, <b>) and
+  none is set for this branch: set remote.pushDefault.*
+- **Uses**: `hooks.retry-without-hooks`, `account.credential-prompt`, `ssh.passphrase-prompt`, `ci.status`.
+- **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::tags_go_to_the_remote_the_branch_pushes_to`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/hooks.rs::e2e_a_force_push_a_push_to_and_a_tag_refused_by_pre_push_are_pushed_without_hooks`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/ci.rs::e2e_a_tag_pushed_reads_its_commit_again`.
+- **Differs**: no palette command pushes a tag, and nothing pushes every tag at once (`git push --tags`): only the
+  tags picked, one `git push` each (`crates/ctrlgit-ui/src/app/hooks.rs:985`).
+
+Acceptance:
+
+- [ ] *Push Tag to Remote* on `v1` runs `git push origin refs/tags/v1` and the status says *Pushed tag 'v1' to origin*.
+- [ ] A branch whose `branch.<b>.pushRemote` is `fork` pushes its tags to `fork`.
+- [ ] Picking `local1` and `local2` and *Push 2 tags* puts both on the remote; the status starts with *Pushed tags:*.
+- [ ] With several remotes and none set the status says *set remote.pushDefault* and nothing is pushed.
+
+### `tag.checkout` — Check out a tag
+
+Checks out the commit a tag points to, on a detached HEAD.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::checkout(root, tag) -> AppResult<String>`
+- **Implemented in**: `SidebarAction::CheckoutTag` (`crates/ctrlgit-ui/src/app/actions.rs`) through
+  `CtrlGitApp::checkout_branch`.
+- **Entry points**: **Checkout Tag (detached)** in a tag's sidebar menu; **Checkout tag '<t>' (detached HEAD)** in its
+  graph menu; **Checkout tag '<t>'** in a commit's menu.
+- **Plan**: `git checkout <tag>`, which detaches HEAD; with autostash as `branch.checkout-with-changes`.
+- **Thread**: background, queued; cancellable.
+- **Danger**: None.
+- **Undo**: `undo.undo` checks the branch out again.
+- **After**: *Checked out '<tag>'*; HEAD is detached, the palette's branch commands say "HEAD is not on a branch".
+- **Refuses**: *Checkout failed: <git's message>*.
+- **Settings**: `ctrlgit.checkout.autostash`.
+- **Uses**: `branch.checkout-with-changes`, `branch.create`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_sidebar_checks_out_a_tag`.
+
+Acceptance:
+
+- [ ] *Checkout Tag (detached)* on `v1` runs `git checkout v1` and `git symbolic-ref -q HEAD` then fails.
+- [ ] Undo afterwards puts the branch checked out before back.
+- [ ] After it *Git: Push to Remote* is dimmed with "HEAD is not on a branch".
+
+### `tag.remote-tags` — Remote tags
+
+Tags a remote has and this repository does not (deleted here, or never fetched) stay visible, apart from local tags.
+
+- **Kind**: View
+- **Function**: `ctrlgit_core::remote_tags::refresh_remote_tags(root)` (`git ls-remote --tags <remote>`, after a fetch);
+  `RepoState::remote_only_tags`.
+- **Implemented in**: the TAGS rows of `crates/ctrlgit-ui/src/sidebar/mod.rs`; the badges of `graph/canvas.rs`.
+- **Reads**: the remote's tag list, on the fetch's thread; nothing per frame.
+- **Entry points**: the TAGS section and the graph.
+- **After**: in the graph a dashed, dimmed badge with a cloud icon on its commit (menu titled *Remote tag: <t>*, *Only on
+  <remotes>*); in TAGS a row with a cloud icon and the remotes' names, tooltip *'<t>' exists only on <remotes> (deleted
+  locally or never fetched).* and *Double-click to restore it, right-click for more*. The eye hides it in the graph.
+- **Uses**: `sync.fetch`, `sync.background-fetch`, `tag.restore`, `tag.delete-remote`, `graph.hide-ref`.
+- **Tested by**: `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored`.
+
+Acceptance:
+
+- [ ] After `git tag -d v1` and a fetch, `v1` is listed under TAGS with the remote's name.
+- [ ] Its graph badge is drawn on the commit `v1` points to.
+- [ ] Once restored it is listed as a local tag only.
+
+### `tag.restore` — Restore a remote tag
+
+Fetches back, as a local tag, a tag only a remote has.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::fetch_remote_tag(root, remote, tag) -> AppResult<()>`
+- **Implemented in**: `CtrlGitApp::restore_remote_tag` (`crates/ctrlgit-ui/src/app.rs`).
+- **Entry points**: double-click a remote tag's row; **Restore Tag from <remote>** in its sidebar menu; **Restore tag
+  '<t>' from <remote>** in its graph menu (the first remote that has it).
+- **Plan**: `git fetch --no-write-fetch-head <remote> refs/tags/<t>:refs/tags/<t>`.
+- **Thread**: background, as a git action (*Restore tag*); cancellable.
+- **Danger**: None.
+- **Undo**: not undone; `tag.delete`.
+- **After**: *Restore tag completed*; failure *Restore tag failed: <message>*.
+- **Refuses**: "A Git operation is already running".
+- **Uses**: `account.credential-prompt`, `ssh.passphrase-prompt`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored`,
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`.
+
+Acceptance:
+
+- [ ] Double-clicking the remote tag `v1` runs `git fetch --no-write-fetch-head origin refs/tags/v1:refs/tags/v1`.
+- [ ] Afterwards `refs/tags/v1` exists here and points to the remote's commit.
+- [ ] `FETCH_HEAD` is not written.
+
+### `tag.details` — Tag details
+
+Shows what a tag is: its kind, its commit, and for an annotated or signed tag its tagger, message and signature.
+
+- **Kind**: View
+- **Function**: `ctrlgit_core::ops::read_tag_detail(root, tag) -> AppResult<TagDetail>`
+- **Implemented in**: `CtrlGitApp::open_tag_detail` (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::TagDetail`
+  (`app/prompt_modal.rs`).
+- **Entry points**: **View Tag Details...** in a tag's sidebar or graph menu.
+- **Reads**: the tag with `git for-each-ref`, and `git verify-tag -v <t>` for a signed one, on a thread (gpg can be
+  slow); the dialog opens once read.
+- **After**: **Tag Details**: the name and *(Lightweight Tag)*, *(Annotated Tag)* or *(Signed Tag)*, *Target Commit:*,
+  for an annotated tag *Tagger:*, its date and message, for a signed one the signature's state and signer.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_annotated_and_signed_tag_creation_and_details`,
+  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`.
+
+Acceptance:
+
+- [ ] For a lightweight tag the dialog says *(Lightweight Tag)* and the commit's first 8 characters.
+- [ ] For an annotated tag it shows *Tagger:* and the message.
+- [ ] `git verify-tag` runs only for a signed tag, never on the window's thread.

@@ -1,0 +1,254 @@
+# Roadmap
+
+The catalog describes what CtrlGit does today: the cards *Documented* need no milestone. This roadmap takes the gaps
+the documentation found, so that each milestone ends with fewer of them: the cards that *Differ* (every one is in the
+**Features** of exactly one milestone), the rules marked *Target*, and the risks of [risks.md](risks.md). It is not
+the product roadmap: new features stay in [`docs/ROADMAP.md`](../ROADMAP.md) (in Italian), and a new feature gets its
+card, here or in the catalog, when its work starts.
+
+**In progress**: [M0](#m0--the-workshop). How to take a milestone: read its section, then each card it lists, in order;
+change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
+code is right), with the tests of its acceptance lines; then set the card *Documented* in the
+[index](features/README.md). The index shows each card's status and milestone.
+
+## M0 — The workshop
+
+**Goal**: the documents are checked on every change, so they stay true.
+**Depends on**: nothing.
+**Status**: in progress (the documents written on 2026-12-11).
+
+### Beyond the cards
+
+- **Code rules checked from now**: R2.6 (palette ↔ cards), R8.6 (settings ↔ settings page) and R7.1 for the documents,
+  through `docs/spec/catalog.py` in the `verify` skill (R2.7 from *Target* to *Enforced*).
+- **Decisions**: D1 (the Outcome shape is the target for new and changed code).
+- **Gaps closed**: R2.7 from *Target* to *Enforced* (done with the documents).
+
+### Exit criteria
+
+- [x] The `verify` skill runs `docs/spec/check.sh` (the options of R2.6 and R8.6), and it says *no problems*.
+- [x] `AGENTS.md` says that a visible change updates its card, the user guide and the CHANGELOG in the same commit.
+- [ ] Matteo has read the [open questions](decisions.md#open-questions) Q11–Q13, which M1 needs.
+
+## M1 — Nothing lost without asking
+
+**Goal**: no action loses work, or acts on another remote than the one it names, without saying so first; Undo does
+exactly what it says.
+**Depends on**: [M0](#m0--the-workshop); Q12 and Q13 answered.
+**Status**: planned
+
+### Features
+
+1. [`undo.undo`](features/undo.md#undoundo--undo-the-last-git-action) — Undo the last git action.
+2. [`settings.theme`](features/settings.md#settingstheme--color-theme) — Color theme.
+3. [`app.show-working-changes`](features/app.md#appshow-working-changes--show-the-working-changes) — Show the working changes.
+4. [`branch.delete-remote`](features/branch.md#branchdelete-remote--delete-a-branch-on-its-remote) — Delete a branch on its remote.
+5. [`tag.delete-remote`](features/tag.md#tagdelete-remote--delete-a-tag-on-the-remote) — Delete a tag on the remote.
+6. [`remote.edit-url`](features/remote.md#remoteedit-url--change-a-remotes-urls) — Change a remote's URLs.
+7. [`patch.export-archive`](features/patch.md#patchexport-archive--export-a-commit-as-an-archive) — Export a commit as an archive.
+8. [`stash.apply`](features/stash.md#stashapply--apply-a-stash-and-keep-it) — Apply a stash and keep it.
+9. [`stash.pop`](features/stash.md#stashpop--pop-a-stash) — Pop a stash.
+10. [`reflog.lost-commits`](features/reflog.md#refloglost-commits--lost-commits-and-dropped-stashes) — Lost commits and dropped stashes.
+11. [`branch.drag-and-drop`](features/branch.md#branchdrag-and-drop--drag-a-branch-onto-another) — Drag a branch onto another.
+12. [`pick.cherry-pick`](features/pick.md#pickcherry-pick--cherry-pick-commits-onto-the-current-branch) — Cherry-pick commits onto the current branch.
+
+### Beyond the cards
+
+- **Risks**: RS1, RS2, RS9.
+- **Decisions**: settles Q12 (cherry-pick) and Q13 (force push from the drop menu), each with a new decision.
+
+### Exit criteria
+
+- [ ] Every card above has a test named after it (R11.1) that fails on the code of today and passes after.
+- [ ] No card above has a **Differs** line; each is *Documented* in the index.
+- [ ] RS1, RS2 and RS9 are removed from [risks.md](risks.md).
+
+## M2 — Settings that are never lost
+
+**Goal**: the user's settings, accounts list and message history survive a damaged file, a second instance and a
+failed save.
+**Depends on**: [M0](#m0--the-workshop); Q4, Q5 and Q6 answered.
+**Status**: planned
+
+### Features
+
+1. [`settings.read`](features/settings.md#settingsread--read-the-settings) — Read the settings.
+2. [`settings.save`](features/settings.md#settingssave--save-the-settings) — Save the settings.
+3. [`settings.import`](features/settings.md#settingsimport--import-the-settings-from-a-file) — Import the settings from a file.
+
+### Beyond the cards
+
+- **Stored data**: [data.md](data.md) — a backup before any overwrite, a lock or a merge between instances, the error
+  of every save shown; `commit-messages.json` gets a version.
+- **Risks**: RS3; RS13 (core tests isolated from the developer's git configuration).
+
+### Exit criteria
+
+- [ ] A test reads a `config.json` that cannot be read and checks that the file is still there, unchanged, after a save.
+- [ ] Two instances saving different settings keep both, or the second says why it cannot.
+- [ ] RS3 and RS13 are removed from [risks.md](risks.md).
+
+## M3 — The window never waits
+
+**Goal**: no git process, no unbounded read and no whole-list layout runs on the window's thread, on the reference
+machine (Windows with an antivirus, a very large repository).
+**Depends on**: [M0](#m0--the-workshop).
+**Status**: planned
+
+### Features
+
+1. [`repo.open`](features/repo.md#repoopen--open-a-repository) — Open a repository.
+2. [`graph.load-more`](features/graph.md#graphload-more--load-more-history) — Load more history.
+3. [`diff.file-view`](features/diff.md#difffile-view--show-a-file) — Show a file.
+4. [`history.blame`](features/history.md#historyblame--blame) — Blame.
+5. [`conflict.save`](features/conflict.md#conflictsave--save-the-output-and-mark-the-file-resolved) — Save the Output and mark the file resolved.
+6. [`conflict.mark-resolved`](features/conflict.md#conflictmark-resolved--mark-files-resolved-as-they-are-on-disk) — Mark files resolved as they are on disk.
+7. [`conflict.open-in-merge-tool`](features/conflict.md#conflictopen-in-merge-tool--open-a-conflict-in-the-external-merge-tool) — Open a conflict in the external merge tool.
+8. [`operation.panel`](features/operation.md#operationpanel--operation-panel) — Operation panel.
+9. [`conflict.rerere-run`](features/conflict.md#conflictrerere-run--apply-the-recorded-resolutions) — Apply the recorded resolutions.
+10. [`rebase.update-refs`](features/rebase.md#rebaseupdate-refs--choose-whether-a-rebase-moves-the-stacked-branches) — Choose whether a rebase moves the stacked branches.
+11. [`submodule.push-first`](features/submodule.md#submodulepush-first--push-the-submodule-commits-a-push-records) — Push the submodule commits a push records.
+12. [`settings.autocrlf`](features/settings.md#settingsautocrlf--gits-line-ending-conversion) — Git's line ending conversion.
+13. [`settings.open`](features/settings.md#settingsopen--the-settings-page) — The Settings page.
+14. [`ai.commit-message`](features/ai.md#aicommit-message--generate-a-commit-message-with-ai) — Generate a commit message with AI.
+
+### Beyond the cards
+
+- **Quality**: QA15–QA19 of [quality.md](quality.md) get a test that fails above their budget.
+- **Risks**: RS4, RS5, RS14 (the budgets).
+- **Numbers**: each change reports before/after numbers, as the `performance` skill asks.
+
+### Exit criteria
+
+- [ ] A test counts the git processes and file reads of each card's action on the window's thread: none.
+- [ ] The blame view of a 100,000-line file draws only the visible rows.
+- [ ] RS4 and RS5 are removed from [risks.md](risks.md).
+
+## M4 — Every action in the palette
+
+**Goal**: every action a user may want to run by name is a palette command, as the `feature-completeness` skill
+requires.
+**Depends on**: [M0](#m0--the-workshop).
+**Status**: planned
+
+### Features
+
+1. [`commit.reword`](features/commit.md#commitreword--edit-any-commit-message) — Edit any commit message.
+2. [`hooks.commit-without-hooks`](features/hooks.md#hookscommit-without-hooks--commit-without-hooks) — Commit without hooks.
+3. [`remote.rename`](features/remote.md#remoterename--rename-a-remote) — Rename a remote.
+4. [`remote.remove`](features/remote.md#remoteremove--remove-a-remote) — Remove a remote.
+5. [`tag.delete`](features/tag.md#tagdelete--delete-a-tag-here) — Delete a tag here.
+6. [`tag.push`](features/tag.md#tagpush--push-tags) — Push tags.
+7. [`stash.drop`](features/stash.md#stashdrop--drop-one-or-several-stashes) — Drop one or several stashes.
+8. [`stash.branch`](features/stash.md#stashbranch--create-a-branch-from-a-stash) — Create a branch from a stash.
+9. [`patch.export`](features/patch.md#patchexport--export-a-commit-as-a-patch) — Export a commit as a patch.
+10. [`worktree.open`](features/worktree.md#worktreeopen--open-a-worktree) — Open a worktree.
+11. [`worktree.lock`](features/worktree.md#worktreelock--lock-or-unlock-a-worktree) — Lock or unlock a worktree.
+12. [`submodule.update-from-remote`](features/submodule.md#submoduleupdate-from-remote--update-a-submodule-from-its-remote-branch) — Update a submodule from its remote branch.
+13. [`submodule.return-to-parent`](features/submodule.md#submodulereturn-to-parent--return-to-the-parent-repository) — Return to the parent repository.
+14. [`sync.cancel`](features/sync.md#synccancel--cancel-what-runs-in-the-repository) — Cancel what runs in the repository.
+15. [`graph.solo`](features/graph.md#graphsolo--solo-a-branch) — Solo a branch.
+16. [`history.file-history`](features/history.md#historyfile-history--file-history) — File history.
+17. [`history.file-as-committed`](features/history.md#historyfile-as-committed--the-file-as-a-commit-has-it) — The file as a commit has it.
+18. [`diff.show`](features/diff.md#diffshow--show-the-diff-of-a-changed-file) — Show the diff of a changed file.
+19. [`conflict.resolve-with-ai`](features/conflict.md#conflictresolve-with-ai--resolve-the-conflicts-with-the-ai) — Resolve the conflicts with the AI.
+20. [`account.saved-credentials`](features/account.md#accountsaved-credentials--saved-credentials-and-forget-saved-credentials) — Saved credentials and Forget Saved Credentials.
+
+### Beyond the cards
+
+- **Risks**: RS6.
+- **Code rules**: R2.3 extended to these commands; `catalog.py --commands` keeps every new command on a card.
+
+### Exit criteria
+
+- [ ] Each new command is on its card's **Commands** line and has a reason it cannot run, tested.
+- [ ] RS6 is removed from [risks.md](risks.md).
+
+## M5 — The palette says why, and runs the button's code
+
+**Goal**: the palette never offers a command that will fail for a reason it already knows, shows the state of every
+toggle, and runs the same code as the button.
+**Depends on**: [M4](#m4--every-action-in-the-palette).
+**Status**: planned
+
+### Features
+
+1. [`settings.export`](features/settings.md#settingsexport--export-the-settings-to-a-file) — Export the settings to a file.
+2. [`settings.reset`](features/settings.md#settingsreset--reset-preferences) — Reset preferences.
+3. [`settings.clear-recent`](features/settings.md#settingsclear-recent--clear-the-recent-repositories) — Clear the recent repositories.
+4. [`lfs.pull`](features/lfs.md#lfspull--pull-the-lfs-files-of-the-checked-out-commit) — Pull the LFS files of the checked-out commit.
+5. [`stash.save`](features/stash.md#stashsave--stash-the-working-changes) — Stash the working changes.
+6. [`stash.save-staged`](features/stash.md#stashsave-staged--stash-the-staged-changes-only) — Stash the staged changes only.
+7. [`large-repo.write-commit-graph`](features/large-repo.md#large-repowrite-commit-graph--write-the-commit-graph) — Write the commit-graph.
+8. [`changes.clear-locally-ignored`](features/changes.md#changesclear-locally-ignored--clear-every-assume-unchanged-or-skip-worktree-mark) — Clear every assume-unchanged or skip-worktree mark.
+9. [`bisect.view`](features/bisect.md#bisectview--the-bisect-view) — The Bisect view.
+10. [`diff.hex-diff`](features/diff.md#diffhex-diff--hex-diff) — Hex diff.
+11. [`app.toggle-sidebar`](features/app.md#apptoggle-sidebar--show-or-hide-the-sidebar) — Show or hide the sidebar.
+12. [`app.toggle-inspector`](features/app.md#apptoggle-inspector--show-or-hide-the-inspector) — Show or hide the inspector.
+13. [`conflict.rerere-toggle`](features/conflict.md#conflictrerere-toggle--turn-the-reuse-of-recorded-resolutions-on-or-off) — Turn the reuse of recorded resolutions on or off.
+14. [`app.terminal-drawer`](features/app.md#appterminal-drawer--integrated-terminal) — Integrated terminal.
+15. [`repo.reveal-in-file-manager`](features/repo.md#reporeveal-in-file-manager--reveal-the-repository-in-the-file-manager) — Reveal the repository in the file manager.
+16. [`repo.open-in-terminal`](features/repo.md#repoopen-in-terminal--open-the-repository-in-a-system-terminal) — Open the repository in a system terminal.
+17. [`worktree.prune`](features/worktree.md#worktreeprune--prune-worktrees) — Prune worktrees.
+18. [`pr.list`](features/pr.md#prlist--pull-requests-in-the-sidebar) — Pull requests in the sidebar.
+19. [`pr.checkout`](features/pr.md#prcheckout--check-out-a-pull-request) — Check out a pull request.
+
+### Beyond the cards
+
+- **Risks**: RS7, RS8, RS10 (with Q2: the pull request commands reach the Git Console, or are replaced by REST).
+
+### Exit criteria
+
+- [ ] Each command above has a test of its unavailable reason, or of the same message as its button.
+- [ ] RS7, RS8 and RS10 are removed from [risks.md](risks.md).
+
+## M6 — The guide tells the truth
+
+**Goal**: the user guide and the code agree; where they did not, the card says which side was changed and why.
+**Depends on**: [M0](#m0--the-workshop).
+**Status**: planned
+
+### Features
+
+1. [`app.git-console`](features/app.md#appgit-console--git-console) — Git Console.
+2. [`branch.checkout`](features/branch.md#branchcheckout--check-out-a-local-branch) — Check out a local branch.
+3. [`changes.stage-lines`](features/changes.md#changesstage-lines--stage-or-unstage-selected-lines-and-hunks) — Stage or unstage selected lines and hunks.
+4. [`changes.discard-lines`](features/changes.md#changesdiscard-lines--discard-selected-lines-or-a-hunk) — Discard selected lines or a hunk.
+5. [`compare.show`](features/compare.md#compareshow--the-compare-tab) — The Compare tab.
+6. [`compare.edit-file`](features/compare.md#compareedit-file--edit-a-file-from-compare) — Edit a file from Compare.
+7. [`compare.range-diff`](features/compare.md#comparerange-diff--range-diff-two-versions-of-a-branch) — Range-diff: two versions of a branch.
+8. [`conflict.resolve`](features/conflict.md#conflictresolve--the-3-way-merge-tool) — The 3-way merge tool.
+9. [`diff.edit-file`](features/diff.md#diffedit-file--edit-a-file-in-ctrlgit) — Edit a file in CtrlGit.
+10. [`graph.ref-labels`](features/graph.md#graphref-labels--branch--tag-column-and-its-chips) — Branch / Tag column and its chips.
+11. [`graph.columns`](features/graph.md#graphcolumns--columns-and-splitters) — Columns and splitters.
+12. [`graph.find`](features/graph.md#graphfind--find-commits-in-the-graph) — Find commits in the graph.
+13. [`graph.filter-search`](features/graph.md#graphfilter-search--show-only-the-matching-commits) — Show only the matching commits.
+14. [`history.line-history`](features/history.md#historyline-history--history-of-selected-lines) — History of selected lines.
+15. [`history.files-tab`](features/history.md#historyfiles-tab--the-files-tab) — The Files tab.
+16. [`large-repo.clone-options`](features/large-repo.md#large-repoclone-options--clone-part-of-a-repository) — Clone part of a repository.
+17. [`reflog.show`](features/reflog.md#reflogshow--reflog-explorer) — Reflog Explorer.
+18. [`reflog.ref-picker`](features/reflog.md#reflogref-picker--choose-the-reflog-shown) — Choose the reflog shown.
+19. [`worktree.graph-badge`](features/worktree.md#worktreegraph-badge--worktree-badge-on-a-commit) — Worktree badge on a commit.
+
+### Beyond the cards
+
+- **Risks**: RS11.
+- **Documents**: the user guide and the README changed in the same commits as the code.
+
+### Exit criteria
+
+- [ ] No card above has a **Differs** line.
+- [ ] RS11 is removed from [risks.md](risks.md).
+
+## Not planned
+
+- RS15 — macOS run and tested: not before 1.0 (D19).
+- R2.8 — moving existing features to the Outcome shape: only the code changed anyway (D1, Q8).
+- R11.1 — a test named after every card: the cards of each milestone above get theirs; the others when their area is
+  touched (`catalog.py --tests crates` lists them).
+
+## Before a release
+
+- [ ] `docs/spec/check.sh` says *no problems*.
+- [ ] Every card changed since the last release matches the code; the index's statuses are up to date.
+- [ ] [security.md](security.md) reviewed if a boundary, a secret or a service was added.

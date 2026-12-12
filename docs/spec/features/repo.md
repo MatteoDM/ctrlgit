@@ -1,0 +1,816 @@
+# Repositories
+
+Where repositories come from and how the window holds them: opening one (the folder dialog, the recent ones, a folder
+dropped on the window), cloning and creating one in the repository window, the repository tabs and the tabs reopened at
+startup, the Repositories view and its categories, refreshing and the watcher, revealing the folder and opening it in a
+system terminal or an external editor, the first screen, the git check and the trust question for repositories that run
+commands of their own. The guide describes them in [§1](../../USER_GUIDE.md#1-workbench-overview) (*First screen*,
+*Git check*), [§12 Multi-Repository Tabs](../../USER_GUIDE.md#12-multi-repository-tabs) and its subsection
+[Repositories that run commands of their own](../../USER_GUIDE.md#repositories-that-run-commands-of-their-own), and
+[§20 Repository Management: Open, Clone, Init](../../USER_GUIDE.md#repository-management-open-clone-init). The partial,
+sparse and shallow options of a clone are in `large-repo.`.
+
+### `repo.open` — Open a repository
+
+Opens the repository a folder belongs to, in a tab of its own, after the questions that leaving the current one or
+trusting the new one need.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::open_repository_dialog(&mut self)`, then `open_picked_folder(path)` →
+  `repository_of_folder(path) -> Result<String, FolderRefused>` → `CtrlGitApp::open_repository(path)` →
+  `open_repository_now(path)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`open_repository_dialog`, `open_picked_folder`,
+  `open_repository_as`, `unsaved_work`, `open_repository_now`, `repository_of_folder`); `crates/ctrlgit-ui/src/dialog.rs`
+  (`spawn_safe_folder_dialog`, title *Open Git Repository*); `crates/ctrlgit-core/src/git/discover.rs`
+  (`find_repo_root`, `is_bare_repository`).
+- **Entry points**: *File → Open Repository…*, `Ctrl+O` (`Shortcut::OpenRepository`), `Ctrl+T` and the `+` of the tab
+  bar (*Open repository in a new tab*), **Open a Repository…** on the first screen, **Browse for a Repository…** on the
+  *Open* tab of the repository window, *Add Repo* in the Repositories view, the command palette.
+- **Commands**: `PaletteCommand::OpenRepo`
+- **Offered when**: always (with or without a repository). `Ctrl+T` waits for a dialog and never runs from a text field.
+- **Asks**: the system's folder dialog, starting in the folder that holds the open repository (else the clone folder);
+  then *Leave This Repository?* when leaving loses work not saved (picks in the merge tool, an interactive rebase plan
+  being edited, files edited in CtrlGit), with **Stay (Esc)** and **Leave anyway**; then `repo.trust` when the
+  repository runs commands of its own.
+- **Reads**: on the pick, a few probes of the folder (no git): the working tree it is in, whether it is bare, whether it
+  has a `.git`.
+- **Plan**: none to open; the trust check (`repo.trust`) and the first read (`repo.refresh`) follow.
+- **Thread**: the folder dialog on a thread of its own; the repository's state read on a background thread
+  (`ctrlgit-bg-refresh`). A repository shown before (up to 16 kept) is shown at once from what was read and read again.
+- **Danger**: None.
+- **Undo**: open the other repository again; nothing changes on disk.
+- **After**: the repository gets a tab at the end (or the one it already has: a repository is never in two tabs), is
+  added to the recent repositories (at most 15) and to the category *Repositories* when it is in none, and becomes
+  `ctrlgit.lastOpenedRepo`. With *Auto-open in editor* on, it opens in the external editor too. What the repository left
+  was asking (its dialogs, its windows, a palette pick) closes and the status bar names it.
+- **Refuses**: a folder in no repository: "Not opened: <name> is not a Git repository (<folder>)"; a bare repository:
+  "Not opened: a bare repository, with no working tree to show (<folder>). To work on it, clone it (File > Clone
+  Repository) and open the clone."; a repository deleted or moved since it was listed: "<path> is no longer a Git
+  repository; removed from the list".
+- **Settings**: `ctrlgit.clone.defaultFolder` (where the dialog starts with no repository), `ctrlgit.editor.autoOpen`,
+  `ctrlgit.editor.command`, `ctrlgit.recentRepos`, `ctrlgit.repoGroups`, `ctrlgit.lastOpenedRepo`,
+  `ctrlgit.openRepoTabs`.
+- **Uses**: `repo.trust`, `repo.refresh`, `repo.tab-bar`, `repo.open-in-editor`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_open_repository_uses_the_system_folder_dialog`,
+  `e2e_tests/repos.rs::e2e_a_picked_folder_outside_any_repository_is_reported`,
+  `e2e_tests/repos.rs::e2e_a_repository_that_no_longer_exists_is_forgotten`,
+  `e2e_tests/repos.rs::e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git`,
+  `e2e_tests/repos.rs::e2e_a_folder_with_no_git_of_its_own_never_opens_unasked`,
+  `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`.
+- **Differs**: every opening and switch reads `commit.gpgSign` on the window's thread
+  (`app/repo_tabs.rs:818`, also `app.rs:1851` at startup): in-process by default, but with *Read backend: Git only* it
+  starts `git config --type=bool --get commit.gpgSign` there (`ops/mod.rs:144`), where work that runs git belongs on a
+  background thread.
+
+Acceptance:
+
+- [ ] `Ctrl+O` opens the system's folder dialog once; picking a subfolder of a repository opens that repository in a
+      new tab.
+- [ ] Picking a folder in no repository says "Not opened: <name> is not a Git repository (<folder>)" and runs no git.
+- [ ] Picking a bare repository says "Not opened: a bare repository, with no working tree to show (<folder>)…" and opens
+      nothing.
+- [ ] With picks not saved in the merge tool, opening another repository asks *Leave This Repository?*; **Stay (Esc)**
+      keeps the merge tool as it was.
+- [ ] A recent repository deleted since is removed from the list with "<path> is no longer a Git repository; removed
+      from the list".
+- [ ] After opening, `ctrlgit.recentRepos` starts with it and holds at most 15 entries.
+
+### `repo.open-recent` — Open a recent repository
+
+Opens one of the repositories opened before, in its own tab or in place of the one shown.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::open_repository(path)` (a tab of its own) and `CtrlGitApp::open_repository_here(path)` (in
+  the current tab), both `open_repository_as(path, here)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`; the palette's pick in `app/actions.rs`
+  (`PickKind::OpenRecent`, `PickKind::OpenRecentHere`); *File → Open Recent* in `app/top_bar.rs`; the first screen in
+  `app/graph_tab.rs`; the Repositories view in `sidebar/mod.rs`.
+- **Entry points**: *File → Open Recent* (the last 10, the one shown left out), the first screen's *Recent* list (8),
+  the *Open* tab of the repository window, a click on a row of the Repositories view (a tab of its own) or *Open* in the
+  row's menu (in this tab), the command palette (a second step lists the recent repositories but the one shown, with
+  their folders).
+- **Commands**: `PaletteCommand::OpenRecent`, `PaletteCommand::OpenRecentHere`
+- **Offered when**: a recent repository other than the one shown exists; *File → Open Recent* is greyed otherwise.
+- **Asks**: as `repo.open` (*Leave This Repository?*, `repo.trust`).
+- **Thread**: as `repo.open`.
+- **Danger**: None.
+- **Undo**: open the other one again.
+- **After**: *in this tab*: the tab of the repository shown takes the new repository, in its place in the bar; one that
+  already has a tab is shown there instead.
+- **Refuses**: palette: "No recent repositories"; then as `repo.open`.
+- **Settings**: `ctrlgit.recentRepos`.
+- **Uses**: `repo.open`, `app.command-palette`.
+- **Tested by**: `e2e_tests/palette.rs::e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category`,
+  `e2e_tests/repos.rs::e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row`,
+  `e2e_tests/palette.rs::e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing`.
+
+Acceptance:
+
+- [ ] *File: Open Recent Repository in This Tab…*, `third` chosen: the tab of the repository shown becomes `third`, the
+      other tabs stay in their order.
+- [ ] *File: Open Recent Repository…* lists every recent repository but the one shown, with its folder as detail.
+- [ ] With only the repository shown in the recent list, the palette says "No recent repositories".
+
+### `repo.open-in-background-tab` — Open a recent repository in a background tab
+
+Adds a repository as a tab behind the one shown, to open several without leaving the current one.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::open_repository_in_background(&mut self, path: String)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`; `PickKind::OpenRecentInBackground` in `app/actions.rs`;
+  the Repositories view's row in `sidebar/mod.rs`.
+- **Entry points**: a middle click on a row of the Repositories view (the view stays open), *Open in Background Tab* in
+  the row's menu, the command palette (a second step lists the recent repositories with no tab).
+- **Commands**: `PaletteCommand::OpenRecentInBackground`
+- **Offered when**: a recent repository has no tab.
+- **Reads**: one probe of its `.git`, on the click.
+- **Thread**: window for the probe; nothing is read until its tab is clicked.
+- **Danger**: None.
+- **Undo**: close the tab (`repo.close-tab`).
+- **After**: the tab is added at the end and saved in `ctrlgit.openRepoTabs`; the repository shown stays; the status
+  bar says "Opened <name> in a background tab".
+- **Refuses**: palette: "Every recent repository is open in a tab"; "<name> is already open in a tab"; a folder without
+  `.git` goes through `repo.open`, which removes it from the list.
+- **Settings**: `ctrlgit.openRepoTabs`.
+- **Tested by**: `e2e_tests/palette.rs::e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category`,
+  `e2e_tests/repos.rs::e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row`.
+
+Acceptance:
+
+- [ ] With tabs `[root]` and recent `root, other, third`, the palette's second step lists `other` and `third`; choosing
+      `other` gives tabs `[root, other]` with `root` still shown.
+- [ ] A middle click on a row of the Repositories view adds its tab and leaves the view open.
+- [ ] With every recent repository in a tab, a search for the command says "Every recent repository is open in a tab".
+
+### `repo.drop-folders` — Open folders dropped on the window
+
+Folders dragged from the file manager onto the window open the repositories they are in.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::open_dropped_folders(&mut self, ctx)`, with `repository_of_folder`;
+  `paint_drop_hint` while files hover.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`.
+- **Entry points**: a drag onto the window (*Drop a folder to open it as a repository* while over it). On Linux only
+  under X11.
+- **Offered when**: no dialog or window is open over the main one.
+- **Reads**: the probes of `repo.open` for each folder, on the frame of the drop only.
+- **Thread**: window for the probes; each repository as `repo.open`.
+- **Danger**: None.
+- **Undo**: close the tabs.
+- **After**: each repository becomes a tab, the first one shown; the others are read when their tab is clicked.
+- **Refuses**: "Close the dialog first, then drop the folder again"; "Not opened: <paths> (drop the folder of a Git
+  repository)"; a bare repository as `repo.open` says it; a `.git` that leads nowhere asks `repo.trust`.
+- **Uses**: `repo.open`, `repo.trust`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_folder_dropped_on_the_window_opens_its_repository`,
+  `e2e_tests/repos.rs::e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git`.
+
+Acceptance:
+
+- [ ] Dropping two repositories' folders adds two tabs and shows the first.
+- [ ] Dropping a file says "Not opened: <path> (drop the folder of a Git repository)".
+- [ ] With a dialog open, a drop opens nothing and says "Close the dialog first, then drop the folder again".
+
+### `repo.clone` — Clone a repository
+
+Downloads a repository from a URL or from a hosting account into a new folder, with git's progress and a way to stop,
+then opens it.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::clone_repository_with_options(url, target_dir, &CloneOptions, cancel: &AtomicBool,
+  on_progress) -> AppResult<String>`.
+- **Implemented in**: `crates/ctrlgit-core/src/ops/clone.rs`; `crates/ctrlgit-ui/src/modals/clone_repo.rs`
+  (`CloneRepoModal`, the window *Repository Management*); `crates/ctrlgit-ui/src/modals/hosting_browser.rs` (the
+  accounts' repositories); `app.rs` (the thread) and `app/messages.rs` (its answer); `app/repo_tabs.rs`
+  (`open_clone_dialog`).
+- **Entry points**: *File → Clone Repository…*, `Ctrl+Shift+O` (`Shortcut::CloneRepository`), **Clone a Repository…** on
+  the first screen, *Clone Repo* in the Repositories view, the command palette.
+- **Commands**: `PaletteCommand::CloneRepo`
+- **Offered when**: always.
+- **Asks**: on the *Clone* tab: *Clone with URL* (any HTTPS or SSH address) or a hosting service's repository (see
+  `account.connect`); *Clone with* HTTPS or SSH; **Clone into** (default: `ctrlgit.clone.defaultFolder`, else the
+  folder holding the open repository, else the start folder when inside the home folder, else the home folder);
+  **Folder name** (follows the repository picked until edited); *Clone submodules too (--recurse-submodules)*
+  (`ctrlgit.clone.recurseSubmodules`); *Download*, *Sparse checkout*, *Shallow* (`large-repo.`).
+- **Reads**: the destination, only when the folder or the name changes, never per frame; the line under the fields
+  says *Will be cloned to <folder>* or why it can't.
+- **Plan**: `git clone --progress [--recurse-submodules] [--filter=…] [--sparse] [--depth=<n>]
+  [--single-branch|--no-single-branch] -- <url> <folder>`, run in the parent folder with `GIT_TERMINAL_PROMPT=0`, git's
+  questions going to CtrlGit's dialogs (`account.credential-prompt`, `ssh.passphrase-prompt`, `ssh.known-host-prompt`).
+- **Thread**: background (`ctrlgit-bg-clone`); **Cancel clone** stops git and what it started and removes what it
+  downloaded (the folder, or its contents when it was an empty folder already). The window can't be closed while it
+  runs.
+- **Danger**: None (it writes only into a folder that does not exist or is empty).
+- **Undo**: none (`undo.undo` does not see it); delete the folder.
+- **After**: "Cloned into <folder>", and the repository opens (`repo.open`); after a sparse clone the folders are chosen
+  next (`large-repo.sparse-folders`).
+- **Refuses**: **Clone** is disabled until a URL, a folder name and a usable destination are there: "The folder <parent>
+  does not exist", "<folder> is a file", "<folder> already exists and is not empty: choose another folder name". The core
+  refuses "Repository URL cannot be empty", "Destination directory cannot be empty", "Destination directory '<folder>'
+  already exists and is not empty.". A failure says "Clone failed: <git's message>"; a cancel says "Clone cancelled".
+- **Settings**: `ctrlgit.clone.defaultFolder`, `ctrlgit.clone.recurseSubmodules`.
+- **Uses**: `account.connect`, `large-repo.sparse-folders`, `repo.open`.
+- **Tested by**: `clone_cancel.rs::a_cancelled_clone_returns_at_once_even_when_the_transport_hangs`,
+  `clone_repo.rs::a_non_empty_destination_is_refused_before_cloning`,
+  `clone_repo.rs::the_destination_is_looked_at_when_it_changes_not_every_frame`,
+  `clone_repo.rs::a_clone_in_progress_survives_reopening_and_closing`,
+  `e2e_tests/repo_management.rs::e2e_repository_management_clones_from_an_account`.
+
+Acceptance:
+
+- [ ] Cloning `https://example.test/owner/project.git` into an empty parent runs `git clone --progress --
+      https://example.test/owner/project.git <parent>/project`, then opens `<parent>/project` and says "Cloned into …".
+- [ ] With *Clone submodules too* ticked the command line has `--recurse-submodules`.
+- [ ] A destination that exists and is not empty disables **Clone** and says "<folder> already exists and is not
+      empty: choose another folder name".
+- [ ] **Cancel clone** during a clone that hangs returns at once, says "Clone cancelled" and leaves no folder behind.
+- [ ] `Esc` closes the window, except while a clone runs.
+
+### `repo.init` — Create a new repository
+
+Makes a new repository in a new or existing folder, with the files chosen, a first commit and a remote, created on a
+hosting service if asked, then opens it.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::init::initialize_repository(&NewRepository, progress) -> Result<String,
+  InitFailure>`, checked first with `check_new_repository(&NewRepository) -> Result<(), String>` and
+  `new_repository_problem(folder, files) -> Option<String>`.
+- **Implemented in**: `crates/ctrlgit-core/src/ops/init.rs`, `crates/ctrlgit-core/src/ops/gitignore.rs`;
+  `crates/ctrlgit-ui/src/modals/init_repo.rs` (the *Init* tab); `app.rs` (`RepoManagementAction::Initialized`);
+  `app/repo_tabs.rs` (`open_init_dialog`).
+- **Entry points**: *File → Create New Repository…*, **Create a New Repository…** on the first screen, the *Init* tab of
+  the repository window, the command palette.
+- **Commands**: `PaletteCommand::InitRepo`
+- **Offered when**: always; a clone running keeps the window on its *Clone* tab.
+- **Asks**: **Create in** (shared with Clone), **Name**, **Description**, **First branch** (`init.defaultBranch`, else
+  `main`), **.gitignore templates**, **License** with **Copyright holder** (git's `user.name`), **README.md**, **First
+  commit** (on, *Initial commit*), **Remote**: *Local only*, *URL*, or **Create on a service** (account, **Where**,
+  **Private** / **Public**, **Push with**), **Remote name** (`origin`), **Push the first commit**.
+- **Reads**: the user's `init.defaultBranch`, `user.name`, `user.email` (`git config --includes --get-regexp` in the
+  temporary folder) on a thread; the folder, when it or the files change.
+- **Plan**: `git check-ref-format --branch <branch>`; `git init -q -b <branch>` (before Git 2.28 `git init -q` then
+  `git symbolic-ref HEAD refs/heads/<branch>`); the files written, never over one already there; `git add -- <files>`;
+  `git commit -q --cleanup=whitespace -m <message>` (`--allow-empty` with no file); `git remote add <name> <url>`;
+  `git push --set-upstream <name> refs/heads/<branch>`. With *Create on a service*, the repository is created empty on
+  the service first.
+- **Thread**: background; the window can't be closed while it runs.
+- **Danger**: None (nothing is ever written over; what the folder had stays untracked).
+- **Undo**: none; delete the folder.
+- **After**: the repository opens and the status bar says what was done ("Created a repository in <folder>, on <branch>
+  with a first commit, pushed to origin"); a step failing after `git init` opens it anyway with "Error: <message>" kept
+  after the first read.
+- **Refuses**: **Create Repository** is disabled with "Enter the repository's name", "The folder <parent> does not
+  exist", "<folder> is a file", "<folder> is already a Git repository: open it from the Open tab", "<folder> already
+  has a <file>: CtrlGit does not write over it. Untick it, or choose another folder.", "Enter the name of the first
+  branch", "Enter the first commit's message", "Enter the remote's name", "Enter the remote's URL", "Choose the account
+  to create the repository on", "Choose where to create the repository"; git's refusal of the branch: "'<branch>' is
+  not a valid branch name"; a name taken on the service is said and nothing is made here.
+- **Uses**: `account.connect`, `sync.push`, `remote.add`, `repo.open`.
+- **Tested by**: `test_init_ops.rs::a_new_repository_gets_its_files_a_first_commit_and_is_pushed`,
+  `test_init_ops.rs::what_the_folder_already_has_stays_untracked_and_is_never_written_over`,
+  `test_init_ops.rs::a_bad_branch_name_or_a_missing_parent_makes_nothing`,
+  `test_init_ops.rs::a_push_that_fails_keeps_the_repository_and_says_so`,
+  `e2e_tests/repo_management.rs::e2e_init_creates_a_repository_with_its_files_and_pushes_it`,
+  `e2e_tests/repo_management.rs::e2e_init_creates_the_repository_on_an_account_and_pushes_to_it`.
+
+Acceptance:
+
+- [ ] *File: Create New Repository…* opens the repository window on its *Init* tab.
+- [ ] Name `demo`, README ticked, first commit on, remote URL of a bare repository, push on: runs `git init -q -b main`,
+      `git add -- README.md`, `git commit -q --cleanup=whitespace -m "Initial commit"`, `git remote add origin <url>`,
+      `git push --set-upstream origin refs/heads/main`, and opens `demo`.
+- [ ] A folder that already has a `README.md` with README ticked is refused before anything is made, and the file is
+      unchanged.
+- [ ] First branch `-b` or `a..b` makes nothing and says it is not a valid branch name.
+- [ ] First commit off: no commit and no push; with no file ticked and first commit on, the commit is empty.
+- [ ] A push the remote refuses keeps the new repository, opens it, and the status bar keeps the error.
+
+### `repo.tab-bar` — Repository tabs
+
+One tab per open repository under the title bar, with its name, `*` when it has changes, its branch, and a menu for the
+tabs that do not fit.
+
+- **Kind**: View
+- **Function**: `CtrlGitApp::repo_tab_faces(&self) -> Vec<RepoTabFace>` and the bar's drawing in `repo_tab_bar.rs`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tab_bar.rs`; `app/repo_tabs.rs`; `app/repo_view.rs` (what each
+  tab keeps).
+- **Entry points**: a click on a tab shows it; its `×` or a middle click closes it (`repo.close-tab`); `+` opens one
+  (`repo.open`); the arrow `⌄` (*More Repository Tabs*) lists the tabs left out.
+- **Offered when**: a repository is open.
+- **Reads**: nothing: names and widths are measured again only when a tab, a name, the font or the scale changes.
+- **Thread**: window.
+- **After**: each repository keeps, for the session, its graph search and filters, the refs and files filters, the
+  commit message, Compare and the Reflog, the encodings, its terminals, the sidebar tab, the scroll and the selection;
+  shown again, all of it comes back.
+- **Uses**: `repo.switch-tab`, `repo.close-tab`, `repo.open`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut`,
+  `e2e_tests/repos.rs::fd_many_tabs_in_a_small_window_menu_switch_close_narrow`,
+  `e2e_tests/repos.rs::e2e_each_repository_keeps_its_own_searches_drafts_and_comparison`,
+  `e2e_tests/repos.rs::e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart`.
+
+Acceptance:
+
+- [ ] A repository with uncommitted changes has `*` after its name in its tab.
+- [ ] With more tabs than fit, only whole tabs are drawn, `⌄` appears left of `+` and lists the others with their
+      branch; the tab shown is always on the bar.
+- [ ] A commit message typed in one tab is there again after showing another tab and coming back.
+
+### `repo.switch-tab` — Show another repository tab
+
+Shows the next, previous or a chosen open repository.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::next_repo_tab(&mut self)`, `prev_repo_tab(&mut self)`; the pick
+  `PickKind::SwitchRepoTab` → `open_repository(path)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`; keys in `app/shortcuts.rs`; palette in
+  `app/actions.rs`.
+- **Entry points**: `Ctrl+Tab` (`Shortcut::NextTab`), `Ctrl+Shift+Tab` (`Shortcut::PreviousTab`), a click on a tab or on
+  a row of `⌄`, the command palette (*Tabs: Switch to Repository Tab…* lists every tab but the one shown).
+- **Commands**: `PaletteCommand::NextRepoTab`, `PaletteCommand::PrevRepoTab`, `PaletteCommand::SwitchRepoTab`
+- **Offered when**: two tabs or more; the keys not from a text field, not under a dialog or a dropped branch's menu.
+- **Asks**: *Leave This Repository?* when leaving loses work not saved, as `repo.open`.
+- **Thread**: as `repo.open`; the tab shown again is drawn from what it kept, then read again in the background.
+- **Danger**: None.
+- **Undo**: switch back.
+- **After**: the order wraps around (after the last comes the first).
+- **Refuses**: "Only one repository is open".
+- **Uses**: `repo.open`, `repo.tab-bar`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
+  `e2e_tests/repos.rs::e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut`,
+  `e2e_tests/dialogs.rs::e2e_the_branch_drop_menu_holds_back_ctrl_tab`,
+  `e2e_tests/dialogs.rs::e2e_the_palettes_pick_closes_when_another_repository_is_shown`.
+
+Acceptance:
+
+- [ ] With tabs `[repo1, repo2]` and `repo2` shown, `Ctrl+Tab` shows `repo1`, `Ctrl+Shift+Tab` shows `repo2` again;
+      *Tabs: Next Repository Tab* and *Tabs: Previous Repository Tab* do the same.
+- [ ] With one tab, the three commands say "Only one repository is open".
+- [ ] `Ctrl+Tab` typed in the commit message does not switch.
+
+### `repo.close-tab` — Close a repository tab
+
+Closes the tab of a repository; the repository stays in the recent list.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::close_repo_tab(&mut self, index)`, then `close_repo_tab_confirmed(index)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`; the tab's `×` in `app/repo_tab_bar.rs`; `Ctrl+W` in
+  `app/shortcuts.rs`; *File → Close Repository Tab* in `app/top_bar.rs`.
+- **Entry points**: `Ctrl+W` (`Shortcut::CloseTab`; with a file open in the file view it closes that first), the `×` of
+  a tab or a middle click on it, *File → Close Repository Tab* (shown with two tabs or more), the command palette.
+- **Commands**: `PaletteCommand::CloseRepoTab`
+- **Offered when**: two tabs or more for the palette and the menu.
+- **Asks**: *Close Repository Tab?* when closing the tab shown loses work not saved, with **Stay (Esc)** and **Leave
+  anyway**.
+- **Thread**: window; the next tab is opened as `repo.open`.
+- **Danger**: Confirm, because picks in the merge tool, a rebase plan being edited or files edited in CtrlGit are lost.
+- **Undo**: reopen it (`repo.open-recent`); the work not saved is not back.
+- **After**: the next tab (or the one before, for the last) is shown; the tabs are saved in `ctrlgit.openRepoTabs`; what
+  was asking about the closed repository closes and the status bar names it. On the only tab, `Ctrl+W` and `×` open the
+  folder dialog instead of closing it.
+- **Refuses**: palette: "Only one repository is open".
+- **Settings**: `ctrlgit.openRepoTabs`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
+  `e2e_tests/dialogs.rs::e2e_closing_a_tab_names_the_questions_it_drops`,
+  `e2e_tests/repos.rs::fd_many_tabs_in_a_small_window_menu_switch_close_narrow`.
+
+Acceptance:
+
+- [ ] With tabs `[repo1, repo2]` and `repo2` shown, *Tabs: Close Active Repository Tab* leaves `[repo1]`, shown, and
+      `ctrlgit.openRepoTabs` is `[repo1]`.
+- [ ] With picks not saved in the merge tool, `Ctrl+W` asks *Close Repository Tab?*; **Stay (Esc)** keeps the tab.
+- [ ] A dialog open about the closed repository is closed and named in the status bar.
+
+### `repo.reopen-tabs` — Tabs reopened at startup
+
+Which repositories open, and which one is shown, when CtrlGit starts.
+
+- **Kind**: Derivation
+- **Function**: `startup_tabs(given: Option<String>, &CtrlGitConfig, is_repository) -> StartupTabs` (private to
+  `app/repo_tabs.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`; `app.rs` (`from_context`, the message).
+- **Settings**: `ctrlgit.startup.reopenTabs` (on by default), `ctrlgit.openRepoTabs`, `ctrlgit.lastOpenedRepo`.
+- **Tested by**: `repo_tabs.rs::the_tabs_come_back_in_order_with_the_last_one_shown`,
+  `repo_tabs.rs::a_repository_that_is_gone_is_skipped_and_named`,
+  `repo_tabs.rs::a_repository_given_on_the_command_line_joins_the_tabs_and_is_shown`,
+  `repo_tabs.rs::turned_off_only_the_last_repository_opens`,
+  `e2e_tests/repos.rs::e2e_startup_reopens_the_tabs_and_says_which_are_gone`,
+  `e2e_tests/repos.rs::e2e_a_folder_given_at_startup_that_is_not_there_is_said`.
+
+Rules of its result:
+
+- Input: the folder given on the command line (if any), the saved tabs, the last repository, the setting.
+- With the setting on: the saved tabs that are still repositories, in their order, without duplicates; the others are
+  *skipped*. Off: no saved tab.
+- Shown: the folder given, else the last repository if it is still one, else the first tab. A shown repository that is
+  not among the tabs is added at the end.
+- Skipped tabs are said: "Not reopened, no longer a Git repository: <paths>"; a folder given that is not there: "Not
+  opened, not found: <folder>".
+- Examples: tabs `[/a, /b, /c]`, last `/b`, `/b` gone → tabs `[/a, /c]`, shown `/a`, skipped `[/b]`. Given `/d` →
+  tabs `[/a, /c, /d]`, shown `/d`.
+
+Acceptance:
+
+- [ ] Closed with tabs `a, b` and `b` shown, the next start shows `b` with `a` before it.
+- [ ] With *Reopen tabs at startup* off, only the last repository opens.
+- [ ] A saved tab deleted since is not reopened and the status bar says "Not reopened, no longer a Git repository: …".
+
+### `repo.repositories-view` — Repositories view
+
+The list of the repositories CtrlGit knows, by category, in place of the sidebar's tabs.
+
+- **Kind**: View
+- **Function**: the Repositories view of `crate::sidebar` (`show_repo_manager`), returning `SidebarAction::OpenRepo`,
+  `OpenRepoHere`, `OpenRepoInBackground`, `RemoveRepo`, `MoveRepoToCategory`, `AddRepoPrompt`, `CloneRepoPrompt`,
+  `RevealPath`, `TerminalPath`, `EditorPath`.
+- **Implemented in**: `crates/ctrlgit-ui/src/sidebar/mod.rs`; `app/actions.rs` (`dispatch_sidebar_action`, the palette
+  arm).
+- **Entry points**: a click on the repository's name at the top of the sidebar; the arrow left of *Repositories* (or the
+  title) goes back; the command palette.
+- **Commands**: `PaletteCommand::ToggleRepositoriesView`
+- **Offered when**: a repository is open (the sidebar shows it); turned on, it shows the sidebar if hidden.
+- **Thread**: window; draws from the configuration.
+- **After**: *Add Repo*, *Clone Repo* and *New Category* under the title; per row: a click opens it in a new tab, a middle
+  click in a background tab, `…` or a right click opens *Open*, *Open in New Tab*, *Open in Background Tab*, *Move to
+  Category*, *Reveal in File Manager*, *Open in Terminal*, *Open in <editor>* (greyed with the reason when the editor
+  isn't found), *Copy Path*, *Remove from CtrlGit*; ✕ removes it (`repo.remove-from-list`).
+- **Refuses**: "Open a repository first".
+- **Settings**: `ctrlgit.repoGroups`, `ctrlgit.recentRepos`.
+- **Uses**: `repo.open-recent`, `repo.open-in-background-tab`, `repo.move-to-category`, `repo.categories`,
+  `repo.remove-from-list`, `repo.reveal-in-file-manager`, `repo.open-in-terminal`, `repo.open-in-editor`, `repo.clone`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`,
+  `e2e_tests/repos.rs::e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row`,
+  `e2e_tests/repos.rs::e2e_the_repositories_header_has_back_on_the_left_and_no_plus`,
+  `e2e_tests/repos.rs::e2e_a_tall_console_leaves_the_repositories_view_in_order`,
+  `e2e_tests/palette.rs::e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category`.
+
+Acceptance:
+
+- [ ] *View: Toggle Repositories View* shows the view (state *On*) and again hides it.
+- [ ] A row's menu lists *Reveal in File Manager*, *Open in Terminal* and an *Open in <editor>* entry, disabled with its
+      reason when the editor is not found.
+- [ ] A click on a row opens that repository in a new tab at once.
+
+### `repo.move-to-category` — Move a repository to a category
+
+Files a repository of the Repositories view under another category.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitConfig::move_repo_to_group(&mut self, repo_path, target_group)`.
+- **Implemented in**: `crates/ctrlgit-core/src/config.rs`; `SidebarAction::MoveRepoToCategory` in `app/actions.rs`;
+  `PickKind::MoveToCategory`; the drag in `sidebar/mod.rs`.
+- **Entry points**: *Move to Category* in a row's menu (the other categories and *New Category…*), a drag of a row onto
+  another category's header or rows, the command palette (moves the repository shown; a second step lists the other
+  categories with their counts).
+- **Commands**: `PaletteCommand::MoveRepoToCategory`
+- **Offered when**: a category other than the repository's exists.
+- **Thread**: window; writes `config.json`.
+- **Danger**: None.
+- **Undo**: move it back.
+- **After**: "Moved <name> to <category>"; a closed category stays closed and counts it.
+- **Refuses**: "There is no other category: add one with New Category in the Repositories view"; with no repository
+  "Open a repository first".
+- **Settings**: `ctrlgit.repoGroups`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`,
+  `e2e_tests/repos.rs::e2e_a_repository_dragged_onto_another_category_moves_there`,
+  `e2e_tests/palette.rs::e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category`.
+
+Acceptance:
+
+- [ ] *Move to Category → Work* on `other` puts it in `Work` only and says "Moved other to Work".
+- [ ] *New Category…* in that menu names a new category and moves the repository into it.
+- [ ] The palette's second step lists only the categories the repository shown is not in.
+
+### `repo.categories` — Add, rename and delete categories
+
+Names the groups of the Repositories view.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitConfig::add_group(name)`, `rename_group(old, new) -> bool`, `remove_group(name)`,
+  `group_name_taken(name, except) -> bool`.
+- **Implemented in**: `crates/ctrlgit-core/src/config.rs`; `crates/ctrlgit-ui/src/sidebar/mod.rs` (*New Category*, the
+  category's `…` menu with *Rename Category*, *Delete Category*).
+- **Entry points**: *New Category* under the title; a category's `…` (either mouse button) or a right click on its row.
+- **Offered when**: the Repositories view is shown.
+- **Thread**: window; writes `config.json`.
+- **Danger**: None: deleting a category moves its repositories into the first category (or a new *Repositories*).
+- **Undo**: rename or create it again.
+- **Refuses**: a name another category has, whatever its case and the spaces at its ends: the row stays open and says
+  "A category named '<name>' exists"; an empty name is not taken.
+- **Settings**: `ctrlgit.repoGroups`.
+- **Tested by**: `e2e_tests/repos.rs::flowb_renaming_a_category_to_a_name_in_use_does_not_make_two`,
+  `e2e_tests/repos.rs::e2e_a_category_menu_opens_with_a_left_click`,
+  `e2e_tests/repos.rs::e2e_the_new_category_row_keeps_its_buttons_in_the_sidebar`,
+  `e2e_tests/repos.rs::flowb_category_headers_scrolled_away_stay_inside_the_list`.
+
+Acceptance:
+
+- [ ] Renaming `Later` to ` work ` while `Work` exists leaves one `Work`, says "A category named 'work' exists" and keeps
+      the row open.
+- [ ] Deleting a category with two repositories puts both in the first category.
+
+### `repo.remove-from-list` — Remove a repository from CtrlGit
+
+Takes a repository off CtrlGit's lists; the folder stays on disk.
+
+- **Kind**: Operation
+- **Function**: `CtrlGitApp::remove_repository_from_list(&mut self, path)`, then `remove_repository_confirmed(path)`
+  and `CtrlGitConfig::remove_repo(path)`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`; `crates/ctrlgit-core/src/config.rs`.
+- **Entry points**: the ✕ of a row of the Repositories view (under the pointer), *Remove from CtrlGit* in its menu.
+- **Offered when**: the Repositories view is shown.
+- **Asks**: *Remove Repository from CtrlGit?* when it is the repository shown and leaving loses work not saved, with
+  **Stay (Esc)** and **Leave anyway**.
+- **Thread**: window; writes `config.json`.
+- **Danger**: Confirm only for work not saved; nothing on disk is touched.
+- **Undo**: open it again (`repo.open`).
+- **After**: it leaves the recent list, its category, the tabs (its tab closes) and `ctrlgit.lastOpenedRepo`; the last
+  tab goes back to the first screen; "Removed <name> from CtrlGit (the folder stays on disk)".
+- **Settings**: `ctrlgit.recentRepos`, `ctrlgit.repoGroups`, `ctrlgit.openRepoTabs`.
+- **Tested by**: `e2e_tests/repos.rs::flowb_remove_the_open_repository_with_its_x`,
+  `e2e_tests/dialogs.rs::e2e_removing_the_only_tab_names_its_questions_now_not_later`.
+
+Acceptance:
+
+- [ ] ✕ on the repository shown, its only tab, shows the first screen and says "Removed <name> from CtrlGit (the folder
+      stays on disk)"; the folder is still there.
+- [ ] ✕ on a repository with a tab in the background closes that tab only.
+
+### `repo.refresh` — Refresh the repository
+
+Reads the repository again: history, refs, working changes, stashes, submodules.
+
+- **Kind**: Read
+- **Function**: `CtrlGitApp::refresh_state(&mut self)` → `start_refresh(announce, full)` →
+  `ctrlgit_core::refresh_repo_state(root, limit, filter, scope, &config, cursor)` (`crates/ctrlgit-core/src/repo.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/refresh.rs`; the answer in `app/messages.rs`.
+- **Entry points**: `F5` (`Shortcut::Refresh`), *Repository → Refresh*, the command palette.
+- **Commands**: `PaletteCommand::Refresh`
+- **Offered when**: a repository is open.
+- **Plan**: none in an ordinary repository with the built-in reader (gitoxide); git where it cannot answer as git would,
+  and for everything with *Read backend: Git only*.
+- **Thread**: background (`ctrlgit-bg-refresh`); a refresh asked while one runs is kept and runs after it; one whose
+  repository was left meanwhile is dropped. Pull requests are read again too when the remote is on a hosting service.
+- **After**: "Repository refreshed" (unless something else waits to be said).
+- **Refuses**: "Open a repository first".
+- **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
+- **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
+- **Tested by**: `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
+  `refresh_ops.rs::idle_refresh_runs_no_git_and_stashes_need_no_rev_list`,
+  `e2e_tests/diffs.rs::e2e_diffs_and_refreshes_start_no_git_process`,
+  `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`.
+
+Acceptance:
+
+- [ ] `F5` in an ordinary repository starts no git process and says "Repository refreshed".
+- [ ] A commit made in a terminal shows in the graph after `F5`.
+- [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
+
+### `repo.auto-refresh` — Refresh by itself and the watcher
+
+Keeps what the window shows current: a cheap read every few seconds, at once when refs move, and when the window gets
+the focus back.
+
+- **Kind**: Read
+- **Function**: `CtrlGitApp::refresh_incremental(&mut self)`; the watcher
+  `ctrlgit_core::watcher::start_watcher(root, changed_tx) -> AppResult<WatcherHandle>`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/messages.rs` (the timer, the focus, the watcher's channel);
+  `crates/ctrlgit-core/src/watcher.rs`; `app/repo_tabs.rs` (one watcher per repository shown).
+- **Entry points**: none: by itself.
+- **Reads**: with the history unchanged, only the working tree; history again when refs moved.
+- **Plan**: none in an ordinary repository with the built-in reader.
+- **Thread**: background; the watcher on its own thread (`ctrlgit-watcher`), asleep until a change; nothing per frame
+  but an `Instant` compared and a channel looked at.
+- **After**: the timer runs every `ctrlgit.repository.refreshIntervalSeconds` (1 to 60, default 5), at least 30 seconds
+  while the window is in the background; getting the focus back refreshes at once and reads the submodules. The watcher
+  looks at the Git folder (not its subfolders), the common Git folder and `refs/` (recursive), counts only `HEAD`,
+  `packed-refs`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` and files under `refs`, never `*.lock`, `FETCH_HEAD`,
+  `ORIG_HEAD` or `index`; it says a change 500 ms after the last one, at most every 1.5 s. Nothing runs while the
+  Performance Report measures.
+- **Settings**: `ctrlgit.repository.refreshIntervalSeconds`.
+- **Uses**: `repo.refresh`.
+- **Tested by**: `watcher.rs::a_change_is_said_once_and_the_thread_ends_with_its_handle`,
+  `watcher.rs::only_history_files_trigger_a_refresh`,
+  `refresh_ops.rs::idle_refresh_runs_no_git_and_stashes_need_no_rev_list`,
+  `e2e_tests/graph.rs::e2e_incremental_refresh_picks_up_external_edits_and_commits`.
+
+Acceptance:
+
+- [ ] A file edited outside CtrlGit shows in the working changes within the refresh interval, with no click.
+- [ ] A commit made in a terminal moves the graph within about 2 seconds, through the watcher.
+- [ ] A change of `index` or `FETCH_HEAD` alone does not wake the watcher; a change under `refs/heads` does.
+- [ ] The idle refresh of an ordinary repository starts no git.
+
+### `repo.reveal-in-file-manager` — Reveal the repository in the file manager
+
+Opens the repository's folder in the system's file manager.
+
+- **Kind**: Operation
+- **Function**: `crate::external::open(ctx, path, failure)` (the system's opener, detached).
+- **Implemented in**: the palette arm in `app/actions.rs`; *Repository → Reveal in File Manager* in `app/top_bar.rs`; the
+  action bar's **Folder** in `app.rs`; a row of the Repositories view (`SidebarAction::RevealPath` →
+  `CtrlGitApp::reveal_path_in_folder`).
+- **Entry points**: **Folder** in the action bar (*Open the repository folder in the file manager*), *Repository →
+  Reveal in File Manager*, *Reveal in File Manager* in a Repositories view row's menu, the command palette.
+- **Commands**: `PaletteCommand::RevealInFileManager`
+- **Offered when**: a repository is open.
+- **Thread**: the opener on a thread of its own.
+- **Danger**: None.
+- **Undo**: not applicable.
+- **After**: "Opened '<folder>' in file manager"; if the system cannot open it, "Could not reveal '<folder>' in file
+  manager: <error>".
+- **Refuses**: "Open a repository first".
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover` (the entry is listed).
+- **Differs**: the palette runs the Repository menu's code, not the action bar's: **Folder** says "Opened repository in
+  file manager" and "Could not open file manager: <error>" (`app.rs:3282`), the palette and the menu "Opened '<folder>'
+  in file manager" (`app/actions.rs:1463`), where the `feature-completeness` skill wants the button's method called.
+
+Acceptance:
+
+- [ ] *File: Reveal Repository in File Manager* opens the repository's root folder and says "Opened '<root>' in file
+      manager".
+- [ ] **Folder** and the palette say the same thing (wanted).
+
+### `repo.open-in-terminal` — Open the repository in a system terminal
+
+Starts the system's terminal in the repository's root, outside CtrlGit (not `app.terminal-drawer`).
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::open_terminal(path: &str) -> Result<(), String>`.
+- **Implemented in**: `crates/ctrlgit-core/src/ops/tools.rs`; the palette arm in `app/actions.rs`; *Repository → Open in
+  Terminal* in `app/top_bar.rs`; **Terminal** of the action bar in `app.rs`; a Repositories view row
+  (`SidebarAction::TerminalPath`).
+- **Entry points**: **Terminal** in the action bar (*Open a system terminal in the repository root*), *Repository →
+  Open in Terminal*, *Open in Terminal* in a Repositories view row's menu, the command palette.
+- **Commands**: `PaletteCommand::OpenInTerminal`
+- **Offered when**: a repository is open.
+- **Plan**: Windows: `wt.exe -d <root>`, else `cmd.exe /c start cmd.exe` in the root. macOS: `open -a Terminal <root>`.
+  Linux: `$TERMINAL`, then `xdg-terminal-exec --dir=<root>`, then the first of `foot`, `x-terminal-emulator`,
+  `gnome-terminal`, `ptyxis`, `alacritty`, `kitty`, `konsole`, `wezterm`, `xfce4-terminal`, `xterm` found on `PATH`
+  (with its working-folder option), then the system's opener on the folder.
+- **Thread**: window: the `PATH` lookups and the start happen on the click.
+- **Danger**: None.
+- **Undo**: not applicable.
+- **Refuses**: "Open a repository first"; Linux with none found: "No terminal emulator found. Set $TERMINAL or install
+  foot/xterm." said as "Could not open a terminal: <error>" (palette, menu), "Failed to open terminal: <error>"
+  (action bar), "Error opening terminal: <error>" (Repositories view).
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover` (the entry is listed).
+- **Differs**: the guide (§11) says Linux tries `xdg-terminal-exec` first; the code tries `$TERMINAL` first
+  (`ops/tools.rs:128`). The palette runs the Repository menu's code, not the action bar's, with another message
+  (`app/actions.rs:1472` against `app.rs:3268`).
+
+Acceptance:
+
+- [ ] On Linux with `TERMINAL` set, *File: Open Repository in System Terminal* starts it with the repository's root as
+      its working folder.
+- [ ] On Linux with no terminal found, the status bar says "Could not open a terminal: No terminal emulator found. Set
+      $TERMINAL or install foot/xterm.".
+
+### `repo.open-in-editor` — Open the repository in the external editor
+
+Opens the repository's folder in the editor of *Settings → External Tools*.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::open_in_editor(path: &str, command: &str) -> Result<(), String>`;
+  `CtrlGitApp::open_repository_in_external_editor(&mut self)`.
+- **Implemented in**: `crates/ctrlgit-core/src/ops/tools.rs` (`open_in_editor`, `build_editor_args`,
+  `is_editor_available`, `editor_display_name`); `crates/ctrlgit-ui/src/app.rs`; `external_editor.rs` (the menu
+  entry); a Repositories view row (`SidebarAction::EditorPath`).
+- **Entry points**: **Editor** in the action bar (shown only when the editor is found; tooltip *Open the repository in
+  <editor>*), *Repository → Open Repository in <editor>*, *Open in <editor>* in a Repositories view row's menu, the
+  command palette.
+- **Commands**: `PaletteCommand::OpenInEditor`
+- **Offered when**: a repository is open and the editor is found (`is_editor_available`, answered from a cache refreshed
+  on a background thread every 30 s).
+- **Plan**: the editor's program with its arguments and the root; VS Code, Cursor and VSCodium get `-n` (a window of its
+  own) unless the command already says `-n`, `--new-window`, `-r` or `--reuse-window`.
+- **Thread**: window for the start of the program.
+- **Danger**: None.
+- **Undo**: not applicable.
+- **After**: "Opened in <editor>"; a failure: "Failed to open editor: <error>".
+- **Refuses**: "No external editor found: choose one in Settings → External Tools"; the menu entry is greyed with the
+  reason; "Repository path does not exist".
+- **Settings**: `ctrlgit.editor.command` (default `code`), `ctrlgit.editor.autoOpen`.
+- **Uses**: `diff.open-in-editor`.
+- **Tested by**: `editor_name_tests.rs::an_editor_is_named_by_its_program`,
+  `editor_name_tests.rs::an_editor_name_is_looked_up_once_per_command`,
+  `e2e_tests/changes.rs::e2e_file_menus_name_the_built_in_and_the_external_editor`,
+  `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`.
+
+Acceptance:
+
+- [ ] With `ctrlgit.editor.command = code`, *File: Open Repository in External Editor* runs `code -n <root>` and says
+      "Opened in VS Code".
+- [ ] With an editor that is not installed, the palette says "No external editor found: choose one in Settings →
+      External Tools" and the Repository menu's entry is greyed with that reason.
+
+### `repo.first-screen` — First screen
+
+What the window shows with no repository open: the three ways in and the repositories opened last.
+
+- **Kind**: View
+- **Function**: the "nothing open" branch of the graph tab's drawing in `crates/ctrlgit-ui/src/app/graph_tab.rs`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (`WELCOME_RECENT_REPOS = 8`).
+- **Entry points**: a start with no repository (a first start among them), the last tab closed by
+  `repo.remove-from-list`.
+- **Offered when**: no repository is open.
+- **Plan**: none: the Git Console stays empty until a repository is opened, cloned or created.
+- **Thread**: window; draws from the configuration.
+- **After**: *No repository open*, *Open a folder that holds one, or clone or create one.*, **Open a Repository…**
+  (`repo.open`), **Clone a Repository…** (`repo.clone`), **Create a New Repository…** (`repo.init`), and *Recent*: up
+  to 8 repositories with their folders, a click opens one. The sidebar and the inspector are not drawn; in a short
+  window the buttons come first and the list scrolls. The git check's banner is drawn above it.
+- **Uses**: `repo.open`, `repo.clone`, `repo.init`, `repo.open-recent`, `repo.git-check`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git`,
+  `e2e_tests/repos.rs::e2e_the_window_without_a_repository_offers_to_open_one`,
+  `e2e_tests/repos.rs::e2e_the_first_screen_shows_its_ways_in_at_the_windows_smallest_size`,
+  `e2e_tests/palette.rs::e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing`.
+
+Acceptance:
+
+- [ ] A first start outside any repository shows the three buttons, no sidebar and no inspector, and the Git Console has
+      no entry.
+- [ ] With one recent repository, *Recent* lists its name and folder; a click opens it.
+- [ ] At the window's smallest size the three buttons are whole and the list scrolls.
+
+### `repo.git-check` — Git check
+
+Looks for git when the window opens and whenever its executable changes, and says above the graph when it is missing or
+too old, with the way to fix it.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::ops::check_git_installation() -> GitInstallation` (`Ready`, `Old`, `Missing`);
+  `CtrlGitApp::keep_git_checked`, `render_git_check_banner`.
+- **Implemented in**: `crates/ctrlgit-core/src/ops/tools.rs` (`RECOMMENDED_GIT = (2, 45)`, `parse_git_version`);
+  `crates/ctrlgit-ui/src/app/git_check.rs`.
+- **Entry points**: by itself; **Check Again** on the banner.
+- **Offered when**: always, with or without a repository (the banner is above the graph and above the first screen).
+- **Plan**: `git --version` with the git of Settings or the one on `PATH`, run in the temporary folder, not logged in the
+  Git Console.
+- **Thread**: background (`ctrlgit-git-check`); each frame only compares the executable wanted with the one checked.
+- **After**: missing: *Git was not found* (red) with "CtrlGit runs git for everything. Install Git, or choose its
+  executable in Settings → General. (<reason>)"; older than 2.45: "<git version …> is older than Git 2.45" (yellow)
+  with "CtrlGit is tested with Git 2.45 and later. …". Buttons: **Choose Git Executable…** (*Settings → General*),
+  **Download Git** (opens `https://git-scm.com/downloads`), **Check Again**, and **Dismiss** for an old git only (until
+  the executable changes). The menus grey out what this git cannot do (the conflict preview).
+- **Settings**: `ctrlgit.git.useCustomExecutable`, `ctrlgit.git.executablePath`.
+- **Uses**: `settings.open`, `merge.preview-conflicts`.
+- **Tested by**: `e2e_tests/palette.rs::e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing`,
+  `e2e_tests/settings.rs::e2e_settings_choose_a_custom_git_executable`,
+  `e2e_tests/settings.rs::e2e_settings_a_custom_git_path_is_used_once_confirmed`,
+  `git_check.rs::an_old_git_is_said_with_the_guard_tested_from_the_recommended_version`.
+
+Acceptance:
+
+- [ ] With a custom executable `no-such-git.exe`, *Git was not found* and **Choose Git Executable…** appear above the
+      graph; the custom executable turned off, the banner goes once git is found.
+- [ ] `git version 2.44.0` gives the old git's banner with **Dismiss**; `git version 2.45.0` gives none.
+- [ ] `git version 2.47.1.windows.1` is read as 2.47.1.
+- [ ] The check adds no entry to the Git Console.
+
+### `repo.trust` — Trust a repository that runs commands of its own
+
+Before CtrlGit reads a repository whose own settings or hooks would make git run programs while it only reads, it lists
+them and asks.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::trust::commands_run_by(root) -> Vec<RepoCommand>`, `trust_key(root) -> Option<String>`,
+  `is_trusted(trusted, key) -> bool`; `CtrlGitApp::start_trust_check`, `take_trust_check`, `dont_open`.
+- **Implemented in**: `crates/ctrlgit-core/src/trust.rs`; `crates/ctrlgit-ui/src/app/repo_tabs.rs`;
+  `app/prompt_modal.rs` (`PromptModal::TrustRepository`, `trust_question`, `trust_lines`); `app/dialog_runs.rs`
+  (`DialogRun::TrustRepository`, `DialogRun::DontOpen`); the list in *Settings → Git & Identity → Trusted
+  Repositories*.
+- **Entry points**: any opening of a repository not trusted and not yet found to run nothing this session (`repo.open`,
+  `repo.open-recent`, a switch of tab restored at startup, a drop, the start).
+- **Offered when**: the repository's `.git/config` (or what it includes, or a worktree's `config.worktree`), its hooks,
+  its submodules' at any depth, or the cases the guide lists, would run a command; ordinary repositories open directly.
+- **Asks**: **Trust This Repository?**: "The settings or hooks of '<name>' itself run these commands, and Git runs them
+  while CtrlGit only reads the repository (when it opens, on every refresh):", the commands one per line (control and
+  invisible characters escaped), the folder, and "Open it only if you know where it comes from: …"; **Don't Open**
+  (focused, also `Esc`) and **Trust and Open**.
+- **Plan**: `git --git-dir=<git dir> config --list --show-scope --includes -z` per repository and submodule,
+  `git --git-dir=<git dir> ls-files --stage -z` for the gitlinks, `git config --file .gitmodules -z --get-regexp
+  ^submodule\..*\.path$`, and a look at the hooks folders; a read that fails counts as running something.
+- **Thread**: background (`ctrlgit-trust-check`); the repository shown stays meanwhile; the question waits for any
+  dialog on screen.
+- **Danger**: Confirm, because the repository's programs then run at every read.
+- **Undo**: **Forget** in *Settings → Git & Identity → Trusted Repositories* asks again next time.
+- **After**: **Trust and Open** adds the repository's shared Git folder to `ctrlgit.security.trustedRepositories` (one
+  answer for all its worktrees, unless a worktree has settings of its own) and opens it. **Don't Open** says "Not opened:
+  <name> (<folder>)"; refused at startup, the repository also leaves the tabs and stops being the last repository.
+- **Settings**: `ctrlgit.security.trustedRepositories`.
+- **Uses**: `repo.open`, `settings.open`.
+- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_that_runs_commands_opens_only_once_trusted`,
+  `e2e_tests/repos.rs::e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted`,
+  `e2e_tests/repos.rs::e2e_dont_open_at_startup_forgets_the_refused_repository`,
+  `repo_trust.rs::an_ordinary_repository_runs_nothing`,
+  `repo_trust.rs::settings_hooks_and_included_files_that_run_commands_are_listed`,
+  `repo_trust.rs::worktrees_share_the_trust_of_their_repository`.
+
+Acceptance:
+
+- [ ] A repository with `filter.x.clean = evil` in `.git/config` asks *Trust This Repository?* listing that command
+      before any git runs in it; the repository shown before stays shown.
+- [ ] **Don't Open** (or `Esc`) opens nothing and says "Not opened: <name> (<folder>)".
+- [ ] **Trust and Open** opens it and saves its Git folder in `ctrlgit.security.trustedRepositories`; the next opening
+      asks nothing.
+- [ ] An ordinary repository, and one with only the hooks `git lfs install` writes, opens with no question.
+- [ ] A linked worktree of a trusted repository opens with no question.

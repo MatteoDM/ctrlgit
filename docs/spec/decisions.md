@@ -1,0 +1,442 @@
+# Decisions
+
+The choices that shape CtrlGit, with why they were made, what was set aside and what they cost. A decision is never
+edited away: when it changes, a new one replaces it and the old one says *Replaced by Dn*. All but D1 are reconstructed
+from the history, the review documents and the project's skills, and each names its source; where a source gives no
+reason or no alternative, the decision says so, and the question goes to [Open questions](#open-questions).
+
+## D1 — Features keep their current shape; the pure Outcome contract is the target for new and changed code
+
+A feature of CtrlGit today is spread over a core function that runs git itself (`ctrlgit_core::ops::<area>::<verb>`),
+a handler of `CtrlGitApp` that asks, confirms, starts the thread and refreshes, and a `PaletteCommand`
+([feature-contract.md](feature-contract.md#the-shape-today-and-the-target)). The target shape, an operation that
+decides without running anything and returns an `Outcome` (`Ask`, `Read`, `Refuse`, `Run(Plan)`), applies to new code
+and to code that is changed anyway. Existing features are not refactored as a whole: an area moves only when it is
+being changed for another reason, and when the move pays for itself.
+
+Rejected: converting every feature now. It would touch every handler of a 370 000-line codebase while the project is
+heading into a period of use with no new features before the 1.0 (criterion 7 of
+`docs/reviews/PROPOSTA_CRITERI_1_0.md`), where stability comes from code that has been used, not from code rewritten.
+Also rejected: writing no target, which would let new features grow the three-place shape further.
+
+Cost: two shapes live side by side for a long time. The cards name the core function as it is (**Function**) and the
+handler (**Implemented in**); there is no engine that runs, logs and undoes plans, so Undo, the Git Console and the
+confirmations stay where they are today.
+
+*Decided with these documents, on 2026-12-11; not reconstructed.*
+
+## D2 — A native window in pure Rust (egui, eframe, wgpu), no webview
+
+The first version of the same day was a Tauri v2 application with React and TypeScript (`9ebd6fda`). Within hours it
+was replaced by a Rust workspace of three crates, `ctrlgit-core` (git and parsing, no UI), `ctrlgit-ui` (egui) and the
+executable, with "zero webview overhead, sub-second startup, native GPU rendering" as the stated reasons.
+
+Rejected: Tauri with a webview, Node.js and TypeScript (the commit removes them), and by the same reasoning Electron.
+
+Cost: every control is CtrlGit's own work: text that fits (`fit.rs`), scrolling (`scroll.rs`), menus, the diff viewer,
+the Markdown preview and Mermaid diagrams, syntax colours. egui redraws on every pointer move, so the frame budget is
+a rule of its own (D5). Accessibility is what egui's AccessKit gives.
+
+*Reconstructed from `31c938b0` (2026-10-18), and `9ebd6fda` before it.*
+
+## D3 — git makes every change; in-process reads (gitoxide) give exactly git's output or step aside
+
+Every action that changes a repository runs the installed `git` with the flags a user would type, through
+`git/exec.rs`, which logs it to the Git Console. Reads that a click waits for (commit details, diffs, status, the
+graph's log, refs, ahead/behind) run in process with `gix`, shaped like the git command they replace; anything that
+read cannot reproduce byte for byte returns an error and the caller runs git. `ctrlgit.git.inProcessReads` off, or
+`CTRLGIT_NO_INPROC=1`, runs git everywhere.
+
+Why: starting a git process costs a few milliseconds on Linux and up to a second on a Windows machine whose antivirus
+inspects each process start (`git remote` took 1.2 s there). Writes stay with git because git's hooks, locks and
+semantics are what the user expects (D15).
+
+Rejected: reading everything with git (too slow on the reference machine, D4). Writing with gitoxide or another
+library is not discussed in the sources; nothing in the code does it.
+
+Cost: two paths for every read, kept equal by `tests/inproc_vs_cli.rs` (also against a real history with
+`CTRLGIT_COMPARE_REPO`) and `tests/inproc_setting.rs`. The in-process status is slower than `git status` with Git for
+Windows' `core.fscache` (1.46 to 1.49 times on the Windows node, `docs/reviews/MISURA_BASE_0.31.md`), still open.
+
+*Reconstructed from `aa0471d9` and `4fb7f92f` (2026-10-23), `ab3657d1` (2026-10-25).*
+
+## D4 — Very large repositories and a Windows machine with an antivirus are the reference for every change
+
+A change is judged on repositories of hundreds of thousands of commits and files, on a Windows machine where each git
+process and file open is slow. A change on a hot path reports benchmark numbers before and after, and no other number
+may get worse (Rule 0 of the `performance` skill).
+
+Why: it is the product's promise and the reason it exists (the definition of the 1.0 in
+`docs/reviews/PROPOSTA_CRITERI_1_0.md`: the main git client every day, on large repositories, under a corporate
+antivirus).
+
+Rejected: judging on the test fixtures or on the Linux development machine alone.
+
+Cost: benchmarks and throwaway large repositories (`scripts/bench_repos.py`), numbers in every commit of a hot path.
+The Windows node runs with Defender's real-time protection off (Matteo, 2026-12-07), and no session can run on the
+work computer, so the antivirus's own cost is measured only by the *Performance Report* the user runs there.
+
+*Reconstructed from `CLAUDE.md` (`64965faa`, 2026-11-15), the `performance` skill (`3f57284c`, 2026-10-24) and
+criterion 3 of `docs/reviews/PROPOSTA_CRITERI_1_0.md`.*
+
+## D5 — No git and no filesystem probe per frame; git runs on background threads, one write at a time per repository
+
+`ui()` and `logic()` never start a process, look up PATH or touch the disk. Reads and actions run on named threads and
+answer over channels, tagged so that a stale answer is dropped. Writes to one repository (local jobs, Git actions, the
+background fetch) take that repository's write lock (`repo_work::WriteLocks`) and run in click order; every git can be
+cancelled.
+
+Why: git and staging, commit and checkout froze the window (`0da30d50`, `4fb7f92f`); a PATH lookup per frame cost
+36 ms in every view (`performance` skill, Rule 1); two writing git commands in one repository collided on `index.lock`
+(`adb9bf0d`).
+
+Rejected: blocking the window while git runs; running writes of one repository in parallel.
+
+Cost: every answer arrives frames later and is applied in `logic()`; answers that open a dialog go through
+`offer_modal`; threads must answer even after a panic (`repo_work::run_caught`). A few short writes are still made on
+the window thread (marking a conflict resolved, *Use this version*, rerere, three `git config` cards of Settings) and
+take the lock with `try_lock`.
+
+*Reconstructed from `0da30d50` (2026-10-22), `4fb7f92f` (2026-10-23), `adb9bf0d` (2026-11-07) and the `performance`
+skill.*
+
+## D6 — One module throws away or rewrites working-tree files, and it reads before it acts
+
+Every git command that deletes or rewrites files of the working tree (the `clean`, `restore` and `checkout -- <paths>`
+of the discards, *Put Back*, a restore, *Undo Stash Apply*, the autostash, *Hard Reset*, the sides of a conflict, every
+`submodule update`, every move to the bin) is written in `ops/working_tree_guard.rs`. A `Guard` reads once what must
+stay (nested, broken and bare repositories, files marked *Assume Unchanged*, ignored files, submodules) and gives each
+command the arguments that keep it; the read is also the preview the question shows.
+
+Why: the review of 2026-11-26 found discards and autostashes that destroyed repositories and files git never saved.
+
+Rejected: each operation writing its own `clean` and `restore`, as before.
+
+Cost: more git reads per action (a *Hard Reset* with its question runs 9 git processes; on the Windows node the guard
+adds about 0.2 s per read on 100 000 files, and 32 s the first time on a tree whose files were all touched); a test
+(`tests/working_tree_rewrites.rs`) reads the sources and fails on such a command written elsewhere.
+
+*Reconstructed from `0abaef5b` (2026-11-27) and `docs/reviews/MISURA_BASE_0.31.md` section 5.1.*
+
+## D7 — Discarded files go to the system's Recycle Bin first, by default
+
+Before git throws files away, exactly the files it is about to throw away move to the system's bin, in one operation
+of the system (the `trash` crate: `IFileOperation`, `NSFileManager`, the freedesktop.org trash). If the bin refuses, git
+does not run. `ctrlgit.discard.moveToTrash` (on by default) turns it off.
+
+Why: "As GitHub Desktop does"; a discard cannot be undone with git.
+
+Rejected: a call to the bin per file, and binning a discard of lines or hunks (GitHub Desktop does not either).
+
+Cost: at most two more git commands per discard and a thread of its own for COM; the bin is slow (10 to 25 ms a file
+on Windows, roadmap) and can stop halfway (a *Hard Reset* with a file held open on Windows), which the message must
+say. Discards of lines and hunks are still lost for good.
+
+*Reconstructed from `6bef9017` (2026-11-15) and the `git-semantics` skill.*
+
+## D8 — Undo takes back only what can be inverted exactly, read from git's own reflog
+
+Undo (`ops::undo`) acts on the last entry of `HEAD`'s reflog that moved it: a commit (back staged, `reset --soft`), an
+amend, a branch checkout, a drop of commits (known by its `ctrlgit-drop` entry). Everything else (merge, pull, rebase,
+a reset by hand, an operation in progress) is refused with a sentence that says why. The entries Undo and Redo write
+are tagged `[ctrlgit-undo]` and `[ctrlgit-redo]`; nothing else is stored. Ctrl+Z in a text field undoes the typing only.
+
+Why: the git semantics audit of 2026-10-27 found Ctrl+Z in the commit message resetting the branch, and Undo running
+during a merge or after a pull.
+
+Rejected: the sources record no alternative design (such as a journal of CtrlGit's own).
+
+Cost: discards, stash operations, merges, pulls and rebases cannot be undone; *Undo Stash Apply* needed a record of its
+own in the Git directory (`ctrlgit-stash-applied`, [data.md](data.md)).
+
+*Reconstructed from `140c02e8` (2026-10-27), `docs/reviews/GIT_SEMANTICS_AUDIT.md` points 1 and 2, and the
+`git-semantics` skill.*
+
+## D9 — A force push is leased by default, never automatic, and never the first answer to a rejected push
+
+*Force with Lease* passes an explicit lease and checks that the remote's tip it replaces was part of the branch here
+(what `--force-if-includes` checks, with any git). A rejected push is explained first: when every commit only the
+remote has is the user's and was rewritten here, *Replace the Remote Branch* offers the leased force push; otherwise
+*Push Rejected* offers *Pull* first and forcing as a second, explicit choice.
+
+Why: the background fetch updates the remote-tracking branches, so a plain `--force-with-lease` would overwrite
+commits pushed by others since; the old rejected-push dialog proposed the force push.
+
+Rejected: plain `--force-with-lease` with the implicit lease; offering force on a rejected push.
+
+Cost: reads before and after a push (`ops::explain_push_refusal`, `ops::rewritten_here`); a user who wants to
+overwrite must take a second step.
+
+*Reconstructed from `140c02e8` (2026-10-27) and the `git-semantics` skill (*Force push*).*
+
+## D10 — Secrets live in the system's keychain, never in config.json
+
+The forge tokens, the AI key and, when the user chooses, SSH passphrases are kept in the keychain (service `CtrlGit`,
+entries `forge:<host>`, `ai:<provider>`, `ssh-passphrase:<fingerprint>`); the config fields are read from old files
+only and never written. Older files are emptied of their secrets, and so are their `.bak` copies.
+
+Why: tokens and keys were saved in plain text in `config.json` and copied into its backups.
+
+Rejected: the sources record none.
+
+Cost: a keychain can be slow or missing (5 s on Linux without a Secret Service): the window's first frame does not wait
+for it (`44111eda`) and an unreachable keychain keeps the secrets in memory for the session, which Settings says. Tests
+never reach the real keychain (fakes).
+
+*Reconstructed from `c86d6e09` (2026-11-02) and `44111eda` (2026-11-21).*
+
+## D11 — Hosting services through their REST APIs and the accounts of Settings, each request a `curl` process
+
+Creating a pull request, listing a service's repositories, the CI status and the accounts of Settings go through the
+REST APIs of GitHub, GitLab, Bitbucket and Azure DevOps (cloud and self-hosted), signed with the account of Settings.
+Creating a pull request never uses `gh` or `glab`. Every request is a `curl` process (`-q`, no `~/.curlrc`) whose URL
+and token go on its standard input, never on its command line; long listings ask several pages per process.
+
+Why (from the commits): one path for the five services; the token never visible to other users in a process list
+(`2908fb22`); 11 curl processes instead of 51 for a GitLab group of 5 000 projects (`77a64822`).
+
+Rejected: `gh` and `glab` for creating pull requests.
+
+Cost: a process per request (about 45 ms on Linux, more under an antivirus). `gh` and `glab` are still used where they
+are installed: `forge::list_pull_requests` asks them first and falls back to REST, a pull request's checkout uses them,
+and the CI status takes `gh`'s token when it has none. Why `curl` rather than an HTTP library is not recorded.
+
+*Reconstructed from `b3e9ae6c` (2026-11-15), `2908fb22` (2026-11-07), `77a64822` (2026-11-21) and
+`docs/reviews/CODE_REVIEW_2026-11.md` (no HTTP client of its own).*
+
+## D12 — A repository that would make git run its own programs opens only once the user trusts it
+
+Before anything of a repository is read, `trust::commands_run` looks at its configuration and hooks folder without
+running anything. A `.gitattributes` filter, `core.fsmonitor`, a hook git runs while CtrlGit only reads, a credential
+helper starting with `!` and the other keys of `trust_keys.rs` ask "Trust This Repository?". Trust is kept per Git
+directory in `ctrlgit.security.trustedRepositories`, shared by its worktrees.
+
+Why: opening a cloned repository should not run its author's programs.
+
+Rejected: the sources record none.
+
+Cost: a question at the first opening of such repositories; the check runs on a thread (441 ms with 20 submodules on
+Windows); `trust_keys.rs` must list every git, Git LFS and GCM key that runs a command
+(`tests/trust_keys_cover_git.rs`).
+
+*Reconstructed from `2908fb22` (2026-11-07) and the review of 2026-11-26, phase 1 (`fde5bfe5`).*
+
+## D13 — Every git CtrlGit starts ignores the file system monitor
+
+Every git started through `git_command` gets `-c core.fsmonitor=false`, `status` and `commit` included; the user's
+setting and the git of a terminal are untouched.
+
+Why: a change the monitor missed was lost by a discard, a worktree removal, `submodule update`, `bisect start` and
+`submodule deinit`, and the refresh alternated between readers that saw different files.
+
+Rejected: turning the monitor off only for the commands that compare files with the index (the earlier fix 37).
+
+Cost, measured on 100 000 files: the refresh's status 40 to 58 ms, a commit 54 to 73 ms.
+
+*Reconstructed from `7308dfcd` (2026-11-20).*
+
+## D14 — Every action is reachable from the command palette, set up inside the app, and says its prerequisites first
+
+Each action has a `PaletteCommand` with a categorized title, the shortcut from `keys.rs` and the reason it cannot run
+now (`PaletteCommand::unavailable`, from state already held). What a feature needs (an account, a tool, a key, git) is
+set up from the window, and a missing prerequisite is said before the action fails.
+
+Why: the audit of 2026-11-14 of every feature.
+
+Rejected: the sources record none.
+
+Cost: every new feature carries a palette command, a setup path and tests (`app/e2e_tests/palette.rs`), the bar of the
+`feature-completeness` skill.
+
+*Reconstructed from `bf277981` (2026-11-14) and the `feature-completeness` skill.*
+
+## D15 — An action does what git, and the git clients professionals use, would do
+
+Before an action that runs git or rewrites history is added or changed, it is checked against git's canonical
+behaviour and the established clients (the `git-semantics` skill): the same command and flags a user would type, the
+same refusals, nothing lost without a question. The product names no other git client (the review documents call
+them *Client A*, *Client B*, ...).
+
+Why: the audit of 2026-10-27 found 26 places where CtrlGit did something else than git; "in a git GUI these are the
+bugs that lose work, because the user trusts the button".
+
+Rejected: the sources record none.
+
+Cost: every such change needs the semantic check and its tests; some behaviours stay as git's even where a GUI could
+do better (class 3 of the invariant generator, Matteo's choice).
+
+*Reconstructed from `docs/reviews/GIT_SEMANTICS_AUDIT.md`, `140c02e8` (2026-10-27) and `811ee90d` (2026-11-17).*
+
+## D16 — A dialog opens in one place and belongs to the repository where its action started
+
+`open_dialog(root, modal)` is the only way a dialog of the main window opens; the dialog keeps that root, and what its
+buttons run (`run_dialog`) runs there, or not at all when another repository is shown.
+
+Why: a dialog asked about one repository and ran in another after a switch of repository tab.
+
+Rejected: the sources record none.
+
+Cost: every action shared with clicks takes a `root`; two tests read the sources and refuse a dialog opened elsewhere
+(`crates/ctrlgit-ui/tests/dialog_openings.rs`, `dialog_actions_root.rs`).
+
+*Reconstructed from `c8131794` (2026-12-05) and `docs/reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`.*
+
+## D17 — An older git gets a warning, never a block; CtrlGit is tested from git 2.45
+
+At startup an older git than `RECOMMENDED_GIT` is said above the graph; nothing is refused because of the version. An
+unknown repository extension adds a line to the question, without refusing.
+
+Why: Matteo excluded blocks tied to git's version (criterion 2 of the 1.0).
+
+Rejected: refusing to run below a minimum version.
+
+Cost: the LTS distributions' git (Debian 12: 2.39, Ubuntu 24.04: 2.43) runs with known failures (4 to 81 failing tests
+out of 1 672 between 2.44 and 2.35) and the warning at every start.
+
+*Reconstructed from criterion 2 of `docs/reviews/PROPOSTA_CRITERI_1_0.md` and the roadmap item "Le git più vecchie
+della 2.45" (decision of 2026-12-08).*
+
+## D18 — Releases are built locally on the two nodes while GitHub Actions is blocked
+
+The tests, clippy and the packages run on the Linux node and, through `scripts/win.sh`, on the Windows node (the Linux
+packages in Docker Desktop there). The tag is made locally after asking and pushed only once the packages are built.
+The workflow files stay in the repository.
+
+Why: GitHub Actions is blocked by billing.
+
+Rejected: the sources record none.
+
+Cost: no macOS build; a CI run that fails in seconds is expected; the Windows checkout belongs to `win.sh` and is
+overwritten at each sync.
+
+*Reconstructed from `CLAUDE.md`, `f49d6011` and `f957496b` (2026-12-05) and the `release` skill.*
+
+## D19 — The 1.0 is for Windows and Linux, unsigned
+
+macOS stays out of the 1.0: there is no Mac, its licence allows a virtual machine only on Apple hardware, and the
+macOS runners of Actions are blocked. The Windows installer ships unsigned; the guide explains SmartScreen's warning
+and `SHA256SUMS.txt`.
+
+Why: no hardware for macOS and no budget for a signing certificate (about 100 a month).
+
+Rejected: marking macOS supported without testing it; paying for signing. SignPath Foundation and Azure Artifact
+Signing are left to look at after the 1.0.
+
+Cost: the libraries pass clippy for macOS, but the `ctrlgit` binary has never been opened on a Mac; SmartScreen blocks
+the installer at first.
+
+*Reconstructed from criteria 6 and 9 of `docs/reviews/PROPOSTA_CRITERI_1_0.md` (decisions of 2026-12-07).*
+
+## D20 — Code and user documents in English; the working documents for Matteo in Italian
+
+Code, comments, commit messages, `CHANGELOG.md`, `README.md` and the guides of `docs/` are in English; the roadmap,
+the plans and the reviews of `docs/reviews/` are in Italian.
+
+Why: the product's users read English; the project's owner works in Italian.
+
+Rejected: the sources record none.
+
+Cost: two languages in `docs/`; the Italian working documents are public (criterion 10 of the 1.0 moves the closed
+ones to an `archive/reviews` branch).
+
+*Reconstructed from `CLAUDE.md` (`64965faa`, 2026-11-15).*
+
+## D21 — Settings are one versioned JSON file; a value that cannot be read costs only itself
+
+`config.json` holds every setting under a `ctrlgit.` key, with `ctrlgit.configVersion` and `ctrlgit.appVersion`.
+Older versions are migrated when read, keys of a newer version are kept and written back, and a value of the wrong
+type resets only its setting; the file as it was goes to `config.json.bak`.
+
+Why: settings export and import between versions (`aac0fbeb`), and settings that did not survive a restart
+(`dfb8135b`).
+
+Rejected: the sources record none.
+
+Cost: every key name is a promise ([data.md](data.md#what-never-changes)); migrations need tests on recorded old
+files.
+
+*Reconstructed from `aac0fbeb` (2026-10-25) and `crates/ctrlgit-core/src/config.rs`.*
+
+## D22 — No new AI feature until the AI assistant is reviewed as a whole; nothing that may be a secret is sent unasked
+
+A commit message is prepared first and sent separately: when the changes give a literal value to something named like
+a password, key or token, nothing goes until the user sees it and chooses *Send to AI*; credential files are refused
+outright. New AI functions (explaining a commit, describing a pull request) wait for a review of the whole assistant.
+
+Why: Matteo, 2026-11-15: the limits of context, the secret check before sending ("fundamental") and the AI conflict
+window need rethinking first.
+
+Rejected: adding AI functions one by one meanwhile.
+
+Cost: the AI features stay as they are until that review.
+
+*Reconstructed from `e02decb6` (2026-11-12) and the roadmap item "AI, da ripensare per ultima".*
+
+## D23 — SSH keys are made and read in process; a passphrase never goes on a command line
+
+Key pairs (ed25519) are made with the `ssh-key` crate, never replacing a file, the private half readable by the owner
+only; `known_hosts` is edited in place as `ssh-keygen -R` does. The `ctrlgit.ssh.mode` setting leaves ssh to the
+system by default.
+
+Why: no `ssh-keygen` needed and no passphrase visible on a command line.
+
+Rejected: running `ssh-keygen`.
+
+Cost: `ssh-key` is pinned to a release candidate (`=0.7.0-rc.12`) to avoid a second RustCrypto stack.
+
+*Reconstructed from `7b97bbb1` (2026-11-11) and `Cargo.toml`.*
+
+## D24 — The libraries build without a C compiler
+
+Syntax colours use `syntect` with the pure Rust regex engine (`regex-fancy`), "so no C library is built on any
+platform".
+
+Why: building on every platform without a C toolchain.
+
+Rejected: syntect's default Oniguruma engine.
+
+Cost: syntax colours cost about 0.9 s of a core per 10 000 lines (`performance` skill), split over the cores for long
+documents. The executable itself links `mimalloc`, which does need a C compiler, which is why the macOS cross check
+covers the libraries but not the binary.
+
+*Reconstructed from the workspace `Cargo.toml`, the `performance` skill and criterion 6 of
+`docs/reviews/PROPOSTA_CRITERI_1_0.md`.*
+
+## Open questions
+
+- **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays
+  the process start D4 tries to avoid. No source records the reason (D11; areas `forge.`, `pr.`, `ci.`,
+  `account.`).
+- **Q2** — Is REST through the Settings account meant to replace `gh` and `glab` everywhere? Creating a pull request
+  never uses them, but listing pull requests, checking one out and the CI status's token still prefer them when
+  installed (D11; areas `pr.` and `ci.`).
+- **Q3** — Which status reader does Windows use on large repositories? The in-process read is 1.46 to 1.49 times
+  `git status` on the Windows node, above the 1.2 of criterion 3; the decision waits for the *Performance Report* of
+  the work computer (roadmap, *Alta priorità*; D3; area `repo.`).
+- **Q4** — Several CtrlGit processes share `config.json` and `commit-messages.json` with no lock between processes,
+  and each saves its whole copy: the last to save wins. Is the answer the "one window" roadmap item, a merge on save,
+  or a lock ([data.md](data.md#how-it-is-written); areas `settings.` and `repo.`)?
+- **Q5** — A `config.json` that exists but cannot be read (permissions, or read on Windows while another process
+  renames it into place) gives the defaults with no backup, and the next save writes them over the file. Should the
+  loader keep the file aside, or refuse to save, in that case ([data.md](data.md#versions); area `settings.`)?
+- **Q6** — `commit-messages.json` has no version, and a file that cannot be parsed is read as empty and replaced at the
+  next commit. Is that loss accepted for a history of messages ([data.md](data.md#what-is-stored); area `commit.`)?
+- **Q7** — The avatars' cache on disk has no bound and no eviction, against Rule 6 of the `performance` skill. Should it
+  get one (area `forge.`)?
+- **Q8** — Which areas move first to the `Outcome` contract of D1, and is a plan engine (one place for the Git Console,
+  Undo and confirmations) wanted at all? The roadmap does not say yet.
+- **Q9** — Should a discard of lines or hunks, which the bin does not take, be recoverable? The roadmap only says to
+  consider keeping discarded content in git (`hash-object`) with a *Recently Discarded* list after the release (D7;
+  area `changes.`).
+- **Q10** — The 1.0 measures the antivirus's cost only through the *Performance Report* of one work computer. Is one
+  machine enough to call criterion 3 met (D4)?
+- **Q11** — Some UI texts say "Working Copy" (*Apply to Working Copy (git apply)*, the export notes), where the
+  [glossary](glossary.md) and the rest of the window say *working tree*. Which word wins? Until it is answered, the
+  glossary does not list "working copy" to avoid (cards `patch.apply`, `patch.export-working`, `stash.export-patch`).
+- **Q12** — A cherry-pick of ordinary commits runs `git rebase -i --autostash HEAD`, not `git cherry-pick`, so a stop
+  is a rebase for git and for the window (`pick.cherry-pick`). Is that the wanted behavior (one engine for picks,
+  autostash, `--update-refs`), with the banner and the guide saying so, or should it run `git cherry-pick` as a user
+  would (D15)?
+- **Q13** — The drop menu's *Force Push (with lease)* pushes at once (`branch.drag-and-drop`). Is choosing it in the
+  menu the explicit confirmation §7 of the guide promises, or should it open **Confirm Force Push** as the other
+  entries do?
