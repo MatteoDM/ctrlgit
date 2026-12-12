@@ -88,7 +88,7 @@ fn asked_opening(d: &mut Driver, opening: &str, key: &str) -> String {
         .find(|label| label.contains("To keep"))
         .unwrap_or_else(|| panic!("no question: {:?}", d.visible_labels()));
     let said = if key.ends_with(".mergeOptions") {
-        format!("'--autostash' is in {key} of the git configuration")
+        format!("--autostash is in {key} of the git configuration")
     } else {
         format!("{key} is on in the git configuration")
     };

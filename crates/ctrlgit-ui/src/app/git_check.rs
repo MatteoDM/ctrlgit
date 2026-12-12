@@ -8,16 +8,17 @@ use ctrlgit_core::ops::{GitInstallation, RECOMMENDED_GIT};
 /// What the banner says under the title of a git older than [`RECOMMENDED_GIT`]: that CtrlGit
 /// is tested from that version on, and what the tests found wrong with older ones
 /// (`scripts/test-guard-with-git.sh`, `docs/ROADMAP.md`): with 2.43 and 2.44 a few readings
-/// (the conflict preview of a rebase), below 2.43 also the confirmations' lists of what goes
-/// and what CtrlGit says about a push. A warning, never a block (Matteo, 06/12/2026).
+/// (the conflict preview of a rebase), below 2.43 also what CtrlGit says about a push, below
+/// 2.37 the confirmations' lists of what goes (the guard's tests pass with 2.39 and 2.42: the
+/// release review of 0.31, minor 20). A warning, never a block (Matteo, 06/12/2026).
 fn old_git_detail() -> String {
     format!(
         "CtrlGit is tested with Git {}.{} and later. Most of it works with an older git, but \
-         some of what it shows may be wrong (such as the conflicts a rebase would stop on), and \
-         with a git older than 2.43 also what a discard or a Hard Reset throws away, as its \
-         confirmation lists it, and what CtrlGit says about a refused or forced push. What needs \
-         a newer git (Stash Staged Changes) says so when used. Update Git, or choose a newer one \
-         in Settings → General.",
+         some of what it shows may be wrong (such as the conflicts a rebase would stop on), with \
+         a git older than 2.43 also what CtrlGit says about a refused or forced push, and with \
+         one older than 2.37 what a discard or a Hard Reset throws away, as its confirmation \
+         lists it. What needs a newer git (Stash Staged Changes) says so when used. Update Git, \
+         or choose a newer one in Settings → General.",
         RECOMMENDED_GIT.0, RECOMMENDED_GIT.1
     )
 }
@@ -166,10 +167,13 @@ mod tests {
         assert!(
             detail.starts_with("CtrlGit is tested with Git 2.45 and later.")
                 && detail.contains(
-                    "with a git older than 2.43 also what a discard or a Hard Reset throws away, \
-                     as its confirmation lists it, and what CtrlGit says about a refused or \
-                     forced push"
-                ),
+                    "with a git older than 2.43 also what CtrlGit says about a refused or forced \
+                     push, and with one older than 2.37 what a discard or a Hard Reset throws \
+                     away, as its confirmation lists it."
+                )
+                // The guard's tests pass with 2.39 and 2.42 (the release review of 0.31, minor
+                // 20): the confirmations are not said wrong below 2.43.
+                && !detail.contains("2.43 also what a discard"),
             "{detail}"
         );
     }

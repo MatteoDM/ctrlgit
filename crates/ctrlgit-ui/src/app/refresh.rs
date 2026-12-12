@@ -396,8 +396,13 @@ impl CtrlGitApp {
     /// Starts a background `git fetch --all --prune` when the configured interval elapsed.
     pub(super) fn maybe_start_auto_fetch(&mut self, ctx: &egui::Context) {
         let minutes = self.config.auto_fetch_interval_minutes;
+        // Not while the Performance Report measures, as the periodic refresh: a fetch writes
+        // the remote branches the report promises to leave alone, and its processes would be in
+        // the times it takes (the release review of 0.31, I2). Due, it starts when the report
+        // ends.
         if minutes == 0
             || self.auto_fetch_running
+            || self.perf_report.is_some()
             || self.git_action_running()
             || Instant::now() < self.next_auto_fetch
             || !self

@@ -411,7 +411,7 @@ and copies a short report to the clipboard, changing nothing in the repository.
   scroll by themselves; three clicks each: a diff opened, a stage and a discard timed up to the job queue, and a
   refresh; the system, git version, antivirus, tracked files and the git settings that change `git status`.
 - **Plan**: none: the stage and the discard stop at the queue and never run; no file, index, branch, stash or setting
-  is written.
+  is written. The background fetch (`sync.background-fetch`) waits for it to end.
 - **Thread**: window for the timed frames and clicks (that is what it measures); the reads on threads; a step that waits
   over 60 s is left out and said.
 - **Danger**: None.
@@ -427,6 +427,7 @@ and copies a short report to the clipboard, changing nothing in the repository.
   `perf_report.rs::e2e_the_performance_report_can_be_cancelled_and_says_when_it_cannot_start`,
   `perf_report.rs::e2e_a_switch_stops_the_performance_report_and_gives_the_view_back`,
   `perf_report.rs::e2e_the_performance_report_times_a_diff_too_large_to_show_without_waiting`,
+  `perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`,
   `crates/ctrlgit-core/src/perf_report.rs::the_report_gives_each_threshold_its_verdict`,
   `crates/ctrlgit-core/src/perf_report.rs::a_root_is_scrubbed_whichever_slashes_git_prints`.
 
@@ -437,5 +438,7 @@ Acceptance:
 - [ ] The report is on the clipboard and the status bar says *Performance Report copied to the clipboard*.
 - [ ] With the merge tool open, the command is dimmed with *Close the merge tool first*.
 - [ ] **Cancel** stops it and says *Performance Report cancelled*.
+- [ ] A background fetch that falls due while it measures waits: the remote branches are unchanged when the report
+      ends, and the fetch runs after it.
 - [ ] A status read of 1.3 × `git status` gets *FAIL*; 1.1 × gets *pass*.
 - [ ] The report names no path of the repository: an error's paths become `<repository>` and `~`.

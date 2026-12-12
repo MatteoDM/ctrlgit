@@ -26,7 +26,8 @@ La 0.31 è il secondo passo del percorso verso la 1.0 in
 | 2b | Lo scorrimento lento e due errori dei menu | S–M | fatta, provata da Matteo su Windows l'08/12/2026 (va bene; Wayland resta in roadmap): pixel × 3 (× 1 su macOS) senza la divisione per lo zoom, righe per scatto di Windows, *Scroll Speed* in *Appearance*; *File* con una sola *Open Repository…* (`Ctrl+O`), *Check for Updates* in *Help*; misure e scelte in *Decisioni prese* |
 | 3 | La misura di base sul nodo Linux e sul nodo Windows (criterio 3) | M | fatta: [`MISURA_BASE_0.31.md`](MISURA_BASE_0.31.md), cinque *Performance Report* per nodo in release sul repository di 100 001 file; passano apertura, scorrimento e clic; **la rilettura dello stato su Windows non passa** (1,46–1,49 × `git status`, senza antivirus); **il rebase con 800 e più commit già in "b" fallisce su Windows** (riprodotto anche nella finestra vera: ferma la 1.0 se Matteo considera realistica la storia); `index.lock` riprodotto in una finestra stretta; difftool fino a 834 percorsi; Hard Reset 9 processi, il guard il 10 %; trovato l'albero "toccato" (1,1 s per rilettura dello stato su Windows); contro-revisione fatta; le voci in roadmap |
 | 4 | I minori della 0.30.1 che possono perdere un file (criterio 1) | M | fatta: il rebase con 800 e più commit già in "b" parte su Windows (`bench_rebase_onto` sul nodo: ogni `landed*` letto, `landed` da 1 500 commit in 681 ms, riga più lunga 189 caratteri; prima falliva da 800, 849 ms a 700; l'editor si apre nella finestra vera), cherry-pick, revert, stash, ricerca, grafo e sottomoduli con le liste su `--stdin`; minori 3, 4, 12, 16–18, la domanda del pull e il checkout ripreso, provati con git 2.45.4 e 2.56.1; finestra delle PR: segno del provider, filtri `!n`/`#n`/`n`, pulsanti con il loro spazio; contro-revisione fatta (onbranch del ramo del merge, opzioni brevi raggruppate, `--end-of-options` corretti); trovato sul nodo Windows lo stash di molti file scelti, ora rifiutato prima (*Limiti noti*); decisioni qui sotto |
-| 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | da fare |
+| 5 | La revisione mirata `v0.30.1..main`, poi `/release` lanciata da Matteo | M | fatta: [`REVISIONE_RELEASE_0.31.0.md`](REVISIONE_RELEASE_0.31.0.md), 0 bloccanti, 2 importanti, 27 minori; Linux 3048/0/41, Windows 2939/0/42 su `0ab572c6`; Matteo ha scelto di correggere I1, I2 e i minori 1, 2, 3, 6, 11 e 20 (fase 5b), gli altri in roadmap |
+| 5b | Le correzioni della revisione mirata, poi `/release` lanciata da Matteo | S–M | fatta: I1 (`hasconfig:` con un `onbranch:`), I2 (il fetch automatico aspetta il report), minori 1 e 2 (budget dello stash per sistema), 3 (la configurazione prima dei ref con "Git only"), 6 (`--autostash` in monospace), 11 (`^<base>^@`, provato con 2.39.5–2.56.1), 20 (l'avviso dice 2.37 per le conferme); i 21 minori rimasti in roadmap; Linux 3052/0/41, Windows 2943/0/42, clippy pulito su Linux, Windows e macOS (incrociato); contro-revisione fatta: tre punti corretti (budget di Linux, ref remoto senza `/`, test più leggero) |
 
 ### Fase 1: il guard e le versioni di git
 
@@ -174,6 +175,48 @@ La revisione mirata di `v0.30.1..main` si fa come le altre:
 - la contro-revisione dei bloccanti.
 
 Si correggono i bloccanti e gli importanti che toccano la release, poi Matteo lancia `/release`.
+
+### Fase 5b: le correzioni della revisione mirata
+
+La revisione ([`REVISIONE_RELEASE_0.31.0.md`](REVISIONE_RELEASE_0.31.0.md)) ha trovato 0 bloccanti, 2 importanti e
+27 minori. Matteo ha deciso di correggere prima di `/release` gli importanti e i minori che costano poco, con le due
+domande della revisione (11 e 20) risolte con la correzione proposta:
+- **I1**, `hasconfig:` della configurazione globale non visto con un `onbranch:` (regressione della fase 4, con un
+  file perso): `on_branch_config` (`git/inproc.rs`) carica i file senza include e poi li risolve tutti insieme
+  (`includes::Options::no_follow()` e `resolve_includes`), come l'apertura di gix; test nel caso di
+  `merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_reads_it`, con ogni git di
+  `gits_to_check` (la 2.35 non ha `hasconfig:`: lì solo la risposta di CtrlGit).
+- **I2**, il fetch automatico durante il *Performance Report*: `maybe_start_auto_fetch` aspetta la fine del report,
+  poi il fetch scaduto parte; e2e `e2e_the_performance_report_holds_the_background_fetch_until_it_ends` con un
+  remoto avanti.
+- **Minori 1 e 2**, `stash_paths_fit`: il controllo vale su ogni sistema, sulla riga dei processi che git lancia (su
+  Windows Σ(spec + 12) ≤ 32 000, su Linux Σ(spec + 18) ≤ 1,5 MiB, altrove 768 KiB: la contro-revisione ha visto
+  git 2.56.1 fare lo stash di 15 500 percorsi da 99 caratteri su Linux); test unitario (288 percorsi da 89 caratteri sì,
+  301 no) e test core (26 000 file rifiutati su Linux, senza stash e con i file intatti); guida con il limite vero.
+- **Minore 3**, `checkout_fast_forwards`: prima la configurazione, i ref solo con l'autostash acceso; un nome già
+  completo (`refs/remotes/…`) non passa più da `branch_revision`; test che conta i processi con "Git only".
+- **Minore 6**: `--autostash` e la chiave in monospace nella domanda (`git_autostash_question_job`); screenshot nella
+  finestra vera su Xvfb al 100% (`~/.cache/ctrlgit-review/fase5b/minore6-zoom.png`).
+- **Minore 11**: `^{base}^@` al posto di `--not` in `in_graph_order`; `replay_git_versions.rs` con 2.39.5, 2.42.4,
+  2.45.4 e 2.56.1 (con 2.39.5 senza la correzione il cherry-pick si ferma in un conflitto).
+- **Minore 20**: l'avviso, il README, la guida e il CHANGELOG dicono 2.37 per le conferme e 2.43 per il push.
+
+I 21 minori rimasti sono in [`../ROADMAP.md`](../ROADMAP.md), ognuno nella voce che la cita, il 4 anche nei *Limiti
+noti*.
+
+Verifica: suite Linux **3052 passati, 0 falliti, 41 ignorati**; suite Windows (`win.sh test`) **2943 passati, 0
+falliti, 42 ignorati**; clippy `-D warnings` pulito su Linux, Windows e macOS (incrociato); `cargo fmt --all --check` e
+`docs/spec/check.sh` puliti. Ogni test nuovo è stato provato senza la sua correzione: fallisce.
+
+Contro-revisione: un subagente indipendente, con il diff e non le conclusioni, ha trovato I1, I2 e i minori 2, 3, 11
+(provato con 2.35.8, 2.39.5, 2.42.4, 2.43.7, 2.45.4 e 2.56.1) e 20 corretti. Tre punti reggevano e sono corretti: il
+budget unico di 768 KiB rifiutava su Linux stash che git fa (git 2.56.1 ne fa uno di 15 500 file; ora Linux ha 1,5
+MiB); un ref remoto senza `/` scritto per intero (`refs/remotes/git-svn`) non chiedeva più; il test dei 26 000 file
+li scriveva tutti (ora tre, tracciati). Sistemati anche gli a capo del `CHANGELOG.md` e tolto `hasconfig:` dall'elenco
+di ciò che prima non era visto (la 0.30.1 lo leggeva).
+
+**Fatto quando:** le sette correzioni sono fatte con i loro test e la roadmap ha i 21 minori; poi Matteo lancia
+`/release`.
 
 ## Dopo la 0.31
 

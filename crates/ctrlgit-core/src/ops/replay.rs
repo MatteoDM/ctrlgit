@@ -513,8 +513,11 @@ fn in_graph_order(root: &str, hashes: &[String], oldest_first: bool) -> Vec<Stri
     if oldest_first {
         walk.push("--reverse");
     }
-    // `--not` on the standard input: git 2.42 and later.
-    let walked = format!("{}--not\n{base}^@\n", hash_lines(&dated));
+    // The base's parents excluded with a `^` of their own, as every git reads it on the
+    // standard input: `--not` there stopped git 2.39 ("options not supported in --stdin mode")
+    // and was ignored by 2.42, which walked the whole history, so a cherry-pick of commits made
+    // in the same second kept the order of the selection (the release review of 0.31, minor 11).
+    let walked = format!("{}^{base}^@\n", hash_lines(&dated));
     let wanted: std::collections::HashSet<&str> = dated.iter().map(String::as_str).collect();
     let mut sorted: Vec<String> = git_exec_stdin(root, &walk, &walked)
         .map(lines)

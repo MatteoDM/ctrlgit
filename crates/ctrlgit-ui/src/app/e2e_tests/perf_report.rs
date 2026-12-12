@@ -451,3 +451,70 @@ fn e2e_a_switch_stops_the_performance_report_and_gives_the_view_back() {
         }
     );
 }
+
+/// The release review of 0.31, I2: the background fetch, due while the report measured, ran in
+/// it: it rewrote `origin/main` and the report still said "Nothing in the repository was
+/// changed". Now it waits for the report, and runs when it ends.
+#[test]
+fn e2e_the_performance_report_holds_the_background_fetch_until_it_ends() {
+    run_isolated!(
+        "e2e_the_performance_report_holds_the_background_fetch_until_it_ends",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            fs::write(other.join("b.txt"), "b\n").expect("write");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "ahead"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            // A changed file, for the stage and the discard the report times.
+            fs::write(me.join("a.txt"), "changed\n").expect("write");
+            let remote = || git_stdout(&me, &["rev-parse", "refs/remotes/origin/main"]);
+            let before = remote();
+
+            let mut d = Driver::open(&me);
+            d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+            d.settle();
+            assert!(d.app.config.auto_fetch_interval_minutes > 0);
+            let snapshot_before = snapshot(&me);
+
+            d.click_label("Help");
+            d.click_label("Performance Report");
+            assert!(d.app.perf_report.is_some(), "{:?}", d.app.status_message);
+            d.step(Vec::new());
+            // The fetch falls due while the report measures.
+            d.app.next_auto_fetch = std::time::Instant::now();
+            let deadline = std::time::Instant::now() + Duration::from_secs(240);
+            while d.app.perf_report.is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the report did not end"
+                );
+                d.step(Vec::new());
+                if d.app.perf_report.is_some() {
+                    assert!(
+                        !d.app.auto_fetch_running,
+                        "a fetch while the report measures"
+                    );
+                }
+            }
+            let text = d.copied.clone().expect("the report copied");
+            assert!(
+                text.contains("Nothing in the repository was changed"),
+                "{text}"
+            );
+            assert!(
+                differences(&snapshot_before, &snapshot(&me)).is_empty(),
+                "{:?}",
+                differences(&snapshot_before, &snapshot(&me))
+            );
+            assert_eq!(remote(), before);
+
+            // Then it runs.
+            d.run_until("the fetch held for the report", |app| {
+                !app.auto_fetch_running && app.next_auto_fetch > std::time::Instant::now()
+            });
+            d.settle();
+            assert_ne!(remote(), before, "fetched after the report");
+        }
+    );
+}

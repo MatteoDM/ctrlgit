@@ -119,7 +119,9 @@ out and brought up to date when it already tracks it.
 - **Asks**: **Branch Has Diverged** when the local branch tracks it and both have commits of their own: **Reset Local
   to Here** (`branch.reset-local-to-remote`) or **Checkout Local**, *Cancel (Esc)*. The autostash question
   (*Autostash Would Delete Files*) when `merge.autoStash` would make the fast-forward stash and delete files.
-- **Reads**: `git rev-list --left-right --count refs/heads/<b>...<remote>`; when behind,
+- **Reads**: for the autostash question, the configuration of `<b>` first (in process; with "Git only" two `git
+  config`), and only when it turns the autostash on the references, the upstream and the history; then
+  `git rev-list --left-right --count refs/heads/<b>...<remote>`; when behind,
   `git rev-parse --symbolic-full-name <b>@{upstream}`.
 - **Plan**: no local branch: `git checkout -b <b> --track <origin/b>` (else, remote not configured,
   `git checkout -b <b> <origin/b>`). A local branch: `git checkout <b>`, then, when it tracks that remote branch and is
@@ -140,7 +142,9 @@ out and brought up to date when it already tracks it.
   `crates/ctrlgit-core/tests/branch_ops.rs::checking_out_a_remote_branch_named_in_full_takes_it_not_a_local_branch_of_its_name`,
   `branch_ops.rs::checking_out_a_remote_branch_reads_the_local_branch_not_a_tag_of_its_name`,
   `e2e_tests/remotes.rs::e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here`,
-  `remotes.rs::e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on`.
+  `remotes.rs::e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on`,
+  `crates/ctrlgit-core/tests/git_autostash.rs::branch_track_remote__git_only_reads_the_configuration_before_the_references`,
+  `git_autostash.rs::merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_reads_it`.
 
 Acceptance:
 
@@ -151,6 +155,10 @@ Acceptance:
 - [ ] A local `main` tracking `origin/main` is never moved by a double-click on `upstream/main`, and the status says
       it tracks `origin/main`.
 - [ ] A local branch that has diverged opens **Branch Has Diverged** before any git command runs.
+- [ ] With "Git only" and no autostash setting, deciding the autostash question of `origin/feature` runs at most two
+      `git config` and no `git show-ref`; with `merge.autoStash` on, no `show-ref` of a name already full.
+- [ ] `merge.autoStash` in a file the global configuration includes with `includeIf "hasconfig:remote.*.url:…"`, beside
+      an `includeIf "onbranch:…"`, makes the checkout of a remote branch whose local branch is behind ask.
 
 ### `branch.reset-local-to-remote` — Reset the local branch to its remote branch
 
