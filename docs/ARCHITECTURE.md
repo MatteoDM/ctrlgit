@@ -61,6 +61,7 @@ ctrlgit/
     │   │   │   ├── inproc_push.rs # In-process reads of the check before a push: gitlinks the pushed commits change, submodule commits no remote has
     │   │   │   ├── inproc_walk.rs # `git rev-list <tips> --not <hidden>` in process, walked as git walks it (dates out of order too)
     │   │   │   ├── status_choice.rs # With a sparse index: the faster of the in-process status and git's, timed per repository, git judged against the files
+    │   │   │   ├── untracked_walk.rs # The in-process status's walk for untracked files, gitoxide's walk on several threads
     │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   ├── left_locks.rs # The lock files a git CtrlGit stopped leaves behind, removed when they are its own
     │   │   │   ├── parse.rs      # Parsers of git's output into the domain types
@@ -301,7 +302,20 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   `get_compare_file_diff`, and of the working tree (`Staged`, `Unstaged`, `Worktree` and
   untracked files), reading the working-tree side through git's conversions (`autocrlf`, `eol`,
   clean filters).
-- `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`). With
+- `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`). The
+  untracked files are found by `git/untracked_walk.rs` beside gitoxide's status (which then walks
+  nothing): gitoxide's own walk (`gix_dir::walk`) reads one folder at a time, and on Windows listing
+  the folders is most of a status (122 ms on one thread, 23 ms on twelve, for 100 000 files; the
+  read was 1.5–1.7 × `git status`). The same walk runs on several threads, each from a folder of a
+  shared queue, a thread per processor (at most 16), a thread handing the tracked folders it meets to
+  one that waits for work: only folders of 64 tracked files or more, at most 256 walks below the
+  root, since each costs a dozen looks at the disk (gitoxide's check of its path, whether the
+  working tree is a repository). A thread the system refuses, or a walk that fails, sends the status
+  to git. Only tracked folders are
+  handed over and only when the walk holds no entry back for collapsing, so what it lists is one
+  walk's. Tested by `tests/inproc_vs_cli.rs`
+  (`repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`); measured by
+  `tests/bench_status_parts.rs`. With
   a sparse index (`index.sparse`), `git/status_choice.rs` times it and `git status` (which reads
   only the cone) per repository and uses the faster, timing the other again every 20 reads
   (`PROBE_EVERY`; 32 repositories remembered): a fixed threshold can't know the machine. Every

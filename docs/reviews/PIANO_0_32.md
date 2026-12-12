@@ -30,7 +30,7 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
-| 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | in corso (sessione avviata il 12/12/2026) |
+| 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | fatta: la ricerca dei non tracciati su più thread (`git::untracked_walk`); nodo Windows da 1,64–1,71 × a 1,04–1,16 ×, Linux da 1,03–1,12 × a 0,88–0,91 × ([`MISURA_FASE1_0.32.md`](MISURA_FASE1_0.32.md)); resta in roadmap la misura del PC di lavoro |
 | 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | da fare |
 | 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | da fare |
 | 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | da fare |
@@ -164,5 +164,11 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
   il lavoro di togliere i doppioni si fa nella passata sulla specifica (fase 5).
 - 12/12/2026, Matteo (decisione che vale da prima della 0.32): **la suite completa del nodo Windows gira in
   ogni fase**, non solo prima della release (in *Come si lavora*).
+- 12/12/2026, fase 1: la strada è **la ricerca dei file non tracciati di gitoxide su un thread per
+  processore**, non `status_choice` senza sparse index (che avrebbe usato `git status`, un processo a
+  ogni refresh). I thread restano a priorità normale: a priorità *below normal* la finestra non si
+  ferma più di prima, ma la rilettura va a 1,10–1,23 × (un report oltre la soglia). Il prezzo, la
+  finestra ferma 5,9–14 ms invece di 4,9–9,8 ms durante il refresh di 100 000 file su Windows, è in
+  `docs/ROADMAP.md` (*Media priorità*); la priorità normale è confermata da Matteo il 12/12/2026.
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
   nodo Linux; si guarda nella fase 6.

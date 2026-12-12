@@ -82,34 +82,42 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
-- [ ] **Lettura in-process dello stato due volte più lenta di `git status` su Windows**
-  (`REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.3, punto 4; review 2026-11-25, D14): sul PC di
-  sviluppo, con Defender, 188 contro 94 ms su 100 000 file e 695 contro 313 ms su 600 000 (su
-  Linux pari), perché gix fa uno `stat` per file e `git status` legge le cartelle in blocco con
-  `core.fscache`. La scelta — far cronometrare a `status_choice` i due lettori anche senza sparse
-  index sui repository grandi, sempre con il monitor spento — era rimandata alla fase 7 di quella
-  revisione (passata sul PC aziendale), chiusa il 21/11/2026 senza passata: non ha più un posto
-  dove essere presa. Da decidere con la tabella di 6.3 misurata sul PC aziendale (lo stesso
-  binario di prova, da ricreare come dice la fase 7). Dal 07/12/2026 la misura del PC aziendale passa
-  dal *Performance Report*, che **ora c'è** (piano della 0.31, fase 2: *Help → Performance
-  Report*): legge lo stato con il lettore in-process e con `git status`, nove volte ciascuno a
-  turno, e dà mediane, massimi e il rapporto contro la soglia di 1,2 ×, con `core.fscache`,
-  `core.untrackedCache`, `core.fsmonitor`, `index.sparse` e l'antivirus attivo. Si decide con il
-  testo che Matteo incolla dal PC di lavoro, confrontato con quello dei nodi (fase 3).
-  **Misurato nella fase 3** ([`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md), 08/12/2026,
-  100 001 file, cinque report per nodo): sul nodo Windows, **con la protezione in tempo reale di
-  Defender spenta**, in processo 225–230 ms contro 154–155 ms di `git status` con `core.fscache`
-  (**1,46–1,49 ×: la soglia di 1,2 × del criterio 3 non passa già senza antivirus**), e CtrlGit
-  legge con il lettore in processo ("status read by: in process"); sul nodo Linux 0,94–1,11 ×
-  (passa). Senza `core.fscache` (la configurazione isolata di `bench_status`) `git status` sul nodo
-  impiega 1,8 s: il vantaggio di git su Windows viene dalla sua configurazione di sistema,
-  probabilmente da `core.fscache` (non provato da solo). **Fatto quando** la rilettura dello stato
-  di un repository di 100 000 file sta entro 1,2 × `git status` nel *Performance Report* del nodo
-  Windows e in quello del PC di lavoro (per esempio `status_choice` che su Windows cronometra i due
-  lettori anche senza sparse index, con il monitor spento, e tiene il più veloce), con i report
-  prima/dopo nel commit. Ferma la 1.0 (criterio 3).
+- [ ] **Lettura dello stato su Windows: manca la misura del PC di lavoro** (resto della voce
+  "Lettura in-process dello stato due volte più lenta di `git status` su Windows",
+  `REVISIONE_VISTA_GIT_2026-11-20.md` 6.3 punto 4, review 2026-11-25 D14). **Sistemata sui nodi
+  nella fase 1 della 0.32** ([`reviews/MISURA_FASE1_0.32.md`](reviews/MISURA_FASE1_0.32.md)): la
+  causa era la ricerca dei file non tracciati di gitoxide, su un thread solo (su Windows leggere le
+  cartelle costa 122 ms su un thread e 23 su dodici, per 100 000 file); ora gira su un thread per
+  processore (`git::untracked_walk`). Nodo Windows, Defender spento, 100 001 file, cinque report:
+  da 1,64–1,71 × a **1,04–1,16 ×** `git status` (157–175 contro 149–152 ms), sotto la soglia di
+  1,2 × del criterio 3, ma con poco margine; nodo Linux da 1,03–1,12 × a 0,88–0,91 ×. **Manca** il
+  *Performance Report* del PC di lavoro, con l'antivirus aziendale: il "prima" (v0.31.0) e il
+  "dopo" (il pacchetto di prova della fase, `dist\dry-run\` del nodo Windows, o la prossima
+  versione). **Fatto quando** il report "dopo" del PC di lavoro dà la rilettura dello stato entro
+  1,2 × `git status`; se non passa, si guarda il costo per cartella delle ricerche che partono da
+  una sottocartella (una dozzina di accessi al disco ciascuna, che l'antivirus rallenta; al più
+  256, solo per cartelle di 64 file tracciati o più). Ferma la 1.0 (criterio 3).
 
 ### Media priorità
+
+- [ ] **La lettura in processo dello stato è più lenta nella 0.31.0 che nella 0.30.1 sul nodo
+  Windows** (trovato nella fase 1 della 0.32, [`reviews/MISURA_FASE1_0.32.md`](reviews/MISURA_FASE1_0.32.md)):
+  *Performance Report*, stesso repository di 100 001 file, stesso `git status` (150–155 ms): 225–230 ms
+  con la 0.30.1 (fase 3 della 0.31), 251–257 ms con la 0.31.0. La causa non è cercata; può essere la
+  disposizione del codice (skill `performance`, ±10 %) o un cambiamento della 0.31. La fase 1 ha
+  tolto la parte più grande del costo, ma questi 25 ms, se reali, restano dentro. **Fatto quando** un
+  confronto dei due binari allineati (`-align-all-functions=6`) dice se è disposizione o codice, e
+  nel secondo caso il costo è tolto o spiegato.
+
+- [ ] **Durante un refresh di 100 000 file la finestra si ferma un po' di più su Windows**
+  (fase 1 della 0.32): la ricerca dei non tracciati occupa tutti i processori insieme al confronto
+  dei file tracciati di gitoxide, e nel *Performance Report* "the refresh after them" va da
+  4,9–9,8 ms a 5,9–14 ms (fino a 28 ms in una prima versione; soglia 100 ms). Con i thread della ricerca a priorità *below normal* la
+  finestra torna a 7–12 ms, ma la rilettura sale a 1,10–1,23 × `git status` (un report oltre la
+  soglia); con metà dei thread 1,12 ×. La priorità normale dei thread è confermata da Matteo il
+  12/12/2026. **Fatto quando** la finestra non si ferma più di prima senza
+  che la rilettura superi 1,2 ×; per esempio dando meno thread al confronto dei file tracciati
+  (`thread_limit` di gitoxide) o leggendo ogni cartella una volta sola per i due.
 
 - [ ] **La documentazione per la 1.0** (chiesta da Matteo il 07/12/2026;
   [`reviews/PROPOSTA_CRITERI_1_0.md`](reviews/PROPOSTA_CRITERI_1_0.md), criterio 10). La guida per

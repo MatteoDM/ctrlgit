@@ -12,6 +12,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **The working tree's status is read faster, most of all on Windows**: CtrlGit's own reader looks for
+  untracked files on several threads (it read one folder at a time), as `git status` does. On 100,000
+  files on the Windows test machine the status read again went from 1.6–1.7 times as long as
+  `git status` to 1.0–1.2 times (*Help → Performance Report*, whose target is 1.2 ×); on Linux it is a
+  little faster than before. What the list of changes shows is unchanged.
+
 ## [0.31.0] - 2026-12-12
 
 ### Added

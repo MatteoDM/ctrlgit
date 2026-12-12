@@ -55,8 +55,10 @@ Rejected: reading everything with git (too slow on the reference machine, D4). W
 library is not discussed in the sources; nothing in the code does it.
 
 Cost: two paths for every read, kept equal by `tests/inproc_vs_cli.rs` (also against a real history with
-`CTRLGIT_COMPARE_REPO`) and `tests/inproc_setting.rs`. The in-process status is slower than `git status` with Git for
-Windows' `core.fscache` (1.46 to 1.49 times on the Windows node, `docs/reviews/MISURA_BASE_0.31.md`), still open.
+`CTRLGIT_COMPARE_REPO`) and `tests/inproc_setting.rs`. The in-process status was slower than `git status` with Git for
+Windows' `core.fscache` (1.46 to 1.71 times on the Windows node, `docs/reviews/MISURA_BASE_0.31.md`), because
+gitoxide's walk for untracked files ran on one thread; walked on several (`git::untracked_walk`) it is 1.04 to 1.16
+times (`docs/reviews/MISURA_FASE1_0.32.md`); the work computer's measure is still open.
 
 *Reconstructed from `aa0471d9` and `4fb7f92f` (2026-10-23), `ab3657d1` (2026-10-25).*
 
@@ -410,9 +412,10 @@ covers the libraries but not the binary.
 - **Q2** — Is REST through the Settings account meant to replace `gh` and `glab` everywhere? Creating a pull request
   never uses them, but listing pull requests, checking one out and the CI status's token still prefer them when
   installed (D11; areas `pr.` and `ci.`).
-- **Q3** — Which status reader does Windows use on large repositories? The in-process read is 1.46 to 1.49 times
-  `git status` on the Windows node, above the 1.2 of criterion 3; the decision waits for the *Performance Report* of
-  the work computer (roadmap, *Alta priorità*; D3; area `repo.`).
+- **Q3** — Does the in-process status read stay within 1.2 × `git status` on the work computer, with its
+  antivirus? On the Windows node it is 1.04 to 1.16 times since the walk for untracked files runs on several
+  threads (phase 1 of the 0.32 plan, `docs/reviews/MISURA_FASE1_0.32.md`); the *Performance Report* of the work
+  computer is awaited (roadmap, *Alta priorità*; D3; area `repo.`).
 - **Q4** — Several CtrlGit processes share `config.json` and `commit-messages.json` with no lock between processes,
   and each saves its whole copy: the last to save wins. Is the answer the "one window" roadmap item, a merge on save,
   or a lock ([data.md](data.md#how-it-is-written); areas `settings.` and `repo.`)?
