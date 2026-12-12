@@ -211,7 +211,8 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
 /// ([`merge_autostashes`]). The release review of 0.30.1, minor 4: decided from the branches
 /// the window last read, a local branch that took its upstream in a terminal since was
 /// fast-forwarded without the question. The configuration is read first, in process: without
-/// the settings no git process runs; with them, the upstream (`git rev-parse`) and the history.
+/// the settings no git process runs (with "Git only", two `git config`); with them, the
+/// references, the upstream (`git rev-parse`) and the history.
 pub fn checkout_autostashes(root: &str, ref_name: &str) -> bool {
     checkout_fast_forwards(root, ref_name).is_some_and(|(local, remote)| {
         merge_autostashes(root, &format!("refs/remotes/{remote}"), Some(&local), true)
@@ -219,10 +220,21 @@ pub fn checkout_autostashes(root: &str, ref_name: &str) -> bool {
 }
 
 /// The local branch [`checkout`] of `ref_name` fast-forwards when it is behind, with the remote
-/// branch it tracks (`origin/feat`): `ref_name` names a remote branch, its local branch exists
-/// and tracks it, and `git merge` into that branch autostashes (else `None`, the rest unread).
+/// branch it tracks (`origin/feat`): `git merge` into that branch autostashes, `ref_name` names a
+/// remote branch, and its local branch exists and tracks it (else `None`, the rest unread). The
+/// configuration first, in process when possible: without the setting no reference is read (the
+/// release review of 0.31, minor 3: with "Git only" up to three `git show-ref` ran before it).
 fn checkout_fast_forwards(root: &str, ref_name: &str) -> Option<(String, String)> {
     not_an_option(ref_name, "reference").ok()?;
+    // A remote branch is named `<remote>/<branch>`: a short name without a `/` is none (named in
+    // full it may be, `refs/remotes/git-svn`).
+    if !ref_name.starts_with("refs/remotes/") && !ref_name.contains('/') {
+        return None;
+    }
+    let local = local_name_of_remote_branch(ref_name);
+    if !merge_autostash_on(root, Some(local)) {
+        return None;
+    }
     let named_remote = ref_name
         .strip_prefix("refs/remotes/")
         .filter(|_| reference_exists(root, ref_name));
@@ -230,16 +242,10 @@ fn checkout_fast_forwards(root: &str, ref_name: &str) -> Option<(String, String)
         named_remote.is_none() && reference_exists(root, &format!("refs/heads/{ref_name}"));
     let is_remote_ref = named_remote.is_some()
         || (!is_local_branch && reference_exists(root, &format!("refs/remotes/{ref_name}")));
-    if !is_remote_ref {
+    if !is_remote_ref || !reference_exists(root, &format!("refs/heads/{local}")) {
         return None;
     }
     let remote = named_remote.unwrap_or(ref_name);
-    let local = local_name_of_remote_branch(remote);
-    if !reference_exists(root, &format!("refs/heads/{local}"))
-        || !merge_autostash_on(root, Some(local))
-    {
-        return None;
-    }
     let upstream = git_exec(
         root,
         &[

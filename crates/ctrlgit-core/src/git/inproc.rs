@@ -539,7 +539,7 @@ pub(crate) fn unpooled_config(
 }
 
 /// The files `file` read directly (system, global, the repository's: not those they include),
-/// read again with their includes followed as on branch `full` (`refs/heads/feature`). The
+/// read again, then their includes followed as on branch `full` (`refs/heads/feature`). The
 /// values of the environment and of the command line (`GIT_CONFIG_PARAMETERS`) have no file
 /// and are not in it: git sets none for the user's own merges.
 fn on_branch_config(
@@ -576,9 +576,21 @@ fn on_branch_config(
         lossy: false,
         ignore_io_errors: true,
     };
-    Ok(gix::config::File::from_paths_metadata(read, options)
-        .map_err(err)?
-        .unwrap_or_default())
+    // The files first, their includes after, on all of them at once, as gix's own opening of a
+    // repository does: an `includeIf "hasconfig:remote.*.url:…"` of the global file looks for
+    // remotes in every file, the repository's too, as git does. Followed file by file, it saw
+    // only the global file's (the release review of 0.31, I1).
+    let mut merged = gix::config::File::from_paths_metadata(
+        read,
+        gix::config::file::init::Options {
+            includes: gix::config::file::includes::Options::no_follow(),
+            ..options
+        },
+    )
+    .map_err(err)?
+    .unwrap_or_default();
+    merged.resolve_includes(options).map_err(err)?;
+    Ok(merged)
 }
 
 /// The system configuration files the reader found opening a repository. [`config_stamp`]

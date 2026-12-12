@@ -53,7 +53,8 @@ current; it never asks anything.
   `app/messages.rs`.
 - **Entry points**: none: a timer.
 - **Offered when**: `ctrlgit.fetch.autoIntervalMinutes` is not 0, the interval has passed, no fetch or git action runs
-  in the repository, and it has a remote. Only the repository shown is fetched.
+  in the repository, no Performance Report measures (the fetch runs when it ends), and it has a remote. Only the
+  repository shown is fetched.
 - **Reads**: an `Instant` per frame, no git and no file.
 - **Plan**: `git fetch --all --no-write-fetch-head --quiet [--prune]`, with git's prompts off.
 - **Thread**: background, on a thread of its own, after the writes queued in the repository and never beside one;
@@ -70,7 +71,8 @@ current; it never asks anything.
 - **Tested by**: `crates/ctrlgit-core/tests/refresh_ops.rs::background_fetch_updates_remote_branches_without_writing_fetch_head`,
   `refresh_ops.rs::a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed`,
-  `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_after_a_background_fetch`.
+  `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_after_a_background_fetch`,
+  `e2e_tests/perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`.
 
 Acceptance:
 

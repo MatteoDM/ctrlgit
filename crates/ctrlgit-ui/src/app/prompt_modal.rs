@@ -3262,10 +3262,12 @@ pub(super) fn render_prompt_modal(
                     }
                     PromptModal::GitAutostashConfirm { run: autostash, preview } => {
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(super::git_autostash::git_autostash_question(autostash, preview))
-                                    .color(text_secondary()),
-                            )
+                            egui::Label::new(super::git_autostash::git_autostash_question_job(
+                                autostash,
+                                preview,
+                                ui.style(),
+                                text_secondary(),
+                            ))
                             .wrap(),
                         );
                         ui.add_space(12.0);

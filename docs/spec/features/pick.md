@@ -42,7 +42,8 @@ can be reordered, reworded, squashed or dropped.
 - **Plan**: without merges, `git rebase -i --autostash HEAD` whose todo lists the commits as `pick` lines (with the
   editor's changes), `GIT_SEQUENCE_EDITOR=cp '<todo>'`, `GIT_EDITOR=true`; stacked branches are never moved. With a
   merge, `git cherry-pick -m <parent> <commits, oldest first>` (`--stdin` when the hashes exceed the command-line
-  budget).
+  budget), in the graph's order: `git rev-list --topo-order --reverse --stdin` from the commits to the parents of their
+  common ancestor, excluded as `^<base>^@`, which every git reads on its standard input.
 - **Thread**: *background* (reads with `read_then`; the run on the repository's serial worker, cancellable).
 - **Danger**: None: new commits are added on top of `HEAD`; uncommitted changes are stashed and put back
   (`--autostash`).
@@ -64,7 +65,8 @@ can be reordered, reworded, squashed or dropped.
   `tests/ops_workflows_e2e.rs::a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
   `tests/interactive_rebase_onto.rs::an_interactive_cherry_pick_of_900_commits_is_planned_in_four_short_commands`,
   `app/e2e_tests/diffs.rs::e2e_rebase_editor_cherry_picks_selected_commits_dropping_one`,
-  `app/e2e_tests/rewrite.rs::e2e_cherry_pick_without_prompt_applies_right_away`.
+  `app/e2e_tests/rewrite.rs::e2e_cherry_pick_without_prompt_applies_right_away`,
+  `tests/replay_git_versions.rs::pick_cherry_pick__keeps_the_graph_order_with_each_git`.
 - **Differs**: the plan is `git rebase -i --autostash HEAD`, not the `git cherry-pick <commits>` a user would type
   (`crates/ctrlgit-core/src/interactive_rebase.rs:1158-1160`); a stop is therefore a rebase for git and for the
   window (banner, panel, **Abort Rebase**), and `git cherry-pick --continue` in a terminal does not apply.
@@ -78,6 +80,8 @@ Acceptance:
 - [ ] Selecting a merge commit asks **Cherry-Pick Merge Commit** with *Parent 1* chosen, and **Cherry-pick (parent
       1)** runs `git cherry-pick -m 1 <merge>`.
 - [ ] 900 selected commits are planned with four git commands, each reading the hashes on its standard input.
+- [ ] Commits made in the same second, chosen in another order, are applied oldest first with git 2.39, 2.42, 2.45
+      and 2.56.
 - [ ] Checking out another branch while the editor is open makes **Start Cherry-Pick** refuse with *Cannot
       cherry-pick: the plan was made for 'main', and 'other' is checked out now. Open the editor again.*
 

@@ -147,8 +147,9 @@ an older git lacks:
 | 2.30 | `git maintenance start`, proposed among the speed-ups of large repositories (`MAINTENANCE_GIT`) |
 | 2.31 | Remembering a password for the session |
 | 2.35 | *Stash staged* (`git stash push --staged`) |
+| 2.37 | Below it, what a confirmation says a discard or a Hard Reset throws away may be wrong (the guard's tests pass with 2.39 and 2.42, not with 2.35; README) |
 | 2.38 | `rebase --update-refs` for stacked branches (`UPDATE_REFS_GIT`); `merge-tree --write-tree` for the conflict preview (`MERGE_TREE_GIT`) |
-| 2.43 | Below it, what a confirmation says a discard or a Hard Reset throws away, and what CtrlGit says about a refused or forced push, may be wrong (README) |
+| 2.43 | Below it, what CtrlGit says about a refused or forced push may be wrong (README) |
 | 2.44 | `merge-tree --merge-base` with trees, which replaying a rebase commit by commit needs (`MERGE_TREE_TREES_GIT`) |
 | 2.47 | Commits, merges, rebases and fetches end with `git maintenance run --auto --detach`, which outlives them (the tests turn it off) |
 | 2.51 | `pull.autoStash` is read, and decides a pull's autostash alone (`PULL_AUTOSTASH_GIT`) |

@@ -23,6 +23,10 @@ documento); il codice di I2 e I3 corretto il 07/12/2026 dopo la v0.30.0 (ciò ch
 sotto); tutti gli altri minori (3, 4, 6, 8, 10, 11, 13, 14, 17, 19–21, 23, 24, 26–36) sono nelle voci qui sotto
 che la citano.
 
+Revisione della release del 10/12/2026: [`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md) (diff `v0.30.1..0ab572c6`, la 0.31). I1, I2 e i minori 1, 2,
+3, 6, 11 e 20 corretti prima della release (fase 5b di [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)); gli
+altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che la citano, il 4 anche nei *Limiti noti*.
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -144,7 +148,16 @@ Tra parentesi, i client che ce l'hanno.
     nella fase 4 della 0.31, che ha corretto la finestra delle PR, *Locally Ignored Files* e *Recent
     Repositories*): la barra dei rami nascosti in cima al grafo (`app.rs`, "Elements hidden in
     graph: …" con *Show All (Unmute All)*) e il piede della palette (`command_palette.rs`, il motivo
-    di un comando spento con il conto a destra), entrambe con testi limitati.
+    di un comando spento con il conto a destra), entrambe con testi limitati;
+  - dalla revisione mirata della 0.31 ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md)), tutti **S**: minore 14, dopo un cherry-pick di 250
+    commit il pannello resta su "250 Commits Selected" di prima, con l'intestazione tagliata ("250
+    Commits Selec…") e nessun messaggio di fine, e `rev-list --no-walk=unsorted --min-parents=2
+    --stdin` gira due volte per azione (**Fatto quando** dopo il cherry-pick la selezione passa ai
+    commit nuovi, o si svuota, con un messaggio di fine, e la lettura dei merge gira una volta);
+    minore 18, il menu contestuale dei rami remoti e "Filter Graph by …" con un percorso lungo sono larghi
+    quanto la finestra (regressione non verificata; **Fatto quando** il menu di `origin/feature` e
+    quello di un file con un percorso di 150 caratteri non superano circa 420 punti, con il testo
+    tagliato e intero al passaggio del mouse).
 
   (I due errori di *File* trovati dalla regia, *New Repository Tab…* doppione di *Open Repository…* e
   *Check for Updates* fuori da *Help*, li ha corretti la fase 2b della 0.31.)
@@ -190,6 +203,49 @@ Tra parentesi, i client che ce l'hanno.
   valore predefinito non va, si cambia la costante (`PIXEL_POINTS` o `WHEEL_NOTCH_POINTS`), non il
   cursore. macOS si prova quando c'è un Mac (criterio 6 della 1.0).
 
+  **Dalla revisione mirata della 0.31** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md); la revisione consiglia di correggere il 4 e il 5
+  insieme, **S–M**, o di lasciarli alla prova su Wayland):
+  - **minore 4, un passaggio "solo logica" di eframe fa scalare due volte la rotella** (regressione
+    rara; anche nei *Limiti noti*). `crates/ctrlgit-ui/src/app.rs`, `raw_input_hook`: eframe 0.37
+    (`native/run.rs:265-283`) fa un passaggio `PassMode::LogicOnly` quando un `RedrawRequested` è in
+    ritardo di 250 ms o la finestra è nascosta; il hook scala gli eventi, nessun passaggio di egui li
+    consuma, restano in `pending_raw_input` e al frame dopo il hook li scala di nuovo: un gesto di 20
+    pixel scorre 198 punti invece di 60, uno scatto a *Scroll Speed* 200% 400 invece di 200
+    (riprodotto con un e2e che simula eframe; che il percorso venga preso dal vivo è solo letto).
+    Correzione proposta: il hook ricorda quanti eventi ha scalato in un passaggio dopo cui `ui()` non
+    è girata e salta quei primi N (eframe li mette sempre in testa). **Fatto quando** l'e2e
+    `e2e_d_a_wheel_event_kept_by_a_logic_only_pass_is_scaled_once` passa, con un commento in
+    `scroll.rs` che cita `pending_raw_input`. **S**;
+  - **minore 5, lo `Start` che `PixelGesture` aggiunge toglie la morbidezza allo scatto dopo**
+    (regressione piccola, solo Wayland e macOS). `crates/ctrlgit-ui/src/scroll.rs:170-210`: dopo lo
+    `Start` inserito egui resta `InTouch` fino a un `End` o 150 ms (su macOS con un mouse "smooth"
+    fino a 1 s), e uno scatto (`Line`) che arriva lì scorre tutto nel primo frame (100 punti invece di
+    31,9): succede con una rotella ad alta risoluzione su Wayland, che manda pixel senza `Start` e
+    righe insieme. Correzione proposta: chiudere lo pseudo-gesto con un `End` nel frame in cui arriva
+    un `Line`, o non aprirlo entro 150 ms da uno scatto. **Fatto quando** la sonda
+    `e2e_d_probe_a_notch_after_pixels_without_a_start_is_smoothed` passa, oppure Matteo valuta il caso
+    nella prova su Wayland qui sopra. **S–M**;
+  - **minore 17, con *Una schermata alla volta* di Windows uno scatto salta righe mai mostrate**.
+    `crates/ctrlgit-ui/src/scroll.rs:118-126`: `MouseWheelUnit::Page` diventa in egui l'altezza della
+    finestra, non della vista sotto il puntatore; con una finestra di 900 punti e 23 righe del grafo
+    visibili lo scatto scorre 900 punti e 7 righe non compaiono mai (Esplora file scorre di una
+    pagina della vista). La guida dice il vero ("the height of the window"), il `CHANGELOG.md`
+    promette "as Windows' own apps and the browsers do". Non è una regressione. **Fatto quando** uno
+    scatto con *Una schermata* nel grafo non salta righe (la pagina di PagGiù,
+    `graph/canvas.rs:2796`; per le `ScrollArea` l'altezza dell'area; **M**), oppure il CHANGELOG non
+    promette più "as Windows' own apps do" per quel caso (**S**);
+  - **minore 19, sospetto: il terminale a schermo intero perde distanza** (solo lettura).
+    `terminal.rs:869-886` manda al massimo 10 frecce per frame ma toglie da `scroll_rest` tutte le
+    righe: con i pixel × 3 senza morbidezza (`InTouch`) un gesto veloce su Wayland oltre circa 53
+    pixel per frame in `less` o `vim` perde l'eccesso. **Fatto quando** un e2e del terminale a
+    schermo intero con un gesto di 200 pixel in un frame scorre tutte le righe, o la prova su Wayland
+    lo valuta. **S**;
+  - **minore 27, sospetto: le liste scorrono il 15 % meno del grafo per scatto** (su Xvfb: grafo,
+    diff e Impostazioni 200 punti per scatto, la lista *Unstaged* con 121 file circa 169; causa non
+    trovata, forse Xvfb e llvmpipe). **Fatto quando** è misurato sul nodo Windows (120 file non
+    tracciati, uno scatto sul grafo e uno sulla lista): se la lista scorre meno di 100 punti per
+    scatto si corregge, altrimenti si scrive che è solo Xvfb. **S**.
+
 - [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
   minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test
   di `ctrlgit-core` passano con 2.45.4 e 2.56.1 (`scripts/test-guard-with-git.sh`). Con una git più
@@ -202,7 +258,10 @@ Tra parentesi, i client che ce l'hanno.
   scende allora a 2.39; i punti 2 e 3 (sotto la 2.38) restano qui. Ogni punto è chiuso quando il suo **Fatto quando** è vero; **la voce** è chiusa quando lo
   script passa con la git più vecchia scelta e `RECOMMENDED_GIT`, README, guida e avviso scendono a
   quella versione. Un fallimento si riproduce con `scripts/test-guard-with-git.sh --build <versione>`
-  e poi `scripts/test-guard-with-git.sh <versione>`.
+  e poi `scripts/test-guard-with-git.sh <versione>`. (Dalla fase 5b della 0.31: l'ordine del
+  cherry-pick, `in_graph_order`, esclude già i commit con `^`, provato con 2.39.5, 2.42.4, 2.45.4 e
+  2.56.1; l'avviso dice "older than 2.37" per le conferme, come mostrano i test del guard, minori 11 e
+  20 della revisione mirata.)
   1. **Push con lease sotto la 2.43** — **Debian 12 sì**, Ubuntu 24.04 no. Il controllo del *force
      with lease* e la spiegazione di un push rifiutato (`ops::remote`, `ops::explain_push_refusal`)
      passano a `git rev-list --stdin` un `--not`: la 2.35 e la 2.39 lo rifiutano ("options not
@@ -254,6 +313,20 @@ Tra parentesi, i client che ce l'hanno.
   loro e dove git lavora anche nel repository del sottomodulo. **Fatto quando** quelle domande
   leggono le estensioni del repository e del sottomodulo (`git::extensions::unknown_extensions`) e
   aggiungono la stessa riga, con un test.
+
+  **Dalla revisione mirata della 0.31** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md)), **S** ciascuno:
+  - **minore 21, *Restore File / Restore Files* e *Undo Stash Apply* non hanno la riga**:
+    `crates/ctrlgit-ui/src/app/prompt_modal.rs:1512-1555` (Restore) e `:1608`
+    (`undo_stash_apply_question`); il core aggiunge le estensioni a ogni anteprima
+    (`working_tree_preview.rs:681`), ma `guarded_action` (`:385`) manda al guard solo discard e Hard
+    Reset. Il CHANGELOG non le promette. Correzione proposta: `unknown_extensions(root)` letta sul
+    thread che già legge il Restore (`restore_file.rs:61`) e il piano dell'Undo
+    (`conflicts.rs:1057`), e `extensions_note` nella domanda. **Fatto quando** le due domande
+    aggiungono la riga, con un test;
+  - **minore 22, la guida cita la riga con un testo diverso**: `docs/USER_GUIDE.md`, "A repository
+    extension CtrlGit does not know", in corsivo "*…may throw away files this list does not name…*",
+    il dialogo dice "this question does not name". **Fatto quando** la frase in corsivo della guida è
+    quella del dialogo, parola per parola.
 
 - [ ] **Un URL relativo di sottomodulo con un solo remoto che non è `origin`, con git 2.45–2.50**
   (piano della 0.31, fase 1, 08/12/2026). CtrlGit risolve un URL relativo di `.gitmodules` come
@@ -344,6 +417,48 @@ Tra parentesi, i client che ce l'hanno.
   - **un'azione persa senza messaggio se il repository cambia durante la lettura** (minore 19,
     `apply_read_answers`): lo stesso punto del cambio di scheda nella voce della fase 4 qui sotto.
     **Fatto quando** la barra di stato lo dice, con un e2e. **S**.
+
+- [ ] **L'autostash della configurazione: ciò che la revisione mirata della 0.31 ha lasciato**
+  ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minori 7–10; nessuno è una regressione: la 0.30.1 faceva lo stesso). Il 7 e l'8 perdono un
+  file senza domanda, come I1 della stessa revisione (corretto):
+  - **minore 7, il *Rebase* trascinato su un ramo non attivo legge `rebase.autoStash` con l'`onbranch:`
+    del ramo attivo**: `crates/ctrlgit-ui/src/app/actions.rs:774-783` (`DropAction::Rebase`);
+    `Autostashes::Setting(Rebase)` legge `AutostashConfig::read(root, None)`, ma il job fa prima
+    `check_out_first(branch)` e poi `git rebase`, che legge `rebase.autoStash` sul ramo appena estratto
+    (2.45.4 e 2.56.1). Con `rebase.autoStash=true` solo in `includeIf "onbranch:topic"`, `main` attivo
+    e `topic` trascinato su `side`: nessuna domanda, il rebase fa l'autostash e `x/build.log` si perde;
+    l'inverso chiede senza motivo. Correzione proposta: un `Autostashes::Setting` con il ramo, letto
+    con `AutostashConfig::read(root, Some(branch))`. **Fatto quando** il trascinamento di un ramo non
+    attivo chiede secondo l'`onbranch:` di quel ramo, con un test core e uno e2e. **S**;
+  - **minore 8, nel worktree collegato `includeIf "gitdir:<principale>/.git/worktrees/<nome>"` non è
+    visto**: gix (il pool e `unpooled_config`) valuta `gitdir:` sulla cartella git comune, git 2.45.4
+    e 2.56.1 su quella del worktree; con `merge.autoStash` in quell'include un merge nel worktree fa
+    l'autostash e CtrlGit non chiede. È lo specchio del minore 13 della 0.30.1 (nella voce qui sopra).
+    Correzione proposta: rivalutare le condizioni con la cartella git del worktree, come fa già
+    `on_branch_config` con `repo.git_dir()`. **Fatto quando** il caso chiede, oppure è nei *Limiti
+    noti* accanto al minore 13. **S–M**;
+  - **minore 9, la domanda del checkout di un ramo remoto finisce con "then the checkout runs and puts
+    your changes back"**: `crates/ctrlgit-ui/src/app/git_autostash.rs`, `then` in
+    `git_autostash_question`; l'apertura dice giustamente "After the checkout, before 'feature' is
+    fast-forwarded…", la chiusura no, e per una PR che fa il fast-forward dopo il checkout (Azure
+    DevOps, Bitbucket, la CLI) l'apertura dice ancora "Before the checkout" (gli e2e controllano solo
+    l'inizio del testo). **Fatto quando** il testo nomina il fast-forward nei due casi e un test
+    unitario controlla la frase intera. **S**;
+  - **minore 10, *Finish Checking Out* lascia uno stash con un file troncato da git e un messaggio
+    impreciso**: `crates/ctrlgit-ui/src/app/half_done.rs:200-211` (`AutostashPopped::UntrackedKept`)
+    e la logica che tiene i file "not the version of 'origin/feature'". Scenario: `feature` aggiunge
+    30 000 file, il ramo locale è indietro di un commit; checkout di `origin/feature`, *Cancel* dopo
+    0,25 s, *Finish Checking Out*: il file che git stava scrivendo resta troncato e non tracciato,
+    `git stash push --include-untracked` lo porta via, `checkout` e `merge --ff-only` riescono, `git
+    stash pop --index` fallisce sul file riscritto; `feature` è giusto, ma resta `stash@{0}:
+    CtrlGit autostash before checking out 'origin/feature'` con il file troncato, e il messaggio dice
+    "your untracked files … are kept in the stash" quando l'unico non tracciato dell'utente era già
+    tornato. Succede anche senza impostazioni dell'autostash. Correzione proposta: un file creato dal
+    checkout interrotto e non fra le modifiche elencate prima è una scrittura a metà di git, e
+    *Finish*/*Put Back* lo tolgono; se lo stash resta, il messaggio nomina solo i file che non sono
+    tornati. **Fatto quando** dopo *Cancel* e *Finish Checking Out* sul repository di 30 000 file non
+    resta nessuno stash, l'albero è quello di `origin/feature` con le sole modifiche dell'utente, e un
+    e2e copre il file troncato. **M**.
 
 - [ ] **L'autostash che chiede: ciò che la fase 4 ha lasciato** (fase 4 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026,
@@ -676,6 +791,22 @@ Pull request e CI (dallo stesso piano):
   **Fatto quando** ognuno passa da `--stdin`, `--pathspec-from-file` o lotti, o un test mostra che
   la lista non può crescere, con un test core da 900 elementi per quelli corretti. **S** ciascuno.
 
+  **Dalla revisione mirata della 0.31** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md)), **S** ciascuno:
+  - **minore 12, una riga vuota nello standard input fa smettere git di leggere, senza errore**:
+    `stdin_lines` (`interactive_rebase.rs`), usata da `replay.rs`, `repo.rs` e `cherry_pick_plan`; con
+    2.39.5–2.56.1 `log`, `rev-list` e `revert --stdin` si fermano alla prima riga vuota (`printf
+    'A\n\nB\n' | git revert --stdin` fa solo A ed esce con 0). Oggi nessuna lista ha elementi vuoti,
+    salvo forse il ripiego di `in_graph_order`, che restituisce la lista com'è arrivata; nella 0.30.1
+    un argomento vuoto dava un errore di git. **Fatto quando** `stdin_lines` rifiuta o salta gli
+    elementi vuoti o con `\n`, con un test unitario: una lista con `""` in mezzo dà errore o la lista
+    intera, mai una parte;
+  - **minore 13, `octopus_merge_base` a lotti di 200 non dà lo stesso risultato di una sola
+    chiamata**: `interactive_rebase.rs:691-709`; con un incrocio di merge e 201 punte una chiamata dà
+    `X1`, i lotti `O` (2.45.4 e 2.56.1). Il risultato è comunque un antenato comune di tutti:
+    `in_graph_order` può solo percorrere più storia, e `drop_plan` rifiuta comunque un intervallo con
+    merge. **Fatto quando** il commento dice "un antenato comune, non sempre il più recente", o un
+    test con l'incrocio controlla l'ordine del cherry-pick.
+
 - [ ] **Ciò che il *Performance Report* non misura** (piano della 0.31, fase 2, 08/12/2026). Il
   report misura le quattro soglie del criterio 3 come sono scritte; restano fuori, con il motivo:
   - **l'apertura a freddo**: rilascia le maniglie gix e le cache di CtrlGit, ma la cache dei file
@@ -704,6 +835,33 @@ Pull request e CI (dallo stesso piano):
   [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md) sezione 6) non ne chiede nessuna: le
   soglie che passano sui nodi passano con margine (apertura 0,3 s su 3, frame 28 ms su 50, clic 13
   ms su 100), quella che non passa (lo stato su Windows) non dipende da loro; resta il PC di lavoro.
+
+- [ ] **Il *Performance Report*: ciò che la revisione mirata della 0.31 ha lasciato** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md); nessuno è
+  una regressione), **S** ciascuno:
+  - **minore 15, negli errori resta il percorso del repository principale di un worktree collegato**:
+    `crates/ctrlgit-core/src/perf_report.rs:193` (`scrub`) sostituisce la radice aperta, `HOME` e
+    `USERPROFILE`; in un worktree collegato con l'indice illeggibile git (`fatal:
+    /…/client-acme-main/.git/worktrees/wt/index: index file open failed`) e gix nominano la cartella
+    del principale, che finisce due volte nel testo (su Windows il caso realistico è un indice tenuto
+    aperto dall'antivirus). **Fatto quando** anche la cartella git e quella comune passano da `scrub`,
+    dette `<repository's git folder>`, e un test core con il worktree collegato passa: nessun nome
+    della cartella principale nel testo;
+  - **minore 16, con l'indice sparso il verdetto dello stato confronta un lettore che il refresh forse
+    non usa**: `perf_report.rs:155-165` scrive "status read by: the faster of the two, timed here
+    (sparse index)", ma il verdetto (`:609`) è sempre in processo contro `git status`: con gix più
+    lento dice *FAIL* anche se il refresh usa il più veloce (solo lettura). **Fatto quando** un test
+    unitario di `Report::text` con lo stato sparso e il lettore in processo più lento dà *pass*, o una
+    nota accanto al verdetto spiega il confronto;
+  - **minore 25, il report scrive "stage 100 ms … limit 100 ms: FAIL"**: `perf_report.rs:504-511`
+    (`ms`, da 10 ms in su senza decimali) e `:690` (`worst <= CLICK_LIMIT`): 100,4 ms si scrive "100
+    ms" ed è *FAIL*, 99,6 ms si scrive "100 ms" ed è *pass*. **Fatto quando** nessun valore oltre il
+    limite si scrive uguale al limite (test unitario con 100,4 e 99,6 ms);
+  - **minore 26, il messaggio del report fermato da un cambio di scheda dice "unanswered" ed è
+    tagliato**: `crates/ctrlgit-ui/src/app/repo_windows.rs:132` e `:167`, "Closed the Performance
+    Report unanswered: about small", nella barra di stato "Closed the Performance Report u…" anche
+    con 400 punti liberi accanto (il report si ferma bene e la vista torna com'era). **Fatto quando**
+    il report fermato ha una frase sua ("Performance Report stopped: another repository was shown") e
+    la si legge intera.
 
 - [ ] **L'heap dopo l'uscita da Compare e il diff unificato sopra i riferimenti della skill
   `performance`** (fase 3 della 0.31, [`reviews/MISURA_BASE_0.31.md`](reviews/MISURA_BASE_0.31.md)
@@ -845,6 +1003,14 @@ Pull request e CI (dallo stesso piano):
   vale anche per un hook `pre-push` o `pre-commit`, che git esegue solo al push o al commit.
   **Fatto quando** ogni riga è una riga sola (niente `.wrap()` o un rientro per la continuazione) e
   la frase distingue gli hook delle azioni; test unitari in `prompt_modal.rs`. **S.**
+
+  Dalla revisione mirata della 0.31 ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 23, non una regressione): **un repository che git
+  rifiuta** (versione 1 con un'estensione che nessuna git conosce) si apre con *Trust This
+  Repository?*, che elenca "settings (could not be read)" fra ciò che gira senza dire che git lo
+  rifiuta per `extensions.x` (`trust.rs:492-502`, scelta voluta, C1 del 25/11; 2.45.4 e 2.56.1:
+  `fatal: unknown repository extension found`); dopo *Trust and Open* il repository si legge in
+  processo ma ogni azione git fallisce. **Fatto quando** la domanda di quel repository dice che git lo
+  rifiuta e quale estensione lo causa. **S.**
 
 - [ ] **Il nome della cartella senza escape fuori dalla domanda di fiducia** (controrevisione del
   minore 23, 06/12/2026): la domanda mostra `r\u{202e}\u{200b}gpj.exe`, ma la barra delle schede
@@ -1443,13 +1609,22 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 
 Accettati durante le revisioni, con il motivo. Si riaprono se diventano un problema reale.
 
-- **Su Windows uno stash di più di circa 400 file scelti non si fa** (fase 4 della 0.31, trovato
-  dalla suite del nodo Windows): CtrlGit passa i percorsi a `git stash push` sullo standard input,
-  ma git li ripassa sulla riga di comando ai processi che lancia (`git add`, `git diff`, `git
-  checkout`: `add_pathspecs` in `builtin/stash.c`), che oltre i 32 767 caratteri non partono; git
-  salvava lo stash e poi non ripuliva i file. CtrlGit lo dice prima e non fa nulla (*Stash all*, o
-  meno file per volta). Si supera solo costruendo lo stash senza `git stash` (un indice
+- **Uno stash di molti file scelti non si fa: su Windows da circa 260 file con percorsi di 100
+  caratteri, su Linux da circa 12 000, su macOS da circa 6 000** (fase 4 della 0.31, trovato dalla suite del nodo
+  Windows; esteso a ogni sistema nella fase 5b, minori 1 e 2 della revisione mirata): CtrlGit passa i
+  percorsi a `git stash push` sullo standard input, ma git li ripassa sulla riga di comando ai
+  processi che lancia (`git add`, `git diff-index`, `git checkout`: `add_pathspecs` in
+  `builtin/stash.c`, ognuno come `:(literal,prefix:0)<percorso>`), che oltre i 32 767 caratteri su
+  Windows e oltre `ARG_MAX` altrove non partono; git salvava lo stash e poi non ripuliva i file.
+  CtrlGit lo dice prima e non fa nulla (*Stash all*, o meno file per volta; `stash_paths_fit`). Si supera solo costruendo lo stash senza `git stash` (un indice
   temporaneo e `git stash store`), da valutare se qualcuno ne ha bisogno.
+
+- **Un passaggio "solo logica" di eframe può far scalare due volte la rotella** (revisione mirata
+  della 0.31, minore 4; la correzione è nella voce dello scorrimento in *Media priorità*): quando un
+  `RedrawRequested` è in ritardo di 250 ms o la finestra è nascosta, eframe 0.37 fa un passaggio
+  `PassMode::LogicOnly` in cui `raw_input_hook` scala gli eventi della rotella senza che egui li
+  consumi, e al frame dopo li scala di nuovo: uno scatto scorre circa il doppio o il triplo. Raro, e
+  si vede solo come uno scorrimento più lungo; letto nel codice di eframe, non visto dal vivo.
 
 - **Un SVG costruito apposta può ancora chiudere l'app** (contro-revisione del 22/11/2026):
   usvg e resvg ricorrono senza limite sulle catene di riferimenti (`clip-path`, `mask`, pattern,
@@ -1572,6 +1747,11 @@ Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si
 (skill `release`, *Release without Actions*) e non si producono gli installer macOS: il `README.md`
 lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg` va aggiornato.
 
+- [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
+  da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di
+  `[[ -d "$wanted" ]]`; con un percorso assoluto, l'esempio di `docs/DEVELOPMENT.md`, va. **Fatto
+  quando** `scripts/test-guard-with-git.sh ./bin` lanciato fuori dalla radice prende quella `./bin`.
+  **S.**
 - [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): `CTRLGIT_CONFIG_DIR` non isola
   il portachiavi, su nessun sistema: il servizio è sempre `CtrlGit` (`credential_cache.rs`), e
   `use_keychain_service_for_tests` l'app non la chiama mai. Fatto: con `CTRLGIT_CONFIG_DIR` un

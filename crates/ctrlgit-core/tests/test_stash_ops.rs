@@ -1435,6 +1435,52 @@ fn area3_a_checkout_with_autostash_says_the_tracked_changes_came_back() {
     );
 }
 
+/// The release review of 0.31, minor 1: past what a command line holds on Linux and macOS
+/// (`ARG_MAX`), git saved the stash of the chosen files and then could not start `git add` to
+/// clean them ("Argument list too long"), leaving a stash and every file still changed. Refused
+/// before anything is done, on every system.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn stash_save_files__refuses_26000_files_before_anything_is_done() {
+    let repo = initialized_repo();
+    let root = repo.path().to_str().expect("UTF-8 temp path").to_string();
+    let folder = "a_rather_deep_folder_of_generated_sources/and_one_more_level_of_them_below";
+    std::fs::create_dir_all(repo.path().join(folder)).expect("create folder");
+    let names: Vec<String> = (0..26_000)
+        .map(|n| format!("{folder}/file_{n:05}.txt"))
+        .collect();
+    // Three of them tracked and changed: the refusal comes before git reads any (writing 26,000
+    // files would cost minutes under an antivirus).
+    let checked = [&names[0], &names[12_345], &names[25_999]];
+    for name in checked {
+        std::fs::write(repo.path().join(name), "base\n").expect("write file");
+    }
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "three of them"]);
+    for name in checked {
+        std::fs::write(repo.path().join(name), "mine\n").expect("change file");
+    }
+
+    let error = stash_push(&root, Some(&names), false, Some("selected"))
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        error.contains("Nothing was stashed: 26000 files are more than git can stash by name"),
+        "{error}"
+    );
+    assert_eq!(git(repo.path(), &["stash", "list"]), "");
+    assert_eq!(
+        git(repo.path(), &["diff", "--name-only"]).lines().count(),
+        3
+    );
+    for name in checked {
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(name)).expect("still there"),
+            "mine\n"
+        );
+    }
+}
+
 /// *Stash Files* of a selection of 1 500 files (a folder's): one stash, the paths on git's
 /// standard input. One `:(literal)` pathspec each on the command line was 70 000 characters,
 /// which cannot start on Windows (32 767), and splitting it would make several stashes. On

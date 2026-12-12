@@ -224,13 +224,15 @@ Stashes only the files picked in the working changes, in one stash whatever thei
 - **Danger**: None: a stash of chosen files never deletes files it does not save, and nothing is asked.
 - **Undo**: not by `undo.undo`; `stash.pop` brings them back.
 - **After**: *Stashed N selected file(s)*.
-- **Refuses**: on Windows, past about 400 files of a deep folder: "Nothing was stashed: N files are more than git can
-  stash by name on Windows, where the commands git runs for them would be longer than 32,767 characters. Stash all
-  the changes, or fewer files at a time."; files in conflict as `stash.save`.
+- **Refuses**: past what the command lines of git's own commands hold (each path as `:(literal,prefix:0)<path>`): on
+  Windows 32,767 characters, about 260 files whose paths have 100 characters; with `ARG_MAX`, about 12,000 on Linux
+  and 6,000 on macOS: "Nothing was stashed: N files are more than git can stash by name, as the commands git runs for them could not
+  start with so many names. Stash all the changes, or fewer files at a time."; files in conflict as `stash.save`.
 - **Uses**: `changes.show`, `stash.save`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes`,
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_of_1500_selected_files_is_one_stash_with_a_short_command_line`,
-  `ctrlgit-core/src/ops/stash.rs::a_named_stash_is_refused_on_windows_only_past_its_command_line`,
+  `ctrlgit-core/src/ops/stash.rs::stash_save_files__fits_each_systems_command_line`,
+  `ctrlgit-core/tests/test_stash_ops.rs::stash_save_files__refuses_26000_files_before_anything_is_done`,
   `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`.
 
 Acceptance:
@@ -239,7 +241,9 @@ Acceptance:
       three; the other two keep their changes.
 - [ ] 1,500 selected files make one stash, `git stash list` grows by one, on Linux and macOS.
 - [ ] On Windows, 1,500 files of a deep folder are refused with the sentence starting "Nothing was stashed: 1500 files
-      are more than git can stash by name on Windows" and nothing is stashed.
+      are more than git can stash by name" and nothing is stashed; 288 paths of 89 characters are stashed, 301 are
+      refused.
+- [ ] On Linux, 26,000 files of a deep folder are refused the same way: no stash, every file as it was.
 - [ ] *Stash File...* opens **Stash Changes** with *Save changes in 1 selected file(s) into Git stash* and no *Staged
       changes only* checkbox.
 

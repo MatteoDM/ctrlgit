@@ -21,8 +21,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   them, each with the threshold of CtrlGit 1.0 and *pass* or *FAIL*; it adds the tracked files,
   the versions of CtrlGit and git, the build, the system, and on Windows the antivirus. It
   changes nothing in the repository: the stage and the discard are timed up to the job queue and
-  not run. It shows what it is measuring, with *Cancel*. A new *Help* menu holds it, with
-  *Keyboard Shortcuts*.
+  not run, and the background fetch waits for the report to end. It shows what it is measuring,
+  with *Cancel*. A new *Help* menu holds it, with *Keyboard Shortcuts*.
 - `scripts/bench_repos.py files`: a repository of 100 000 tracked files, all checked out, the
   size the Performance Report's thresholds are set for.
 - **Scroll Speed** (*Settings → Appearance → Scrolling*, `ctrlgit.ui.scrollSpeed`, 50–300%,
@@ -46,10 +46,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **CtrlGit is tested with Git 2.45 and later**, up from 2.35: every test of the core passes
   with 2.45.4 and 2.56.1, not with older gits. The banner above the graph now shows for a git
   older than 2.45, and says what may then be wrong: some readings (the conflicts a rebase would
-  stop on), and with a git older than 2.43 also what a confirmation lists as thrown away and what
-  CtrlGit says about a refused or forced push. Still a warning, never a block: older gits run as
-  before. The tests run with both gits through `scripts/test-guard-with-git.sh`
-  (`docs/DEVELOPMENT.md`).
+  stop on), with a git older than 2.43 also what CtrlGit says about a refused or forced push, and
+  with one older than 2.37 what a confirmation lists as thrown away. Still a warning, never a
+  block: older gits run as before. The tests run with both gits through
+  `scripts/test-guard-with-git.sh` (`docs/DEVELOPMENT.md`).
 
 ### Fixed
 - **Scrolling went too short with a trackpad, and the shorter the larger the interface zoom.**
@@ -64,11 +64,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   listed on git's command line, past Windows' 32 767 characters. They now go on git's standard
   input, as do the commits of an interactive cherry-pick or revert of many commits, the files of a
   stash of many selected files, the branches and tags of a search or of a graph with many hidden
-  branches, and the submodules staged in a repository with hundreds of them. On Windows a stash of
-  more chosen files than git's own commands can carry is refused before anything is done: git
-  saved it and then could not put the files back, leaving the changes in both. *AI Generate* with
-  Antigravity, which takes the prompt on its command line, cuts the list of changed files of a
-  commit of hundreds of files to what fits there.
+  branches, and the submodules staged in a repository with hundreds of them. A stash of more
+  chosen files than git's own commands can carry (about 260 files whose paths have 100
+  characters on Windows, about 12,000 on Linux, about 6,000 on macOS) is refused before anything
+  is done: git saved it and then could not put the files back, leaving the changes in both.
+  *AI Generate* with Antigravity, which takes the prompt on its command line, cuts the list of
+  changed files of a commit of hundreds of files to what fits there.
 - **The autostash question reads the git configuration as git does.** `merge.autoStash` in a file
   your configuration includes (`include.path`, `includeIf`, `onbranch:`) was not seen, and
   `branch.<name>.mergeOptions` was read word by word: now with git's quotes, an option shortened
@@ -78,10 +79,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (a branch made to track it in a terminal a moment before): whether its local branch is
   fast-forwarded is decided from the repository, when the checkout starts. *Finish Checking Out*
   after a checkout that stopped asks too before it fast-forwards.
-- **The autostash question says what it is about**: `'--autostash'` in quotes (alone it read as a
-  dash and a word), *After the checkout, before 'feature' is fast-forwarded to 'origin/feature'*
-  for a remote branch, and for a pull without *Pull with autostash* the setting of your git
-  configuration that turned it on.
+- **The autostash question says what it is about**: `--autostash` and the setting's key in the
+  monospace font (in the app's font it read as a dash and a word), *After the checkout, before
+  'feature' is fast-forwarded to 'origin/feature'* for a remote branch, and for a pull without
+  *Pull with autostash* the setting of your git configuration that turned it on.
 - **A click on a GitLab merge request in the sidebar showed "No Merge Requests match the active
   filter"**: the dialog was given `#3095` and numbers them `!3095`. Every number now takes its
   sign from the service, `!` on GitLab and Azure DevOps and `#` elsewhere, the filters of the

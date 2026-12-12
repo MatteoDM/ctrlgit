@@ -43,10 +43,10 @@ pub fn stash_push_with_options(
     // standard input (a Windows command line holds 32,767 characters), never over several
     // commands: each would make a stash of its own.
     let literal = paths.map(literal_pathspecs).unwrap_or_default();
-    if !stash_paths_fit(&literal, cfg!(windows)) {
+    if !stash_paths_fit(&literal, THIS_SYSTEM_LINE) {
         return Err(AppError::GitError(format!(
-            "Nothing was stashed: {} files are more than git can stash by name on Windows, \
-             where the commands git runs for them would be longer than 32,767 characters. \
+            "Nothing was stashed: {} files are more than git can stash by name, \
+             as the commands git runs for them could not start with so many names. \
              Stash all the changes, or fewer files at a time.",
             literal.len()
         )));
@@ -82,16 +82,39 @@ pub fn stash_push_with_options(
     Ok(())
 }
 
+/// The line of each system, `(characters per spec, budget)` ([`stash_paths_fit`]).
+/// - **Windows**: one line of at most 32,767 characters. Git for Windows writes `git add --
+///   …` (55 characters around the specs) and each spec with a space, in quotes when the path has
+///   a space, a tab, `*`, `?`, `{` or `'`: spec + 12 at most, within 32,000 (288 paths of 89
+///   characters fit, 301 do not; measured on the Windows node with Git for Windows 2.56.1).
+/// - **Linux and macOS**: `ARG_MAX` counts each argument, its ending zero and its pointer (spec +
+///   18), with the environment: 1.5 MiB of Linux's 2 MiB (git 2.56.1 stashed 15,500 paths of 99
+///   characters there, the counter-review of 0.31's phase 5b), 768 KiB of macOS's 1 MiB and of
+///   any other system's.
+const WINDOWS_LINE: (usize, usize) = (12, 32_000);
+const LINUX_LINE: (usize, usize) = (18, 1536 * 1024);
+const OTHER_LINE: (usize, usize) = (18, 768 * 1024);
+const THIS_SYSTEM_LINE: (usize, usize) = if cfg!(windows) {
+    WINDOWS_LINE
+} else if cfg!(target_os = "linux") {
+    LINUX_LINE
+} else {
+    OTHER_LINE
+};
+
 /// Whether `git stash push` can stash the `pathspecs` on this system: it reads them from its
 /// standard input, but hands them on the command line to the commands it runs itself (`git
-/// add`, `git diff`, `git checkout`: `add_pathspecs` in `builtin/stash.c`), which on Windows
-/// cannot start past 32,767 characters. There it saved the stash and then could not clean the
-/// files, leaving the changes in both (found on the Windows node, 0.31's phase 4): said before
-/// anything is done.
-fn stash_paths_fit(pathspecs: &[String], windows: bool) -> bool {
-    !windows
-        || pathspecs.iter().map(|spec| spec.len() + 3).sum::<usize>()
-            <= crate::git::exec::COMMAND_LINE_BUDGET
+/// add`, `git diff-index`, `git checkout`: `add_pathspecs` in `builtin/stash.c`), each as
+/// `:(literal,prefix:0)<path>`, 9 characters more than the spec. Past what such a command line
+/// holds git saved the stash and then could not clean the files, leaving the changes in both
+/// (the Windows suite of 0.31's phase 4; Linux past about 18,000 files, the release review of
+/// 0.31, minors 1 and 2): said before anything is done.
+fn stash_paths_fit(pathspecs: &[String], (per_spec, budget): (usize, usize)) -> bool {
+    pathspecs
+        .iter()
+        .map(|spec| spec.len() + per_spec)
+        .sum::<usize>()
+        <= budget
 }
 
 /// What a stash of the whole working tree (`git stash push`, with `include_untracked`
@@ -1180,16 +1203,34 @@ pub fn stash_clear(root: &str) -> AppResult<()> {
 mod tests {
     use super::*;
 
-    /// 1 500 files of a folder fit on Linux and macOS, not on Windows; a few dozen everywhere.
+    /// The budget of each system, as the release review of 0.31 measured it (minors 1 and 2): on
+    /// Windows 288 paths of 89 characters fit and 301 do not, where git's own commands could not
+    /// start; elsewhere 1 500 files of a folder fit, and 26 000 files of a deep one (2.2 MB) do
+    /// not.
     #[test]
-    fn a_named_stash_is_refused_on_windows_only_past_its_command_line() {
-        let paths: Vec<String> = (0..1500)
-            .map(|n| format!("generated_sources_of_the_build/module_{n:04}.txt"))
-            .collect();
-        let many = literal_pathspecs(&paths);
-        let few = literal_pathspecs(&paths[..50]);
-        assert!(!stash_paths_fit(&many, true));
-        assert!(stash_paths_fit(&many, false));
-        assert!(stash_paths_fit(&few, true));
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn stash_save_files__fits_each_systems_command_line() {
+        let of = |count: usize, length: usize| -> Vec<String> {
+            let paths: Vec<String> = (0..count)
+                .map(|n| {
+                    let name = format!("/f{n:05}.txt");
+                    format!("{}{name}", "d".repeat(length - name.len()))
+                })
+                .collect();
+            assert!(paths.iter().all(|path| path.len() == length));
+            literal_pathspecs(&paths)
+        };
+        assert!(stash_paths_fit(&of(288, 89), WINDOWS_LINE));
+        assert!(!stash_paths_fit(&of(301, 89), WINDOWS_LINE));
+        assert!(stash_paths_fit(&of(50, 89), WINDOWS_LINE));
+        assert!(!stash_paths_fit(&of(1500, 50), WINDOWS_LINE));
+        for elsewhere in [LINUX_LINE, OTHER_LINE] {
+            assert!(stash_paths_fit(&of(1500, 50), elsewhere));
+            assert!(stash_paths_fit(&of(5_000, 85), elsewhere));
+            assert!(!stash_paths_fit(&of(26_000, 85), elsewhere));
+        }
+        // What git stashed on Linux fits there, not on macOS.
+        assert!(stash_paths_fit(&of(12_000, 99), LINUX_LINE));
+        assert!(!stash_paths_fit(&of(12_000, 99), OTHER_LINE));
     }
 }

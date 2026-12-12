@@ -296,7 +296,13 @@ pub fn merge_autostashes(
         return false;
     }
     let ff_only = merge_ff_only(&config, &options, fast_forward_only);
-    let target = super::branch_revision(root, target);
+    // A full name (`refs/remotes/origin/feat`) is what git reads first: no branch to look for
+    // under it (the release review of 0.31, minor 3).
+    let target = if target.starts_with("refs/") {
+        target.to_string()
+    } else {
+        super::branch_revision(root, target)
+    };
     let into = match into {
         Some(branch) => super::branch_revision(root, branch),
         None => "HEAD".to_string(),

@@ -1246,6 +1246,144 @@ fn merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_rea
             !ctrlgit_core::ops::merge_autostash_on(root, Some("main")),
             "{named}"
         );
+
+        // The release review of 0.31, I1: `merge.autoStash` in a file the global configuration
+        // includes for the repositories with a remote at `…/up` (`hasconfig:remote.*.url:`),
+        // with the `onbranch:topic` condition above in the repository's file. git looks for the
+        // remote in every file; reading the files one by one for `topic` looked for it in the
+        // global file alone, and no question came before git deleted `x/build.log`.
+        fs::remove_file(config("on-topic.inc")).expect("remove");
+        // The repository's own `false` would come after the global file's include.
+        let repository_file = fs::read(config("config")).expect("read");
+        pair.git(&["config", "--unset", "merge.autoStash"]);
+        let global = GlobalConfiguration::set(
+            &pair.dir,
+            "[includeIf \"hasconfig:remote.*.url:**/up\"]\n\tpath = work.inc\n",
+        );
+        fs::write(pair.dir.join("work.inc"), "[merge]\n\tautoStash = true\n").expect("write");
+        assert!(
+            ctrlgit_core::ops::merge_autostash_on(root, Some("topic")),
+            "{named}: hasconfig in the global file, as on topic"
+        );
+        assert!(
+            merge_autostashes(root, "side", Some("topic"), false),
+            "{named}"
+        );
+        assert!(
+            ctrlgit_core::ops::merge_autostash_on(root, Some("main")),
+            "{named}: and on main"
+        );
+        // `hasconfig:` came with git 2.36.
+        if !named.contains("2.35.") {
+            pair.git(&["checkout", "-q", "topic"]);
+            assert!(
+                merge_deletes(&pair, "side"),
+                "{named}: on topic git reads it and deletes"
+            );
+            pair.git(&["checkout", "-q", "main"]);
+        }
+        drop(global);
+        fs::remove_file(pair.dir.join("work.inc")).expect("remove");
+        fs::write(config("config"), repository_file).expect("put back");
+    }
+}
+
+/// The release review of 0.31, minor 3: with "Git only" the question of a remote branch's
+/// checkout read the references first (up to three `git show-ref`, and with the setting on
+/// `refs/heads/refs/remotes/…` too) before the configuration. Without a setting, now only the
+/// configuration is read (two `git config`, as in 0.30.1); with it, no `show-ref` of a name
+/// already full.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_track_remote__git_only_reads_the_configuration_before_the_references() {
+    let pair = Pair::new(false);
+    let root = pair.root();
+    let up = pair.dir.join("up");
+    git(&up, &["branch", "feature"]);
+    git(&up, &["branch", "lone"]);
+    pair.git(&["fetch", "-q"]);
+    pair.git(&["branch", "--track", "feature", "origin/feature"]);
+    git(&up, &["checkout", "-q", "feature"]);
+    write(&up, "f.txt", "f\n");
+    git(&up, &["add", "f.txt"]);
+    git(&up, &["commit", "-q", "-m", "feature moves on"]);
+    git(&up, &["checkout", "-q", "main"]);
+    pair.git(&["fetch", "-q"]);
+    let _ = ctrlgit_core::ops::git_version(root);
+    let _git_only = GitOnly::set();
+    let commands = |target: &str| {
+        clear_git_command_log();
+        let asks = ctrlgit_core::ops::checkout_autostashes(root, target);
+        let log: Vec<String> = get_git_command_log()
+            .into_iter()
+            .map(|entry| entry.command)
+            .collect();
+        (asks, log)
+    };
+    for target in [
+        "origin/feature",
+        "origin/lone",
+        "refs/remotes/origin/feature",
+    ] {
+        let (asks, log) = commands(target);
+        assert!(!asks, "{target}");
+        assert!(
+            log.len() <= 2 && log.iter().all(|command| command.contains(" config ")),
+            "{target}: {log:?}"
+        );
+    }
+    pair.git(&["config", "merge.autoStash", "true"]);
+    for target in ["origin/feature", "refs/remotes/origin/feature"] {
+        let (asks, log) = commands(target);
+        assert!(asks, "{target}: {log:?}");
+        assert!(
+            !log.iter()
+                .any(|command| command.contains("refs/heads/refs/")
+                    || command.contains("refs/remotes/refs/")),
+            "{target}: {log:?}"
+        );
+    }
+}
+
+/// In-process reads off ("Git only") for as long as it lives. Set with the turn taken ([`Pair`]).
+struct GitOnly;
+
+impl GitOnly {
+    fn set() -> Self {
+        ctrlgit_core::git::inproc::set_enabled(false);
+        Self
+    }
+}
+
+impl Drop for GitOnly {
+    fn drop(&mut self) {
+        ctrlgit_core::git::inproc::set_enabled(true);
+    }
+}
+
+/// The user's global configuration, for git and for the reader in process, as `text` (written
+/// in `dir`) for as long as it lives; then the tests' empty one again. Set with the turn taken
+/// ([`Pair`]), as [`isolate_the_git_configuration`] does.
+struct GlobalConfiguration {
+    empty: std::ffi::OsString,
+}
+
+impl GlobalConfiguration {
+    fn set(dir: &Path, text: &str) -> Self {
+        let empty = std::env::var_os("GIT_CONFIG_GLOBAL").expect("isolated");
+        let file = dir.join("global.gitconfig");
+        fs::write(&file, text).expect("write the global configuration");
+        // SAFETY: as in `isolate_the_git_configuration`: the turn is taken, every other test of
+        // this binary waits for it.
+        unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &file) };
+        Self { empty }
+    }
+}
+
+impl Drop for GlobalConfiguration {
+    fn drop(&mut self) {
+        // SAFETY: as in `set`.
+        unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &self.empty) };
     }
 }
 

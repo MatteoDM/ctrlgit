@@ -403,14 +403,56 @@ pub(super) fn in_the_way_read(repo: Option<&RepoState>) -> InTheWayRead {
 }
 
 /// " (merge.autoStash is on in the git configuration)": what turns git's autostash on, as the
-/// question names it. The option in quotes: alone, `--autostash` looks like a dash and a word in
-/// the app's font (the release review of 0.30.1, minor 16).
+/// question names it. The dialog shows the option and the key in the monospace font
+/// ([`git_autostash_question_job`]): in the app's font `--autostash` looks like a dash and a
+/// word, in quotes too (the release reviews of 0.30.1, minor 16, and of 0.31, minor 6).
 fn autostash_said_by(setting: &str) -> String {
     if setting.ends_with(".mergeOptions") {
-        format!(" ('--autostash' is in {setting} of the git configuration)")
+        format!(" (--autostash is in {setting} of the git configuration)")
     } else {
         format!(" ({setting} is on in the git configuration)")
     }
+}
+
+/// [`git_autostash_question`] as the dialog shows it, in `color`: `--autostash` and the key of
+/// the setting it names in the monospace font, the rest in the text's.
+pub(super) fn git_autostash_question_job(
+    run: &GitAutostashRun,
+    preview: &ctrlgit_core::ops::WorkingTreePreview,
+    style: &egui::Style,
+    color: egui::Color32,
+) -> egui::text::LayoutJob {
+    let text = git_autostash_question(run, preview);
+    let mut code = vec!["--autostash".to_string()];
+    code.extend(run.said.clone().or_else(|| run.autostashes.setting()));
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |part: &str, monospace: bool| {
+        let rich = egui::RichText::new(part).color(color);
+        let rich = if monospace { rich.monospace() } else { rich };
+        rich.append_to(
+            &mut job,
+            style,
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    };
+    let mut rest = text.as_str();
+    while let Some((at, word)) = code
+        .iter()
+        .filter(|word| !word.is_empty())
+        .filter_map(|word| rest.find(word.as_str()).map(|at| (at, word)))
+        .min_by_key(|(at, word)| (*at, std::cmp::Reverse(word.len())))
+    {
+        if at > 0 {
+            add(&rest[..at], false);
+        }
+        add(word, true);
+        rest = &rest[at + word.len()..];
+    }
+    if !rest.is_empty() {
+        add(rest, false);
+    }
+    job
 }
 
 /// The question's text: what the action would delete and where it goes, or why it can't run.
@@ -759,14 +801,40 @@ mod tests {
             ..merge.clone()
         };
         let text = git_autostash_question(&by_the_branch, &one);
-        // The release review of 0.30.1, minor 16: in quotes, `--autostash` no longer looks like a
-        // dash and a word.
         assert!(
             text.starts_with(
-                "Before the merge, git's autostash ('--autostash' is in branch.main.mergeOptions \
+                "Before the merge, git's autostash (--autostash is in branch.main.mergeOptions \
                  of the git configuration) saves your changes"
             ),
             "{text}"
+        );
+        // The release review of 0.31, minor 6: in the app's font, in quotes too, `--autostash`
+        // looked like a dash and a word. The option and the key in the monospace font, the rest
+        // of the text as it was.
+        let job = git_autostash_question_job(
+            &by_the_branch,
+            &one,
+            &egui::Style::default(),
+            egui::Color32::GRAY,
+        );
+        assert_eq!(job.text, text);
+        let monospace: Vec<&str> = job
+            .sections
+            .iter()
+            .filter(|section| section.format.font_id.family == egui::FontFamily::Monospace)
+            .map(|section| &job.text[section.byte_range.start.0..section.byte_range.end.0])
+            .collect();
+        assert_eq!(monospace, ["--autostash", "branch.main.mergeOptions"]);
+        assert!(
+            job.sections
+                .iter()
+                .filter(|section| section.format.font_id.family != egui::FontFamily::Monospace)
+                .all(
+                    |section| !job.text[section.byte_range.start.0..section.byte_range.end.0]
+                        .contains("--")
+                ),
+            "{:?}",
+            job.sections
         );
         // Minor 17: the checkout of a remote branch autostashes in the fast-forward after it.
         let remote_checkout = GitAutostashRun::when(
