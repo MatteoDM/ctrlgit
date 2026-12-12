@@ -1,6 +1,6 @@
 # Piano della 0.31
 
-Stato: in corso (approvato da Matteo l'08/12/2026, da `main` a `ff3a5ee5`, la v0.30.1).
+Stato: concluso il 12/12/2026 con la v0.31.0 (approvato da Matteo l'08/12/2026, da `main` a `ff3a5ee5`, la v0.30.1). Il seguito è in [`PIANO_0_32.md`](PIANO_0_32.md).
 
 La 0.31 è il secondo passo del percorso verso la 1.0 in
 [`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md). Copre:

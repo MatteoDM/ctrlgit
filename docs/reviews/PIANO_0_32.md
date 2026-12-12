@@ -1,0 +1,126 @@
+# Piano della 0.32
+
+Stato: in corso (approvato da Matteo il 12/12/2026, da `main` a `141d499d`, il merge della v0.31.0).
+
+La 0.32 è il terzo passo del percorso verso la 1.0 in
+[`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md). Copre:
+- il criterio 3: la rilettura dello stato su Windows, l'ultima voce di *Alta priorità*;
+- la passata profonda sulla specifica in `docs/spec/` (skill `project-spec`), con le due roadmap ridotte a
+  una sola lista di decisioni;
+- la prima fase della candidata alla 1.0, le git di Debian 12 e Ubuntu 24.04 (criterio 2);
+- la revisione mirata e la release.
+
+**Come si lavora** (come nella 0.31):
+- una fase alla volta, ognuna in una sessione sua, in un worktree tagliato da `main` dopo il merge della
+  fase prima;
+- ogni fase ha una contro-revisione indipendente;
+- **ogni fase lancia la suite completa sul nodo Linux e quella sul nodo Windows** (skill `verify`,
+  `windows-node`), anche quando cambia poco codice; una fase di soli documenti non lancia suite
+  (memoria `no-redundant-full-suites`), e lo dice;
+- un cambiamento che si vede aggiorna la sua scheda in `docs/spec/features/`, la guida e il
+  `CHANGELOG.md` nello stesso commit (R2.7), e `docs/spec/check.sh` dice *no problems*;
+- niente si lascia fuori in silenzio: ciò che una fase non fa va chiesto a Matteo o scritto in
+  `docs/ROADMAP.md` nello stesso commit;
+- il commit si fa sul sì di Matteo; la regia fa il merge `--no-ff`, confronta l'albero del merge con
+  quello del ramo e chiede il push.
+
+## Fasi
+
+| Fase | Che cosa | Taglia | Stato |
+| :--- | :--- | :--- | :--- |
+| 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | da fare |
+| 2 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
+| 3 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
+| 4 | La revisione mirata `v0.31.0..main`, poi `/release` lanciata da Matteo | M | da fare |
+
+### Fase 1: la rilettura dello stato su Windows
+
+È la voce di *Alta priorità* "Lettura in-process dello stato due volte più lenta di `git status` su
+Windows": sul nodo Windows, con Defender spento, 225–230 ms in processo contro 154–155 ms di `git status`
+(1,46–1,49 ×, la soglia è 1,2 ×; [`MISURA_BASE_0.31.md`](MISURA_BASE_0.31.md)).
+
+- Si parte dal nodo Windows, senza aspettare il PC di lavoro: il *Performance Report* sul repository di
+  100 001 file (`bench_repos.py files`, `win.sh shot --node-repo`), prima e dopo, cinque report per lato
+  come nella fase 3 della 0.31.
+- La strada è della fase: per esempio `status_choice` che su Windows cronometra i due lettori anche senza
+  sparse index, con il monitor spento, e tiene il più veloce; oppure un lettore in processo che legge le
+  cartelle in blocco. La skill `performance` dice come si misura; i numeri prima/dopo vanno nel commit.
+- Su Linux non deve peggiorare (oggi 0,94–1,11 ×).
+- **Il PC di lavoro**: Matteo incolla il testo del *Performance Report* della v0.31.0 lanciato al lavoro (il
+  "prima"); la fase prepara un pacchetto di prova dal nodo Windows che Matteo lancia al lavoro per il
+  "dopo". Se il "dopo" non arriva entro la fine della fase, la voce di roadmap resta aperta solo per quella
+  misura, e lo dice.
+- La scheda del lettore dello stato in `docs/spec/features/` (e quelle che cita la scelta del lettore)
+  si aggiorna nello stesso commit.
+
+**Fatto quando:**
+- il *Performance Report* del nodo Windows dà la rilettura dello stato entro 1,2 × `git status` sul
+  repository di 100 001 file, con i report prima/dopo nel commit, e quello del nodo Linux non peggiora;
+- il report del PC di lavoro "prima" è nel commit, e il "dopo" anche, oppure la voce resta aperta solo per lui;
+- la voce esce dalla roadmap (o si riduce a ciò che manca) ed entra nel `CHANGELOG.md`.
+
+### Fase 2: la passata profonda sulla specifica
+
+La specifica in `docs/spec/` (da Riccardo, in `main` dall'11/12/2026) si controlla tutta, con la skill
+`project-spec`. Lo scopo è sapere se la documentazione è completa per lo standard di quella skill, e
+renderla tale. Il risultato è un documento della passata in `docs/reviews/` (in italiano) con il verdetto,
+e le correzioni ai documenti in inglese.
+
+- **Le schede fedeli al codice**: ognuna delle 330 schede (funzione, punti d'ingresso, comandi git,
+  pericolo, undo, test, accettazione) confrontata con il codice.
+- **Le funzionalità senza scheda**: palette, menu, impostazioni e operazioni di `ctrlgit-core::ops` che
+  non ne hanno una.
+- **Le 88 schede *Differs***: ognuna ancora valida, o tolta con la prova.
+- **`docs/spec/check.sh --tests`**: il debito di R11.1; il lint `non_snake_case` si spegne una volta per
+  file o modulo di test, come dice la decisione qui sotto, e R11.1 lo scrive.
+- **Una sola lista di decisioni** (decisione di Matteo del 12/12/2026, qui sotto): `docs/ROADMAP.md` ha una
+  voce per ogni milestone M0–M6 che rimanda a `docs/spec/roadmap.md`; un difetto che è sia una voce della
+  roadmap sia una riga *Differs* (o un rischio di `risks.md`) resta in un posto solo, e l'altro rimanda.
+- **Le domande aperte Q11–Q13** di `docs/spec/decisions.md` (Q12 e Q13 servono a M1): la fase le porta a
+  Matteo, e la risposta diventa una decisione.
+
+È una fase di documenti: niente suite, salvo che tocchi i nomi dei test (allora `verify` per intero).
+
+**Fatto quando:**
+- il documento della passata dice, per ogni punto qui sopra, che cosa è stato controllato, che cosa è
+  cambiato e che cosa resta, con il verdetto sulla completezza;
+- ogni scheda *Differs* rimasta è vera, ogni funzionalità ha la sua scheda, `check.sh` dice *no problems*;
+- `docs/ROADMAP.md` ha le voci delle milestone e nessun difetto sta in due posti;
+- Q11–Q13 hanno una risposta di Matteo, o sono ancora aperte perché lui ha scelto così.
+
+### Fase 3: le git di Debian 12 e Ubuntu 24.04
+
+È la prima fase della candidata alla 1.0 (decisione di Matteo dell'08/12/2026): i punti della voce di
+*Media priorità* "Le git più vecchie della 2.45" che toccano la 2.39 (Debian 12) e la 2.43 (Ubuntu 24.04);
+il minimo provato scende a 2.39, sempre un avviso e mai un blocco.
+
+- Le git vecchie sono solo sul nodo Linux (`~/.cache/ctrlgit-gits`, `scripts/test-guard-with-git.sh`): anche
+  il test del minore 11 della revisione della 0.31 (`^<base>^@`, provato con 2.39.5–2.56.1) copre le git
+  sotto la 2.45 solo lì. La fase dice se il nodo Windows deve avere una git vecchia o se basta Linux, e lo
+  scrive in `docs/DEVELOPMENT.md`.
+
+**Fatto quando:**
+- tutti i test di `ctrlgit-core` passano con 2.39.5, 2.43.7, 2.45.4 e 2.56.1, con i numeri nel rapporto;
+- `RECOMMENDED_GIT`, l'avviso, la guida e la scheda dicono 2.39;
+- la voce di roadmap si riduce a ciò che resta sotto la 2.39, o esce.
+
+### Fase 4: la revisione mirata e la release
+
+La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
+`targeted-review-before-release`), le correzioni che Matteo sceglie (una fase 4b se servono), poi
+`/release` lanciata da Matteo.
+
+## Decisioni prese
+
+- 12/12/2026, Matteo: piano approvato in quest'ordine.
+- 12/12/2026, Matteo: **R11.1 resta** (`area_azione__cosa`); il lint `non_snake_case`, che i nomi con
+  `__` fanno scattare sotto clippy `-D warnings`, si spegne **una volta per file o modulo di test**
+  (`#![allow(non_snake_case)]` in testa a un file di `tests/`, `#[allow(non_snake_case)]` su un `mod tests`),
+  mai nel codice che non è di test; i quattro `#[allow]` test per test di oggi si spostano lì. Lo fa la fase 2.
+- 12/12/2026, Matteo: **le decisioni si prendono solo da `docs/ROADMAP.md`**, che ha una voce per ogni
+  milestone della specifica con il link a `docs/spec/roadmap.md`; **ogni difetto sta in un posto solo**;
+  il lavoro di togliere i doppioni si fa nella passata sulla specifica (fase 2).
+- 12/12/2026, Matteo (decisione che vale da prima della 0.32): **la suite completa del nodo Windows gira in
+  ogni fase**, non solo prima della release (in *Come si lavora*).
+- 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
+  nodo Linux; si guarda nella fase 3.
