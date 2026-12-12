@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-12
+
 ### Added
 - **Performance Report** (*Help → Performance Report*, *Help: Performance Report* in the palette):
   measures CtrlGit on the repository open, on your machine and with its antivirus, and copies a
@@ -4600,7 +4602,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.0...v0.29.1
