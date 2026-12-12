@@ -549,11 +549,14 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   and for everything with *Read backend: Git only*.
 - **Thread**: background (`ctrlgit-bg-refresh`); a refresh asked while one runs is kept and runs after it; one whose
   repository was left meanwhile is dropped. Pull requests are read again too when the remote is on a hosting service.
+  The built-in reader looks for untracked files on several threads (`git::untracked_walk`), beside its comparison of
+  the tracked files; with a sparse index `git::status_choice` may use `git status` instead.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first".
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
 - **Tested by**: `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
+  `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
   `refresh_ops.rs::idle_refresh_runs_no_git_and_stashes_need_no_rev_list`,
   `e2e_tests/diffs.rs::e2e_diffs_and_refreshes_start_no_git_process`,
   `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`.
@@ -563,6 +566,10 @@ Acceptance:
 - [ ] `F5` in an ordinary repository starts no git process and says "Repository refreshed".
 - [ ] A commit made in a terminal shows in the graph after `F5`.
 - [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
+- [ ] In a repository with untracked files at every depth, ignored folders inside tracked ones and a repository
+      inside, the built-in reader lists what `git status --porcelain --untracked-files=all` lists, read after read.
+- [ ] On 100 000 files (`bench_repos.py files`), the *Performance Report* gives the status read again within
+      1.2 × `git status`, on Linux and on Windows.
 
 ### `repo.auto-refresh` — Refresh by itself and the watcher
 

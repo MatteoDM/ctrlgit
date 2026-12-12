@@ -1,0 +1,11 @@
+CtrlGit Performance Report
+CtrlGit 0.31.0, release build · git version 2.56.1.windows.2 · Microsoft Windows 11 Pro 10.0.26300 · Intel(R) Core(TM) i5-10400T CPU @ 2.00GHz, 12 threads
+Antivirus: Windows Defender (on); Defender real-time protection off, Normal mode
+Repository: 100,001 tracked files; 1,000 commits loaded, 22 changes; core.fscache=true core.untrackedCache=- core.fsmonitor=- index.sparse=- feature.manyFiles=-; status read by: in process
+Criterion 3 of CtrlGit 1.0:
+- Open until the graph is drawn: 0.28 s (median of 3, max 0.30 s), limit 3.00 s: pass
+- Status read again: in process 168 ms, git status 153 ms (medians of 9; max 185 ms / 174 ms) = 1.10× git status, limit 1.2×: pass
+- Scrolling, the longest frame: graph 6.3 ms (241 frames), lists 5.6 ms (182 frames), limit 50 ms: pass
+- Clicks, the window stopped at most: stage 4.9 ms, discard 6.3 ms, diff 4.7 ms, the refresh after them 12 ms, limit 100 ms: pass
+How: stage: on a changed file, from the click to the job queue, not run; discard: on a changed file, its question included (the guard's read on a thread: 200 ms median), answered Discard and stopped at the job queue, not run; diff: a changed file, 11 diff lines, drawn 20 ms after the click; the refresh after them: the refresh a stage or a discard ends with, run alone, read and shown in 202 ms (median); git status run as CtrlGit runs it (core.fsmonitor=false, no optional locks), after one untimed read of each; longest gap between frames while scrolling 18 ms (graph, p90 frame 5.5 ms).
+Nothing in the repository was changed: stage and discard were timed up to the job queue and not run.

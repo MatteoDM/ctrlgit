@@ -2,6 +2,8 @@
 //! commands they replace. Each test builds a repository covering one family of cases and
 //! compares both paths on every commit and every changed file.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::git::inproc;
@@ -713,6 +715,53 @@ fn skip_worktree_and_assume_unchanged_status_matches_git() {
         &fx,
         "deleted skip-worktree and assume-unchanged files"
     ));
+}
+
+#[test]
+fn repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists() {
+    // The walk for untracked files hands tracked folders of 64 files or more to other threads
+    // (`git::untracked_walk`): what it lists must not depend on where a walk started.
+    let fx = Fixture::new("untracked_threads");
+    for top in 0..24 {
+        for sub in 0..3 {
+            // 75 tracked files a folder: enough to be handed to another thread.
+            for file in 0..25 {
+                fx.write(&format!("f{top}/s{sub}/t{file}.txt"), "t\n");
+            }
+        }
+    }
+    fx.write("deep/a/b/c/d/e/tracked.txt", "t\n");
+    fx.write("f1/.gitignore", "*.log\n!keep.log\n");
+    fx.write(".gitignore", "/f3/s1/build/\nf4/s2/\n*.tmp\n");
+    fx.write("emptied/gone.txt", "t\n");
+    fx.commit("base");
+    fs::write(fx.path().join(".git/info/exclude"), "excluded-*\n").expect("info/exclude");
+    fs::remove_file(fx.path().join("emptied/gone.txt")).expect("remove");
+    fs::remove_file(fx.path().join("f6/s0/t1.txt")).expect("remove");
+    for top in (0..24).step_by(3) {
+        fx.write(&format!("f{top}/s{}/new-{top}.txt", top % 3), "n\n");
+        fx.write(&format!("f{top}/s2/fresh/a/b/new.txt"), "n\n");
+    }
+    fx.write("f1/s0/drop.log", "ignored\n");
+    fx.write("f1/s0/keep.log", "kept\n");
+    fx.write("f1/s1/x/drop.log", "ignored\n");
+    fx.write("f3/s1/build/out.o", "ignored folder\n");
+    fx.write("f4/s2/untracked-in-ignored.txt", "ignored by its folder\n");
+    fx.write("f5/s1/scratch.tmp", "ignored\n");
+    fx.write("f7/s0/excluded-by-info.txt", "ignored\n");
+    fx.write("deep/a/b/c/d/e/new.txt", "n\n");
+    fx.write("deep/a/b/c/untracked/only.txt", "n\n");
+    fx.write("top-level.txt", "n\n");
+    fx.write("f2/s1/t0.txt", "changed\n");
+    fs::create_dir_all(fx.path().join("f8/s1/empty/inner")).expect("empty folders");
+    fx.git(&["init", "-q", "f9/s0/nested"]);
+    fx.write("f9/s0/nested/inside.txt", "n\n");
+    for read in 0..8 {
+        assert!(
+            status_matches_git(&fx, &format!("read {read} of a wide tree")),
+            "the status must be read in process"
+        );
+    }
 }
 
 #[test]

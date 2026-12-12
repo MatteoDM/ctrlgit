@@ -2289,11 +2289,27 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         index_to_walk(index, &marked, assumed_as_skipped)
     };
 
+    // The index the status and the walk for untracked files share, without a copy.
+    let index: gix::worktree::Index = match index {
+        gix::worktree::IndexPersistedOrInMemory::Persisted(index) => index,
+        gix::worktree::IndexPersistedOrInMemory::InMemory(file) => {
+            std::sync::Arc::new(gix::fs::FileSnapshot::new(file))
+        }
+    };
+    // gitoxide walks for the untracked files on one thread, which on Windows made the status
+    // 1.5-1.7 times `git status` (`git::untracked_walk`): the walk runs on several threads beside
+    // the status, with the options the status would give it.
+    let walk_options = repo
+        .dirwalk_options()
+        .map_err(err)?
+        .emit_untracked(gix::dir::walk::EmissionMode::Matching);
     let iter = repo
         .status(gix::progress::Discard)
         .map_err(err)?
-        .index(index)
-        .untracked_files(untracked_files)
+        .index(gix::worktree::IndexPersistedOrInMemory::Persisted(
+            index.clone(),
+        ))
+        .untracked_files(gix::status::UntrackedFiles::None)
         .index_worktree_submodules(gix::status::Submodule::Given {
             ignore: gix::submodule::config::Ignore::Dirty,
             check_dirty: false,
@@ -2307,7 +2323,42 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     let mut tracked: std::collections::BTreeMap<Vec<u8>, [u8; 2]> = Default::default();
     let mut untracked: Vec<Vec<u8>> = Vec::new();
     let (mut staged_additions, mut staged_deletions, mut stale) = (false, false, 0);
-    for item in iter {
+    let (items, walked_entries) = std::thread::scope(|scope| {
+        let walk = walked.then(|| {
+            let repo = (*repo).clone().into_sync();
+            let (index, options) = (&index, walk_options);
+            std::thread::Builder::new()
+                .name("ctrlgit-status-walk".into())
+                .spawn_scoped(scope, move || {
+                    let repo = repo.to_thread_local();
+                    super::untracked_walk::untracked_entries(&repo, index, options)
+                })
+        });
+        // A thread the system refuses sends the status to git.
+        let walk = walk
+            .transpose()
+            .map_err(|e| format!("could not start the walk for untracked files: {e}"))?;
+        let items: Vec<_> = iter.collect();
+        let entries = match walk {
+            Some(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err("the walk for untracked files panicked".into()))?,
+            None => Vec::new(),
+        };
+        InprocResult::Ok((items, entries))
+    })?;
+    for entry in walked_entries {
+        use gix::dir::entry::{Kind, Status};
+        if entry.status != Status::Untracked {
+            continue;
+        }
+        let mut path = entry.rela_path.to_vec();
+        if matches!(entry.disk_kind, Some(Kind::Directory | Kind::Repository)) {
+            path.push(b'/');
+        }
+        untracked.push(path);
+    }
+    for item in items {
         match item.map_err(err)? {
             gix::status::Item::TreeIndex(change) => {
                 use gix::diff::index::Change as C;
@@ -2379,16 +2430,8 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
                     EntryStatus::IntentToAdd => return Err("intent-to-add entry".into()),
                 }
             }
-            gix::status::Item::IndexWorktree(Worktree::DirectoryContents { entry, .. }) => {
-                use gix::dir::entry::{Kind, Status};
-                if entry.status != Status::Untracked {
-                    continue;
-                }
-                let mut path = entry.rela_path.to_vec();
-                if matches!(entry.disk_kind, Some(Kind::Directory | Kind::Repository)) {
-                    path.push(b'/');
-                }
-                untracked.push(path);
+            gix::status::Item::IndexWorktree(Worktree::DirectoryContents { .. }) => {
+                return Err("the status walked for untracked files".into());
             }
             gix::status::Item::IndexWorktree(Worktree::Rewrite { .. }) => {
                 return Err("rename tracking was off".into());
