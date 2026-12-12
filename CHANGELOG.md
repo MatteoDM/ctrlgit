@@ -18,6 +18,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   files on the Windows test machine the status read again went from 1.6–1.7 times as long as
   `git status` to 1.0–1.2 times (*Help → Performance Report*, whose target is 1.2 ×); on Linux it is a
   little faster than before. What the list of changes shows is unchanged.
+- **The Performance Report reads as a report**: its window shows a table, in the order of the measures,
+  with the measure, its value, its limit and its result on each line (*pass*, *near* when it passes at
+  90 % of the limit or more, or *FAIL*, in the theme's colours, light or dark), then the context
+  it was measured in (CtrlGit, git, system, processor, antivirus, repository, settings) in a block of its
+  own, how it was measured and the notes. The text copied to the clipboard is plain text with the same
+  columns aligned. The measures are unchanged.
+
+### Fixed
+- **The Performance Report never writes a value over its limit as the limit**: 100.4 ms against 100 ms
+  was written "100 ms" with *FAIL*; it is now "100.4 ms".
+- **The Performance Report names no folder of a linked worktree**: an error about a linked worktree's
+  index named the main working tree's folder; it is said as `<repository's git folder>`.
+- **With a sparse index, the Performance Report says what its status result compares**: the refresh
+  uses the faster of the two readers there, and the result is CtrlGit's own reader against `git status`.
+- **Leaving the repository while the Performance Report runs says so in a sentence of its own**: "Performance
+  Report stopped: its repository is no longer shown", read whole in the status bar, instead of "Closed the
+  Performance Report unanswered".
 
 ## [0.31.0] - 2026-12-12
 

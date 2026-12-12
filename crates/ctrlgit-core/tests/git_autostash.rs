@@ -9,6 +9,7 @@
 //! *Assume Unchanged* ([`stash_preview`], [`stash_asked`]). Each case checked against Git 2.56
 //! by hand first. Tests never reach the system's bin: a folder of their own
 //! ([`ctrlgit_core::trash::stand_in_folder`]).
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 mod common;
 
@@ -1294,7 +1295,6 @@ fn merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_rea
 /// configuration is read (two `git config`, as in 0.30.1); with it, no `show-ref` of a name
 /// already full.
 #[test]
-#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn branch_track_remote__git_only_reads_the_configuration_before_the_references() {
     let pair = Pair::new(false);
     let root = pair.root();

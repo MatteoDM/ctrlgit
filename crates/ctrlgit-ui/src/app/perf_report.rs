@@ -24,7 +24,9 @@
 //! a frame, and nothing else.
 
 use super::*;
-use ctrlgit_core::perf_report::{Click, Facts, Frames, Report, Samples, StatusTimes};
+use ctrlgit_core::perf_report::{
+    Click, Facts, Frames, Report, Row, Samples, Shown, StatusTimes, Verdict,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -165,10 +167,26 @@ pub(crate) struct PerfReport {
     given_back: bool,
 }
 
-/// The finished report's window: the text, copied already, with *Copy* and *Close*.
+/// The finished report's window: its table and context, laid out once, and the text copied
+/// already, with *Copy* and *Close*.
 pub(crate) struct PerfReportWindow {
-    text: String,
+    pub(crate) shown: Shown,
+    pub(crate) text: String,
     just_opened: bool,
+}
+
+impl PerfReportWindow {
+    /// The window of a finished report: its table and its text laid out once, not on every
+    /// frame.
+    pub(crate) fn of(report: &Report) -> Self {
+        let shown = report.shown();
+        let text = shown.text();
+        PerfReportWindow {
+            shown,
+            text,
+            just_opened: true,
+        }
+    }
 }
 
 impl PerfReport {
@@ -1032,13 +1050,10 @@ impl CtrlGitApp {
             result.commits_loaded = repo.rows.len();
             result.changes_listed = repo.changes;
         }
-        let text = result.text();
-        self.repaint.copy_text(text.clone());
+        let window = PerfReportWindow::of(&result);
+        self.repaint.copy_text(window.text.clone());
         self.set_status("Performance Report copied to the clipboard");
-        self.perf_report_window = Some(PerfReportWindow {
-            text,
-            just_opened: true,
-        });
+        self.perf_report_window = Some(window);
     }
 
     /// Stops a running report as another repository is shown: the view of the one left is
@@ -1169,6 +1184,11 @@ impl CtrlGitApp {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.label(
+                    egui::RichText::new(&window.shown.scope)
+                        .font(font_body())
+                        .color(text_primary()),
+                );
+                ui.label(
                     egui::RichText::new(
                         "Copied to the clipboard: paste it in a chat or an issue. It names no \
                          file or repository.",
@@ -1176,21 +1196,20 @@ impl CtrlGitApp {
                     .font(font_small())
                     .color(text_muted()),
                 );
-                ui.add_space(6.0);
-                let height = (screen.height() - 220.0).clamp(80.0, ui_px(420.0));
-                egui::ScrollArea::vertical()
+                ui.add_space(8.0);
+                // The table scrolls within what the screen leaves once the window's title, its
+                // own lines and its buttons are counted, so Close stays on screen. Its height is
+                // fixed: a scroll area shrunk to its contents left the window shorter than them.
+                let height = (screen.height() - ui_px(180.0)).clamp(80.0, ui_px(440.0));
+                let mut table = egui::ScrollArea::vertical()
+                    .min_scrolled_height(height)
                     .max_height(height)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&window.text)
-                                    .font(font_code())
-                                    .color(text_primary()),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                    });
+                    .auto_shrink([false, false]);
+                if just_opened {
+                    // A new report starts at its top, not where the last one was left.
+                    table = table.vertical_scroll_offset(0.0);
+                }
+                table.show(ui, |ui| draw_report(ui, &window.shown));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Copy").clicked() {
@@ -1254,4 +1273,275 @@ impl PerfReport {
             "on a tracked file with no change (none listed)"
         }
     }
+}
+
+/// The colour of a verdict's word: the theme's own, nothing louder.
+fn verdict_color(verdict: Option<Verdict>) -> egui::Color32 {
+    match verdict {
+        Some(Verdict::Pass) => success(),
+        Some(Verdict::Near) => warning(),
+        Some(Verdict::Fail) => danger(),
+        None => text_muted(),
+    }
+}
+
+/// One cell of the table: `text` in `rect`, cut with "…" where it does not fit, never drawn
+/// over the next column. Painted, not laid out: a cell takes no room of its own, so the rows
+/// keep the height they were given.
+fn table_cell(ui: &egui::Ui, rect: egui::Rect, text: egui::RichText) {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.width().max(0.0),
+        egui::FontSelection::Default,
+    );
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley(egui::pos2(rect.left(), top), galley, text_primary());
+}
+
+/// A block's heading after the table: "Context", "How it was measured", "Notes".
+fn block_heading(ui: &mut egui::Ui, heading: &str) {
+    ui.add_space(10.0);
+    ui.label(
+        egui::RichText::new(heading)
+            .font(font_body())
+            .color(text_bright()),
+    );
+    ui.add_space(2.0);
+}
+
+/// The report as a table (measure, value, limit, result), then its context, how it was
+/// measured and the notes: what [`Shown::text`] writes, in the window's fonts and colours.
+fn draw_report(ui: &mut egui::Ui, shown: &Shown) {
+    const GAP: f32 = 12.0;
+    let body = font_body();
+    let small = font_small();
+    let pad = ui_px(8.0);
+    let indent = ui_px(16.0);
+    let row_height = ui_px(26.0);
+    let full = ui.available_width();
+    // The rows touch: the stripes are bands, not boxes with gaps between them.
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let widest = |texts: &mut dyn Iterator<Item = &str>| {
+        texts
+            .map(|text| crate::fit::text_width(ui, text, body.clone()))
+            .fold(0.0_f32, f32::max)
+            + GAP
+    };
+    let [_, value_title, limit_title, result_title] = ctrlgit_core::perf_report::COLUMNS;
+    let value_w = widest(
+        &mut std::iter::once(value_title).chain(shown.rows.iter().map(|row| row.value.as_str())),
+    );
+    let limit_w = widest(
+        &mut std::iter::once(limit_title).chain(shown.rows.iter().map(|row| row.limit.as_str())),
+    );
+    let result_w = widest(&mut [result_title, "pass", "near", "FAIL"].into_iter());
+    let measure_w = (full - 2.0 * pad - value_w - limit_w - result_w).max(ui_px(40.0));
+    let stripe = mix(ui.visuals().window_fill, text_primary(), 0.045);
+
+    // The columns' headings, and a rule under them.
+    let (rect, _) = ui.allocate_exact_size(vec2(full, row_height), egui::Sense::hover());
+    let columns = |rect: egui::Rect| {
+        let left = rect.left() + pad;
+        let xs = [
+            left,
+            left + measure_w,
+            left + measure_w + value_w,
+            left + measure_w + value_w + limit_w,
+            rect.right() - pad,
+        ];
+        [0, 1, 2, 3].map(|i| {
+            egui::Rect::from_x_y_ranges(xs[i]..=(xs[i + 1] - GAP / 2.0).max(xs[i]), rect.y_range())
+        })
+    };
+    for (cell, title) in columns(rect)
+        .into_iter()
+        .zip(ctrlgit_core::perf_report::COLUMNS)
+    {
+        table_cell(
+            ui,
+            cell,
+            egui::RichText::new(title)
+                .font(small.clone())
+                .color(text_muted()),
+        );
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        egui::Stroke::new(1.0, border()),
+    );
+
+    for (i, row) in shown.rows.iter().enumerate() {
+        // Behind the row and its details, once their height is known.
+        let band = ui.painter().add(egui::Shape::Noop);
+        let (rect, _) = ui.allocate_exact_size(vec2(full, row_height), egui::Sense::hover());
+        let [measure, value, limit, result] = columns(rect);
+        let measure = if row.part {
+            measure.with_min_x((measure.left() + indent).min(measure.right()))
+        } else {
+            measure
+        };
+        let heading = !row.part && row.value.is_empty();
+        // A measure's own line stands out from its parts: brighter (an explicit colour wins
+        // over `strong`, and the theme has no bold face).
+        let name = egui::RichText::new(&row.measure)
+            .font(body.clone())
+            .color(if row.part {
+                text_primary()
+            } else {
+                text_bright()
+            });
+        table_cell(
+            ui,
+            if heading {
+                measure.with_max_x(rect.right() - pad)
+            } else {
+                measure
+            },
+            name,
+        );
+        if !heading {
+            row_cells(ui, row, [value, limit, result], &body);
+        }
+        for detail in &row.details {
+            ui.horizontal(|ui| {
+                ui.add_space(pad + indent);
+                ui.spacing_mut().item_spacing.y = spacing;
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(detail)
+                            .font(small.clone())
+                            .color(text_muted()),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+        if !row.details.is_empty() {
+            ui.add_space(ui_px(5.0));
+        }
+        if i % 2 == 1 {
+            let whole = rect.with_max_y(ui.cursor().top());
+            ui.painter()
+                .set(band, egui::Shape::rect_filled(whole, 0.0, stripe));
+        }
+    }
+    ui.painter().hline(
+        ui.min_rect().x_range(),
+        ui.cursor().top(),
+        egui::Stroke::new(1.0, border_subtle()),
+    );
+    ui.spacing_mut().item_spacing.y = spacing;
+    draw_context(ui, shown, pad);
+}
+
+/// A measure's value, limit and result in their cells.
+fn row_cells(
+    ui: &egui::Ui,
+    row: &Row,
+    [value, limit, result]: [egui::Rect; 3],
+    body: &egui::FontId,
+) {
+    let measured = row.verdict.is_some();
+    table_cell(
+        ui,
+        value,
+        egui::RichText::new(&row.value)
+            .font(body.clone())
+            .color(if measured {
+                text_primary()
+            } else {
+                text_muted()
+            }),
+    );
+    table_cell(
+        ui,
+        limit,
+        egui::RichText::new(&row.limit)
+            .font(body.clone())
+            .color(text_secondary()),
+    );
+    let word = egui::RichText::new(row.result())
+        .font(body.clone())
+        .color(verdict_color(row.verdict));
+    table_cell(ui, result, word);
+}
+
+/// The context, how it was measured and the notes, under the table.
+fn draw_context(ui: &mut egui::Ui, shown: &Shown, pad: f32) {
+    const GAP: f32 = 12.0;
+    let body = font_body();
+    let small = font_small();
+    // The context: what it was measured on, a key and its value on each line.
+    block_heading(ui, ctrlgit_core::perf_report::CONTEXT);
+    let key_w = shown
+        .context
+        .iter()
+        .map(|(key, _)| crate::fit::text_width(ui, key, body.clone()))
+        .fold(0.0_f32, f32::max)
+        + GAP;
+    for (key, value) in &shown.context {
+        ui.horizontal_top(|ui| {
+            ui.add_space(pad);
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(key_w, ui.text_style_height(&egui::TextStyle::Body)),
+                egui::Sense::hover(),
+            );
+            table_cell(
+                ui,
+                rect,
+                egui::RichText::new(*key)
+                    .font(body.clone())
+                    .color(text_muted()),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(value)
+                        .font(body.clone())
+                        .color(text_primary()),
+                )
+                .wrap(),
+            );
+        });
+    }
+    for (heading, lines) in [
+        (ctrlgit_core::perf_report::HOW, &shown.how),
+        (ctrlgit_core::perf_report::NOTES, &shown.notes),
+    ] {
+        if lines.is_empty() {
+            continue;
+        }
+        block_heading(ui, heading);
+        for line in lines {
+            ui.horizontal_top(|ui| {
+                ui.add_space(pad);
+                ui.label(
+                    egui::RichText::new("•")
+                        .font(small.clone())
+                        .color(text_muted()),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(line)
+                            .font(small.clone())
+                            .color(text_secondary()),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+    }
+    ui.add_space(10.0);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(ctrlgit_core::perf_report::NOTHING_CHANGED)
+                .font(small)
+                .color(text_muted()),
+        )
+        .wrap(),
+    );
 }

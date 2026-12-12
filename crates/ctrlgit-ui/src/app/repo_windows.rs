@@ -110,6 +110,8 @@ impl RepoWindow for SparseCheckoutWindow {
 /// What a switch closed, in the order closed, for the status bar.
 #[derive(Default)]
 struct Said {
+    /// A Performance Report was stopped: said first, in a sentence of its own.
+    report_stopped: bool,
     names: Vec<String>,
     after: Vec<String>,
 }
@@ -127,6 +129,9 @@ impl Said {
     /// nothing was closed that asked something.
     fn sentence(self, left: &str) -> Option<String> {
         let mut said = Vec::new();
+        if self.report_stopped {
+            said.push(PERF_REPORT_STOPPED.to_string());
+        }
         if !self.names.is_empty() {
             said.push(format!(
                 "Closed {} unanswered: about {}",
@@ -160,12 +165,12 @@ impl CtrlGitApp {
     pub(super) fn close_what_is_about_the_repository_left(&mut self, next: &str) -> Option<String> {
         let left = self.repo_root.clone();
         let ctx = self.repaint.clone();
-        let mut said = Said::default();
         // Before the view is kept with the tab of the repository left: given back as the report
         // found it.
-        if self.stop_perf_report_for_switch() {
-            said.names.push("the Performance Report".to_string());
-        }
+        let mut said = Said {
+            report_stopped: self.stop_perf_report_for_switch(),
+            ..Said::default()
+        };
         said.names.extend(self.close_dialogs_left(next));
         let CtrlGitApp {
             // About the repository shown, closed below.

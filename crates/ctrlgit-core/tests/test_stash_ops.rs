@@ -1,3 +1,4 @@
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod common;
 
 use ctrlgit_core::ops::{stash_apply_file, stash_pop, stash_push};
@@ -1440,7 +1441,6 @@ fn area3_a_checkout_with_autostash_says_the_tracked_changes_came_back() {
 /// clean them ("Argument list too long"), leaving a stash and every file still changed. Refused
 /// before anything is done, on every system.
 #[test]
-#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn stash_save_files__refuses_26000_files_before_anything_is_done() {
     let repo = initialized_repo();
     let root = repo.path().to_str().expect("UTF-8 temp path").to_string();

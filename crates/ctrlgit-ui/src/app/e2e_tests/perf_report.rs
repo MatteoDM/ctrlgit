@@ -1,8 +1,10 @@
 //! The Performance Report (`app/perf_report.rs`): it measures, copies its text, and changes
 //! nothing in the repository — no file of the working tree or of `.git` is written, created or
 //! removed, however the stage and the discard it times are asked.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
+use crate::app::perf_report::PerfReportWindow;
 use std::collections::BTreeMap;
 
 /// Every file under `repo`, `.git` included: its bytes and its modification time.
@@ -89,17 +91,19 @@ fn e2e_the_performance_report_measures_and_changes_nothing_in_the_repository() {
 
             let text = d.copied.clone().expect("the report copied");
             for line in [
-                "CtrlGit Performance Report",
+                "CtrlGit Performance Report\n",
                 "debug build",
-                "Repository: 3 tracked files",
-                "- Open until the graph is drawn: ",
-                "- Status read again: in process ",
-                "- Scrolling, the longest frame: graph ",
-                "lists ",
-                "- Clicks, the window stopped at most: stage ",
-                "discard ",
-                "diff ",
-                "the refresh after them ",
+                "  Repository      3 tracked files",
+                "\n1. Open until the graph is drawn ",
+                "\n2. Status read again ",
+                "\n3. Scrolling, the longest frame\n",
+                "\n   graph (",
+                "\n   lists (",
+                "\n4. Clicks, the window stopped at most\n",
+                "\n   stage ",
+                "\n   discard ",
+                "\n   diff ",
+                "\n   the refresh after them ",
                 "stage: on a changed file, from the click to the job queue, not run",
                 "discard: on a changed file, its question included",
                 "diff: a changed file, ",
@@ -108,7 +112,7 @@ fn e2e_the_performance_report_measures_and_changes_nothing_in_the_repository() {
                 assert!(text.contains(line), "{line:?} not in:\n{text}");
             }
             assert!(!text.contains("not measured"), "{text}");
-            assert!(!text.contains("Note:"), "{text}");
+            assert!(!text.contains("\nNotes\n"), "{text}");
             // It names no file or repository.
             let folder = repo
                 .file_name()
@@ -150,6 +154,11 @@ fn e2e_the_performance_report_measures_and_changes_nothing_in_the_repository() {
             });
             assert!(d.app.inspector_state.selected_file.is_none());
 
+            let (frame, _) = d.window("Performance Report").expect("the report's window");
+            assert!(
+                frame.contains(d.target("Close").expect("Close")),
+                "{frame:?}"
+            );
             d.click_label("Close");
             d.settle();
             assert!(d.app.perf_report_window.is_none());
@@ -292,10 +301,10 @@ fn e2e_the_performance_report_giving_up_on_the_discard_question_closes_it_and_en
             assert!(d.app.measure_only.is_none());
             let text = d.copied.clone().expect("the report copied");
             assert!(
-                text.contains("Note: Timing a discard (1 of 3): gave up"),
+                text.contains("\nNotes\n  - Timing a discard (1 of 3): gave up"),
                 "{text}"
             );
-            assert!(!text.contains("Scrolling the graph"), "{text}");
+            assert!(!text.contains("not measured"), "{text}");
             assert_eq!(d.app.local_jobs_pending, 0);
             assert!(differences(&before, &snapshot(&repo)).is_empty());
         }
@@ -382,7 +391,7 @@ fn e2e_the_performance_report_giving_up_on_a_later_run_leaves_nothing_to_the_nex
 
             let text = d.copied.clone().expect("the report copied");
             assert!(
-                text.contains("Note: Timing a discard (2 of 3): gave up"),
+                text.contains("\nNotes\n  - Timing a discard (2 of 3): gave up"),
                 "{text}"
             );
             assert!(text.contains("the refresh after them "), "{text}");
@@ -427,7 +436,7 @@ fn e2e_a_switch_stops_the_performance_report_and_gives_the_view_back() {
             assert!(d.app.perf_report.is_none(), "stopped at the switch");
             assert!(d.app.measure_only.is_none());
             assert!(
-                status_text(&d.app).contains("the Performance Report"),
+                status_text(&d.app).starts_with(crate::app::PERF_REPORT_STOPPED),
                 "{}",
                 status_text(&d.app)
             );
@@ -515,6 +524,189 @@ fn e2e_the_performance_report_holds_the_background_fetch_until_it_ends() {
             });
             d.settle();
             assert_ne!(remote(), before, "fetched after the report");
+        }
+    );
+}
+
+/// A finished report with every measure: a near one and a failed one among them.
+fn finished_report() -> ctrlgit_core::perf_report::Report {
+    use ctrlgit_core::perf_report::{Click, Facts, Frames, Report, Samples, StatusTimes};
+    let ms = Duration::from_millis;
+    let click = |stopped| Click {
+        handler: ms(stopped),
+        detail: "on a changed file".to_string(),
+        ..Click::default()
+    };
+    Report {
+        ctrlgit: "0.32.0, debug build".to_string(),
+        facts: Some(Facts {
+            git: "git version 2.47.1".to_string(),
+            system: "Windows 11 Pro 10.0.22631".to_string(),
+            cpu: "13th Gen Intel(R) Core(TM) i7-1365U (12 threads)".to_string(),
+            antivirus: vec!["Contoso Endpoint (on)".to_string()],
+            tracked: Ok(ctrlgit_core::git::inproc::TrackedFiles {
+                count: 100_001,
+                sparse: false,
+                first_file: None,
+            }),
+            git_settings: "core.fscache=true core.untrackedCache=- core.fsmonitor=- \
+                           index.sparse=- feature.manyFiles=-"
+                .to_string(),
+            status_reader: Default::default(),
+        }),
+        commits_loaded: 12_345,
+        changes_listed: 3,
+        open: Some(Samples(vec![ms(1_840), ms(1_910), ms(1_800)])),
+        status: Some(StatusTimes {
+            in_process: Ok(Samples(vec![ms(230); 9])),
+            git: Ok(Samples(vec![ms(221); 9])),
+        }),
+        graph_frames: Frames::of(&[ms(12); 180], &[ms(17)]),
+        list_frames: Frames::of(&[ms(47); 90], &[ms(17)]),
+        stage: Some(click(8)),
+        discard: Some(click(8)),
+        diff: Some(Click {
+            handler: Duration::from_micros(100_400),
+            ..Click::default()
+        }),
+        refresh_after: Some(click(61)),
+        notes: vec!["one step waited over 60 s and was left out".to_string()],
+    }
+}
+
+/// The phase 2 of 0.32: the window shows the report as a table, each measure on a line with
+/// its value, limit and result under their headings, in a window as narrow as CtrlGit's own
+/// smallest; nothing is cut at the edge of its column.
+#[test]
+fn large_repo_performance_report__the_window_shows_each_measure_as_a_table_row() {
+    run_isolated!(
+        "large_repo_performance_report__the_window_shows_each_measure_as_a_table_row",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let window = PerfReportWindow::of(&finished_report());
+            let rows = window.shown.rows.clone();
+            let text = window.text.clone();
+            for (size, name) in [(VIEWPORT, "wide"), (vec2(800.0, 500.0), "narrow")] {
+                d.viewport = size;
+                d.app.perf_report_window = None;
+                d.settle();
+                let before = d.texts.clone();
+                d.app.perf_report_window = Some(PerfReportWindow::of(&finished_report()));
+                d.settle();
+                let header = d
+                    .texts
+                    .iter()
+                    .find(|hit| hit.text == "Measure")
+                    .unwrap_or_else(|| panic!("{name}: no header: {:?}", d.visible_labels()))
+                    .clone();
+                let column = |title: &str| {
+                    d.texts
+                        .iter()
+                        .find(|hit| {
+                            hit.text == title && (hit.center.y - header.center.y).abs() < 2.0
+                        })
+                        .map(|hit| hit.rect.left())
+                        .unwrap_or_else(|| panic!("{name}: no {title:?} heading"))
+                };
+                let columns = [column("Value"), column("Limit"), column("Result")];
+                // Each row's cells on its line, read wherever the row is fully in view; the view
+                // is scrolled down to the end, the problems of the layout checked at each step.
+                let mut read: BTreeMap<String, [String; 3]> = BTreeMap::new();
+                let mut seen: HashSet<String> = HashSet::new();
+                let over = d.text_center("Measure").expect("the header");
+                for _ in 0..20 {
+                    for row in &rows {
+                        let Some(hit) = d.texts.iter().find(|hit| {
+                            hit.text == row.measure && hit.clip.contains_rect(hit.rect)
+                        }) else {
+                            continue;
+                        };
+                        let on_its_line = |left: f32| {
+                            d.texts
+                                .iter()
+                                .find(|other| {
+                                    (other.center.y - hit.center.y).abs() < 2.0
+                                        && (other.rect.left() - left).abs() < 1.0
+                                })
+                                .map_or(String::new(), |other| {
+                                    // Shortened with "…": fewer characters laid out than held.
+                                    assert_eq!(
+                                        other.rows.iter().sum::<usize>(),
+                                        other.text.chars().count(),
+                                        "{name}: {:?} cut short",
+                                        other.text
+                                    );
+                                    other.text.clone()
+                                })
+                        };
+                        assert_eq!(
+                            hit.rows.iter().sum::<usize>(),
+                            hit.text.chars().count(),
+                            "{name}: {:?} cut short",
+                            hit.text
+                        );
+                        read.insert(row.measure.clone(), columns.map(on_its_line));
+                    }
+                    seen.extend(d.texts.iter().map(|hit| hit.text.clone()));
+                    let problems = d.overlay_problems(&before);
+                    assert!(problems.is_empty(), "{name}: {problems:#?}");
+                    d.step(vec![Event::PointerMoved(over)]);
+                    d.step(vec![Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -60.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Modifiers::NONE,
+                        source: egui::MouseWheelSource::Wheel,
+                    }]);
+                    d.settle();
+                }
+                let expected: BTreeMap<String, [String; 3]> = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.measure.clone(),
+                            [
+                                row.value.clone(),
+                                row.limit.clone(),
+                                row.result().to_string(),
+                            ],
+                        )
+                    })
+                    .collect();
+                assert_eq!(read, expected, "{name}");
+                let results: Vec<&str> = rows.iter().map(|row| row.result()).collect();
+                assert!(
+                    results.contains(&"pass")
+                        && results.contains(&"near")
+                        && results.contains(&"FAIL"),
+                    "{results:?}"
+                );
+                // Below the table, in the same scrolled view.
+                for label in [
+                    "Context",
+                    "How it was measured",
+                    "Notes",
+                    "Contoso Endpoint (on)",
+                ] {
+                    assert!(seen.contains(label), "{name}: {label:?} not drawn");
+                }
+                let (frame, _) = d.window("Performance Report").expect("the report's window");
+                for button in ["Copy", "Close"] {
+                    let at = d.target(button).expect("its buttons");
+                    assert!(
+                        frame.contains(at),
+                        "{name}: {button} at {at:?}, out of {frame:?}"
+                    );
+                }
+            }
+            // Copy gives the same aligned text.
+            d.click_label("Copy");
+            assert_eq!(d.copied.as_deref(), Some(text.as_str()));
+            // Over its limit, said with the decimal that shows it.
+            let diff = format!("\n{:<32}  100.4 ms  100 ms  FAIL\n", "   diff");
+            assert!(text.contains(&diff), "{text}");
         }
     );
 }

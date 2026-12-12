@@ -6376,14 +6376,21 @@ pub(crate) fn failed(what: &str, error: impl std::fmt::Display) -> String {
 /// (`ops::SUBMODULES_UPDATED` of one that worked).
 const SUBMODULES_UPDATE_FAILED: &str = "Updating the submodules failed: ";
 
+/// What the status bar says when its repository leaves the screen while a Performance Report
+/// runs (another one shown, its tab closed): a warning, so the bar gives it the room to be read
+/// whole.
+pub(crate) const PERF_REPORT_STOPPED: &str =
+    "Performance Report stopped: its repository is no longer shown";
+
 /// Whether a status-bar message says something was done and only a hook that runs after it
 /// failed: a checkout whose `post-checkout` hook then failed, with nothing else left undone. It
 /// is shown as a warning, not a failure: the checkout is done, and the note above the graph says
 /// what the hook may not have done (manual check 2026-11-25: the note said done, the bar in red
-/// said failed).
+/// said failed). Also [`PERF_REPORT_STOPPED`].
 pub(crate) fn is_warning_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
-    ctrlgit_core::ops::only_post_checkout_hook_failed(first)
+    first.starts_with(PERF_REPORT_STOPPED)
+        || ctrlgit_core::ops::only_post_checkout_hook_failed(first)
         // A rebase done, with untracked files it set aside kept in the Git directory (a failed
         // restore said with it stays a failure).
         || (first.contains(ctrlgit_core::ops::SET_ASIDE_KEPT)

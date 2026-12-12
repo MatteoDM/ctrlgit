@@ -7,6 +7,7 @@
 //! With the system's git, and with each of `~/.cache/ctrlgit-gits/<version>/bin/git` that is
 //! there (2.39.5, 2.42.4, 2.45.4, 2.56.1; `docs/DEVELOPMENT.md` says how to build them). CtrlGit's
 //! git is one for the process: this binary has a single test.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 mod common;
 
@@ -61,7 +62,6 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn pick_cherry_pick__keeps_the_graph_order_with_each_git() {
     let area = std::env::temp_dir().join(format!(
         "ctrlgit_replay_git_versions_{}",

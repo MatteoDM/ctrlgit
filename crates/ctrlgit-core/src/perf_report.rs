@@ -115,8 +115,30 @@ pub struct Facts {
     pub tracked: Result<crate::git::inproc::TrackedFiles, String>,
     /// The git settings that change how fast `git status` is: `core.fscache=true ...`.
     pub git_settings: String,
-    /// Who reads the refresh's status here (the in-process reader, `git status`, or the faster).
-    pub status_reader: String,
+    /// Who reads the refresh's status here.
+    pub status_reader: StatusReader,
+}
+
+/// Who reads the refresh's status in this repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatusReader {
+    /// The in-process reader, the one the report compares with `git status`.
+    #[default]
+    InProcess,
+    /// `git status`: the in-process reads are off in Settings.
+    Git,
+    /// The faster of the two, timed by the refresh itself (a sparse index).
+    Faster,
+}
+
+impl StatusReader {
+    fn said(self) -> &'static str {
+        match self {
+            StatusReader::InProcess => "in process",
+            StatusReader::Git => "git status (in-process reads are off in Settings)",
+            StatusReader::Faster => "the faster of the two, timed here (sparse index)",
+        }
+    }
 }
 
 /// The git settings that change what each status reader costs, as `key=value`, `-` for unset.
@@ -157,11 +179,11 @@ pub fn read_facts(root: &str) -> Facts {
         .flatten()
         .is_some_and(|value| crate::ops::is_true(&value));
     let status_reader = if !crate::git::inproc::enabled() {
-        "git status (in-process reads are off in Settings)".to_string()
+        StatusReader::Git
     } else if sparse_index {
-        "the faster of the two, timed here (sparse index)".to_string()
+        StatusReader::Faster
     } else {
-        "in process".to_string()
+        StatusReader::InProcess
     };
     let machine = machine();
     Facts {
@@ -188,24 +210,67 @@ fn setting_said(value: &str) -> String {
     }
 }
 
-/// `text` (an error of git or of the in-process reader) without the repository's path or the
-/// user's home folder in it: the report names no file or folder.
+/// `text` (an error of git or of the in-process reader) without the repository's path, its git
+/// folders or the user's home folder in it: the report names no file or folder. A linked
+/// worktree's git folder lies in the main working tree's (`…/main/.git/worktrees/wt`), and git
+/// and gix name it when its index cannot be read (the release review of 0.31, minor 15).
 fn scrub(text: &str, root: &str) -> String {
-    let mut out = text.to_string();
-    let mut places = Vec::new();
-    // Git for Windows prints `D:/src/proj`, the window holds `D:\src\proj`: both forms.
-    for (place, said) in std::iter::once((root.to_string(), "<repository>")).chain(
-        ["HOME", "USERPROFILE"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|home| (home.to_string_lossy().to_string(), "~")),
-    ) {
-        places.push((place.replace('\\', "/"), said));
-        places.push((place.replace('/', "\\"), said));
+    let git_dirs = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root));
+    let mut folders: Vec<(String, &str)> = Vec::new();
+    if let Some(dirs) = &git_dirs {
+        for dir in [&dirs.git_dir, &dirs.common_dir] {
+            // `<root>/.git` stays `<repository>/.git`.
+            if !dir.starts_with(root) {
+                folders.push((as_written(dir), "<repository's git folder>"));
+            }
+        }
+        // The main working tree that holds a linked worktree's git folder.
+        if let Some(main) = dirs
+            .common_dir
+            .file_name()
+            .filter(|name| *name == ".git")
+            .and(dirs.common_dir.parent())
+            .filter(|main| !std::path::Path::new(root).starts_with(main))
+        {
+            folders.push((as_written(main), "<main working tree>"));
+        }
     }
-    // The longest first: the repository inside the home is said as `<repository>`, not `~/…`.
-    places.sort_by_key(|(place, _)| std::cmp::Reverse(place.len()));
+    scrub_places(
+        text,
+        std::iter::once((root.to_string(), "<repository>"))
+            .chain(folders)
+            .chain(
+                ["HOME", "USERPROFILE"]
+                    .iter()
+                    .filter_map(std::env::var_os)
+                    .map(|home| (home.to_string_lossy().to_string(), "~")),
+            ),
+    )
+}
+
+/// `path` as git and a user write it: without the `\\?\` that `canonicalize` puts before a
+/// Windows path (git prints `C:/Users/…`, not `\\?\C:\Users\…`).
+fn as_written(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_string(),
+    }
+}
+
+/// `text` with each place replaced by what it is said as, the longest place first.
+fn scrub_places<'a>(text: &str, places: impl Iterator<Item = (String, &'a str)>) -> String {
+    let mut out = text.to_string();
+    let mut both = Vec::new();
+    // Git for Windows prints `D:/src/proj`, the window holds `D:\src\proj`: both forms.
     for (place, said) in places {
+        both.push((place.replace('\\', "/"), said));
+        both.push((place.replace('/', "\\"), said));
+    }
+    // The longest first: the repository inside the home is said as `<repository>`, not `~/…`,
+    // and a linked worktree's git folder before the main one's that holds it.
+    both.sort_by_key(|(place, _)| std::cmp::Reverse(place.len()));
+    for (place, said) in both {
         if place.len() > 1 {
             out = out.replace(&place, said);
         }
@@ -511,6 +576,32 @@ pub fn ms(duration: Duration) -> String {
     }
 }
 
+/// `value` with `decimals` decimals, or more when that many would write a value over `limit`
+/// as the limit or under it: "100.4 ms" against 100 ms, never "100 ms" and *FAIL* (the release
+/// review of 0.31, minor 25).
+fn beside_limit(value: f64, limit: f64, decimals: usize) -> String {
+    let mut decimals = decimals;
+    let rounded = |decimals: usize| {
+        let scale = 10f64.powi(decimals as i32);
+        (value * scale).round() / scale
+    };
+    while value > limit && rounded(decimals) <= limit && decimals < 6 {
+        decimals += 1;
+    }
+    format!("{value:.decimals$}")
+}
+
+/// A duration against a limit in milliseconds, as [`ms`] writes it unless that would hide
+/// that it is over the limit.
+fn ms_beside(duration: Duration, limit: Duration) -> String {
+    let value = duration.as_secs_f64() * 1000.0;
+    let decimals = if value >= 10.0 { 0 } else { 1 };
+    format!(
+        "{} ms",
+        beside_limit(value, limit.as_secs_f64() * 1000.0, decimals)
+    )
+}
+
 fn seconds(duration: Duration) -> String {
     format!("{:.2} s", duration.as_secs_f64())
 }
@@ -528,29 +619,277 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
-fn verdict(pass: bool) -> &'static str {
-    if pass { "pass" } else { "FAIL" }
+/// A measure passes while it is within this share of its limit; from there to the limit it is
+/// [`Verdict::Near`].
+pub const NEAR_SHARE: f64 = 0.9;
+
+/// How a measure stands against its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    /// Within the limit, but less than a tenth under it: it passes.
+    Near,
+    Fail,
+}
+
+impl Verdict {
+    /// `value` against `limit`, both in the same unit.
+    pub fn of(value: f64, limit: f64) -> Self {
+        // 90 % of 50 ms is 0.045000000000000005 s in floating point: a tolerance far below
+        // any digit the report writes keeps 45 ms *near*, as 90 % says.
+        if value > limit {
+            Verdict::Fail
+        } else if value >= limit * NEAR_SHARE - limit.abs() * 1e-9 {
+            Verdict::Near
+        } else {
+            Verdict::Pass
+        }
+    }
+
+    /// The word the report writes: "pass", "near" or "FAIL".
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Pass => "pass",
+            Verdict::Near => "near",
+            Verdict::Fail => "FAIL",
+        }
+    }
+}
+
+/// One line of the report's table: a measure with its value, its limit and its verdict, or the
+/// heading of a measure of several parts (no value).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Row {
+    /// "1. Open until the graph is drawn", or a part: "graph (180 frames)".
+    pub measure: String,
+    /// A part of the measure above it (graph, lists; stage, discard, …): indented.
+    pub part: bool,
+    pub value: String,
+    pub limit: String,
+    /// `None` for a heading and for what was not measured.
+    pub verdict: Option<Verdict>,
+    /// How the value was found, a line each, under the row.
+    pub details: Vec<String>,
+}
+
+/// The report as the window shows it and the clipboard gets it, laid out once.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shown {
+    /// "Criterion 3 of CtrlGit 1.0, set for 100,000 tracked files".
+    pub scope: String,
+    pub rows: Vec<Row>,
+    /// What it was measured on: ("Git", "git version 2.47.1"), …
+    pub context: Vec<(&'static str, String)>,
+    /// How it was measured, a line each.
+    pub how: Vec<String>,
+    /// What could not be measured, and why.
+    pub notes: Vec<String>,
+}
+
+/// The table's column headings.
+pub const COLUMNS: [&str; 4] = ["Measure", "Value", "Limit", "Result"];
+/// The headings of the blocks after the table.
+pub const CONTEXT: &str = "Context";
+pub const HOW: &str = "How it was measured";
+pub const NOTES: &str = "Notes";
+/// The report's last line.
+pub const NOTHING_CHANGED: &str = "Nothing in the repository was changed: stage and discard were timed up to the job queue \
+     and not run.";
+
+/// How far a part's name and a row's details are indented in the copied text.
+const PART_INDENT: &str = "   ";
+const DETAIL_INDENT: &str = "     ";
+
+impl Row {
+    fn heading(measure: &str) -> Self {
+        Row {
+            measure: measure.to_string(),
+            ..Row::default()
+        }
+    }
+
+    fn not_measured(measure: &str, limit: String) -> Self {
+        Row {
+            measure: measure.to_string(),
+            value: "not measured".to_string(),
+            limit,
+            ..Row::default()
+        }
+    }
+
+    /// The result column: the verdict's word, or "-" when there is none to give.
+    pub fn result(&self) -> &'static str {
+        match (self.verdict, self.value.is_empty()) {
+            (Some(verdict), _) => verdict.word(),
+            (None, true) => "",
+            (None, false) => "-",
+        }
+    }
 }
 
 impl Report {
-    /// The report as the clipboard gets it: a few short lines to paste in a chat, the four
-    /// numbers of criterion 3 each with its threshold and "pass" or "FAIL".
-    pub fn text(&self) -> String {
-        let mut out = String::from("CtrlGit Performance Report\n");
+    /// The report laid out as a table, then its context: what the window draws and
+    /// [`Shown::text`] writes.
+    pub fn shown(&self) -> Shown {
         let facts = self.facts.as_ref();
-        let mut machine = vec![format!("CtrlGit {}", self.ctrlgit)];
-        if let Some(facts) = facts {
-            machine.extend([facts.git.clone(), facts.system.clone(), facts.cpu.clone()]);
-        }
-        out.push_str(&machine.join(" · "));
-        out.push('\n');
-        if let Some(facts) = facts
-            && !facts.antivirus.is_empty()
-        {
-            out.push_str(&format!("Antivirus: {}\n", facts.antivirus.join("; ")));
-        }
         let tracked = facts.and_then(|facts| facts.tracked.as_ref().ok());
-        let mut repository = vec![match (tracked, facts.map(|f| &f.tracked)) {
+        let scope = format!(
+            "Criterion 3 of CtrlGit 1.0, set for {} tracked files{}",
+            thousands(THRESHOLD_FILES),
+            tracked.map_or(String::new(), |tracked| {
+                if tracked.count < THRESHOLD_FILES / 2 {
+                    format!(" (this repository has {})", thousands(tracked.count))
+                } else {
+                    String::new()
+                }
+            })
+        );
+        let mut rows = Vec::new();
+
+        // 1. The open.
+        const OPEN: &str = "1. Open until the graph is drawn";
+        rows.push(match &self.open {
+            Some(open) if !open.is_empty() => Row {
+                measure: OPEN.to_string(),
+                value: seconds_beside(open.median(), OPEN_LIMIT),
+                limit: seconds(OPEN_LIMIT),
+                verdict: Some(Verdict::of(
+                    open.median().as_secs_f64(),
+                    OPEN_LIMIT.as_secs_f64(),
+                )),
+                details: vec![format!(
+                    "median of {}, max {}",
+                    open.len(),
+                    seconds(open.max())
+                )],
+                ..Row::default()
+            },
+            _ => Row::not_measured(OPEN, seconds(OPEN_LIMIT)),
+        });
+
+        // 2. The status.
+        const STATUS: &str = "2. Status read again";
+        let ratio_limit = format!("{STATUS_RATIO_LIMIT} ×");
+        rows.push(match &self.status {
+            Some(StatusTimes {
+                in_process: Ok(ours),
+                git: Ok(git),
+            }) if !ours.is_empty() && !git.is_empty() => {
+                let ratio = ours.median().as_secs_f64() / git.median().as_secs_f64().max(1e-9);
+                let mut details = vec![format!(
+                    "in process {} against git status {}: medians of {}, max {} and {}",
+                    ms(ours.median()),
+                    ms(git.median()),
+                    ours.len(),
+                    ms(ours.max()),
+                    ms(git.max())
+                )];
+                // The release review of 0.31, minor 16: the verdict is the in-process reader's,
+                // which the refresh may not use here.
+                if facts.is_some_and(|facts| facts.status_reader == StatusReader::Faster) {
+                    details.push(
+                        "the in-process reader against git status; with the sparse index the \
+                         refresh uses the faster of the two"
+                            .to_string(),
+                    );
+                }
+                Row {
+                    measure: STATUS.to_string(),
+                    value: format!("{} ×", beside_limit(ratio, STATUS_RATIO_LIMIT, 2)),
+                    limit: ratio_limit,
+                    verdict: Some(Verdict::of(ratio, STATUS_RATIO_LIMIT)),
+                    details,
+                    ..Row::default()
+                }
+            }
+            Some(StatusTimes { in_process, git }) => {
+                let side = |name: &str, times: &Result<Samples, String>| match times {
+                    Ok(times) if !times.is_empty() => {
+                        format!("{name} {} (median of {})", ms(times.median()), times.len())
+                    }
+                    Ok(_) => format!("{name} not timed"),
+                    Err(e) => format!("{name} could not read it ({e})"),
+                };
+                Row {
+                    measure: STATUS.to_string(),
+                    value: "not compared".to_string(),
+                    limit: ratio_limit,
+                    details: vec![side("in process", in_process), side("git status", git)],
+                    ..Row::default()
+                }
+            }
+            None => Row::not_measured(STATUS, ratio_limit),
+        });
+
+        // 3. The frames.
+        const FRAMES: &str = "3. Scrolling, the longest frame";
+        let frames: Vec<(&str, &Frames)> =
+            [("graph", &self.graph_frames), ("lists", &self.list_frames)]
+                .into_iter()
+                .filter_map(|(name, frames)| frames.as_ref().map(|f| (name, f)))
+                .collect();
+        if frames.is_empty() {
+            rows.push(Row::not_measured(FRAMES, ms(FRAME_LIMIT)));
+        } else {
+            rows.push(Row::heading(FRAMES));
+            for (name, f) in frames {
+                rows.push(Row {
+                    measure: format!("{name} ({} frames)", thousands(f.count)),
+                    part: true,
+                    value: ms_beside(f.worst, FRAME_LIMIT),
+                    limit: ms(FRAME_LIMIT),
+                    verdict: Some(Verdict::of(
+                        f.worst.as_secs_f64(),
+                        FRAME_LIMIT.as_secs_f64(),
+                    )),
+                    details: Vec::new(),
+                });
+            }
+        }
+
+        // 4. The clicks.
+        const CLICKS: &str = "4. Clicks, the window stopped at most";
+        let clicks: Vec<(&str, &Click)> = [
+            ("stage", &self.stage),
+            ("discard", &self.discard),
+            ("diff", &self.diff),
+            ("the refresh after them", &self.refresh_after),
+        ]
+        .into_iter()
+        .filter_map(|(name, click)| click.as_ref().map(|c| (name, c)))
+        .collect();
+        if clicks.is_empty() {
+            rows.push(Row::not_measured(CLICKS, ms(CLICK_LIMIT)));
+        } else {
+            rows.push(Row::heading(CLICKS));
+            for (name, click) in &clicks {
+                rows.push(Row {
+                    measure: name.to_string(),
+                    part: true,
+                    value: ms_beside(click.stopped(), CLICK_LIMIT),
+                    limit: ms(CLICK_LIMIT),
+                    verdict: Some(Verdict::of(
+                        click.stopped().as_secs_f64(),
+                        CLICK_LIMIT.as_secs_f64(),
+                    )),
+                    details: Vec::new(),
+                });
+            }
+        }
+
+        // The context.
+        let mut context = vec![("CtrlGit", self.ctrlgit.clone())];
+        if let Some(facts) = facts {
+            context.extend([
+                ("Git", facts.git.clone()),
+                ("System", facts.system.clone()),
+                ("Processor", facts.cpu.clone()),
+            ]);
+            if !facts.antivirus.is_empty() {
+                context.push(("Antivirus", facts.antivirus.join("; ")));
+            }
+        }
+        let files = match (tracked, facts.map(|f| &f.tracked)) {
             (Some(tracked), _) => format!(
                 "{} tracked files{}",
                 thousands(tracked.count),
@@ -562,138 +901,23 @@ impl Report {
             ),
             (None, Some(Err(e))) => format!("tracked files not counted ({e})"),
             _ => "tracked files not counted".to_string(),
-        }];
-        repository.push(format!(
-            "{} commits loaded, {} changes",
-            thousands(self.commits_loaded),
-            thousands(self.changes_listed)
+        };
+        context.push((
+            "Repository",
+            format!(
+                "{files}; {} commits loaded, {} changes",
+                thousands(self.commits_loaded),
+                thousands(self.changes_listed)
+            ),
         ));
         if let Some(facts) = facts {
-            repository.push(facts.git_settings.clone());
-            repository.push(format!("status read by: {}", facts.status_reader));
-        }
-        out.push_str(&format!("Repository: {}\n", repository.join("; ")));
-
-        let size = tracked.map_or(String::new(), |tracked| {
-            if tracked.count < THRESHOLD_FILES / 2 {
-                format!(
-                    " (set for {} tracked files; this repository has {})",
-                    thousands(THRESHOLD_FILES),
-                    thousands(tracked.count)
-                )
-            } else {
-                String::new()
-            }
-        });
-        out.push_str(&format!("Criterion 3 of CtrlGit 1.0{size}:\n"));
-
-        // 1. The open.
-        out.push_str(&match &self.open {
-            Some(open) if !open.is_empty() => format!(
-                "- Open until the graph is drawn: {} (median of {}, max {}), limit {}: {}\n",
-                seconds(open.median()),
-                open.len(),
-                seconds(open.max()),
-                seconds(OPEN_LIMIT),
-                verdict(open.median() <= OPEN_LIMIT)
-            ),
-            _ => "- Open until the graph is drawn: not measured\n".to_string(),
-        });
-
-        // 2. The status.
-        out.push_str(&match &self.status {
-            Some(StatusTimes {
-                in_process: Ok(ours),
-                git: Ok(git),
-            }) if !ours.is_empty() && !git.is_empty() => {
-                let ratio = ours.median().as_secs_f64() / git.median().as_secs_f64().max(1e-9);
-                format!(
-                    "- Status read again: in process {}, git status {} (medians of {}; max {} / {}) = {ratio:.2}× git status, limit {STATUS_RATIO_LIMIT}×: {}\n",
-                    ms(ours.median()),
-                    ms(git.median()),
-                    ours.len(),
-                    ms(ours.max()),
-                    ms(git.max()),
-                    verdict(ratio <= STATUS_RATIO_LIMIT)
-                )
-            }
-            Some(StatusTimes { in_process, git }) => {
-                let side = |name: &str, times: &Result<Samples, String>| match times {
-                    Ok(times) if !times.is_empty() => {
-                        format!("{name} {} (median of {})", ms(times.median()), times.len())
-                    }
-                    Ok(_) => format!("{name} not timed"),
-                    Err(e) => format!("{name} could not read it ({e})"),
-                };
-                format!(
-                    "- Status read again: {}, {}: not compared\n",
-                    side("in process", in_process),
-                    side("git status", git)
-                )
-            }
-            None => "- Status read again: not measured\n".to_string(),
-        });
-
-        // 3. The frames.
-        let frames = [("graph", &self.graph_frames), ("lists", &self.list_frames)];
-        let measured: Vec<(&str, &Frames)> = frames
-            .iter()
-            .filter_map(|(name, frames)| frames.as_ref().map(|f| (*name, f)))
-            .collect();
-        if measured.is_empty() {
-            out.push_str("- Scrolling the graph and the lists: not measured\n");
-        } else {
-            let worst = measured
-                .iter()
-                .map(|(_, f)| f.worst)
-                .max()
-                .unwrap_or_default();
-            let each = measured
-                .iter()
-                .map(|(name, f)| format!("{name} {} ({} frames)", ms(f.worst), f.count))
-                .collect::<Vec<_>>()
-                .join(", ");
-            out.push_str(&format!(
-                "- Scrolling, the longest frame: {each}, limit {}: {}\n",
-                ms(FRAME_LIMIT),
-                verdict(worst <= FRAME_LIMIT)
-            ));
+            context.push(("Git settings", facts.git_settings.clone()));
+            context.push(("Status read by", facts.status_reader.said().to_string()));
         }
 
-        // 4. The clicks.
-        let clicks = [
-            ("stage", &self.stage),
-            ("discard", &self.discard),
-            ("diff", &self.diff),
-            ("the refresh after them", &self.refresh_after),
-        ];
-        let timed: Vec<(&str, &Click)> = clicks
-            .iter()
-            .filter_map(|(name, click)| click.as_ref().map(|c| (*name, c)))
-            .collect();
-        if timed.is_empty() {
-            out.push_str("- Clicks (stage, discard, diff): not measured\n");
-        } else {
-            let worst = timed
-                .iter()
-                .map(|(_, c)| c.stopped())
-                .max()
-                .unwrap_or_default();
-            let each = timed
-                .iter()
-                .map(|(name, c)| format!("{name} {}", ms(c.stopped())))
-                .collect::<Vec<_>>()
-                .join(", ");
-            out.push_str(&format!(
-                "- Clicks, the window stopped at most: {each}, limit {}: {}\n",
-                ms(CLICK_LIMIT),
-                verdict(worst <= CLICK_LIMIT)
-            ));
-        }
-
-        // How, in a line or two.
+        // How.
         let mut how = Vec::new();
-        for (name, click) in &timed {
+        for (name, click) in &clicks {
             if !click.detail.is_empty() {
                 how.push(format!("{name}: {}", click.detail));
             }
@@ -707,26 +931,150 @@ impl Report {
         }
         if let Some(graph) = &self.graph_frames {
             how.push(format!(
-                "longest gap between frames while scrolling {} (graph, p90 frame {})",
+                "longest gap between frames while scrolling the graph {}, p90 frame {}",
                 ms(graph.longest_gap),
                 ms(graph.p90)
             ));
         }
-        if !how.is_empty() {
-            out.push_str(&format!("How: {}.\n", how.join("; ")));
+
+        Shown {
+            scope,
+            rows,
+            context,
+            how,
+            notes: self.notes.clone(),
         }
-        for note in &self.notes {
-            out.push_str(&format!("Note: {note}\n"));
+    }
+
+    /// The report as the clipboard gets it: [`Shown::text`].
+    pub fn text(&self) -> String {
+        self.shown().text()
+    }
+}
+
+/// A duration against a limit in seconds: [`seconds`], unless that would hide that it is over.
+fn seconds_beside(duration: Duration, limit: Duration) -> String {
+    format!(
+        "{} s",
+        beside_limit(duration.as_secs_f64(), limit.as_secs_f64(), 2)
+    )
+}
+
+/// `text` (a git error can hold several lines) with its lines after the first under the first.
+fn indented(text: &str, indent: &str) -> String {
+    text.trim_end().replace('\n', &format!("\n{indent}"))
+}
+
+/// `text` padded with spaces to `width` characters.
+fn padded(text: &str, width: usize) -> String {
+    format!(
+        "{text}{}",
+        " ".repeat(width.saturating_sub(text.chars().count()))
+    )
+}
+
+impl Shown {
+    /// Plain text with the table's columns aligned (in a fixed-width font), to paste in a chat:
+    /// the title, the scope, the table, then the context, how it was measured and the notes.
+    pub fn text(&self) -> String {
+        let name = |row: &Row| {
+            if row.part {
+                format!("{PART_INDENT}{}", row.measure)
+            } else {
+                row.measure.clone()
+            }
+        };
+        // A heading has no value: its name may run into the columns.
+        let widths = [
+            self.rows
+                .iter()
+                .filter(|row| !row.value.is_empty())
+                .map(|row| name(row).chars().count())
+                .chain([COLUMNS[0].len()])
+                .max()
+                .unwrap_or_default(),
+            self.rows
+                .iter()
+                .map(|row| row.value.chars().count())
+                .chain([COLUMNS[1].len()])
+                .max()
+                .unwrap_or_default(),
+            self.rows
+                .iter()
+                .map(|row| row.limit.chars().count())
+                .chain([COLUMNS[2].len()])
+                .max()
+                .unwrap_or_default(),
+            COLUMNS[3].len(),
+        ];
+        let line = |cells: [&str; 4]| {
+            let mut out = String::new();
+            for (i, cell) in cells.iter().enumerate() {
+                if i + 1 == cells.len() {
+                    out.push_str(cell);
+                } else {
+                    out.push_str(&padded(cell, widths[i]));
+                    out.push_str("  ");
+                }
+            }
+            out.trim_end().to_string()
+        };
+
+        let mut out = format!("CtrlGit Performance Report\n{}\n\n", self.scope);
+        out.push_str(&line(COLUMNS));
+        out.push('\n');
+        out.push_str(&line(
+            widths
+                .map(|width| "-".repeat(width))
+                .each_ref()
+                .map(String::as_str),
+        ));
+        out.push('\n');
+        for row in &self.rows {
+            if row.value.is_empty() {
+                out.push_str(&name(row));
+            } else {
+                out.push_str(&line([&name(row), &row.value, &row.limit, row.result()]));
+            }
+            out.push('\n');
+            for detail in &row.details {
+                out.push_str(&format!(
+                    "{DETAIL_INDENT}{}\n",
+                    indented(detail, DETAIL_INDENT)
+                ));
+            }
         }
-        out.push_str(
-            "Nothing in the repository was changed: stage and discard were timed up to the job \
-             queue and not run.\n",
-        );
+
+        out.push_str(&format!("\n{CONTEXT}\n"));
+        let key_width = self
+            .context
+            .iter()
+            .map(|(key, _)| key.len())
+            .max()
+            .unwrap_or_default();
+        for (key, value) in &self.context {
+            let under = " ".repeat(2 + key_width + 2);
+            out.push_str(&format!(
+                "  {}  {}\n",
+                padded(key, key_width),
+                indented(value, &under)
+            ));
+        }
+        for (heading, lines) in [(HOW, &self.how), (NOTES, &self.notes)] {
+            if !lines.is_empty() {
+                out.push_str(&format!("\n{heading}\n"));
+                for line in lines {
+                    out.push_str(&format!("  - {}\n", indented(line, "    ")));
+                }
+            }
+        }
+        out.push_str(&format!("\n{NOTHING_CHANGED}\n"));
         out
     }
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     use super::*;
 
@@ -797,7 +1145,7 @@ mod tests {
                     first_file: Some("a.txt".to_string()),
                 }),
                 git_settings: "core.fscache=true".to_string(),
-                status_reader: "in process".to_string(),
+                status_reader: StatusReader::InProcess,
             }),
             commits_loaded: 1_000,
             changes_listed: 3,
@@ -827,45 +1175,191 @@ mod tests {
     }
 
     #[test]
-    fn the_report_gives_each_threshold_its_verdict() {
+    fn large_repo_performance_report__each_measure_is_a_row_with_its_limit_and_verdict() {
+        let shown = full_report().shown();
+        let row = |measure: &str| {
+            shown
+                .rows
+                .iter()
+                .find(|row| row.measure == measure)
+                .unwrap_or_else(|| panic!("{measure:?} not in {:?}", shown.rows))
+                .clone()
+        };
+        let open = row("1. Open until the graph is drawn");
+        assert_eq!(
+            (open.value.as_str(), open.limit.as_str(), open.result()),
+            ("0.85 s", "3.00 s", "pass")
+        );
+        assert_eq!(open.details, vec!["median of 3, max 0.90 s".to_string()]);
+        let status = row("2. Status read again");
+        assert_eq!(
+            (
+                status.value.as_str(),
+                status.limit.as_str(),
+                status.result()
+            ),
+            ("2.00 ×", "1.2 ×", "FAIL")
+        );
+        let heading = row("3. Scrolling, the longest frame");
+        assert_eq!((heading.value.as_str(), heading.result()), ("", ""));
+        let graph = row("graph (2 frames)");
+        assert!(graph.part);
+        assert_eq!(
+            (graph.value.as_str(), graph.limit.as_str(), graph.result()),
+            ("6.0 ms", "50 ms", "pass")
+        );
+        let discard = row("discard");
+        assert_eq!(
+            (
+                discard.value.as_str(),
+                discard.limit.as_str(),
+                discard.result()
+            ),
+            ("120 ms", "100 ms", "FAIL")
+        );
+        assert_eq!(
+            shown.context.first(),
+            Some(&("CtrlGit", "0.31.0, release build".to_string()))
+        );
+        assert!(
+            shown
+                .context
+                .contains(&("Antivirus", "Contoso Endpoint (on)".to_string())),
+            "{:?}",
+            shown.context
+        );
+        assert!(
+            shown
+                .how
+                .contains(&"discard: its question's guard read 35 ms".to_string())
+        );
+        assert_eq!(shown.notes, vec!["no diff to open".to_string()]);
+    }
+
+    #[test]
+    fn large_repo_performance_report__a_measure_close_to_its_limit_is_near() {
+        assert_eq!(Verdict::of(89.0, 100.0), Verdict::Pass);
+        assert_eq!(Verdict::of(90.0, 100.0), Verdict::Near);
+        assert_eq!(Verdict::of(100.0, 100.0), Verdict::Near);
+        assert_eq!(Verdict::of(100.4, 100.0), Verdict::Fail);
+        // 90 % in seconds, where floating point puts 0.9 × 50 ms a hair above 45 ms.
+        assert_eq!(Verdict::of(0.045, 0.05), Verdict::Near);
+        assert_eq!(Verdict::of(0.09, 0.1), Verdict::Near);
+        assert_eq!(Verdict::of(0.0449, 0.05), Verdict::Pass);
+        let mut report = full_report();
+        report.list_frames = Frames::of(&[ms_(47)], &[]);
+        let lists = report
+            .shown()
+            .rows
+            .into_iter()
+            .find(|row| row.measure == "lists (1 frames)")
+            .expect("the lists' row");
+        assert_eq!(lists.result(), "near");
+    }
+
+    /// The release review of 0.31, minor 25.
+    #[test]
+    fn large_repo_performance_report__no_value_over_its_limit_is_written_as_the_limit() {
+        let mut report = full_report();
+        report.stage = Some(Click {
+            handler: Duration::from_micros(100_400),
+            ..Click::default()
+        });
+        report.discard = Some(Click {
+            handler: Duration::from_micros(99_600),
+            ..Click::default()
+        });
+        report.open = Some(Samples(vec![Duration::from_millis(3_004)]));
+        let rows = report.shown().rows;
+        let said = |measure: &str| {
+            let row = rows
+                .iter()
+                .find(|row| row.measure.starts_with(measure))
+                .expect("its row");
+            (row.value.clone(), row.result())
+        };
+        assert_eq!(said("stage"), ("100.4 ms".to_string(), "FAIL"));
+        assert_eq!(said("discard"), ("100 ms".to_string(), "near"));
+        assert_eq!(said("1. Open"), ("3.004 s".to_string(), "FAIL"));
+        assert_eq!(beside_limit(1.2004, 1.2, 2), "1.2004");
+        assert_eq!(beside_limit(1.19, 1.2, 2), "1.19");
+    }
+
+    /// The release review of 0.31, minor 16.
+    #[test]
+    fn large_repo_performance_report__with_a_sparse_index_the_status_verdict_says_what_it_compares()
+    {
+        let mut report = full_report();
+        let status = |report: &Report| {
+            report
+                .shown()
+                .rows
+                .into_iter()
+                .find(|row| row.measure == "2. Status read again")
+                .expect("the status row")
+        };
+        assert_eq!(status(&report).details.len(), 1);
+        if let Some(facts) = report.facts.as_mut() {
+            facts.status_reader = StatusReader::Faster;
+        }
+        let row = status(&report);
+        assert!(
+            row.details
+                .iter()
+                .any(|line| line.contains("the refresh uses the faster of the two")),
+            "{:?}",
+            row.details
+        );
+    }
+
+    #[test]
+    fn large_repo_performance_report__the_copied_text_has_its_columns_aligned() {
         let text = full_report().text();
         assert!(text.starts_with("CtrlGit Performance Report\n"), "{text}");
-        assert!(
-            text.contains(
-                "CtrlGit 0.31.0, release build · git version 2.47.1 · Windows 11 Pro 10.0.22631"
+        let lines: Vec<&str> = text.lines().collect();
+        let header = lines
+            .iter()
+            .position(|line| line.starts_with("Measure"))
+            .expect("the header");
+        let at = |line: &str, word: &str| line.find(word).map(|byte| line[..byte].chars().count());
+        let columns = ["Value", "Limit", "Result"].map(|word| at(lines[header], word).unwrap());
+        // Each measure's value, limit and result start under their headings.
+        for (measure, cells) in [
+            (
+                "1. Open until the graph is drawn",
+                ["0.85 s", "3.00 s", "pass"],
             ),
-            "{text}"
-        );
-        assert!(text.contains("Antivirus: Contoso Endpoint (on)"), "{text}");
-        assert!(text.contains("100,001 tracked files"), "{text}");
+            ("2. Status read again", ["2.00 ×", "1.2 ×", "FAIL"]),
+            ("   graph (2 frames)", ["6.0 ms", "50 ms", "pass"]),
+            ("   discard", ["120 ms", "100 ms", "FAIL"]),
+        ] {
+            let line = lines
+                .iter()
+                .find(|line| line.starts_with(measure))
+                .unwrap_or_else(|| panic!("{measure:?} not in:\n{text}"));
+            for (cell, column) in cells.iter().zip(columns) {
+                assert_eq!(
+                    at(line, cell),
+                    Some(column),
+                    "{cell:?} in {line:?}:\n{text}"
+                );
+            }
+        }
         assert!(
-            text.contains("- Open until the graph is drawn: 0.85 s (median of 3, max 0.90 s), limit 3.00 s: pass"),
+            text.contains("\nContext\n  CtrlGit         0.31.0, release build\n"),
             "{text}"
         );
         assert!(
-            text.contains("= 2.00× git status, limit 1.2×: FAIL"),
+            text.contains("\n  Antivirus       Contoso Endpoint (on)\n"),
             "{text}"
         );
-        assert!(
-            text.contains("- Scrolling, the longest frame: graph 6.0 ms (2 frames), lists 2.0 ms (1 frames), limit 50 ms: pass"),
-            "{text}"
-        );
-        assert!(
-            text.contains("- Clicks, the window stopped at most: stage 3.0 ms, discard 120 ms, limit 100 ms: FAIL"),
-            "{text}"
-        );
-        assert!(
-            text.contains("discard: its question's guard read 35 ms"),
-            "{text}"
-        );
-        assert!(text.contains("Note: no diff to open"), "{text}");
-        // Short enough to paste in a chat.
-        assert!(text.lines().count() <= 14, "{text}");
+        assert!(text.contains("\nNotes\n  - no diff to open\n"), "{text}");
+        assert!(text.ends_with(&format!("{NOTHING_CHANGED}\n")), "{text}");
     }
 
     #[test]
     fn what_was_not_measured_is_said() {
-        let text = Report {
+        let shown = Report {
             ctrlgit: "0.31.0, debug build".to_string(),
             status: Some(StatusTimes {
                 in_process: Err("index.sparse".to_string()),
@@ -873,22 +1367,27 @@ mod tests {
             }),
             ..Report::default()
         }
-        .text();
-        assert!(
-            text.contains("- Open until the graph is drawn: not measured"),
-            "{text}"
+        .shown();
+        let said: Vec<(&str, &str, &str)> = shown
+            .rows
+            .iter()
+            .map(|row| (row.measure.as_str(), row.value.as_str(), row.result()))
+            .collect();
+        assert_eq!(
+            said,
+            vec![
+                ("1. Open until the graph is drawn", "not measured", "-"),
+                ("2. Status read again", "not compared", "-"),
+                ("3. Scrolling, the longest frame", "not measured", "-"),
+                ("4. Clicks, the window stopped at most", "not measured", "-"),
+            ]
         );
-        assert!(
-            text.contains("in process could not read it (index.sparse), git status 50 ms (median of 1): not compared"),
-            "{text}"
-        );
-        assert!(
-            text.contains("Scrolling the graph and the lists: not measured"),
-            "{text}"
-        );
-        assert!(
-            text.contains("Clicks (stage, discard, diff): not measured"),
-            "{text}"
+        assert_eq!(
+            shown.rows[1].details,
+            vec![
+                "in process could not read it (index.sparse)".to_string(),
+                "git status 50 ms (median of 1)".to_string()
+            ]
         );
     }
 
@@ -898,10 +1397,13 @@ mod tests {
         if let Some(Ok(tracked)) = report.facts.as_mut().map(|f| &mut f.tracked) {
             tracked.count = 1_234;
         }
-        let text = report.text();
-        assert!(
-            text.contains("(set for 100,000 tracked files; this repository has 1,234)"),
-            "{text}"
+        assert_eq!(
+            report.shown().scope,
+            "Criterion 3 of CtrlGit 1.0, set for 100,000 tracked files (this repository has 1,234)"
+        );
+        assert_eq!(
+            full_report().shown().scope,
+            "Criterion 3 of CtrlGit 1.0, set for 100,000 tracked files"
         );
     }
 
@@ -916,6 +1418,52 @@ mod tests {
         assert!(said.contains("at '<repository>'"), "{said}");
         let said = scrub("could not read /srv/work/repo/.git/index", "/srv/work/repo");
         assert_eq!(said, "could not read <repository>/.git/index");
+    }
+
+    #[test]
+    fn large_repo_performance_report__a_windows_path_is_scrubbed_as_git_writes_it() {
+        assert_eq!(
+            as_written(std::path::Path::new(r"\\?\C:\src\main\.git\worktrees\wt")),
+            r"C:\src\main\.git\worktrees\wt"
+        );
+        assert_eq!(
+            as_written(std::path::Path::new(r"\\?\UNC\server\share\main\.git")),
+            r"\\server\share\main\.git"
+        );
+        let said = scrub_places(
+            "fatal: C:/src/main/.git/worktrees/wt/index: index file open failed",
+            [(
+                as_written(std::path::Path::new(r"\\?\C:\src\main\.git\worktrees\wt")),
+                "<repository's git folder>",
+            )]
+            .into_iter(),
+        );
+        assert_eq!(
+            said,
+            "fatal: <repository's git folder>/index: index file open failed"
+        );
+    }
+
+    #[test]
+    fn large_repo_performance_report__a_multi_line_error_stays_under_its_line() {
+        let shown = Report {
+            ctrlgit: "0.32.0".to_string(),
+            status: Some(StatusTimes {
+                in_process: Err("first line\nsecond line".to_string()),
+                git: Ok(Samples(vec![ms_(50)])),
+            }),
+            notes: vec!["a note\nits second line".to_string()],
+            ..Report::default()
+        };
+        let text = shown.text();
+        assert!(
+            text.contains("\n     in process could not read it (first line\n     second line)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n  - a note\n    its second line\n"),
+            "{text}"
+        );
     }
 
     #[test]

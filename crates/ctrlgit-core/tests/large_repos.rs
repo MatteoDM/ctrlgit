@@ -1,6 +1,8 @@
 //! Very large repositories: partial, sparse and shallow clones, the folders of a sparse
 //! checkout changed afterwards, and the reads (status, the file list, diffs) that must stay
-//! right in a sparse checkout, with or without a sparse index.
+//! right in a sparse checkout, with or without a sparse index; and what the Performance Report
+//! says of one.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 mod common;
 
@@ -523,4 +525,38 @@ fn a_shallow_clone_from_a_plain_path_is_shallow() {
         "the clone has the whole history"
     );
     assert_eq!(git(&target, &["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+/// The release review of 0.31, minor 15: a linked worktree's index that cannot be read (on
+/// Windows, held open by an antivirus) is named by git and by gix inside the main working
+/// tree's git folder; the report says neither folder.
+#[test]
+fn large_repo_performance_report__a_linked_worktrees_git_folder_is_not_named() {
+    let scratch = Scratch::new("perf_worktree");
+    let main = scratch.0.join("client-acme-main");
+    fs::create_dir_all(&main).unwrap();
+    source_repo(&main);
+    let linked = scratch.0.join("wt");
+    git(
+        &main,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "topic"],
+    );
+    let index = main.join(".git").join("worktrees").join("wt").join("index");
+    fs::remove_file(&index).unwrap();
+    fs::create_dir(&index).unwrap();
+
+    let root = linked.to_str().unwrap();
+    let facts = ctrlgit_core::perf_report::read_facts(root);
+    let tracked = facts.tracked.expect_err("an index that cannot be read");
+    let status = ctrlgit_core::perf_report::time_status_reads(root, 1, &|| false, &|| {})
+        .expect("not stopped");
+    let git = status.git.expect_err("git cannot read the index");
+    for error in [&tracked, &git] {
+        assert!(!error.contains("client-acme-main"), "{error}");
+    }
+    // git names the index inside the main working tree's git folder.
+    assert!(git.contains("<repository's git folder>"), "{git}");
+    if let Err(in_process) = &status.in_process {
+        assert!(!in_process.contains("client-acme-main"), "{in_process}");
+    }
 }
