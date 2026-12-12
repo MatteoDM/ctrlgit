@@ -124,9 +124,9 @@ Before git throws files away, exactly the files it is about to throw away move t
 of the system (the `trash` crate: `IFileOperation`, `NSFileManager`, the freedesktop.org trash). If the bin refuses, git
 does not run. `ctrlgit.discard.moveToTrash` (on by default) turns it off.
 
-Why: "As GitHub Desktop does"; a discard cannot be undone with git.
+Why: "As Client F does"; a discard cannot be undone with git.
 
-Rejected: a call to the bin per file, and binning a discard of lines or hunks (GitHub Desktop does not either).
+Rejected: a call to the bin per file, and binning a discard of lines or hunks (Client F does not either).
 
 Cost: at most two more git commands per discard and a thread of its own for COM; the bin is slow (10 to 25 ms a file
 on Windows, roadmap) and can stop halfway (a *Hard Reset* with a file held open on Windows), which the message must
