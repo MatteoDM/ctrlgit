@@ -166,9 +166,11 @@ Writes the Output over the working file and stages it, which marks the conflict 
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `ctrlgit-core/tests/test_conflict_ops.rs::edited_conflict_resolution_is_written_and_staged`,
   `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`.
-- **Differs**: `git add` runs on the window's thread (`crates/ctrlgit-ui/src/app/graph_tab.rs:536`), where the
-  `performance` and `feature-completeness` skills want a write in `queue_local_job`; the sides and the restart already
-  run in the queue (`conflict.use-side`).
+- **Differs**: `git add` runs on the window's thread (`save_conflict_resolution_with`,
+  `crates/ctrlgit-ui/src/app/graph_tab.rs`), where the `performance` and `feature-completeness` skills want a write in
+  `queue_local_job`; the sides and the restart already run in the queue (`conflict.use-side`). On Windows with an
+  antivirus the window stops about 100 ms to 1 s for that process. Done when it goes through the queue with the same
+  follow-up (`ConflictKept`), the next conflict opens after the job, and the e2e tests wait for it.
 
 Acceptance:
 
@@ -205,9 +207,10 @@ still has conflict markers.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed`,
   `ctrlgit-core/tests/test_conflict_ops.rs::leftover_markers_block_mark_resolved_until_confirmed`,
   `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`.
-- **Differs**: `git add` of every file runs on the window's thread (`crates/ctrlgit-ui/src/app/conflicts.rs:466`,
-  `mark_conflicts_resolved_now` at line 499), so **Mark all resolved** over many files stops the window while git
-  works (`performance` skill).
+- **Differs**: `git add` of every file runs on the window's thread (`while_no_write`, then
+  `mark_conflicts_resolved_now` in `crates/ctrlgit-ui/src/app/conflicts.rs`), so **Mark all resolved** over many files
+  stops the window while git works (`performance` skill). Done as for `conflict.save`: through the queue, with the
+  same follow-up.
 
 Acceptance:
 
@@ -402,7 +405,7 @@ when no conflict marker is left.
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_a_merge_tool_closing_frees_only_its_own_file`,
   `ctrlgit-ui/src/modals/command_palette.rs::switched_off_features_and_missing_tools_say_why`.
 - **Differs**: the `git add` once the tool closed runs on the window's thread
-  (`crates/ctrlgit-ui/src/app/conflicts.rs:840`), as for `conflict.mark-resolved`.
+  (`finish_merge_tool`, `crates/ctrlgit-ui/src/app/conflicts.rs`), as for `conflict.mark-resolved`.
 
 Acceptance:
 

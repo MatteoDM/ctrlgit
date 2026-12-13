@@ -276,7 +276,7 @@ With lines selected:
 - **How it works under the hood**:
   CtrlGit constructs an in-memory unified patch preserving the exact line offset headers and executes:
   - `git apply --cached` (for staging selected lines without affecting unselected lines)
-  - `git apply --reverse` (for discarding selected lines in the working copy safely)
+  - `git apply --reverse` (for discarding selected lines in the working tree safely)
 
   A removed line and the added line beside it stay together in the patch, so what is staged, unstaged or discarded lands where its row is: staging the first of two modified lines gives the new first line followed by the old second one, never the other way round. An unselected removed line stays in the index; an unselected added line stays in the file. Lines keep their exact bytes, line endings (`\r\n`) and trailing whitespace included.
 
@@ -349,7 +349,7 @@ Every stash is rendered in the graph as a distinct dashed purple branch off its 
 ### Patch Files
 
 - **Export a commit** (its menu, *Export Commit → As Patch...*, or a reflog entry): a commit with one parent is written as `git format-patch -1` writes it, a mail with its author and message that *Apply as Commit* commits again.
-- **Export a stash**: its changes against the commit it was saved on, untracked files included (`git stash show -p --include-untracked`). Git's `format-patch` cannot write a stash (it skips merges, and a stash is one), so this is a plain diff, applied to a working copy.
+- **Export a stash**: its changes against the commit it was saved on, untracked files included (`git stash show -p --include-untracked`). Git's `format-patch` cannot write a stash (it skips merges, and a stash is one), so this is a plain diff, applied to a working tree.
 - **Export a merge commit**: its changes against its first parent, a plain diff too. The dialog says so for a stash or a merge before anything is written.
 - **Export working changes** (the *Uncommitted changes* row's menu, or *Git: Export Working Changes as Patch…*): staged and unstaged changes against HEAD, and with **Include untracked files** (on by default) the new files not yet added, never the ignored ones. A folder that is a Git repository of its own is left out, as `git stash -u` leaves it out (a patch cannot carry it), and the dialog names it. Nothing is staged or changed to do it, and the patch file itself is left out when it is saved in the working tree.
 - Patches are written with git's own `a/` and `b/` prefixes, without colors or external diff programs, whatever `diff.noprefix`, `diff.mnemonicPrefix`, `diff.relative`, `diff.external`, `color.ui` or `format.coverLetter` say, so git applies them on any machine. A relative destination is in the repository's top folder; nothing to export is said, and no empty file is written.

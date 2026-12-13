@@ -510,6 +510,9 @@ Saves a stash's changes, untracked files included, as a patch file to apply to a
   `ctrlgit-core/tests/patch_files.rs::a_stash_is_exported_as_its_own_changes_untracked_files_included_not_its_base_commit`,
   `ctrlgit-core/tests/patch_files.rs::a_stash_named_by_its_ref_and_one_without_untracked_files_are_exported_too`,
   `ctrlgit-core/tests/patch_files.rs::a_stash_patch_applies_beside_unstaged_changes_with_the_3_way_fallback_on`.
+- **Differs**: the dialog's note and the tooltip of *Export Stash as Patch...* (`app/prompt_modal.rs`,
+  `graph/canvas.rs`, `sidebar/mod.rs`) say "apply it to a working copy", where the window and the glossary say
+  *working tree* (decision D26).
 
 Acceptance:
 

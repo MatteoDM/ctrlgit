@@ -98,6 +98,52 @@ Tra parentesi, i client che ce l'hanno.
   una sottocartella (una dozzina di accessi al disco ciascuna, che l'antivirus rallenta; al più
   256, solo per cartelle di 64 file tracciati o più). Ferma la 1.0 (criterio 3).
 
+### Le milestone della specifica
+
+Le lacune della specifica in [`docs/spec/`](spec/README.md) (le schede che differiscono dal codice, le
+regole *Target*, i rischi) sono nelle milestone di [`docs/spec/roadmap.md`](spec/roadmap.md): qui una
+voce per milestone, per deciderle come le altre (decisione di Matteo del 12/12/2026). Un difetto che ha
+una scheda vive solo nella sua riga **Differs**, non qui; un difetto senza scheda è una voce di questa
+roadmap, e [`risks.md`](spec/risks.md) rimanda a lei. Le schede sono controllate contro il codice nella
+fase 6 della 0.32 ([`reviews/PASSATA_SPECIFICA_0.32.md`](reviews/PASSATA_SPECIFICA_0.32.md)). M0, il
+controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
+
+- [ ] **M1 — Niente si perde senza chiedere** ([M1](spec/roadmap.md#m1--nothing-lost-without-asking)):
+  11 schede, i rischi RS1, RS2 e RS9. L'*Undo* di un hard reset che dice di aver rimesso i file
+  quando non lo ha fatto, le azioni distruttive o sul remoto sbagliato senza la conferma promessa, i
+  messaggi sbagliati dopo uno stash applicato in conflitto o una ricerca dei commit persi annullata, il
+  cherry-pick che resta un rebase ma si chiama cherry-pick nella finestra (D27, era la voce *Il cherry-pick
+  fermo su un conflitto si chiama Rebase Conflicts*). **M.**
+- [ ] **M2 — Impostazioni che non si perdono mai**
+  ([M2](spec/roadmap.md#m2--settings-that-are-never-lost)): 3 schede, i rischi RS3 e RS13. Il
+  `config.json` illeggibile sovrascritto con i valori di partenza, più istanze senza lock, i test che
+  leggono la configurazione git dello sviluppatore. Serve prima la risposta di Matteo a Q4–Q6 di
+  [`decisions.md`](spec/decisions.md#open-questions). **M.**
+- [ ] **M3 — La finestra non aspetta mai** ([M3](spec/roadmap.md#m3--the-window-never-waits)): 14
+  schede, i rischi RS4, RS5 e RS14 (i budget). git e il disco ancora sul thread della finestra
+  (`commit.gpgSign` all'apertura, `rev-list --count`, la vista di un file letta per intero, il
+  `git add` di *Save*/*Mark resolved* e dello strumento esterno, rerere, tre schede di Settings, la
+  ricerca della CLI dell'AI), il blame disegnato per intero. Ogni carta con i numeri prima/dopo. **L.**
+- [ ] **M4 — Ogni azione nella palette** ([M4](spec/roadmap.md#m4--every-action-in-the-palette)): 20
+  schede, il rischio RS6. I comandi che mancano (reword, commit senza hook, rinomina e rimozione dei
+  remoti, tag, stash, patch, worktree, sottomoduli, *Cancel*, solo, cronologia dei file, modi del diff,
+  AI sui conflitti, credenziali salvate). **M.**
+- [ ] **M5 — La palette dice perché, ed esegue il codice del pulsante**
+  ([M5](spec/roadmap.md#m5--the-palette-says-why-and-runs-the-buttons-code)): 19 schede, i rischi RS7, RS8
+  e RS10. Comandi offerti quando non possono girare, interruttori senza On/Off, comandi che non fanno
+  ciò che fa il pulsante, `gh`/`glab`/`az` fuori dalla *Git Console*. Dopo M4. **M.**
+- [ ] **M6 — La guida dice il vero** ([M6](spec/roadmap.md#m6--the-guide-tells-the-truth)): 22 schede, il
+  rischio RS11. Per ognuna si sceglie se cambiare il codice o la guida; ci sono anche i testi che dicono
+  "Working Copy" invece di *working tree* (D26). **M.**
+- [ ] **Il confronto di tutte le 330 schede con il codice** (dalla fase 6 della 0.32, decisione di Matteo
+  del 13/12/2026: dopo, quando lo decide). La fase 6 ha controllato le 86 schede *Differs*, le regole
+  *Target* e i rischi, non le altre 244 schede riga per riga (funzione, punti d'ingresso, comandi git,
+  pericolo, undo, test, accettazione), né le funzionalità senza scheda (voci di menu, operazioni di
+  `ctrlgit-core::ops` chiamate dall'interfaccia). **Fatto quando** un documento in `docs/reviews/` dice per
+  ogni area che cosa è stato confrontato, che cosa è cambiato e che cosa resta, con il verdetto sulla
+  completezza secondo la skill `project-spec`, ogni funzionalità ha la sua scheda e `check.sh` dice *no
+  problems*; con una contro-revisione. Lettori in parallelo per area (skill `project-spec`). **L.**
+
 ### Media priorità
 
 - [ ] **La lettura in processo dello stato è più lenta nella 0.31.0 che nella 0.30.1 sul nodo
@@ -168,12 +214,6 @@ Tra parentesi, i client che ce l'hanno.
   ([`RICERCA_CONFLITTI_0.32.md`](reviews/RICERCA_CONFLITTI_0.32.md)). **Fatto quando** Matteo, sul suo
   repository grande con la 0.32, vede la vista aprirsi, o dice i passi che la lasciano chiusa e un test e2e
   li ripete. **S.**
-- [ ] **Il cherry-pick fermo su un conflitto si chiama *Rebase Conflicts*** (trovato nella fase 5 della
-  0.32). CtrlGit fa il cherry-pick con un rebase interattivo: il pannello dice *Rebase Conflicts* e
-  *Rebasing topic onto topic*, i bottoni *Continue Rebase* / *Abort Rebase*, dove la scheda
-  `operation.panel` promette *Cherry-pick Conflicts* e *Picking <source> onto <target>*. **Fatto quando** il
-  cherry-pick da *Reflog* o dal grafo fermo su un conflitto mostra titolo, sottotitolo e bottoni del
-  cherry-pick, con un test e2e (`operation_panel__…`). **S.**
 - [ ] **Lo scorrimento verticale dei pannelli del merge chiesto oltre i limiti** (fase 5 della 0.32). Il
   salto orizzontale dell'*Output* veniva da uno scorrimento chiesto oltre i limiti, che egui disegna per un
   fotogramma prima di riportarlo dentro; lo scorrimento verticale sincronizzato fra A, B e *Output* non è
@@ -684,10 +724,6 @@ Tra parentesi, i client che ce l'hanno.
   - `// WIP` della riga delle modifiche nel grafo (trovato il 21/11/2026 provando le schede che
     non entrano): a 1100 px con lo zoom al 150% è tagliato al bordo invece di finire con "…"
     (`graph/canvas.rs`: solo il resto passa da `paint_elided`).
-- [ ] **La vista di un file della working tree legge per intero un file enorme sul thread
-  dell'interfaccia** (review 2026-11-26, B25): `load_editor_file` chiama `get_file_bytes` senza
-  limite (`u64::MAX`). Fatto: lettura su un thread, con un limite e il messaggio come per le altre
-  viste.
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Client B e Client A aprono la cartella in una scheda della finestra aperta (serve un canale tra i
@@ -910,17 +946,6 @@ Pull request e CI (dallo stesso piano):
   soglia toccata. **Fatto quando** si sa se sono regressioni (la stessa misura su un commit di fine
   ottobre) o riferimenti vecchi: nel primo caso la causa è corretta o spiegata, nel secondo la
   tabella della skill ha i numeri nuovi. **S.**
-
-- [ ] ***Save and mark resolved* e *Mark resolved* girano ancora sul thread della finestra**
-  (06/12/2026, dalla sessione che ha portato i lati di un conflitto e *Restart* nella coda del
-  repository). Il *Save* di una risoluzione a testo (`save_conflict_resolution_with`: scrive il
-  file e fa `git add`, 1 processo) e *Mark resolved* / *Mark all resolved* (`while_no_write`,
-  un `git add` per lotto) lanciano git al clic come prima; i lati, la base, il lato che cancella e
-  *Restart* passano invece da `queue_local_job_in`. Su Windows con l'antivirus la finestra si
-  ferma per quel processo (circa 100 ms–1 s). Lasciati fuori perché il brief nominava solo i lati
-  e *Restart*, e gli e2e di *Save* e *Mark resolved* (molti) leggono subito dopo il clic.
-  **Fatto quando** anche questi passano dalla coda con lo stesso seguito (`ConflictKept`), il
-  conflitto successivo si apre dopo, e gli e2e aspettano il lavoro.
 
 - [ ] ***Restart* offerto prima di aver risolto qualcosa** (06/12/2026, seconda contro-revisione
   della fase 3 del piano dei residui; [`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 17: in un modify/delete
@@ -1689,10 +1714,13 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - **Costi per frame della sidebar e dell'albero dei file**: con 9.399 ref la sidebar visita
   ancora tutte le righe aperte (1,8 ms); con 50.001 file l'albero confronta la lista a ogni
   frame (0,7 ms). La versione completa tocca sezioni, cartelle e drag and drop.
-- **Letture al clic sul thread UI**: solo le sonde del file system della fiducia all'apertura di un
-  repository (`trust_key`, `check_key`: nessun processo git). `file_at_revision`, `commit_message`, i
-  piani di cherry-pick e rebase, il reflog, `reword_impact` e il controllo di fiducia girano su un
-  thread (`app/click_reads.rs`, da `71fecc86` dell'08/11/2026 e `aedb684d` del 13/11/2026).
+- **Letture al clic sul thread UI**: `file_at_revision`, `commit_message`, i piani di cherry-pick e
+  rebase, il reflog, `reword_impact` e il controllo di fiducia girano su un thread
+  (`app/click_reads.rs`, da `71fecc86` dell'08/11/2026 e `aedb684d` del 13/11/2026); le sonde del file
+  system della fiducia all'apertura di un repository (`trust_key`, `check_key`: nessun processo git)
+  restano sul thread della finestra. Non è l'unico caso: git e il disco che girano ancora sul thread
+  della finestra sono il rischio RS4 della specifica, carta per carta, nella milestone M3 (voce
+  *Le milestone della specifica* qui sopra).
 - **Annulla su Windows**: forzato (`taskkill /F`), può lasciare un lock che l'app poi propone di
   togliere.
 - **Diff per righe**: CtrlGit usa l'algoritmo di git (`diff.algorithm`), non quello di Client K.

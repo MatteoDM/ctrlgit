@@ -54,6 +54,9 @@ commits it with its author and message (`git am`).
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_stopped_by_unstaged_changes_says_what_to_do`,
   `ctrlgit-core/tests/patch_files.rs::a_patch_already_applied_is_said_to_commit_nothing`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`.
+- **Differs**: the radio says *Apply to Working Copy (git apply)* (`app/prompt_modal.rs`) and a commit refused as a
+  plain diff says "apply it to the working copy instead" (`ops/patch.rs`), where the window and the glossary say
+  *working tree* (decision D26).
 
 Acceptance:
 
@@ -133,7 +136,9 @@ commits again), a merge as its changes against its first parent, a stash as its 
   `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`.
 - **Differs**: there is no palette command to export `HEAD` (or the selected commit) as a patch, a target that needs no
   mouse (`feature-completeness` rule 1); the patch group of `PaletteCommand::ALL`,
-  `crates/ctrlgit-ui/src/modals/command_palette.rs:587-589`, has Apply, the working changes and the archive only.
+  `crates/ctrlgit-ui/src/modals/command_palette.rs:587-589`, has Apply, the working changes and the archive only. The
+  note for a merge commit (`MERGE_PATCH_NOTE`) says "Apply it to a working copy", where the window and the glossary
+  say *working tree* (decision D26).
 
 Acceptance:
 
@@ -177,6 +182,8 @@ staging or changing anything.
   `ctrlgit-core/tests/patch_files.rs::nothing_to_export_is_said_and_no_empty_file_is_written`,
   `ctrlgit-core/tests/patch_files.rs::a_nested_repository_is_left_out_of_the_working_tree_patch`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_the_working_changes_export_says_and_lets_untracked_files_out`.
+- **Differs**: the dialog's note says "a plain diff to apply to a working copy" (`app/prompt_modal.rs`), where the
+  window and the glossary say *working tree* (decision D26).
 
 Acceptance:
 

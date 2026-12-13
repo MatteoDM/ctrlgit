@@ -2235,6 +2235,7 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
 
     #[test]
@@ -2297,7 +2298,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
     fn conflict_resolve__the_old_hide_sidebar_key_is_read_and_fill_window_saved() {
         let (config, changed) = parse_config(r#"{"ctrlgit.ui.theme":"dark-plus"}"#);
         assert!(config.conflicts_fill_window && !changed, "on by default");

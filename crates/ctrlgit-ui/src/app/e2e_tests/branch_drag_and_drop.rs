@@ -1,7 +1,7 @@
 //! The drop menu of a branch dragged onto another (`branch.drag-and-drop`), with real git: each
 //! entry names the branch it changes, the branch behind is fast-forwarded whichever way it was
 //! dragged, and a force push asks first (decision of Q13).
-#![allow(non_snake_case)]
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
