@@ -401,6 +401,11 @@ enum ChipContent {
     Count(usize),
 }
 
+/// The id of a label's chip, which its menu is kept open under (`popup::context_menu`).
+fn ref_chip_id(ui: &Ui, row: &Row, salt: &str, label: RefLabel) -> egui::Id {
+    ui.make_persistent_id((row.hash.as_str(), salt, label.accessible_name()))
+}
+
 /// Paints one label in `rect`, with its menu, clicks and drag and drop, and its tooltip when
 /// `tooltip` (in the expanded list a tooltip would cover the labels under it).
 #[allow(clippy::too_many_arguments)]
@@ -424,7 +429,7 @@ fn ref_label_chip(
     } else {
         Sense::click()
     };
-    let id = ui.make_persistent_id((row.hash.as_str(), salt, label.accessible_name()));
+    let id = ref_chip_id(ui, row, salt, label);
     let resp = ui.interact(rect, id, sense);
     let current = match label {
         RefLabel::Head { .. } => Some(true),
@@ -553,7 +558,7 @@ fn ref_label_chip(
             }
         }
         RefLabel::Tag(t) => {
-            crate::popup::context_menu(&resp, resp.id, |ui| {
+            crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 action = action.take().or(tag_menu(ui, t, row, state))
             });
             if resp.double_clicked() {
@@ -563,7 +568,7 @@ fn ref_label_chip(
             }
         }
         RefLabel::RemoteTag(t) => {
-            crate::popup::context_menu(&resp, resp.id, |ui| {
+            crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 action = action.take().or(remote_tag_menu(ui, t))
             });
             if resp.clicked() {
@@ -713,10 +718,32 @@ fn paint_ref_cell(
     }
 }
 
+/// The list of a commit's labels open over the Branch / Tag column on the last frame
+/// ([`expanded_ref_labels`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpandedRefs {
+    /// The commit whose labels it lists.
+    pub hash: String,
+    /// Where the list was drawn.
+    pub rect: Rect,
+    /// The menu of one of its labels is open: the list stays while the pointer goes to it.
+    pub menu_open: bool,
+}
+
+impl ExpandedRefs {
+    /// Whether the list stays open on this frame: the pointer is on it or the menu of one of
+    /// its labels is open. Any other menu (a commit's, opened before the pointer came to the
+    /// labels) does not keep it: two lists open at once took turns in the one place that
+    /// remembers the open list, and the second flipped open and shut on every frame.
+    pub fn stays_open(&self, pointer: Option<egui::Pos2>) -> bool {
+        self.menu_open || pointer.is_some_and(|p| self.rect.contains(p))
+    }
+}
+
 /// Every label of a commit, one under the other over its cell, opened when the
-/// pointer is on a commit's labels: the names whole (up to a limit) and each label usable. The
-/// first one lands on the one the cell shows. Returns the list's rect, to keep it open while the
-/// pointer is on it.
+/// pointer is on a commit's labels: the names whole (up to a limit, the whole name in the
+/// tooltip of one longer) and each label usable. The first one lands on the one the cell
+/// shows. Returns the list, to keep it open while the pointer is on it.
 #[allow(clippy::too_many_arguments)]
 fn expanded_ref_labels(
     ui: &Ui,
@@ -726,7 +753,7 @@ fn expanded_ref_labels(
     repo: &RepoState,
     state: &GraphCanvasState,
     row: &Row,
-) -> (Rect, Option<GraphAction>) {
+) -> (ExpandedRefs, Option<GraphAction>) {
     let chip_h = ui_px(18.0);
     let margin = 3.0;
     let widest = labels
@@ -741,8 +768,10 @@ fn expanded_ref_labels(
         cell.center().y - chip_h / 2.0 - margin,
     );
     let mut action = None;
+    let mut menu_open = false;
+    // Under the menus (a commit's, opened before the pointer came here), never over them.
     let area = egui::Area::new(ui.make_persistent_id(("refs_expanded", row.hash.as_str())))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Middle)
         .fixed_pos(anchor)
         .constrain(true)
         .show(ui.ctx(), |ui| {
@@ -757,6 +786,9 @@ fn expanded_ref_labels(
                     for label in labels {
                         let (_, rect) = ui.allocate_space(vec2(width, chip_h));
                         let painter = ui.painter().with_clip_rect(rect.expand(1.0));
+                        // Only a name shortened here has a tooltip: on the others it would
+                        // cover the labels under it.
+                        let shortened = label.natural_width(ui) > width + 0.5;
                         let clicked = ref_label_chip(
                             ui,
                             &painter,
@@ -765,16 +797,25 @@ fn expanded_ref_labels(
                             ChipContent::Name,
                             lane,
                             "expanded",
-                            false,
+                            shortened,
                             repo,
                             state,
                             row,
                         );
                         action = clicked.or(action.take());
+                        menu_open |= crate::popup::context_menu_open(
+                            ui.ctx(),
+                            ref_chip_id(ui, row, "expanded", *label),
+                        );
                     }
                 });
         });
-    (area.response.rect, action)
+    let list = ExpandedRefs {
+        hash: row.hash.clone(),
+        rect: area.response.rect,
+        menu_open,
+    };
+    (list, action)
 }
 
 /// The menu of a remote branch's label.
@@ -1692,9 +1733,9 @@ pub struct GraphCanvasState {
     /// The Branch / Tag column, left of the graph (`ctrlgit.graph.refsWidth`, `.showRefs`).
     pub refs_width: f32,
     pub show_refs: bool,
-    /// The commit whose labels are open in a list over the Branch / Tag column, and that list's
-    /// rect last frame: it stays open while the pointer is on it or one of its menus is open.
-    pub refs_expanded: Option<(String, Rect)>,
+    /// The list of a commit's labels open over the Branch / Tag column last frame: it stays
+    /// open while the pointer is on it or one of its menus is open, and it is the only one.
+    pub refs_expanded: Option<ExpandedRefs>,
     pub author_width: f32,
     pub date_width: f32,
     pub sha_width: f32,
@@ -2905,7 +2946,13 @@ pub fn render_graph_canvas(
         scroll_area = scroll_area.vertical_scroll_offset(offset);
     }
 
-    let prev_expanded = state.refs_expanded.take();
+    // At most one list of labels is open: the one kept from last frame, else the one of the
+    // cell under the pointer.
+    let kept_expanded = state
+        .refs_expanded
+        .take()
+        .filter(|list| list.stays_open(ui.ctx().pointer_hover_pos()))
+        .map(|list| list.hash);
     let mut lanes_in_view = state.lanes_in_view;
     let scroll_out = scroll_area.show_rows(ui, ROW_HEIGHT, num_rows, |ui, row_range| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -3244,7 +3291,7 @@ pub fn render_graph_canvas(
 
                 // Full Context Menu on ENTIRE row: kept by the commit, not by the row's place,
                 // which a refresh moves when commits arrive on top.
-                crate::popup::context_menu(&resp, ("graph-commit", &row.hash), |ui| {
+                crate::popup::window_sized_context_menu(&resp, ("graph-commit", &row.hash), |ui| {
                     ui.set_min_width(260.0);
 
                     // If this commit is a stash, show dedicated Stash actions at the very top!
@@ -3992,16 +4039,16 @@ pub fn render_graph_canvas(
                             subject_x = cell_layout.right() + 6.0;
                         }
                         // The whole list opens on the cell, covering it, and stays open while the
-                        // pointer is on it or the menu of one of its labels is open.
-                        let open_before = prev_expanded.as_ref().is_some_and(|(hash, list)| {
-                            *hash == row.hash
-                                && (ui.ctx().pointer_hover_pos().is_some_and(|p| list.contains(p))
-                                    || egui::Popup::is_any_open(ui.ctx()))
-                        });
-                        if cell_layout.partial && (ui.rect_contains_pointer(cell) || open_before) {
+                        // pointer is on it or the menu of one of its labels is open; while it
+                        // does, no other opens.
+                        let open = match &kept_expanded {
+                            Some(hash) => *hash == row.hash,
+                            None => ui.rect_contains_pointer(cell),
+                        };
+                        if cell_layout.partial && open {
                             let (list, clicked) = expanded_ref_labels(ui, cell, &labels, label_color, repo, state, row);
                             action = clicked;
-                            expanded = Some((row.hash.clone(), list));
+                            expanded = Some(list);
                         } else {
                             let cell_painter = painter.with_clip_rect(cell.intersect(painter.clip_rect()));
                             action = paint_ref_cell(ui, &cell_painter, &cell_layout, &labels, label_color, repo, state, row);

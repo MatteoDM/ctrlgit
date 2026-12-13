@@ -12,6 +12,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **A cut branch label no longer flickers while a commit's menu is open**: with the menu open, the
+  pointer on a label shortened with "…" in the Branch / Tag column opened its list, and moving on to
+  another shortened label made that one open and close on every frame, too fast to see: the row only
+  looked darker, and the window redrew without pause. Only one list is open now, the one under the
+  pointer, kept while the pointer is on it or the menu of one of its labels is open; it opens under
+  an open menu, and a name too long for it is shortened there and whole on hover.
+- **Right-click menus that name a branch, a tag, a stash or a file are at most about 420 points wide**: the
+  menu of a remote branch, or a file's *Filter Graph by '…'* with a long path, was as wide as the
+  window. The menus of a commit and of its labels in the graph, of the sidebar's branches, tags,
+  stashes, remotes, submodules and worktrees (and their "…" buttons), of every file and folder, and the
+  *Pop* button's are now as wide as their longest entry up to 420 points (wider with a larger
+  interface font, narrower on a narrow window); a longer
+  entry is shortened with "…" and shown whole in a tooltip on hover, and a menu taller than the
+  window scrolls. A commit's menu with many branches on it ran past the bottom of the window,
+  its last entries out of reach.
+
 ## [0.32.0] - 2026-12-13
 
 ### Changed

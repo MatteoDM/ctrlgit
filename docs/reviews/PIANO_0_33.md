@@ -40,7 +40,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
-| 1 | Il menu del commit che sfarfalla sulle etichette tagliate, e i menu larghi quanto la finestra | S–M | da fare |
+| 1 | Il menu del commit che sfarfalla sulle etichette tagliate, e i menu larghi quanto la finestra | S–M | fatta: una sola lista di etichette aperta; i menu che nominano qualcosa larghi al massimo 420 punti, le voci intere al passaggio |
 | 2 | I modelli dell'AI chiesti al servizio, mai scritti nel codice; il nome scritto a mano passa com'è | M | da fare |
 | 3 | Lo strumento di merge e la fermata: i minori della 0.32, il *Clear* del file intero (prima la ricerca) | M | da fare |
 | 4 | Il trascinamento e lo stato aperto/chiuso: i minori della 0.32, il residuo di I1, le domande D3–D7 | M | da fare |
@@ -398,3 +398,16 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
      fisso nel codice. La ricerca la conferma e porta a Matteo solo ciò che la contraddice;
   5. **Codex e Copilot**: il piano non aveva una proposta, quindi la domanda resta aperta. La fase 2 la
      porta a Matteo con ciò che le due CLI accettano.
+- 13/12/2026, fase 1 (il menu del commit l'ha deciso Matteo; il resto è della fase, da confermare):
+  - **la causa** non era nel menu: era la lista delle etichette della colonna *Branch / Tag*, che restava
+    aperta finché un popup qualunque era aperto (anche il menu del commit). Con due liste aperte, il posto
+    che ricorda la lista aperta prendeva l'ultima riga disegnata, e quella sotto il puntatore si apriva e
+    si chiudeva a ogni fotogramma (circa il 314 % di CPU sul nodo Linux, contro lo 0 % dopo). Ora la lista
+    resta solo per il puntatore o per il menu di una delle sue etichette, ed è una sola;
+  - **il menu del commit** segue la stessa regola degli altri menu che nominano qualcosa (larghezza di
+    circa 420 punti, voci tagliate con "…" e intere nel tooltip, scorrimento dentro la finestra): Matteo ha
+    scelto così invece di tenere i nomi a capo, perché con molti rami il menu usciva dalla finestra;
+  - **la larghezza è quella della voce più lunga, fino a 420 punti** (al carattere di partenza, in
+    proporzione con *Interface Font Size*, meno sulla finestra stretta): un menu di voci corte resta
+    stretto. La prima versione li faceva tutti larghi 420; la contro-revisione l'ha notato e la fase
+    l'ha corretto. Anche i menu del pulsante "…" di submodule e worktree seguono la regola.

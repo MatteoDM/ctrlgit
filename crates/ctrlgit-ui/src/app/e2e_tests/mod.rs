@@ -2274,6 +2274,7 @@ mod large_repos;
 mod layout;
 mod markdown;
 mod markdown_limits;
+mod menus;
 mod merge_tool_window;
 mod open_state;
 mod palette;

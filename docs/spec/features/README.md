@@ -1,6 +1,6 @@
 # The catalog of features
 
-Every feature, one card each, 330 in all. The template and the rules of the cards are in the
+Every feature, one card each, 331 in all. The template and the rules of the cards are in the
 feature contract. This index is written by `catalog.py --index`: change a status here in the commit that
 earns it, and run the script again after adding or renaming a card; the statuses are kept. A card with a
 **Differs** line is *Differs*; when the line goes, it becomes *Documented*. The milestone is the roadmap's.
@@ -9,7 +9,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- |
 | [account.md](account.md) | Hosting accounts and credentials | 10 |
 | [ai.md](ai.md) | AI assistant | 6 |
-| [app.md](app.md) | The window and its tools | 15 |
+| [app.md](app.md) | The window and its tools | 16 |
 | [bisect.md](bisect.md) | Bisect | 4 |
 | [branch.md](branch.md) | Branches | 17 |
 | [changes.md](changes.md) | Working changes | 14 |
@@ -88,6 +88,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`app.update-check`](app.md#appupdate-check--check-for-a-new-version) | Check for a new version | Read | — | Documented |
 | [`app.material-file-icons`](app.md#appmaterial-file-icons--material-file-and-folder-icons) | Material file and folder icons | Derivation | — | Documented |
 | [`app.window-state`](app.md#appwindow-state--window-size-position-and-panel-widths-kept) | Window size, position and panel widths kept | Operation | — | Documented |
+| [`app.context-menus`](app.md#appcontext-menus--right-click-menus-that-name-what-they-act-on) | Right-click menus that name what they act on | View | — | Documented |
 
 ## Bisect
 

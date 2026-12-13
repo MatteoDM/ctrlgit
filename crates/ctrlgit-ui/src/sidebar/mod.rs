@@ -2786,7 +2786,7 @@ Push:  {push}"));
                             );
 
                             let resp = resp.on_hover_text(tooltip);
-                            crate::popup::context_menu(&resp, ("remote", &r_name_clone), |ui| {
+                            crate::popup::window_sized_context_menu(&resp, ("remote", &r_name_clone), |ui| {
                                 ui.set_min_width(200.0);
                                 ui.label(egui::RichText::new(format!("Remote: {r_name_clone}")).font(font_small()).color(text_dim()));
                                 ui.separator();
@@ -3465,9 +3465,9 @@ Right-click for options",
                     let menu_id = menu_btn.id.with("submodule_menu");
                     let mut chosen = None;
                     egui::Popup::menu(&menu_btn).id(menu_id).show(|ui| {
-                        chosen = submodule_menu(ui, sub, &sub_full_path, config);
+                        chosen = crate::popup::within_window(ui, |ui| submodule_menu(ui, sub, &sub_full_path, config));
                     });
-                    crate::popup::context_menu(&resp, ("submodule", &sub.path), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("submodule", &sub.path), |ui| {
                         chosen = submodule_menu(ui, sub, &sub_full_path, config);
                     });
                     let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id)
@@ -3679,7 +3679,7 @@ Right-click for options",
 
                     let tag_name = t.name.clone();
                     let tag_hash = t.hash.clone();
-                    crate::popup::context_menu(&resp, ("tag", &t.name), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("tag", &t.name), |ui| {
                         if let Some(action) = state.picks.menu(ui, PickKind::Tag, &tag_name, None) {
                             if action.is_some() {
                                 requested_action = action;
@@ -3828,7 +3828,7 @@ Right-click for options",
 
                     let tag_name = t.name.clone();
                     let on_origin = t.remotes.iter().any(|remote| remote == "origin");
-                    crate::popup::context_menu(&resp, ("remote-only-tag", &t.name), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("remote-only-tag", &t.name), |ui| {
                         if is_muted {
                             if ui.button(format!("\u{E220} Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
@@ -3952,9 +3952,9 @@ Right-click for options",
                     let menu_id = menu_btn.id.with("worktree_menu");
                     let mut chosen = None;
                     egui::Popup::menu(&menu_btn).id(menu_id).show(|ui| {
-                        chosen = worktree_menu(ui, wt, has_upstream(), config);
+                        chosen = crate::popup::within_window(ui, |ui| worktree_menu(ui, wt, has_upstream(), config));
                     });
-                    crate::popup::context_menu(&resp, ("worktree", &wt.path), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("worktree", &wt.path), |ui| {
                         chosen = worktree_menu(ui, wt, has_upstream(), config);
                     });
                     let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id)
@@ -4194,7 +4194,7 @@ Right-click for options",
                         "{} ({short_id}): {}\nCtrl+click or Shift+click to pick several, then Delete to drop them",
                         s.r#ref, s.message
                     ));
-                    crate::popup::context_menu(&resp, ("stash", &s.hash), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("stash", &s.hash), |ui| {
                         if let Some(action) = state.picks.menu(ui, PickKind::Stash, &s.r#ref, None) {
                             if action.is_some() {
                                 requested_action = action;

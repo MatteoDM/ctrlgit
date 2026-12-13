@@ -2368,7 +2368,7 @@ impl CtrlGitApp {
                             if resp.clicked() {
                                 folder_to_toggle = Some(path.clone());
                             }
-                            crate::popup::context_menu(&resp, ("compare-folder", path), |ui| {
+                            crate::popup::window_sized_context_menu(&resp, ("compare-folder", path), |ui| {
                                 if ui
                                     .button(if open {
                                         "Collapse Folder"
@@ -2855,7 +2855,7 @@ fn file_header(
     } else if h_resp.clicked() {
         clicked = Some(HeaderClick::Toggle);
     }
-    crate::popup::context_menu(&h_resp, ("compare-header", file_path), |ui| {
+    crate::popup::window_sized_context_menu(&h_resp, ("compare-header", file_path), |ui| {
         if ui
             .button(if is_collapsed {
                 "Expand File"
@@ -3047,7 +3047,7 @@ fn file_row_menu(
     } else {
         None
     };
-    crate::popup::context_menu(resp, ("compare-file", &file.path), |ui| {
+    crate::popup::window_sized_context_menu(resp, ("compare-file", &file.path), |ui| {
         if ui.button("Go to Diff").clicked() {
             action = Some(CompareFileMenuAction::JumpToDiff);
             crate::popup::close(ui);

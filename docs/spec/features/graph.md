@@ -144,7 +144,7 @@ lane's colour to the commit, so that many names do not push the message away.
 
 - **Kind**: View
 - **Function**: `commit_ref_labels`, `fit_ref_cell`, `ref_label_chip`, `ref_counter_chip`, `paint_ref_cell`,
-  `expanded_ref_labels` (`crates/ctrlgit-ui/src/graph/canvas.rs`).
+  `expanded_ref_labels`, `ExpandedRefs::stays_open` (`crates/ctrlgit-ui/src/graph/canvas.rs`).
 - **Implemented in**: `render_graph_canvas` (`graph/canvas.rs`); the chips' menus are `local_branch_menu`,
   `remote_branch_menu`, `tag_menu`, `remote_tag_menu`, `head_menu`.
 - **Entry points**: the chips of a row; the pointer on a commit's chips opens the list of all of them; right-click the
@@ -157,20 +157,25 @@ lane's colour to the commit, so that many names do not push the message away.
   or a tag (`branch.checkout`, `tag.` area); right-click opens the branch, tag or HEAD menu (*Create Branch Here...*,
   *Create Tag Here...* on a detached `HEAD`); dragging a branch chip onto another branch offers merge, rebase, push or
   compare (`branch.` drag and drop); a click on a tag only on a remote brings it back (`tag.` area).
+  The list of a commit's labels opens over its cell when the pointer is on the cell; it stays open while the pointer
+  is on it or the menu of one of its labels is open, and it is the only one open: the pointer on another commit's
+  labels closes it, whatever other menu is open (a commit's). It opens under the open menus; a name longer than the
+  list (`MAX_EXPANDED_REF_WIDTH`, 420 points at a 13-point interface font, in proportion with it) is shortened there and whole in its tooltip.
 - **Settings**: `ctrlgit.graph.showRefs` (default on; off, the chips go before the message, in up to 40 % of its
   room); `ctrlgit.graph.refsWidth` (default 170, 30 to 600; double-click on the edge toggles 30 and 170).
 - **Uses**: `graph.columns`, `graph.hide-ref` (a hidden branch has no chip, except the one checked out),
-  `graph.solo` (only the soloed refs have chips).
+  `graph.solo` (only the soloed refs have chips), `app.context-menus` (the menus of a commit and of its labels).
 - **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::a_narrowing_cell_shortens_the_label_then_shows_its_icon_then_the_count`,
   `graph/canvas.rs::a_commit_lists_the_checked_out_branch_first_and_folds_its_upstream_into_it`,
   `graph/canvas.rs::a_detached_head_commit_shows_head_label_first`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover`,
   `e2e_tests/branches.rs::e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels`,
-  `e2e_tests/branches.rs::e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message`.
+  `e2e_tests/branches.rs::e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message`,
+  `e2e_tests/menus.rs::graph_ref_labels__with_the_commit_menu_open_a_second_cut_label_opens_once_and_stays`.
 - **Differs**: the guide lists stashes last in the order of labels and says every label in the hover list works as
   on its own; the code never makes a stash a chip (`canvas.rs:299-302`, a stash has its own row), the list opens
-  only when the cell is shortened or has more than one label (`canvas.rs:3999`), a worktree chip only selects
-  (`canvas.rs:574-578`) and the `HEAD` chip has no double-click.
+  only when the cell is shortened or has more than one label (`canvas.rs:4048`), a worktree chip only selects
+  (`canvas.rs:586-590`) and the `HEAD` chip has no double-click.
 
 Acceptance:
 
@@ -183,6 +188,9 @@ Acceptance:
 - [ ] Unticking *Branch / Tag* in the headers' menu sets `ctrlgit.graph.showRefs` to false, removes the header
       *BRANCH / TAG* and draws the chip left of the subject.
 - [ ] A stash on a commit gives no `stash@{0}` chip.
+- [ ] With a commit's menu open, the pointer moved from one shortened label to another closes the first list and
+      opens the second once: frame by frame, each name is either shortened or whole, never both in turn, and the
+      window asks for no more frames once the pointer stops.
 
 ### `graph.select-commit` — Select commits
 

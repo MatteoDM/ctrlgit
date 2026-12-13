@@ -313,10 +313,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     Commits Selec…") e nessun messaggio di fine, e `rev-list --no-walk=unsorted --min-parents=2
     --stdin` gira due volte per azione (**Fatto quando** dopo il cherry-pick la selezione passa ai
     commit nuovi, o si svuota, con un messaggio di fine, e la lettura dei merge gira una volta);
-    minore 18, il menu contestuale dei rami remoti e "Filter Graph by …" con un percorso lungo sono larghi
-    quanto la finestra (regressione non verificata; **Fatto quando** il menu di `origin/feature` e
-    quello di un file con un percorso di 150 caratteri non superano circa 420 punti, con il testo
-    tagliato e intero al passaggio del mouse).
+    il minore 18 (i menu larghi quanto la finestra) l'ha fatto la fase 1 della 0.33.
 
   (I due errori di *File* trovati dalla regia, *New Repository Tab…* doppione di *Open Repository…* e
   *Check for Updates* fuori da *Help*, li ha corretti la fase 2b della 0.31.)
@@ -904,6 +901,14 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **I sottomenu dei menu che nominano qualcosa sono ancora larghi quanto il testo** (fase 1 della 0.33).
+  I menu di un commit, delle etichette, dei file e della sidebar sono larghi al massimo 420 punti, con le voci tagliate e
+  intere al passaggio del mouse (`popup::window_sized_context_menu`); i loro sottomenu (`ui.menu_button`) no:
+  *Stashes (N)* nel menu delle modifiche non salvate del grafo elenca `stash@{n} - <messaggio>`, e un
+  messaggio lungo fa il sottomenu largo quanto il messaggio, fino alla finestra. Anche il menu delle
+  modifiche non salvate (`graph-uncommitted-changes`) è rimasto un menu semplice. **Fatto quando** il
+  sottomenu di uno stash con un messaggio di 200 caratteri non supera circa 420 punti, con il messaggio
+  intero al passaggio del mouse. **S.**
 - [ ] **Una cartella chiusa si apre su ciò che si è appena creato o raggiunto** (dalla ricerca della fase 4
   della 0.32, [`reviews/RICERCA_ALBERI_0.32.md`](reviews/RICERCA_ALBERI_0.32.md); letto nel codice, non
   provato). Ora che ogni repository tiene le sue cartelle chiuse, un ramo creato in una cartella di rami

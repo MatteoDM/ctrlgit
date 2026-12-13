@@ -508,3 +508,36 @@ Acceptance:
 - [ ] A window unchanged since the last save writes nothing.
 - [ ] Maximized then minimized and closed, it reopens maximized and restores down to its earlier size and place.
 - [ ] Dragging the sidebar's edge to 300 points and letting go saves `ctrlgit.sidebarWidth: 300`.
+
+### `app.context-menus` — Right-click menus that name what they act on
+
+A menu whose entries name a branch, a tag, a stash or a path keeps a fixed width and stays inside the window, whatever
+the length of the name: a longer entry is cut and read whole on hover.
+
+- **Kind**: View
+- **Function**: `crate::popup::window_sized_context_menu(response, key, add_contents)`, `menu_width(ctx)`
+  (`crates/ctrlgit-ui/src/popup.rs`).
+- **Implemented in**: `popup.rs` (`within_window`, `cut_texts`, `whole_on_hover`); used by the menus of a commit and
+  of its labels (branch, remote branch, tag, remote tag; `graph/canvas.rs`), of the sidebar's branches, remote branches, remotes, submodules, tags, remote-only tags, worktrees and stashes,
+  and the menus of the submodules' and worktrees' "…" buttons (`sidebar/mod.rs`), of every file and folder (`inspector/file_tree.rs`, `inspector/mod.rs`,
+  `inspector/operation_panel.rs`, `app/compare_view.rs`) and of the *Pop* button (`app.rs`).
+- **Entry points**: right-click on any of those; the "…" button of a submodule or a worktree.
+- **Thread**: window; the body's texts cut with "…" are found among the shapes the menu drew this frame, only while
+  it is open.
+- **After**: the menu is as wide as its longest entry, up to `MENU_MAX_WIDTH` (420) points at the default interface
+  font size, in proportion with *Interface Font Size*, and at most the window's width less 40 points; an entry or a
+  label longer than that is cut with "…", and the pointer on it shows its whole text in a tooltip, after the entry's
+  own tooltip if it has one (the pointer elsewhere in the menu, on a separator or its margin, shows none). A
+  menu taller than the window scrolls inside it, from its top each time it opens.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/menus.rs::app_context_menus__a_remote_branch_and_a_long_path_keep_to_420_points_whole_on_hover`,
+  `e2e_tests/branches.rs::e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window`.
+
+Acceptance:
+
+- [ ] At 1600×1000 and the default font, the menu of `origin/feature`'s label and a file's menu in Compare with a
+      path of 150 characters are at most 420 points wide (they were as wide as the window); a tag's menu of short
+      entries stays narrower.
+- [ ] *Filter Graph by '<that path>'* is cut with "…", and the pointer resting on it shows it whole; resting on the
+      menu's margin beside it, it shows no tooltip.
+- [ ] At 800×600 and the largest font, a branch's menu with a long name stays inside the window and scrolls to
+      *Delete Branch*.
