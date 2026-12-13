@@ -142,7 +142,14 @@ message typed in the panel.
 - **Asks**: nothing.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
-  then `git rebase --continue` (`GIT_EDITOR=true`). A cherry-pick or revert with a typed message: `git commit
+  then `git rebase --continue` (`GIT_EDITOR=true`); a step a hook refused, which git before 2.56 puts back at the top
+  of the todo list with its changes staged, is first made the stop git 2.56 makes of it (its line taken off the todo,
+  `message` and `stopped-sha` written where git did not write them: 2.39 does, and still puts it back), only when every
+  file that commit changes is staged, those it adds as it has them (a pick git could not start is put back too, with
+  the user's own changes staged)
+  and, before 2.43, when the step is both in `done` and on the todo list (a conflict stop before a pick of the same
+  commit is not). A cherry-pick
+  or revert with a typed message: `git commit
   --no-edit --cleanup=whitespace`, then `git cherry-pick --continue` / `git revert --continue` if it is still in
   progress. A patch: `git am --continue`.
 - **Thread**: *background* (`run_git_action_async`, thread `ctrlgit-git-action`), cancellable from the action bar.
@@ -162,7 +169,9 @@ message typed in the panel.
   except a merge).
 - **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
   `conflict.resolve`.
-- **Tested by**: `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,
+- **Tested by**: `tests/rebase_rescheduled_step.rs::operation_continue_operation__keeps_a_second_pick_of_the_commit_stopped_on`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__never_takes_a_pick_git_could_not_start_for_one_a_hook_refused`,
+  `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,
   `app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
   `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`,

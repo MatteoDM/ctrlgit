@@ -223,8 +223,8 @@ amend or a force push changed.
 - **Asks**: the window *Range-Diff*: *Old version* (`<branch>@{1}`, or the upstream), *New version* (the branch),
   *Since* (the main line: a local `main`, `master`, `trunk` or `develop`, its remote branch when the local one is
   behind, else the same on a remote; empty, where they part); **Compare** or `Enter`.
-- **Plan**: `git range-diff --no-color --abbrev=40 <since> <old> <new>`; *Since* empty:
-  `git range-diff --no-color --abbrev=40 <old>...<new>`.
+- **Plan**: `git -c core.abbrev=no range-diff --no-color <since> <old> <new>`; *Since* empty:
+  `git -c core.abbrev=no range-diff --no-color <old>...<new>` (`core.abbrev`: Git 2.39's rows ignore `--abbrev`).
 - **Thread**: *background* (`read_then_in`, *Comparing…*); an older answer is dropped; it cannot be cancelled. The pairs
   and the difference are virtualized.
 - **After**: *N the same, N changed, N only in the old version, N only in the new one*; each pair `=` the same, `!`

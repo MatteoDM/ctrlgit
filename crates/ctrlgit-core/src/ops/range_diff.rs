@@ -43,7 +43,10 @@ pub fn range_diff(
     not_an_option(old, "revision")?;
     not_an_option(new, "revision")?;
     let symmetric;
-    let mut args = vec!["range-diff", "--no-color", "--abbrev=40"];
+    // Full ids with every git: Git 2.39 abbreviates the rows of `range-diff` to `core.abbrev`
+    // whatever `--abbrev` says (2.42 follows `--abbrev`), and `no` is the whole id (64
+    // characters with SHA-256).
+    let mut args = vec!["-c", "core.abbrev=no", "range-diff", "--no-color"];
     match base {
         Some(base) => {
             not_an_option(base, "revision")?;
@@ -58,7 +61,7 @@ pub fn range_diff(
     Ok(parse_range_diff(&output))
 }
 
-/// Reads `git range-diff --no-color --abbrev=40` output: a row per pair, and under a changed one
+/// Reads `git -c core.abbrev=no range-diff --no-color` output: a row per pair, and under a changed one
 /// its interdiff, indented by four spaces.
 pub fn parse_range_diff(output: &str) -> Vec<RangeDiffPair> {
     let mut pairs: Vec<RangeDiffPair> = Vec::new();

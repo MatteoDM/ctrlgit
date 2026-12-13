@@ -230,14 +230,25 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
   `ops/working_tree_guard.rs`, which reads first what it must keep and says what goes. *Source:
   `docs/ARCHITECTURE.md` §5.3.* *Enforced: `cargo test -p ctrlgit-core --test working_tree_rewrites`
   (`only_the_guard_throws_away_or_rewrites_the_working_tree`).*
-- **R9.6** The git versions CtrlGit depends on are named constants: `RECOMMENDED_GIT` (2.45, the oldest tested),
-  `UPDATE_REFS_GIT` and `MERGE_TREE_GIT` (2.38), `MERGE_TREE_TREES_GIT` (2.44), `PULL_AUTOSTASH_GIT` (2.51),
+- **R9.6** The git versions CtrlGit depends on are named constants: `RECOMMENDED_GIT` (2.39, the oldest tested),
+  `UPDATE_REFS_GIT` and `MERGE_TREE_GIT` (2.38), `MERGE_TREE_TREES_GIT` (2.45), `PULL_AUTOSTASH_GIT` (2.51),
   `MAINTENANCE_GIT` (2.30). An older git runs with a warning, never a block; what it lacks fails with a sentence naming
   the version needed. *Source: decision D17; `crates/ctrlgit-core/src/ops/tools.rs`.*
   *Followed.*
-- **R9.7** The working tree's guard and the git semantics rules pass with the oldest tested git (2.45.4) and the
-  newest released one; a new git release is run before the next release. *Source: `docs/DEVELOPMENT.md`, *Testing
+- **R9.7** The working tree's guard and the git semantics rules pass with the oldest tested git (2.39.5), Ubuntu
+  24.04's (2.43.7) and the newest released one; a new git release is run before the next release. *Source: `docs/DEVELOPMENT.md`, *Testing
   with other git versions*.* *Enforced when run: `scripts/test-guard-with-git.sh` (by hand, Linux and macOS).*
+- **R9.8** One way for every git, not a branch per version. A git action first looks for one way that works the
+  same from the oldest tested git (`RECOMMENDED_GIT`, 2.39) up: writing the state files an older git does not write,
+  or making the check a newer git makes by itself. A branch by version only when git offers no other way, and then
+  it reads the version already cached (`ops::git_version`, never a process more to learn it), has its constant
+  (`<WHAT>_GIT: (u32, u32)`) with a comment saying why it is needed and when it can go, and is tested by the old
+  gits (`scripts/test-guard-with-git.sh`, R9.7). When the LTS distributions move to a newer git, the oldest tested
+  git goes up and the branches below it go. *Source: Matteo, 2026-12-13 (0.32 phase 7), against a client split by
+  git version; decision D17.* *Followed (review): 0.32 adds two branches, `FOR_EACH_REF_PEELS_GIT` (2.44) and
+  `MERGE_TREE_TREES_GIT` (2.45); `PULL_AUTOSTASH_GIT` (2.51) follows what that git does. `UPDATE_REFS_GIT`,
+  `MERGE_TREE_GIT` (2.38) and `MAINTENANCE_GIT` (2.30) are below the oldest tested git and stay for now: they make a
+  git below it say what it lacks (D17) instead of failing (`docs/ROADMAP.md`, "Le git più vecchie della 2.39").*
 
 ## 10. User interface
 

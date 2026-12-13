@@ -635,8 +635,10 @@ fn assemble_repo_state_with_status(
         });
         let t_refs = checks.spawn(s, || {
             let format = format!("--format={}", REF_FORMAT);
-            let refs_out = read_or_git(root, inproc_state::refs_output, &["for-each-ref", &format])
-                .unwrap_or_default();
+            let refs_out = read_or(root, inproc_state::refs_output, &format, || {
+                refs_with_git(root)
+            })
+            .unwrap_or_default();
             let refs = parse_refs(&refs_out);
             // Read only when the branch checked out is behind its upstream.
             let rewritten = crate::ops::rewritten_here(root, &refs.branches);
@@ -1755,6 +1757,17 @@ pub(crate) fn read_or_git<T: Into<ReadOutput>>(
     read: impl FnOnce(&str) -> Result<T, String>,
     args: &[&str],
 ) -> AppResult<String> {
+    read_or(root, read, &args.join(" "), || git_exec(root, args))
+}
+
+/// The output `read` gives in process when possible, else `with_git`'s (`what` names the read in
+/// the log).
+fn read_or<T: Into<ReadOutput>>(
+    root: &str,
+    read: impl FnOnce(&str) -> Result<T, String>,
+    what: &str,
+    with_git: impl FnOnce() -> AppResult<String>,
+) -> AppResult<String> {
     if crate::git::inproc::enabled() {
         match read(root) {
             Ok(out) => {
@@ -1763,10 +1776,62 @@ pub(crate) fn read_or_git<T: Into<ReadOutput>>(
                     .0
                     .ok_or_else(|| AppError::General("not found".into()));
             }
-            Err(e) => log::debug!("in-process `git {}` fell back to git: {e}", args.join(" ")),
+            Err(e) => log::debug!("in-process `{what}` fell back to git: {e}"),
         }
     }
-    git_exec(root, args)
+    with_git()
+}
+
+/// The git whose `for-each-ref` peels `%(*objectname)` to the end (`peel_iterated_oid` in
+/// `ref-filter.c`): before it a tag of a tag gives the inner tag. A version branch (rule R9.8):
+/// git offers no format that peels to the end before 2.44. It goes once the oldest tested git
+/// (`RECOMMENDED_GIT`) is 2.44 or newer.
+pub const FOR_EACH_REF_PEELS_GIT: (u32, u32) = (2, 44);
+
+/// `git for-each-ref --format=REF_FORMAT`, the refs as git gives them when they are not read in
+/// process. Before 2.44 git peels `%(*objectname)` once: a tag of a tag
+/// gave the inner tag, not the commit both point to, as git 2.44 and the read in process give it.
+/// With such a git, the annotated tags take the object `git show-ref --tags -d` peels to (its
+/// `^{}` lines, to the end in every git): one process more, and only when there is an annotated
+/// tag.
+pub fn refs_with_git(root: &str) -> AppResult<String> {
+    let format = format!("--format={REF_FORMAT}");
+    let out = git_exec(root, &["for-each-ref", &format])?;
+    let annotated = |line: &str| {
+        let mut fields = line.split(FIELD_SEP);
+        fields
+            .next()
+            .is_some_and(|name| name.starts_with("refs/tags/"))
+            && fields.nth(1).is_some_and(|peeled| !peeled.is_empty())
+    };
+    if !out.lines().any(annotated)
+        || crate::ops::git_version(root)
+            .is_none_or(|(major, minor, _)| (major, minor) >= FOR_EACH_REF_PEELS_GIT)
+    {
+        return Ok(out);
+    }
+    let Ok(shown) = git_exec(root, &["show-ref", "--tags", "-d"]) else {
+        return Ok(out);
+    };
+    let peeled: HashMap<&str, &str> = shown
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once(' ')?;
+            Some((name.strip_suffix("^{}")?, id))
+        })
+        .collect();
+    let mut fixed = String::with_capacity(out.len());
+    for line in out.lines() {
+        let mut fields: Vec<&str> = line.split(FIELD_SEP).collect();
+        if annotated(line)
+            && let Some(id) = peeled.get(fields[0])
+        {
+            fields[2] = id;
+        }
+        fixed.push_str(&fields.join(&FIELD_SEP.to_string()));
+        fixed.push('\n');
+    }
+    Ok(fixed)
 }
 
 /// `git worktree list --porcelain` as `read` gives it, read a second time when the first read
@@ -1861,7 +1926,9 @@ impl From<Option<String>> for ReadOutput {
 /// refresh reads them (`git for-each-ref`, in process when possible): no network.
 pub fn local_branches(root: &str) -> AppResult<Vec<Branch>> {
     let format = format!("--format={}", REF_FORMAT);
-    let out = read_or_git(root, inproc_state::refs_output, &["for-each-ref", &format])?;
+    let out = read_or(root, inproc_state::refs_output, &format, || {
+        refs_with_git(root)
+    })?;
     Ok(parse_refs(&out).branches)
 }
 

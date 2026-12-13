@@ -283,7 +283,7 @@ Cost: every action shared with clicks takes a `root`; two tests read the sources
 
 *Reconstructed from `c8131794` (2026-12-05) and `docs/reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`.*
 
-## D17 — An older git gets a warning, never a block; CtrlGit is tested from git 2.45
+## D17 — An older git gets a warning, never a block; CtrlGit is tested from git 2.39
 
 At startup an older git than `RECOMMENDED_GIT` is said above the graph; nothing is refused because of the version. An
 unknown repository extension adds a line to the question, without refusing.
@@ -292,8 +292,10 @@ Why: Matteo excluded blocks tied to git's version (criterion 2 of the 1.0).
 
 Rejected: refusing to run below a minimum version.
 
-Cost: the LTS distributions' git (Debian 12: 2.39, Ubuntu 24.04: 2.43) runs with known failures (4 to 81 failing tests
-out of 1 672 between 2.44 and 2.35) and the warning at every start.
+Cost: a git older than 2.39 runs with known failures (`docs/ROADMAP.md`) and the warning at every start. The LTS
+distributions' git (Debian 12: 2.39, Ubuntu 24.04: 2.43) is tested since 0.32 (phase 7: the minimum went from 2.45 to
+2.39, as decided on 2026-12-08). Supporting several gits never splits the client by version: rule R9.8 (one way for
+every git; a branch by version only where git offers no other, with its constant, until the minimum passes it).
 
 *Reconstructed from criterion 2 of `docs/reviews/PROPOSTA_CRITERI_1_0.md` and the roadmap item "Le git più vecchie
 della 2.45" (decision of 2026-12-08).*

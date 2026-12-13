@@ -235,7 +235,7 @@ fn the_conflict_preview_reads_the_branch_and_an_unambiguous_name_is_kept() {
     repo.commit_all("main edits a");
     repo.git(&["switch", "-q", "feature"]);
     let preview = ctrlgit_core::ops::preview_rebase(repo.root(), "main", "HEAD").expect("preview");
-    // A git older than 2.44 replays no trees: nothing to compare then.
+    // A git older than 2.45 replays no trees: nothing to compare then.
     assert!(
         preview.stop.is_some() || preview.not_replayed,
         "{preview:?}"

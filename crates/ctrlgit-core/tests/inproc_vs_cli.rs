@@ -773,12 +773,19 @@ fn status_follows_show_untracked_files_in_process_and_with_git() {
     fx.commit("base");
     fx.write("tracked.txt", "changed\n");
     fx.write("deep/new.txt", "n\n");
+    // `false` is git's from 2.45 on; an older git refuses the value, and its status with it.
+    let takes_false = ctrlgit_core::ops::git_version(fx.root())
+        .is_some_and(|(major, minor, _)| (major, minor) >= (2, 45));
     for (value, listed) in [
         ("no", false),
         ("normal", true),
         ("all", true),
         ("false", false),
     ] {
+        if value == "false" && !takes_false {
+            eprintln!("skipped `false`: this git takes it from 2.45");
+            continue;
+        }
         fx.git(&["config", "status.showUntrackedFiles", value]);
         let git = ctrlgit_core::repo::working_status_with_git(fx.root()).expect("git status");
         assert_eq!(git.contains("?? deep/new.txt"), listed, "{value}: {git:?}");
@@ -1229,9 +1236,7 @@ fn graph_log_matches_git() {
 /// Every read of a full refresh against the git command it replaces.
 fn refresh_reads_match_git(root: &str, what: &str) {
     use ctrlgit_core::git::inproc_state as st;
-    use ctrlgit_core::git::parse::{
-        REF_FORMAT, STASH_FORMAT, parse_identity, parse_refs, parse_worktrees,
-    };
+    use ctrlgit_core::git::parse::{STASH_FORMAT, parse_identity, parse_refs, parse_worktrees};
     let git = |args: &[&str]| git_exec(root, args).ok();
     let json = |value: &dyn erased::Json| value.json();
 
@@ -1249,9 +1254,10 @@ fn refresh_reads_match_git(root: &str, what: &str) {
             .filter(|s| !s.is_empty()),
         "{what}: current branch"
     );
-    let format = format!("--format={REF_FORMAT}");
+    // The refs as CtrlGit reads them with git: `for-each-ref`, and a tag of a tag peeled to the
+    // end with a git before 2.44, which peels `%(*objectname)` once.
     let ours = parse_refs(&st::refs_output(root).unwrap());
-    let theirs = parse_refs(&git(&["for-each-ref", &format]).unwrap());
+    let theirs = parse_refs(&ctrlgit_core::repo::refs_with_git(root).unwrap());
     assert_eq!(
         json(&ours.branches),
         json(&theirs.branches),

@@ -90,8 +90,8 @@ sources), not traded for any of the above; the shape of features is the subject 
 
 | # | When | What must happen | The measure | Checked by |
 | --- | --- | --- | --- | --- |
-| QA31 | git 2.45 to 2.56 | Every test of `ctrlgit-core` passes | 0 failures with 2.45.4 and 2.56.1 | `scripts/test-guard-with-git.sh`, by hand; not in `cargo test` |
-| QA32 | A git older than 2.45 | A warning above the graph, never a block | the app runs | test: `an_old_git_is_said_with_the_guard_tested_from_the_recommended_version` |
+| QA31 | git 2.39 to 2.56 | Every test of `ctrlgit-core` passes | 0 failures with 2.39.5, 2.43.7, 2.45.4 and 2.56.1 | `scripts/test-guard-with-git.sh`, by hand; not in `cargo test` |
+| QA32 | A git older than 2.39 | A warning above the graph, never a block | the app runs | test: `an_old_git_is_said_with_the_guard_tested_from_the_recommended_version` |
 | QA33 | A repository extension CtrlGit does not know | One more line in the question; nothing refused | git's own refusals unchanged | test: `tests/unknown_extensions.rs` |
 | QA34 | `GIT_DIR` or `GIT_WORK_TREE` in the environment that started CtrlGit | git runs in the repository shown | 0 commands sent elsewhere | test: `tests/repository_environment.rs` |
 | QA35 | A file system monitor that misses a change | No action loses it, the refresh shows it | the change survives discard, worktree removal, submodule update, bisect | test: `tests/fsmonitor_missed_change.rs` |

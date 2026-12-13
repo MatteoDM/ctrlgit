@@ -13,6 +13,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Changed
+- **CtrlGit is tested with Git 2.39 and later**, the git of Debian 12 and of macOS, down from 2.45:
+  every test of the core passes with 2.39.5, 2.43.7 (Ubuntu 24.04), 2.45.4 and 2.56.1. The banner
+  above the graph shows only for a git older than 2.39, and no longer says that what CtrlGit says
+  about a push may be wrong. Still a warning, never a block.
 - **The working tree's status is read faster, most of all on Windows**: CtrlGit's own reader looks for
   untracked files on several threads (it read one folder at a time), as `git status` does. On 100,000
   files on the Windows test machine the status read again went from 1.6–1.7 times as long as
@@ -60,6 +64,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   version**, with the modified version shown below. Deleting it meant ticking a pane with no lines.
 
 ### Fixed
+- **With a Git older than 2.43, a force push with lease works and a refused push is explained
+  right**: CtrlGit gave git the commits to leave out after a `--not` line, which Git 2.39 refused
+  (the force push failed) and Git 2.42 read otherwise (a push refused, a rewrite taken for someone
+  else's commits). They are now written `^<commit>`, which every git reads.
+- **With a Git from 2.38 to 2.44, a folder in a submodule's Git folder (`.git/modules/<name>`)
+  opens the submodule**, as with newer gits, instead of the repository above it.
+- **A drop of commits stopped by a hook and continued without hooks ends with a Git older than
+  2.43** too: such a git put the stopped commit back on the list as well, and continuing picked it
+  a second time and stopped on it as empty.
+- **Restoring a lost stash refuses a commit that is not a stash with a Git older than 2.43**, as
+  newer gits do: it was stored, and every apply of it failed.
+- **Range-Diff's *Show in Graph* finds the commit with Git 2.39**: that git gave short ids
+  whatever CtrlGit asked; the comparison now asks for the whole ids in a way every git
+  follows.
+- **The conflict preview of a rebase works with Git 2.44**: it replays the commits one by one from
+  Git 2.45, where `git merge-tree` takes a tree as the base; with 2.44 it failed, and now shows
+  the merge as a guide, as with 2.38 to 2.43.
+- **A tag of a tag points at its commit with a Git older than 2.44 when the refs are read with
+  git** (in-process reads off): such a git gave the inner tag.
 - **The merge tool's title no longer draws the conflict count over its buttons**: when the file's name, its
   place (*file 1 of 4*) and *(N conflicts)* do not fit beside the buttons, the buttons go to a line of their
   own; the name was squeezed to "…" and the count drawn over *Open in External Merge Tool*.

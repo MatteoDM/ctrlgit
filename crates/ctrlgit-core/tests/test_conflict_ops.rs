@@ -1402,6 +1402,15 @@ fn sides(pieces: &[ConflictPiece]) -> (String, String) {
 fn whole_conflicts_agree_with_git_on_random_merges() {
     let repo = TestRepo::new();
     let dir = repo.path();
+    // `git merge-file` takes `--diff-algorithm` from 2.44 on; before, it has only Myers, while
+    // a merge (ort, every git CtrlGit runs) diffs with histogram, which is what is compared here.
+    let root = dir.to_str().expect("UTF-8 temp path");
+    if !ctrlgit_core::ops::git_version(root)
+        .is_some_and(|(major, minor, _)| (major, minor) >= (2, 44))
+    {
+        eprintln!("skipped: git merge-file takes --diff-algorithm from git 2.44");
+        return;
+    }
     let mut random = Random(0x5eed);
     let (mut conflicted, mut same_as_git, mut gave_up) = (0, 0, 0);
     for _ in 0..600 {
